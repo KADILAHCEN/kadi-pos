@@ -822,21 +822,6 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
           <button
             type="button"
-            onClick={() =>
-              setMahaliModalTarget({
-                product: filteredProducts[0] || null,
-                initialName: searchQuery.trim()
-              })
-            }
-            className="h-8 flex items-center justify-center gap-1 px-2 text-[11px] font-extrabold bg-sky-600 hover:bg-sky-700 text-white rounded-lg shadow-2xs transition-all active:scale-95 whitespace-nowrap shrink-0"
-            title={isAr ? 'بيع سريع بالعبار، الحبة، الكيلو، اللتر' : 'Sell by Abar / Kg / Liter / Piece'}
-          >
-            <Scale className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">{isAr ? 'بالعبار' : 'Units'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('kadi:open-shop-ear-modal'))}
             className="relative h-8 flex items-center justify-center gap-1 px-2 text-[11px] font-extrabold bg-orange-500 hover:bg-orange-600 text-white rounded-lg shadow-2xs transition-all active:scale-95 whitespace-nowrap shrink-0"
             title={isAr ? 'ودن الحانوت — سجل سلعة سول عليها زبون وما لقيتهاش' : 'Shop Ear — Log Requested Item'}
@@ -1210,18 +1195,6 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
                         title={isAr ? 'مسح المنتج' : 'Delete Product'}
                       >
                         <Trash2 className="w-3 h-3 stroke-[2]" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setMahaliModalTarget({ product: prod });
-                        }}
-                        className="p-1 rounded-lg bg-white/95 dark:bg-slate-900/95 hover:bg-sky-600 hover:text-white text-sky-700 dark:text-sky-300 shadow-sm backdrop-blur-xs transition-all active:scale-90"
-                        title={isAr ? 'بيع بالعبار / الكيلو / اللتر / الحبة' : 'Sell by unit / Abar'}
-                      >
-                        <Scale className="w-3 h-3 stroke-[2]" />
                       </button>
 
                       <TberkikaButton
