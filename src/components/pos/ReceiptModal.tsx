@@ -61,6 +61,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     return generateQRMatrix(order.zatcaQrString || order.orderNumber, 25);
   }, [order]);
 
+  const taxLabel = useMemo(() => {
+    if (!order.taxTotal || order.taxTotal <= 0) {
+      return `${t.vat_tax} (0%)`;
+    }
+    const taxableBase = Math.max(0.01, order.subtotal - (order.discountTotal || 0));
+    const rate = Math.round((order.taxTotal / taxableBase) * 1000) / 10;
+    return rate > 0 ? `${t.vat_tax} (${rate}%)` : t.vat_tax;
+  }, [order.taxTotal, order.subtotal, order.discountTotal, t.vat_tax]);
+
   const handlePrint = () => {
     window.print();
   };
@@ -525,7 +534,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                     </div>
                   )}
                   <div className="flex justify-between">
-                    <span className="text-slate-500">{t.vat_tax} (15%):</span>
+                    <span className="text-slate-500">{taxLabel}:</span>
                     <span className="font-mono tabular-nums font-semibold">
                       {order.taxTotal.toFixed(2)} {currencySymbol}
                     </span>
@@ -655,7 +664,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 </div>
               )}
               <div className="flex justify-between">
-                <span className="text-slate-500">{t.vat_tax} (15%):</span>
+                <span className="text-slate-500">{taxLabel}:</span>
                 <span className="font-mono">{order.taxTotal.toFixed(2)} {currencySymbol}</span>
               </div>
               {typeof order.deliveryFee === 'number' && order.deliveryFee > 0 && (

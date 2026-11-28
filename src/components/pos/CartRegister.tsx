@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
 import { computeCustomerVisitInsight } from '../../utils/customerInsights';
+import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAlerts';
 
 interface CartRegisterProps {
   onOpenCheckout: () => void;
@@ -43,6 +44,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
     cart,
     products,
     orders,
+    addCustomItemToCart,
     updateCartItemQuantity,
     setCartItemQuantity,
     removeCartItem,
@@ -139,6 +141,40 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
   // Inline cart item quantity editor state
   const [editingQtyId, setEditingQtyId] = useState<string | null>(null);
   const [editingQtyDraft, setEditingQtyDraft] = useState<string>('');
+
+  // Quick unlisted item ("سلعة وخا مكيناش في التطبيق بالثمن") state
+  const [customItemName, setCustomItemName] = useState('');
+  const [customItemPrice, setCustomItemPrice] = useState('');
+  const [customItemQty, setCustomItemQty] = useState('1');
+  const [customItemError, setCustomItemError] = useState<string | null>(null);
+  const customItemNameRef = useRef<HTMLInputElement | null>(null);
+
+  const handleAddUnlistedItem = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setCustomItemError(null);
+    const cleanName = customItemName.trim();
+    const parsedPrice = parseMoroccanNumber(customItemPrice);
+    const parsedQty = parseMoroccanNumber(customItemQty);
+
+    if (!cleanName) {
+      if (settings.enableSoundEffects) playSound('error');
+      setCustomItemError(isAr ? 'اكتب سمية السلعة أولا' : 'Enter item name');
+      customItemNameRef.current?.focus();
+      return;
+    }
+    if (parsedPrice === null || parsedPrice <= 0) {
+      if (settings.enableSoundEffects) playSound('error');
+      setCustomItemError(isAr ? 'اكتب الثمن صحيح (مثلا 12.50)' : 'Enter valid price');
+      return;
+    }
+
+    const qty = parsedQty !== null && parsedQty > 0 ? parsedQty : 1;
+    addCustomItemToCart(cleanName, parsedPrice, qty);
+    setCustomItemName('');
+    setCustomItemPrice('');
+    setCustomItemQty('1');
+    customItemNameRef.current?.focus();
+  };
 
   const todaySalesSummary = useMemo(() => {
     const todayStr = new Date().toDateString();
@@ -516,6 +552,68 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
             </div>
           )}
         </div>
+
+        {/* Inline Quick-Add Box for Unlisted Products ("سلعة وخا مكيناش في التطبيق بالثمن") */}
+        <form
+          onSubmit={handleAddUnlistedItem}
+          className="mt-2 p-2 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-emerald-300 dark:border-emerald-800/80 space-y-1.5"
+        >
+          <div className="flex items-center justify-between text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 px-0.5">
+            <span>
+              {isAr
+                ? '+ سلعة وخا مكيناش في التطبيق (بالثمن)'
+                : isFr
+                ? '+ Article libre (hors catalogue)'
+                : '+ Custom item not in app'}
+            </span>
+            {customItemError && (
+              <span className="text-rose-600 dark:text-rose-400 font-bold">
+                {customItemError}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <input
+              ref={customItemNameRef}
+              type="text"
+              value={customItemName}
+              onChange={(e) => {
+                setCustomItemName(e.target.value);
+                if (customItemError) setCustomItemError(null);
+              }}
+              placeholder={isAr ? 'السلعة (مثال: زبدة)' : 'Item name'}
+              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+            />
+            <input
+              type="text"
+              inputMode="decimal"
+              value={customItemPrice}
+              onChange={(e) => {
+                setCustomItemPrice(sanitizeDecimalInput(e.target.value));
+                if (customItemError) setCustomItemError(null);
+              }}
+              placeholder={isAr ? `الثمن (${currencySymbol})` : 'Price'}
+              className="w-20 px-2 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+            />
+            <input
+              type="text"
+              inputMode="decimal"
+              value={customItemQty}
+              onChange={(e) => setCustomItemQty(sanitizeDecimalInput(e.target.value))}
+              placeholder="1"
+              title={isAr ? 'الكمية' : 'Quantity'}
+              className="w-12 px-1.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+            />
+            <button
+              type="submit"
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1 shrink-0 transition-colors"
+              title={isAr ? 'إضافة للفاتورة' : 'Add to invoice'}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{isAr ? 'زيد' : 'Add'}</span>
+            </button>
+          </div>
+        </form>
       </div>
 
       {/* Cart Items List */}
@@ -694,9 +792,15 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                           </span>
                         )}
                         <span className="mx-1 text-slate-300">·</span>
-                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold" title={`${t.profit}: ${lineProfit.toFixed(2)}`}>
-                          +{profitMargin}% {t.profit}
-                        </span>
+                        {item.productId.startsWith('custom-') ? (
+                          <span className="text-sky-600 dark:text-sky-400 font-semibold">
+                            {isAr ? 'سلعة حرة (غير مسجلة)' : 'Custom item'}
+                          </span>
+                        ) : (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold" title={`${t.profit}: ${lineProfit.toFixed(2)}`}>
+                            +{profitMargin}% {t.profit}
+                          </span>
+                        )}
                       </div>
                     </div>
 

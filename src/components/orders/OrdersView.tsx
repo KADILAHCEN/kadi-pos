@@ -25,11 +25,13 @@ import {
   MessageCircle,
   FileSpreadsheet,
   ArrowLeftRight,
-  Landmark
+  Landmark,
+  Plus
 } from 'lucide-react';
 import { exportOrdersToExcel, exportOrdersToPdf } from '../../utils/exportReports';
 import { ReturnExchangeModal } from './ReturnExchangeModal';
 import { AccountingTvaExportModal } from '../cpu/AccountingTvaExportModal';
+import { QuickManualInvoicePanel } from './QuickManualInvoicePanel';
 
 export const OrdersView: React.FC = () => {
   const {
@@ -56,6 +58,7 @@ export const OrdersView: React.FC = () => {
   const [refundConfirmOrder, setRefundConfirmOrder] = useState<Order | null>(null);
   const [exchangeOrder, setExchangeOrder] = useState<Order | null>(null);
   const [showAccountingExportModal, setShowAccountingExportModal] = useState(false);
+  const [showQuickInvoice, setShowQuickInvoice] = useState(true);
 
   const handleDirectDownloadPdf = (order: Order) => {
     try {
@@ -200,12 +203,12 @@ export const OrdersView: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden bg-slate-50 dark:bg-slate-950 p-3 sm:p-6">
+    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-6">
       {/* Header toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4 shrink-0">
         <div>
           <h2 className="text-xl font-black text-slate-900 dark:text-white">
-            {t.orders}
+            {isAr ? '📂 الفواتير المحفوظة' : t.orders}
           </h2>
           <p className="text-xs text-slate-500">
             {orders.length} {isAr ? 'فاتورة مسجلة' : 'invoices recorded'}
@@ -213,6 +216,27 @@ export const OrdersView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Toggle Quick Manual Invoice Builder */}
+          <button
+            type="button"
+            onClick={() => setShowQuickInvoice((prev) => !prev)}
+            className={`px-3.5 py-2 text-xs font-black rounded-xl transition-colors flex items-center gap-1.5 shadow-xs shrink-0 ${
+              showQuickInvoice
+                ? 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+            }`}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>
+              {showQuickInvoice
+                ? isAr
+                  ? 'إخفاء الفاتورة السريعة'
+                  : 'Hide Quick Invoice'
+                : isAr
+                ? '🧾 فاتورة سريعة - المحال ديالي'
+                : '🧾 Quick Invoice'}
+            </span>
+          </button>
           {/* Search */}
           <div className="relative min-w-[200px]">
             <Search className="absolute right-3 rtl:right-3 rtl:left-auto left-3 rtl:right-auto top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
@@ -347,8 +371,18 @@ export const OrdersView: React.FC = () => {
         </div>
       )}
 
+      {showQuickInvoice && (
+        <QuickManualInvoicePanel
+          onPrintThermal={(order) => {
+            setReceiptViewMode('thermal');
+            setSelectedReceipt(order);
+          }}
+          onClose={() => setShowQuickInvoice(false)}
+        />
+      )}
+
       {/* Orders Table Container */}
-      <div className="flex-1 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden flex flex-col">
+      <div className="flex-1 min-h-[340px] bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden flex flex-col">
         <div className="flex-1 overflow-y-auto">
           <table className="w-full text-left rtl:text-right border-collapse text-xs">
             <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/80 backdrop-blur-xs text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-700">

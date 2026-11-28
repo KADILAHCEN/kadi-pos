@@ -1,0 +1,658 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { usePos } from '../../context/PosContext';
+import { Order } from '../../types';
+import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAlerts';
+import { playSound } from '../../utils/audio';
+import {
+  Banknote,
+  BookOpen,
+  CheckCircle2,
+  Plus,
+  Printer,
+  Receipt,
+  Save,
+  Trash2,
+  User,
+  AlertCircle,
+  X
+} from 'lucide-react';
+
+interface DraftLineItem {
+  id: string;
+  name: string;
+  price: number;
+  quantity: number;
+}
+
+interface QuickManualInvoicePanelProps {
+  onPrintThermal: (order: Order) => void;
+  onOrderSaved?: (order: Order) => void;
+  onClose?: () => void;
+}
+
+export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = ({
+  onPrintThermal,
+  onOrderSaved,
+  onClose
+}) => {
+  const { customers, products, createManualInvoice, currencySymbol, settings, language } = usePos();
+  const isAr = language === 'ar';
+
+  // Customer & Payment state
+  const [customerName, setCustomerName] = useState('');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | undefined>(undefined);
+  const [selectedCustomerPhone, setSelectedCustomerPhone] = useState<string | undefined>(undefined);
+  const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit'>('cash');
+
+  // Item entry state
+  const [itemName, setItemName] = useState('');
+  const [showProductSuggestions, setShowProductSuggestions] = useState(false);
+  const [itemPriceInput, setItemPriceInput] = useState('');
+  const [itemQtyInput, setItemQtyInput] = useState('1');
+
+  // Draft lines & optional tax state
+  const [draftItems, setDraftItems] = useState<DraftLineItem[]>([]);
+  const [useTax, setUseTax] = useState(false);
+  const [taxRateInput, setTaxRateInput] = useState('15');
+
+  // Feedback & last saved order
+  const [feedback, setFeedback] = useState<{
+    type: 'error' | 'success';
+    msg: string;
+    order?: Order;
+  } | null>(null);
+  const [lastSavedOrder, setLastSavedOrder] = useState<Order | null>(null);
+
+  const itemNameRef = useRef<HTMLInputElement>(null);
+
+  const filteredCustomers = useMemo(() => {
+    const q = customerName.trim().toLowerCase();
+    if (!q) return customers.slice(0, 6);
+    return customers
+      .filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          (c.phone && c.phone.toLowerCase().includes(q))
+      )
+      .slice(0, 6);
+  }, [customers, customerName]);
+
+  const filteredProducts = useMemo(() => {
+    const q = itemName.trim().toLowerCase();
+    if (!q) return [];
+    return products
+      .filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q))
+      .slice(0, 6);
+  }, [products, itemName]);
+
+  const subtotal = useMemo(
+    () =>
+      Number(
+        draftItems.reduce((sum, it) => sum + it.price * it.quantity, 0).toFixed(2)
+      ),
+    [draftItems]
+  );
+
+  const taxRatePct = useMemo(() => {
+    if (!useTax) return 0;
+    const parsed = parseMoroccanNumber(taxRateInput);
+    if (parsed === null || parsed < 0) return 0;
+    return Math.min(100, parsed);
+  }, [useTax, taxRateInput]);
+
+  const taxAmount = useMemo(
+    () => Number((subtotal * (taxRatePct / 100)).toFixed(2)),
+    [subtotal, taxRatePct]
+  );
+
+  const grandTotal = useMemo(
+    () => Number((subtotal + taxAmount).toFixed(2)),
+    [subtotal, taxAmount]
+  );
+
+  const handleAddDraftItem = () => {
+    setFeedback(null);
+    const cleanName = itemName.trim();
+    const parsedPrice = parseMoroccanNumber(itemPriceInput);
+    const parsedQty = parseMoroccanNumber(itemQtyInput);
+
+    if (!cleanName) {
+      if (settings.enableSoundEffects) playSound('error');
+      setFeedback({
+        type: 'error',
+        msg: isAr ? 'كتب سمية السلعة أولا (مثلا: زبدة)' : 'Please enter an item name'
+      });
+      itemNameRef.current?.focus();
+      return;
+    }
+
+    if (parsedPrice === null || parsedPrice <= 0) {
+      if (settings.enableSoundEffects) playSound('error');
+      setFeedback({
+        type: 'error',
+        msg: isAr ? 'كتب الثمن صحيح (مثلا 2.60)' : 'Please enter a valid price'
+      });
+      return;
+    }
+
+    const qty = parsedQty !== null && parsedQty > 0 ? parsedQty : 1;
+
+    setDraftItems((prev) => [
+      ...prev,
+      {
+        id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: cleanName,
+        price: Number(parsedPrice.toFixed(2)),
+        quantity: Number(qty.toFixed(3))
+      }
+    ]);
+
+    setItemName('');
+    setItemPriceInput('');
+    setItemQtyInput('1');
+    setShowProductSuggestions(false);
+    if (settings.enableSoundEffects) playSound('beep');
+    itemNameRef.current?.focus();
+  };
+
+  const handleRemoveDraftItem = (id: string) => {
+    setDraftItems((prev) => prev.filter((it) => it.id !== id));
+    if (settings.enableSoundEffects) playSound('click');
+  };
+
+  const handleClearDraft = () => {
+    setDraftItems([]);
+    setItemName('');
+    setItemPriceInput('');
+    setItemQtyInput('1');
+    setCustomerName('');
+    setSelectedCustomerId(undefined);
+    setSelectedCustomerPhone(undefined);
+    setUseTax(false);
+    setTaxRateInput('15');
+    setFeedback(null);
+    if (settings.enableSoundEffects) playSound('click');
+  };
+
+  const saveCurrentInvoice = (): Order | null => {
+    if (draftItems.length === 0) {
+      if (settings.enableSoundEffects) playSound('error');
+      setFeedback({
+        type: 'error',
+        msg: isAr ? 'الفاتورة خاوية — زيد سلعة على الأقل' : 'Invoice is empty — add at least one item'
+      });
+      return null;
+    }
+
+    const cleanCust = customerName.trim();
+    if (paymentMethod === 'credit' && !cleanCust) {
+      if (settings.enableSoundEffects) playSound('error');
+      setFeedback({
+        type: 'error',
+        msg: isAr
+          ? 'كتب سمية الزبون باش تسجل الفاتورة فدفتر الكريدي'
+          : 'Customer name is required for credit invoices'
+      });
+      return null;
+    }
+
+    const created = createManualInvoice({
+      customerId: selectedCustomerId,
+      customerName: cleanCust || undefined,
+      customerPhone: selectedCustomerPhone,
+      paymentMethod,
+      items: draftItems.map((it) => ({
+        name: it.name,
+        price: it.price,
+        quantity: it.quantity
+      })),
+      taxRatePct
+    });
+
+    setLastSavedOrder(created);
+    setDraftItems([]);
+    setItemName('');
+    setItemPriceInput('');
+    setItemQtyInput('1');
+    setCustomerName('');
+    setSelectedCustomerId(undefined);
+    setSelectedCustomerPhone(undefined);
+    setFeedback({
+      type: 'success',
+      msg: isAr
+        ? `تم حفظ الفاتورة ${created.orderNumber} بنجاح (${created.grandTotal.toFixed(2)} ${currencySymbol})`
+        : `Invoice ${created.orderNumber} saved (${created.grandTotal.toFixed(2)} ${currencySymbol})`,
+      order: created
+    });
+    onOrderSaved?.(created);
+    return created;
+  };
+
+  const handleSaveClick = () => {
+    saveCurrentInvoice();
+  };
+
+  const handlePrintStoreStyleClick = () => {
+    if (draftItems.length > 0) {
+      const saved = saveCurrentInvoice();
+      if (saved) {
+        onPrintThermal(saved);
+      }
+      return;
+    }
+    if (lastSavedOrder) {
+      onPrintThermal(lastSavedOrder);
+      return;
+    }
+    if (settings.enableSoundEffects) playSound('error');
+    setFeedback({
+      type: 'error',
+      msg: isAr ? 'زيد سلعة واعمّر الفاتورة باش تطبعها' : 'Add items to invoice before printing'
+    });
+  };
+
+  return (
+    <div className="mb-4 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+      {/* Header */}
+      <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+            <Receipt className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+              {isAr ? '🧾 فاتورة سريعة - المحال ديالي' : '🧾 Quick Manual Invoice'}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {isAr
+                ? 'أدخل أي سلعة وثمن حر (كاش أو دفتر كريدي) مع خيار الضريبة والطباعة الحرارية'
+                : 'Enter custom items & prices (Cash or Credit) with optional tax & thermal printing'}
+            </p>
+          </div>
+        </div>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            title={isAr ? 'إغلاق لوحة الفاتورة السريعة' : 'Close'}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      <div className="p-4 sm:p-5 space-y-4">
+        {/* Inline Feedback */}
+        {feedback && (
+          <div
+            className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
+              feedback.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {feedback.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{feedback.msg}</span>
+            </div>
+            {feedback.order && (
+              <button
+                type="button"
+                onClick={() => onPrintThermal(feedback.order!)}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-black flex items-center gap-1 hover:opacity-90 transition-opacity"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{isAr ? 'طباعة بحال الحانوت' : 'Print Thermal'}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Row 1: Customer Name + Payment Type */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+          <div className="md:col-span-7 relative">
+            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+              {isAr ? 'الزبون' : 'Customer'}
+            </label>
+            <div className="relative">
+              <User className="w-4 h-4 text-slate-400 absolute right-3 rtl:right-3 rtl:left-auto left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={customerName}
+                onFocus={() => setShowCustomerSuggestions(true)}
+                onBlur={() => setTimeout(() => setShowCustomerSuggestions(false), 160)}
+                onChange={(e) => {
+                  setCustomerName(e.target.value);
+                  setSelectedCustomerId(undefined);
+                  setSelectedCustomerPhone(undefined);
+                  setShowCustomerSuggestions(true);
+                }}
+                placeholder={
+                  isAr
+                    ? 'سمية الزبون - إلا كان كريدي كتبها هنا'
+                    : 'Customer name (required for credit)'
+                }
+                className="w-full py-2.5 pr-9 pl-3 rtl:pr-9 rtl:pl-3 text-sm bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            {showCustomerSuggestions && filteredCustomers.length > 0 && (
+              <div className="absolute z-20 mt-1 w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredCustomers.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setCustomerName(c.name);
+                      setSelectedCustomerId(c.id);
+                      setSelectedCustomerPhone(c.phone);
+                      setShowCustomerSuggestions(false);
+                    }}
+                    className="w-full px-3 py-2 text-right rtl:text-right ltr:text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900 dark:text-white">{c.name}</div>
+                      {c.phone && <div className="text-[10px] text-slate-500 font-mono">{c.phone}</div>}
+                    </div>
+                    {c.balance > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-bold tabular-nums">
+                        {isAr ? `كريدي: ${c.balance.toFixed(2)}` : `Debt: ${c.balance.toFixed(2)}`}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="md:col-span-5">
+            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+              {isAr ? 'طريقة الخلاص' : 'Payment Method'}
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setPaymentMethod('cash')}
+                className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors min-h-[42px] ${
+                  paymentMethod === 'cash'
+                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Banknote className="w-4 h-4" />
+                <span>{isAr ? '💵 كاش' : 'Cash'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaymentMethod('credit')}
+                className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors min-h-[42px] ${
+                  paymentMethod === 'credit'
+                    ? 'bg-amber-600 border-amber-600 text-white shadow-xs'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <BookOpen className="w-4 h-4" />
+                <span>{isAr ? '📒 دفتر كريدي' : 'Credit'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Row 2: Add Item Form */}
+        <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+            <div className="sm:col-span-5 relative">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                {isAr ? 'السلعة' : 'Item'}
+              </label>
+              <input
+                ref={itemNameRef}
+                type="text"
+                value={itemName}
+                onFocus={() => setShowProductSuggestions(true)}
+                onBlur={() => setTimeout(() => setShowProductSuggestions(false), 160)}
+                onChange={(e) => {
+                  setItemName(e.target.value);
+                  setShowProductSuggestions(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddDraftItem();
+                  }
+                }}
+                placeholder={isAr ? 'السلعة - مثلا: زبدة' : 'Item name e.g. Butter'}
+                className="w-full py-2.5 px-3 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+              {showProductSuggestions && filteredProducts.length > 0 && (
+                <div className="absolute z-20 mt-1 w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg max-h-44 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredProducts.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setItemName(p.name);
+                        setItemPriceInput(String(p.price));
+                        setShowProductSuggestions(false);
+                      }}
+                      className="w-full px-3 py-2 text-right rtl:text-right ltr:text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-bold text-slate-900 dark:text-white">{p.name}</span>
+                      <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        {p.price.toFixed(2)} {currencySymbol}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="sm:col-span-3">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                {isAr ? `الثمن (${currencySymbol})` : `Price (${currencySymbol})`}
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={itemPriceInput}
+                onChange={(e) => setItemPriceInput(sanitizeDecimalInput(e.target.value))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddDraftItem();
+                  }
+                }}
+                placeholder={isAr ? 'الثمن - مثلا 2.60' : 'Price e.g. 2.60'}
+                className="w-full py-2.5 px-3 text-sm font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                {isAr ? 'الكمية' : 'Qty'}
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={itemQtyInput}
+                onChange={(e) => setItemQtyInput(sanitizeDecimalInput(e.target.value))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddDraftItem();
+                  }
+                }}
+                placeholder="1"
+                className="w-full py-2.5 px-3 text-sm font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <button
+                type="button"
+                onClick={handleAddDraftItem}
+                className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-colors min-h-[42px]"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>{isAr ? 'زيد للفاتورة' : 'Add'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Draft Table */}
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <table className="w-full border-collapse text-xs">
+            <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700">
+              <tr>
+                <th className="py-2.5 px-3 text-right rtl:text-right ltr:text-left">
+                  {isAr ? 'السلعة' : 'Item'}
+                </th>
+                <th className="py-2.5 px-3 text-center">{isAr ? 'الثمن' : 'Price'}</th>
+                <th className="py-2.5 px-3 text-center">{isAr ? 'الكمية' : 'Qty'}</th>
+                <th className="py-2.5 px-3 text-center">{isAr ? 'المجموع' : 'Total'}</th>
+                <th className="py-2.5 px-3 text-center">{isAr ? 'حيد' : 'Remove'}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-900 dark:text-slate-100">
+              {draftItems.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-slate-400 text-xs">
+                    {isAr
+                      ? 'مازال ما زدتي حتى سلعة — عمّر الخانات الفوق وضغط "+ زيد للفاتورة"'
+                      : 'No items added yet — fill above and click Add'}
+                  </td>
+                </tr>
+              ) : (
+                draftItems.map((it) => {
+                  const lineTotal = it.price * it.quantity;
+                  return (
+                    <tr key={it.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5 px-3 font-bold text-right rtl:text-right ltr:text-left">
+                        {it.name}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono tabular-nums">
+                        {it.price.toFixed(2)} {currencySymbol}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono tabular-nums font-semibold">
+                        {it.quantity}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono tabular-nums font-black text-emerald-700 dark:text-emerald-400">
+                        {lineTotal.toFixed(2)} {currencySymbol}
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDraftItem(it.id)}
+                          className="p-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors inline-flex items-center justify-center"
+                          title={isAr ? 'حيد هاد السلعة' : 'Remove item'}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Footer: Optional Tax + Totals + Action Buttons */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+          {/* Optional Tax Toggle */}
+          <div className="lg:col-span-5 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 space-y-2">
+            <label className="flex items-center gap-2.5 cursor-pointer select-none text-xs font-extrabold text-amber-900 dark:text-amber-200">
+              <input
+                type="checkbox"
+                checked={useTax}
+                onChange={(e) => setUseTax(e.target.checked)}
+                className="w-4 h-4 rounded accent-amber-600 cursor-pointer"
+              />
+              <span>{isAr ? 'بغيت نزيد الضريبة؟' : 'Add Tax / VAT?'}</span>
+            </label>
+
+            {useTax && (
+              <div className="flex items-center gap-2 pt-1">
+                <span className="text-xs font-bold text-amber-800 dark:text-amber-300">
+                  {isAr ? 'النسبة:' : 'Rate:'}
+                </span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={taxRateInput}
+                  onChange={(e) => setTaxRateInput(sanitizeDecimalInput(e.target.value))}
+                  className="w-20 py-1.5 px-2.5 text-xs font-mono tabular-nums font-bold bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg text-center text-slate-900 dark:text-white"
+                />
+                <span className="text-xs font-black text-amber-800 dark:text-amber-300">%</span>
+              </div>
+            )}
+          </div>
+
+          {/* Summary Numbers */}
+          <div className="lg:col-span-3 px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1 text-xs">
+            <div className="flex justify-between text-slate-600 dark:text-slate-400">
+              <span>{isAr ? 'المجموع الفرعي:' : 'Subtotal:'}</span>
+              <span className="font-mono tabular-nums font-bold">
+                {subtotal.toFixed(2)} {currencySymbol}
+              </span>
+            </div>
+            {useTax && (
+              <div className="flex justify-between text-amber-700 dark:text-amber-300 font-bold">
+                <span>
+                  {isAr ? `الضريبة (${taxRatePct}%):` : `Tax (${taxRatePct}%):`}
+                </span>
+                <span className="font-mono tabular-nums">
+                  +{taxAmount.toFixed(2)} {currencySymbol}
+                </span>
+              </div>
+            )}
+            <div className="flex justify-between text-sm font-black text-slate-900 dark:text-white pt-1 border-t border-slate-200 dark:border-slate-700">
+              <span>{isAr ? 'الإجمالي:' : 'Total:'}</span>
+              <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                {grandTotal.toFixed(2)} {currencySymbol}
+              </span>
+            </div>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="lg:col-span-4 flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleSaveClick}
+              className="flex-1 sm:flex-initial py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-colors min-h-[44px]"
+            >
+              <Save className="w-4 h-4 shrink-0" />
+              <span>{isAr ? '💾 حفظ الفاتورة' : 'Save Invoice'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePrintStoreStyleClick}
+              className="flex-1 sm:flex-initial py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-white hover:opacity-90 text-white dark:text-slate-900 text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-opacity min-h-[44px]"
+            >
+              <Printer className="w-4 h-4 shrink-0" />
+              <span>{isAr ? '🖨️ طباعة بحال الحانوت' : 'Print Receipt'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleClearDraft}
+              className="py-2.5 px-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold min-h-[44px]"
+            >
+              {isAr ? 'مسح' : 'Clear'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
