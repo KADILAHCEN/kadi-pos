@@ -143,9 +143,11 @@ export const SettingsView: React.FC = () => {
     }
   });
   const [restorePinModalStep, setRestorePinModalStep] = useState<'closed' | 'pin' | 'confirm'>('closed');
+  const [isRestoreButtonUnlocked, setIsRestoreButtonUnlocked] = useState(false);
   const [snapshotPinInput, setSnapshotPinInput] = useState('');
   const [snapshotPinError, setSnapshotPinError] = useState<string | null>(null);
   const [showChangeMahalPinModal, setShowChangeMahalPinModal] = useState(false);
+  const [currentMahalPinInput, setCurrentMahalPinInput] = useState('');
   const [newMahalPinInput, setNewMahalPinInput] = useState('');
   const [newMahalPinError, setNewMahalPinError] = useState<string | null>(null);
   const [mahalPinSuccessMsg, setMahalPinSuccessMsg] = useState<string | null>(null);
@@ -2487,6 +2489,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  setCurrentMahalPinInput('');
                   setNewMahalPinInput('');
                   setNewMahalPinError(null);
                   setShowChangeMahalPinModal(true);
@@ -3216,22 +3219,82 @@ export const SettingsView: React.FC = () => {
                 <span>{isAr ? 'حفظ نقطة استعادة سريعة' : 'Save Quick Snapshot'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setSnapshotPinInput('');
-                  setSnapshotPinError(null);
-                  setRestorePinModalStep('pin');
-                }}
-                className="w-full sm:w-auto px-5 py-3 text-sm font-black rounded-xl bg-[#e67e22] hover:bg-[#d35400] text-white transition-colors flex items-center justify-center gap-2 shadow-sm active:scale-95"
-              >
-                <Lock className="w-4 h-4 shrink-0" />
-                <span>{isAr ? '🔒 استعادة آخر نقطة حفظ - برقم سري' : '🔒 Restore Last Snapshot (PIN)'}</span>
-              </button>
+              <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 p-2 rounded-2xl border-2 border-amber-300/90 dark:border-amber-700/80 bg-amber-50/70 dark:bg-amber-950/30">
+                <span
+                  className={`px-2 py-1 rounded-lg text-[10px] font-black flex items-center gap-1 ${
+                    isRestoreButtonUnlocked
+                      ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  <Shield className="w-3 h-3 shrink-0" />
+                  <span>
+                    {isRestoreButtonUnlocked
+                      ? isAr
+                        ? 'مفتوح مؤقتاً'
+                        : 'Unlocked'
+                      : isAr
+                      ? 'زر محمي ومقفل'
+                      : 'Protected & Locked'}
+                  </span>
+                </span>
+
+                {!isRestoreButtonUnlocked ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled
+                      title={
+                        isAr
+                          ? 'الزر مقفول للحماية — اضغط على فتح الحماية بالرقم السري أولاً'
+                          : 'Locked for protection — unlock with PIN first'
+                      }
+                      className="px-3.5 py-2 text-xs font-black rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-300 dark:border-slate-700 flex items-center gap-1.5 cursor-not-allowed opacity-85"
+                    >
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isAr ? 'استعادة آخر نقطة حفظ' : 'Restore Last Snapshot'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSnapshotPinInput('');
+                        setSnapshotPinError(null);
+                        setRestorePinModalStep('pin');
+                      }}
+                      className="px-4 py-2 text-xs font-black rounded-xl bg-[#e67e22] hover:bg-[#d35400] text-white transition-colors flex items-center gap-1.5 shadow-sm active:scale-95"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isAr ? '🔓 فك قفل الاستعادة بالرقم السري' : '🔓 Unlock Restore with PIN'}</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setRestorePinModalStep('confirm')}
+                      className="px-4 py-2 text-xs font-black rounded-xl bg-[#e67e22] hover:bg-[#d35400] text-white transition-colors flex items-center gap-1.5 shadow-sm active:scale-95"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isAr ? 'استعادة آخر نقطة حفظ الآن' : 'Restore Last Snapshot Now'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsRestoreButtonUnlocked(false)}
+                      className="px-3 py-2 text-xs font-bold rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700 transition-colors flex items-center gap-1"
+                    >
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isAr ? 'قفل الزر' : 'Lock'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
 
               <button
                 type="button"
                 onClick={() => {
+                  setCurrentMahalPinInput('');
                   setNewMahalPinInput('');
                   setNewMahalPinError(null);
                   setShowChangeMahalPinModal(true);
@@ -3519,13 +3582,15 @@ export const SettingsView: React.FC = () => {
                   if (snapshotPinInput.trim() === currentStoredPin) {
                     playSound('beep');
                     setSnapshotPinError(null);
-                    setRestorePinModalStep('confirm');
+                    setIsRestoreButtonUnlocked(true);
+                    setRestorePinModalStep('closed');
+                    setSnapshotPinInput('');
                   } else {
                     playSound('error');
                     setSnapshotPinError(
                       isAr
-                        ? '❌ الرقم السري غالط! ما تقدرش ترجع.'
-                        : '❌ Wrong PIN! Restore denied.'
+                        ? '❌ الرقم السري غالط! ما تقدرش تفك قفل الاستعادة.'
+                        : '❌ Wrong PIN! Unlock denied.'
                     );
                   }
                 }}
@@ -3537,12 +3602,12 @@ export const SettingsView: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-base font-black text-slate-900 dark:text-white">
-                      {isAr ? '🔒 هاد البلاصة مقفولة' : '🔒 Protected Snapshot Restore'}
+                      {isAr ? '🔒 زر الاستعادة محمي ومقفل' : '🔒 Protected Restore Button'}
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                       {isAr
-                        ? 'كتب الرقم السري باش ترجع آخر حفظ:'
-                        : 'Enter your 4-digit PIN to restore the last snapshot:'}
+                        ? 'أدخل الرقم السري باش تفك القفل على زر استعادة آخر نقطة حفظ:'
+                        : 'Enter your 4-digit PIN to unlock the Restore Last Snapshot button:'}
                     </p>
                   </div>
                 </div>
@@ -3584,7 +3649,7 @@ export const SettingsView: React.FC = () => {
                     className="px-4 py-2 rounded-xl bg-[#e67e22] hover:bg-[#d35400] text-white text-xs font-black flex items-center gap-1.5"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>{isAr ? 'تحقق من الرقم' : 'Verify PIN'}</span>
+                    <span>{isAr ? 'فك قفل الزر' : 'Unlock Button'}</span>
                   </button>
                 </div>
               </form>
@@ -3622,10 +3687,11 @@ export const SettingsView: React.FC = () => {
                     onClick={() => {
                       const ok = restoreLocalSnapshot();
                       setRestorePinModalStep('closed');
+                      setIsRestoreButtonUnlocked(false);
                       setSnapshotPinInput('');
                       if (ok) {
                         setImportError(null);
-                        setImportSuccess(isAr ? '✅ صافي، تمت الاستعادة' : '✅ Snapshot restored!');
+                        setImportSuccess(isAr ? '✅ صافي، تمت الاستعادة وأُعيد قفل الزر للحماية' : '✅ Snapshot restored & button re-locked!');
                       } else {
                         setImportError(
                           isAr
@@ -3655,6 +3721,21 @@ export const SettingsView: React.FC = () => {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              let currentStoredPin = mahalPin;
+              try {
+                currentStoredPin = localStorage.getItem('pin_mahal') || mahalPin || '1234';
+              } catch {
+                // ignore
+              }
+              if (currentMahalPinInput.trim() !== currentStoredPin) {
+                playSound('error');
+                setNewMahalPinError(
+                  isAr
+                    ? '❌ الرقم السري الحالي غالط! ما تقدرش تبدلو.'
+                    : '❌ Current PIN is incorrect!'
+                );
+                return;
+              }
               const cleanPin = newMahalPinInput.trim();
               if (/^\d{4}$/.test(cleanPin)) {
                 try {
@@ -3664,6 +3745,7 @@ export const SettingsView: React.FC = () => {
                 }
                 setMahalPin(cleanPin);
                 setShowChangeMahalPinModal(false);
+                setCurrentMahalPinInput('');
                 setNewMahalPinInput('');
                 setNewMahalPinError(null);
                 const msg = isAr
@@ -3690,25 +3772,50 @@ export const SettingsView: React.FC = () => {
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                   {isAr
-                    ? 'دير رقم سري جديد من 4 أرقام، مثلا 1234'
-                    : 'Enter a new 4-digit PIN (e.g. 1234)'}
+                    ? 'كتب الرقم السري الحالي ثم دير رقم جديد من 4 أرقام'
+                    : 'Enter current PIN then set a new 4-digit PIN'}
                 </p>
               </div>
             </div>
 
-            <input
-              type="text"
-              inputMode="numeric"
-              maxLength={4}
-              value={newMahalPinInput}
-              onChange={(e) => {
-                setNewMahalPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
-                setNewMahalPinError(null);
-              }}
-              placeholder="1234"
-              autoFocus
-              className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-center font-mono text-lg font-black tracking-widest text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
-            />
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  {isAr ? 'الرقم السري الحالي' : 'Current PIN'}
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={currentMahalPinInput}
+                  onChange={(e) => {
+                    setCurrentMahalPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    setNewMahalPinError(null);
+                  }}
+                  placeholder="••••"
+                  autoFocus
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-center font-mono text-base font-black tracking-widest text-slate-900 dark:text-white focus:border-amber-500 focus:outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  {isAr ? 'الرقم السري الجديد (4 أرقام)' : 'New PIN (4 digits)'}
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={newMahalPinInput}
+                  onChange={(e) => {
+                    setNewMahalPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    setNewMahalPinError(null);
+                  }}
+                  placeholder="1234"
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-center font-mono text-base font-black tracking-widest text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+            </div>
 
             {newMahalPinError && (
               <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 text-xs font-black text-amber-800 dark:text-amber-300 text-center">
@@ -3721,6 +3828,7 @@ export const SettingsView: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setShowChangeMahalPinModal(false);
+                  setCurrentMahalPinInput('');
                   setNewMahalPinInput('');
                   setNewMahalPinError(null);
                 }}
