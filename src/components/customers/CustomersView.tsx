@@ -32,8 +32,11 @@ import {
   ShieldAlert,
   Clock,
   ExternalLink,
-  Mail
+  Mail,
+  Lock,
+  Shield
 } from 'lucide-react';
+import { playSound } from '../../utils/audio';
 
 export const CustomersView: React.FC = () => {
   const {
@@ -52,7 +55,8 @@ export const CustomersView: React.FC = () => {
     language,
     settings,
     orders,
-    isOnline
+    isOnline,
+    verifyManagerPin
   } = usePos();
 
   const t = getT(language);
@@ -90,6 +94,16 @@ export const CustomersView: React.FC = () => {
   const [creditLimitModalCustomer, setCreditLimitModalCustomer] = useState<Customer | null>(null);
   const [draftCreditLimit, setDraftCreditLimit] = useState<string>('');
   const [deletingCustomer, setDeletingCustomer] = useState<Customer | null>(null);
+  const [isDeleteCustomerUnlocked, setIsDeleteCustomerUnlocked] = useState(false);
+  const [deleteCustomerPinInput, setDeleteCustomerPinInput] = useState('');
+  const [deleteCustomerPinError, setDeleteCustomerPinError] = useState<string | null>(null);
+
+  const openProtectedDeleteModal = (cust: Customer) => {
+    setDeletingCustomer(cust);
+    setIsDeleteCustomerUnlocked(false);
+    setDeleteCustomerPinInput('');
+    setDeleteCustomerPinError(null);
+  };
 
   // Form states for Add Customer
   const [newName, setNewName] = useState('');
@@ -468,10 +482,7 @@ export const CustomersView: React.FC = () => {
           onAddDebt={(amount, notes) => addCreditDebt(selectedPageCustomer.id, amount, notes)}
           onSettleDebt={(amount, notes) => settleCustomerCredit(selectedPageCustomer.id, amount, notes)}
           onUpdateCustomer={(updates) => updateCustomer(selectedPageCustomer.id, updates)}
-          onDeleteCustomer={() => {
-            deleteCustomer(selectedPageCustomer.id);
-            setSelectedCustomerPageId(null);
-          }}
+          onDeleteCustomer={() => openProtectedDeleteModal(selectedPageCustomer)}
           onOpenDebtInvoice={() => setDebtInvoiceCustomer(selectedPageCustomer)}
           onOpenOrderReceipt={(order) => setSelectedCreditOrder(order)}
           onOpenWhatsAppReminder={() => openWhatsAppModal(selectedPageCustomer)}
@@ -996,6 +1007,15 @@ export const CustomersView: React.FC = () => {
                               <Send className="w-3.5 h-3.5" />
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => openProtectedDeleteModal(cust)}
+                            className="min-h-[34px] px-2 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 hover:bg-rose-100 flex items-center gap-1 text-xs font-bold"
+                            title={isAr ? '🔒 إلغاء زبون الكريدي (زر محمي برقم سري)' : '🔒 Cancel Credit Customer (Protected)'}
+                          >
+                            <Lock className="w-3 h-3 shrink-0" />
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1242,11 +1262,13 @@ export const CustomersView: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => setDeletingCustomer(cust)}
-                      className="min-h-[36px] px-2 py-1.5 text-slate-400 hover:text-rose-600 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
-                      title={isAr ? 'حذف العميل' : 'Delete'}
+                      onClick={() => openProtectedDeleteModal(cust)}
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-xs font-extrabold flex items-center gap-1 transition-colors"
+                      title={isAr ? '🔒 إلغاء زبون الكريدي (زر محمي برقم سري)' : '🔒 Cancel Credit Customer (Protected)'}
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Lock className="w-3 h-3 shrink-0" />
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isAr ? 'إلغاء' : 'Cancel'}</span>
                     </button>
                   </div>
                 </div>
@@ -2456,25 +2478,50 @@ export const CustomersView: React.FC = () => {
 
       {deletingCustomer && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs"
-          onClick={() => setDeletingCustomer(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={() => {
+            setDeletingCustomer(null);
+            setIsDeleteCustomerUnlocked(false);
+            setDeleteCustomerPinInput('');
+            setDeleteCustomerPinError(null);
+          }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-rose-200 dark:border-rose-900/60 space-y-4 animate-in fade-in zoom-in-95 duration-150"
           >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5" />
+                <Lock className="w-5 h-5" />
               </div>
-              <div>
-                <h3 className="font-extrabold text-sm text-slate-900 dark:text-white">
-                  {isAr ? 'حذف الزبون' : 'Delete Customer'}
-                </h3>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                    {isAr ? '🔒 إلغاء زبون الكريدي (زر محمي)' : '🔒 Cancel Credit Customer (Protected)'}
+                  </h3>
+                  <span
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-black flex items-center gap-1 shrink-0 ${
+                      isDeleteCustomerUnlocked
+                        ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    <Shield className="w-3 h-3 shrink-0" />
+                    <span>
+                      {isDeleteCustomerUnlocked
+                        ? isAr
+                          ? 'مفتوح مؤقتاً'
+                          : 'Unlocked'
+                        : isAr
+                        ? 'مقفول للحماية'
+                        : 'Locked'}
+                    </span>
+                  </span>
+                </div>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
                   {isAr
-                    ? `هل أنت متأكد من حذف "${deletingCustomer.name}" نهائياً من النظام؟`
-                    : `Are you sure you want to permanently delete "${deletingCustomer.name}"?`}
+                    ? `هل أنت متأكد من إلغاء وحذف "${deletingCustomer.name}" نهائياً من كناش الكريدي؟`
+                    : `Are you sure you want to permanently cancel and delete "${deletingCustomer.name}"?`}
                 </p>
                 {deletingCustomer.balance > 0 && (
                   <div className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
@@ -2488,23 +2535,141 @@ export const CustomersView: React.FC = () => {
                 )}
               </div>
             </div>
+
+            {!isDeleteCustomerUnlocked ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const cleanPin = deleteCustomerPinInput.trim();
+                  let storedMahalPin: string | null = null;
+                  try {
+                    storedMahalPin = localStorage.getItem('pin_mahal');
+                  } catch {
+                    // ignore
+                  }
+                  const hasCustomMahalPin = Boolean(storedMahalPin && storedMahalPin !== '1234');
+                  const hasCustomManagerPin = Boolean(settings.managerPin && settings.managerPin !== '1234');
+                  const isValid =
+                    (storedMahalPin ? cleanPin === storedMahalPin : false) ||
+                    (hasCustomMahalPin
+                      ? hasCustomManagerPin && verifyManagerPin(cleanPin)
+                      : verifyManagerPin(cleanPin));
+
+                  if (isValid && cleanPin.length > 0) {
+                    playSound('beep');
+                    setDeleteCustomerPinError(null);
+                    setIsDeleteCustomerUnlocked(true);
+                  } else {
+                    playSound('error');
+                    setDeleteCustomerPinError(
+                      isAr
+                        ? '❌ الرقم السري غالط! زر الإلغاء سيبقى مقفولاً.'
+                        : '❌ Wrong PIN! Delete button remains locked.'
+                    );
+                  }
+                }}
+                className="p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 space-y-2.5"
+              >
+                <label className="block text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                  {isAr
+                    ? 'أدخل الرقم السري (PIN) لفك قفل زر إلغاء الزبون:'
+                    : 'Enter PIN to unlock customer cancel button:'}
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={deleteCustomerPinInput}
+                    onChange={(e) => {
+                      setDeleteCustomerPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      setDeleteCustomerPinError(null);
+                    }}
+                    placeholder="••••"
+                    autoFocus
+                    className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-center font-mono text-base font-black tracking-widest text-slate-900 dark:text-white focus:border-amber-500 focus:outline-hidden"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black flex items-center gap-1.5 shrink-0"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'فك القفل' : 'Unlock'}</span>
+                  </button>
+                </div>
+                {deleteCustomerPinError && (
+                  <div className="text-[11px] font-black text-rose-600 dark:text-rose-400">
+                    {deleteCustomerPinError}
+                  </div>
+                )}
+              </form>
+            ) : (
+              <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+                <span>
+                  {isAr
+                    ? '✅ تم فك القفل — يمكنك الآن تأكيد إلغاء زبون الكريدي'
+                    : '✅ Unlocked — you may now confirm deletion'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsDeleteCustomerUnlocked(false);
+                    setDeleteCustomerPinInput('');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold border border-slate-200 dark:border-slate-700"
+                >
+                  {isAr ? 'إعادة قفل' : 'Re-lock'}
+                </button>
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setDeletingCustomer(null)}
+                onClick={() => {
+                  setDeletingCustomer(null);
+                  setIsDeleteCustomerUnlocked(false);
+                  setDeleteCustomerPinInput('');
+                  setDeleteCustomerPinError(null);
+                }}
                 className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
-                {isAr ? 'إلغاء' : 'Cancel'}
+                {isAr ? 'تراجع' : 'Close'}
               </button>
               <button
                 type="button"
+                disabled={!isDeleteCustomerUnlocked}
                 onClick={() => {
-                  deleteCustomer(deletingCustomer.id);
+                  const targetId = deletingCustomer.id;
+                  deleteCustomer(targetId);
+                  if (selectedCustomerPageId === targetId) {
+                    setSelectedCustomerPageId(null);
+                  }
                   setDeletingCustomer(null);
+                  setIsDeleteCustomerUnlocked(false);
+                  setDeleteCustomerPinInput('');
+                  setDeleteCustomerPinError(null);
                 }}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-xs"
+                className={`px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-xs transition-colors ${
+                  isDeleteCustomerUnlocked
+                    ? 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
+                    : 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                }`}
               >
-                {isAr ? 'تأكيد الحذف' : 'Delete'}
+                {isDeleteCustomerUnlocked ? (
+                  <Trash2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isDeleteCustomerUnlocked
+                    ? isAr
+                      ? 'تأكيد إلغاء الزبون نهائياً'
+                      : 'Confirm Cancel Customer'
+                    : isAr
+                    ? 'مقفول للحماية'
+                    : 'Locked'}
+                </span>
               </button>
             </div>
           </div>

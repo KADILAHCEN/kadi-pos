@@ -14,6 +14,7 @@ import {
   Edit3,
   FileText,
   History,
+  Lock,
   Mail,
   MessageSquare,
   Package,
@@ -123,9 +124,6 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
   const [editLimit, setEditLimit] = useState(customer.creditLimit ? String(customer.creditLimit) : '');
   const [editNotes, setEditNotes] = useState(customer.notes || '');
 
-  // Delete confirmation bar
-  const [confirmDelete, setConfirmDelete] = useState(false);
-
   // Ledger row edit / delete / custom entry modals
   const [editingTx, setEditingTx] = useState<CreditTransaction | null>(null);
   const [txEditType, setTxEditType] = useState<'debt' | 'payment'>('debt');
@@ -151,7 +149,6 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     setEditLimit(customer.creditLimit ? String(customer.creditLimit) : '');
     setEditNotes(customer.notes || '');
     setIsEditingProfile(false);
-    setConfirmDelete(false);
     setDebtAmount('');
     setDebtNotes('');
     setPayAmount('');
@@ -410,36 +407,16 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
             <span>{isAr ? 'تذكير واتساب' : 'WhatsApp'}</span>
           </button>
 
-          {!confirmDelete ? (
-            <button
-              type="button"
-              onClick={() => setConfirmDelete(true)}
-              className="min-h-[38px] p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
-              title={isAr ? 'حذف صفحة الزبون' : 'Delete customer'}
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
-          ) : (
-            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-800">
-              <span className="text-xs font-bold text-rose-700 dark:text-rose-300">
-                {isAr ? 'تأكيد الحذف؟' : 'Delete?'}
-              </span>
-              <button
-                type="button"
-                onClick={onDeleteCustomer}
-                className="px-2.5 py-0.5 rounded-lg bg-rose-600 text-white text-xs font-bold"
-              >
-                {isAr ? 'نعم' : 'Yes'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(false)}
-                className="px-2.5 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold"
-              >
-                {isAr ? 'لا' : 'No'}
-              </button>
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={onDeleteCustomer}
+            className="min-h-[38px] px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-xs font-extrabold flex items-center gap-1.5 transition-colors"
+            title={isAr ? '🔒 إلغاء زبون الكريدي (زر محمي برقم سري)' : '🔒 Cancel Credit Customer (Protected)'}
+          >
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            <span>{isAr ? 'إلغاء الزبون' : 'Cancel'}</span>
+          </button>
         </div>
       </div>
 
