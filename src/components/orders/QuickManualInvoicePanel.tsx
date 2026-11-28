@@ -508,62 +508,69 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
           </div>
         </div>
 
-        {/* Draft Table */}
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-          <table className="w-full border-collapse text-xs">
-            <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700">
-              <tr>
-                <th className="py-2.5 px-3 text-right rtl:text-right ltr:text-left">
-                  {isAr ? 'السلعة' : 'Item'}
-                </th>
-                <th className="py-2.5 px-3 text-center">{isAr ? 'الثمن' : 'Price'}</th>
-                <th className="py-2.5 px-3 text-center">{isAr ? 'الكمية' : 'Qty'}</th>
-                <th className="py-2.5 px-3 text-center">{isAr ? 'المجموع' : 'Total'}</th>
-                <th className="py-2.5 px-3 text-center">{isAr ? 'حيد' : 'Remove'}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-900 dark:text-slate-100">
-              {draftItems.length === 0 ? (
+        {/* Draft Table (Large Items Zone) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs font-extrabold text-slate-700 dark:text-slate-200 px-1">
+            <span>
+              {isAr ? `العناصر المضافة (${draftItems.length})` : `Added Items (${draftItems.length})`}
+            </span>
+          </div>
+          <div className="rounded-2xl border-2 border-emerald-500/50 dark:border-emerald-600/50 bg-slate-50/40 dark:bg-slate-950/40 min-h-[240px] max-h-[380px] overflow-y-auto">
+            <table className="w-full border-collapse text-sm">
+              <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold border-b border-slate-200 dark:border-slate-700 text-xs">
                 <tr>
-                  <td colSpan={5} className="py-6 text-center text-slate-400 text-xs">
-                    {isAr
-                      ? 'مازال ما زدتي حتى سلعة — عمّر الخانات الفوق وضغط "+ زيد للفاتورة"'
-                      : 'No items added yet — fill above and click Add'}
-                  </td>
+                  <th className="py-2.5 px-3 text-right rtl:text-right ltr:text-left">
+                    {isAr ? 'السلعة' : 'Item'}
+                  </th>
+                  <th className="py-2.5 px-3 text-center">{isAr ? 'الثمن' : 'Price'}</th>
+                  <th className="py-2.5 px-3 text-center">{isAr ? 'الكمية' : 'Qty'}</th>
+                  <th className="py-2.5 px-3 text-center">{isAr ? 'المجموع' : 'Total'}</th>
+                  <th className="py-2.5 px-3 text-center">{isAr ? 'حيد' : 'Remove'}</th>
                 </tr>
-              ) : (
-                draftItems.map((it) => {
-                  const lineTotal = it.price * it.quantity;
-                  return (
-                    <tr key={it.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 px-3 font-bold text-right rtl:text-right ltr:text-left">
-                        {it.name}
-                      </td>
-                      <td className="py-2.5 px-3 text-center font-mono tabular-nums">
-                        {it.price.toFixed(2)} {currencySymbol}
-                      </td>
-                      <td className="py-2.5 px-3 text-center font-mono tabular-nums font-semibold">
-                        {it.quantity}
-                      </td>
-                      <td className="py-2.5 px-3 text-center font-mono tabular-nums font-black text-emerald-700 dark:text-emerald-400">
-                        {lineTotal.toFixed(2)} {currencySymbol}
-                      </td>
-                      <td className="py-2.5 px-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveDraftItem(it.id)}
-                          className="p-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors inline-flex items-center justify-center"
-                          title={isAr ? 'حيد هاد السلعة' : 'Remove item'}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-900 dark:text-slate-100">
+                {draftItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-12 text-center text-slate-400 text-xs">
+                      {isAr
+                        ? 'مازال ما زدتي حتى سلعة — عمّر الخانات الفوق وضغط "+ زيد للفاتورة"'
+                        : 'No items added yet — fill above and click Add'}
+                    </td>
+                  </tr>
+                ) : (
+                  draftItems.map((it) => {
+                    const lineTotal = it.price * it.quantity;
+                    return (
+                      <tr key={it.id} className="hover:bg-white dark:hover:bg-slate-900/60">
+                        <td className="py-3 px-3 font-extrabold text-right rtl:text-right ltr:text-left text-sm">
+                          {it.name}
+                        </td>
+                        <td className="py-3 px-3 text-center font-mono tabular-nums text-sm">
+                          {it.price.toFixed(2)} {currencySymbol}
+                        </td>
+                        <td className="py-3 px-3 text-center font-mono tabular-nums font-bold text-sm">
+                          {it.quantity}
+                        </td>
+                        <td className="py-3 px-3 text-center font-mono tabular-nums font-black text-emerald-700 dark:text-emerald-400 text-sm">
+                          {lineTotal.toFixed(2)} {currencySymbol}
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDraftItem(it.id)}
+                            className="p-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors inline-flex items-center justify-center"
+                            title={isAr ? 'حيد هاد السلعة' : 'Remove item'}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
 
         {/* Footer: Optional Tax + Totals + Action Buttons */}
@@ -597,8 +604,8 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
             )}
           </div>
 
-          {/* Summary Numbers */}
-          <div className="lg:col-span-3 px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1 text-xs">
+          {/* Compact Summary Numbers */}
+          <div className="lg:col-span-3 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-0.5 text-[11px] leading-tight">
             <div className="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{isAr ? 'المجموع الفرعي:' : 'Subtotal:'}</span>
               <span className="font-mono tabular-nums font-bold">
@@ -615,9 +622,9 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                 </span>
               </div>
             )}
-            <div className="flex justify-between text-sm font-black text-slate-900 dark:text-white pt-1 border-t border-slate-200 dark:border-slate-700">
-              <span>{isAr ? 'الإجمالي:' : 'Total:'}</span>
-              <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+            <div className="flex justify-between text-xs font-black text-slate-900 dark:text-white pt-1 border-t border-slate-200 dark:border-slate-700">
+              <span>{isAr ? 'الإجمالي النهائي:' : 'Total:'}</span>
+              <span className="font-mono tabular-nums text-[15px] text-emerald-600 dark:text-emerald-400">
                 {grandTotal.toFixed(2)} {currencySymbol}
               </span>
             </div>

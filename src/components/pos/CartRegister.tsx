@@ -338,8 +338,8 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
   return (
     <div className="w-full lg:w-96 xl:w-[420px] flex flex-col h-full bg-white dark:bg-slate-900 border-l rtl:border-l-0 rtl:border-r border-slate-200 dark:border-slate-800 shrink-0">
       {/* Ticket Header & Customer Selection */}
-      <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
-        <div className="flex items-center justify-between gap-2 mb-2">
+      <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 shrink-0">
+        <div className="flex items-center justify-between gap-2 mb-1.5">
           {/* Customer button */}
           <div className="relative flex-1">
             <button
@@ -556,7 +556,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
         {/* Inline Quick-Add Box for Unlisted Products ("سلعة وخا مكيناش في التطبيق بالثمن") */}
         <form
           onSubmit={handleAddUnlistedItem}
-          className="mt-2 p-2 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-emerald-300 dark:border-emerald-800/80 space-y-1.5"
+          className="mt-1.5 p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-emerald-300 dark:border-emerald-800/80 space-y-1"
         >
           <div className="flex items-center justify-between text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 px-0.5">
             <span>
@@ -572,7 +572,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <input
               ref={customItemNameRef}
               type="text"
@@ -582,7 +582,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                 if (customItemError) setCustomItemError(null);
               }}
               placeholder={isAr ? 'السلعة (مثال: زبدة)' : 'Item name'}
-              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              className="flex-1 min-w-0 px-2 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
             />
             <input
               type="text"
@@ -593,7 +593,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                 if (customItemError) setCustomItemError(null);
               }}
               placeholder={isAr ? `الثمن (${currencySymbol})` : 'Price'}
-              className="w-20 px-2 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              className="w-20 px-1.5 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
             />
             <input
               type="text"
@@ -602,11 +602,11 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
               onChange={(e) => setCustomItemQty(sanitizeDecimalInput(e.target.value))}
               placeholder="1"
               title={isAr ? 'الكمية' : 'Quantity'}
-              className="w-12 px-1.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              className="w-11 px-1 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
             />
             <button
               type="submit"
-              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1 shrink-0 transition-colors"
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-0.5 shrink-0 transition-colors"
               title={isAr ? 'إضافة للفاتورة' : 'Add to invoice'}
             >
               <Plus className="w-3.5 h-3.5" />
@@ -616,8 +616,8 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
         </form>
       </div>
 
-      {/* Cart Items List */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2">
+      {/* Cart Items List (Large Prominent Area) */}
+      <div className="flex-1 min-h-[260px] overflow-y-auto p-2.5 space-y-2 bg-slate-50/40 dark:bg-slate-950/30 border-b border-emerald-500/25">
         {cart.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center p-6 text-slate-400">
             <ShoppingBag className="w-12 h-12 mb-3 stroke-1 text-slate-300 dark:text-slate-700" />
@@ -954,11 +954,11 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
         )}
       </div>
 
-      {/* Financial Breakdown & Profit Margins Box */}
+      {/* Ultra-Compact Financial Breakdown & Profit Margin Footer */}
       {cart.length > 0 && (
-        <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/90 space-y-2">
-          {/* Subtotal, Discount, Tax */}
-          <div className="space-y-1.5 text-xs">
+        <div className="px-2.5 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/95 space-y-1 shrink-0">
+          {/* Compact Totals Rows */}
+          <div className="space-y-0.5 text-[11px] leading-tight">
             <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
               <span>{t.subtotal}</span>
               <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-200">
@@ -989,7 +989,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
               if (tierSavings <= 0.005) return null;
               return (
                 <div className="flex items-center justify-between text-blue-700 dark:text-blue-400 font-semibold">
-                  <span>{isAr ? 'توفير تسعيرة الجملة' : 'Économie Prix Gros'}</span>
+                  <span>{isAr ? 'توفير الجملة' : 'Économie Gros'}</span>
                   <span className="font-mono font-bold tabular-nums">
                     -{tierSavings.toFixed(2)} {currencySymbol}
                   </span>
@@ -997,72 +997,67 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
               );
             })()}
 
-            <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-              <span>{t.vat_tax} (15%)</span>
-              <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-200">
-                {cartTaxTotal.toFixed(2)} {currencySymbol}
-              </span>
-            </div>
+            {cartTaxTotal > 0 && (
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                <span>{t.vat_tax} ({settings.taxRate}%)</span>
+                <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-200">
+                  {cartTaxTotal.toFixed(2)} {currencySymbol}
+                </span>
+              </div>
+            )}
 
-            {/* Total */}
-            <div className="flex items-center justify-between text-base font-extrabold text-slate-900 dark:text-white pt-1.5 border-t border-slate-200 dark:border-slate-800">
+            {/* Final Total */}
+            <div className="flex items-center justify-between text-xs font-extrabold text-slate-900 dark:text-white pt-1 border-t border-slate-200 dark:border-slate-800">
               <span>{t.total_to_pay}</span>
-              <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+              <span className="text-[15px] font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
                 {cartGrandTotal.toFixed(2)} {currencySymbol}
               </span>
             </div>
           </div>
 
-          {/* Profit Analytics Card ("نسبة الارباح") */}
-          <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/60 dark:border-emerald-800/60 text-xs flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <div>
-                <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium">
-                  {t.total_cost}: <span className="font-bold tabular-nums">{cartCostTotal.toFixed(2)} {currencySymbol}</span>
-                </div>
-                <div className="font-bold text-emerald-900 dark:text-emerald-200">
-                  {t.net_profit}: <span className="tabular-nums">+{cartProfitTotal.toFixed(2)} {currencySymbol}</span>
-                </div>
-              </div>
-            </div>
-            <div className="text-right rtl:text-left">
-              <span className="px-2 py-1 text-xs font-extrabold bg-emerald-600 text-white rounded-lg shadow-2xs tabular-nums">
-                {cartProfitMarginPercent}% {isAr ? 'هامش' : isFr ? 'Marge' : 'Margin'}
+          {/* Slim 1-Line Profit & Margin Bar */}
+          <div className="px-2 py-1 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/60 dark:border-emerald-800/60 text-[11px] leading-tight flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0 truncate text-emerald-900 dark:text-emerald-200 font-semibold">
+              <TrendingUp className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="truncate tabular-nums">
+                {t.total_cost}: {cartCostTotal.toFixed(2)} | {t.net_profit}: +{cartProfitTotal.toFixed(2)} {currencySymbol}
               </span>
             </div>
+            <span className="px-1.5 py-0.5 text-[10px] font-extrabold bg-emerald-600 text-white rounded-md shrink-0 tabular-nums">
+              {cartProfitMarginPercent}% {isAr ? 'هامش' : isFr ? 'Marge' : 'Margin'}
+            </span>
           </div>
 
-          {/* Order Actions Buttons */}
-          <div className="grid grid-cols-2 gap-2 pt-1">
+          {/* Compact Order Actions + Quick Checkout Buttons */}
+          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
             <button
               type="button"
               onClick={() => setShowDiscountModal(true)}
-              className="py-2 px-3 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-1.5"
+              className="py-1.5 px-2 text-[11px] font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-1"
             >
-              <Percent className="w-3.5 h-3.5 text-amber-500" />
+              <Percent className="w-3 h-3 text-amber-500" />
               <span>{orderDiscount ? `${orderDiscount.value}${orderDiscount.type === 'percent' ? '%' : currencySymbol}` : t.add_discount}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowHoldModal(true)}
-              className="py-2 px-3 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-1.5"
+              className="py-1.5 px-2 text-[11px] font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-1"
             >
-              <PauseCircle className="w-3.5 h-3.5 text-slate-400" />
+              <PauseCircle className="w-3 h-3 text-slate-400" />
               <span>{t.hold_ticket}</span>
             </button>
           </div>
 
           {/* 1-Tap Quick Checkout Buttons (خلص كاش / سجل في الكريدي) */}
-          <div className="grid grid-cols-2 gap-2 pt-0.5">
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               onClick={handleInstantCashCheckout}
-              className="py-3 px-3 rounded-xl font-black text-sm text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20"
+              className="py-2 px-2.5 rounded-xl font-black text-xs sm:text-sm text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-600/20"
               title={isAr ? 'دفع نقدي فوري (F8)' : 'Quick Cash (F8)'}
             >
-              <Banknote className="w-4 h-4 shrink-0" />
+              <Banknote className="w-3.5 h-3.5 shrink-0" />
               <span>{isAr ? 'خلص كاش' : isFr ? 'Cash Rapide' : 'Quick Cash'}</span>
               <kbd className="hidden xl:inline-block px-1 py-0.5 text-[9px] font-mono rounded bg-emerald-700/80 text-emerald-100">F8</kbd>
             </button>
@@ -1070,9 +1065,9 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
             <button
               type="button"
               onClick={handleInstantCreditCheckout}
-              className="py-3 px-3 rounded-xl font-black text-sm text-white bg-amber-600 hover:bg-amber-700 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 shadow-md shadow-amber-600/20"
+              className="py-2 px-2.5 rounded-xl font-black text-xs sm:text-sm text-white bg-amber-600 hover:bg-amber-700 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-amber-600/20"
             >
-              <BookOpen className="w-4 h-4 shrink-0" />
+              <BookOpen className="w-3.5 h-3.5 shrink-0" />
               <span>{isAr ? 'سجل في الكريدي' : isFr ? 'À Crédit' : 'Save Credit'}</span>
             </button>
           </div>
@@ -1081,15 +1076,15 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
           <button
             type="button"
             onClick={onOpenCheckout}
-            className="w-full py-2.5 px-4 rounded-xl font-extrabold text-xs sm:text-sm text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 active:scale-[0.99] transition-all flex items-center justify-between"
+            className="w-full py-1.5 px-3 rounded-xl font-extrabold text-[11px] sm:text-xs text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 active:scale-[0.99] transition-all flex items-center justify-between"
             title={isAr ? 'فتح الدفع المفصل (F9)' : 'Detailed Checkout (F9)'}
           >
-            <div className="flex items-center gap-2">
-              <CreditCard className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <div className="flex items-center gap-1.5">
+              <CreditCard className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>{isAr ? 'دفع مفصل / طرق أخرى (بطاقة، نقط...)' : t.charge}</span>
-              <kbd className="hidden xl:inline-block px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300">F9</kbd>
+              <kbd className="hidden xl:inline-block px-1 py-0.5 text-[9px] font-mono rounded bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300">F9</kbd>
             </div>
-            <span className="tabular-nums font-mono text-sm font-black tracking-wide text-emerald-700 dark:text-emerald-400">
+            <span className="tabular-nums font-mono text-xs font-black tracking-wide text-emerald-700 dark:text-emerald-400">
               {cartGrandTotal.toFixed(2)} {currencySymbol}
             </span>
           </button>
