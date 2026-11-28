@@ -70,6 +70,7 @@ export interface Product {
   semiWholesalePrice?: number; // سعر نصف الجملة
   wholesaleMinQty?: number; // أقل كمية لسعر الجملة
   wholesalePrice?: number; // سعر الجملة
+  needsPriceSetup?: boolean; // منتج أُضيف بسرعة أثناء البيع ويحتاج تحديد الثمن
   updatedAt?: number; // Timestamp ms for Firestore conflict merge
 }
 

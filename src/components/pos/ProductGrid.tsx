@@ -9,6 +9,7 @@ import { EditProductModal } from './EditProductModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { AddCategoryModal } from '../inventory/AddCategoryModal';
 import { WeeklyTopProductsWidget } from './WeeklyTopProductsWidget';
+import { MahaliUnitSellModal } from './MahaliUnitSellModal';
 import { bluetoothScanner, ScannedBarcodePayload } from '../../utils/bluetoothScanner';
 import { playSound } from '../../utils/audio';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
@@ -70,6 +71,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     settings,
     setCurrentTab,
     customers,
+    orders,
     shopEarRequests
   } = usePos();
 
@@ -112,6 +114,47 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
   const [deletingCategory, setDeletingCategory] = useState<Category | null>(null);
   const [showAddProductModal, setShowAddProductModal] = useState(false);
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false);
+  const [showMonthlySummary, setShowMonthlySummary] = useState(false);
+  const [mahaliModalTarget, setMahaliModalTarget] = useState<{
+    product?: Product | null;
+    initialName?: string;
+  } | null>(null);
+
+  const needsPriceProducts = useMemo(
+    () => products.filter((p) => p.needsPriceSetup),
+    [products]
+  );
+
+  const { todaySummary, monthlySummary } = useMemo(() => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const monthStr = todayStr.slice(0, 7);
+    let tTotal = 0;
+    let tProfit = 0;
+    let tCredit = 0;
+    let mTotal = 0;
+    let mProfit = 0;
+    let mCount = 0;
+
+    for (const ord of orders) {
+      if (ord.status === 'refunded') continue;
+      const ordDate = ord.date.slice(0, 10);
+      if (ordDate === todayStr) {
+        tTotal += ord.grandTotal;
+        tProfit += ord.profitTotal;
+        if (ord.paymentMethod === 'credit') tCredit += ord.grandTotal;
+      }
+      if (ordDate.startsWith(monthStr)) {
+        mTotal += ord.grandTotal;
+        mProfit += ord.profitTotal;
+        mCount++;
+      }
+    }
+
+    return {
+      todaySummary: { total: tTotal, profit: tProfit, credit: tCredit },
+      monthlySummary: { month: monthStr, total: mTotal, profit: mProfit, count: mCount }
+    };
+  }, [orders]);
 
   // Barcode quick test feedback
   const [barcodeToast, setBarcodeToast] = useState<string | null>(null);
@@ -605,6 +648,77 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
         </div>
       )}
 
+      {/* Compact Daily & Monthly Summary Strip ("📊 اليوم | الربح | الكريدي" + "📅 الفاتورة الشهرية") */}
+      <div className="mb-1.5 shrink-0">
+        <div className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white flex flex-wrap items-center justify-between gap-2 text-[11px] font-extrabold shadow-2xs">
+          <div className="flex flex-wrap items-center gap-2 tabular-nums">
+            <span>
+              📊 {isAr ? 'اليوم:' : 'Today:'} {todaySummary.total.toFixed(2)} {currencySymbol}
+            </span>
+            <span className="opacity-60">|</span>
+            <span>
+              {isAr ? 'الربح:' : 'Profit:'} {todaySummary.profit.toFixed(2)} {currencySymbol}
+            </span>
+            <span className="opacity-60">|</span>
+            <span>
+              {isAr ? 'الكريدي:' : 'Credit:'} {todaySummary.credit.toFixed(2)} {currencySymbol}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowMonthlySummary((prev) => !prev)}
+            className="px-2 py-0.5 rounded-lg bg-white text-slate-900 text-[10px] font-black hover:bg-emerald-50 transition-colors shrink-0"
+          >
+            📅 {isAr ? 'شوف الفاتورة الشهرية' : 'Monthly Summary'}
+          </button>
+        </div>
+
+        {showMonthlySummary && (
+          <div className="mt-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-xs text-slate-800 dark:text-slate-100 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+            <span className="font-black text-emerald-700 dark:text-emerald-400">
+              📅 {isAr ? `فاتورة شهر ${monthlySummary.month}` : `Month ${monthlySummary.month}`}
+            </span>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold tabular-nums">
+              <span>
+                {isAr ? 'المبيعات:' : 'Sales:'} {monthlySummary.total.toFixed(2)} {currencySymbol}
+              </span>
+              <span className="text-emerald-600 dark:text-emerald-400">
+                {isAr ? 'الربح:' : 'Profit:'} {monthlySummary.profit.toFixed(2)} {currencySymbol}
+              </span>
+              <span>
+                {isAr ? 'عدد البيعات:' : 'Orders:'} {monthlySummary.count}
+              </span>
+              <span className="text-amber-600 dark:text-amber-400">
+                {isAr ? 'مجموع الكريدي:' : 'Total Credit:'} {totalCreditDebt.toFixed(2)} {currencySymbol}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Needs Price Setup Alerts for Unlisted Products Auto-Registered on Sale */}
+      {needsPriceProducts.length > 0 && (
+        <div className="mb-1.5 shrink-0 space-y-1">
+          {needsPriceProducts.slice(0, 3).map((np) => (
+            <div
+              key={np.id}
+              className="px-2.5 py-1.5 rounded-xl bg-rose-100 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200 text-[11px] font-extrabold flex items-center justify-between gap-2"
+            >
+              <span>
+                ⚠️ {np.name} {isAr ? 'جديدة - عدل الثمن ديالها' : 'needs price setup'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditingProduct(np)}
+                className="px-2.5 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black shrink-0"
+              >
+                {isAr ? 'عدل دابا' : 'Set Price'}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Compact Search & Narrow Single-Line Add-Product Strip */}
       <div className="flex items-center gap-1.5 mb-1.5 shrink-0">
         <div className="relative flex-1 min-w-[115px]">
@@ -708,6 +822,21 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
           <button
             type="button"
+            onClick={() =>
+              setMahaliModalTarget({
+                product: filteredProducts[0] || null,
+                initialName: searchQuery.trim()
+              })
+            }
+            className="h-8 flex items-center justify-center gap-1 px-2 text-[11px] font-extrabold bg-sky-600 hover:bg-sky-700 text-white rounded-lg shadow-2xs transition-all active:scale-95 whitespace-nowrap shrink-0"
+            title={isAr ? 'بيع سريع بالعبار، الحبة، الكيلو، اللتر' : 'Sell by Abar / Kg / Liter / Piece'}
+          >
+            <Scale className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">{isAr ? 'بالعبار' : 'Units'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('kadi:open-shop-ear-modal'))}
             className="relative h-8 flex items-center justify-center gap-1 px-2 text-[11px] font-extrabold bg-orange-500 hover:bg-orange-600 text-white rounded-lg shadow-2xs transition-all active:scale-95 whitespace-nowrap shrink-0"
             title={isAr ? 'ودن الحانوت — سجل سلعة سول عليها زبون وما لقيتهاش' : 'Shop Ear — Log Requested Item'}
@@ -722,6 +851,38 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
           </button>
         </div>
       </div>
+
+      {/* Live Search Quick Suggestion for Existing or Unlisted Bulk/Unit Sale */}
+      {searchQuery.trim().length >= 2 && (
+        <div className="mb-1.5 shrink-0">
+          {filteredProducts.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setMahaliModalTarget({ product: filteredProducts[0] })}
+              className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-right rtl:text-right text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center justify-between gap-2 transition-colors"
+            >
+              <span>
+                👉 {filteredProducts[0].name} —{' '}
+                {isAr ? 'ورك للبيع بالعبار / الكيلو / اللتر / الحبة' : 'Sell by Abar / Kg / Liter'}
+              </span>
+              <Scale className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                setMahaliModalTarget({ product: null, initialName: searchQuery.trim() })
+              }
+              className="w-full px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 hover:bg-amber-200/80 text-right rtl:text-right text-xs font-black text-amber-950 dark:text-amber-200 flex items-center justify-between gap-2 transition-colors"
+            >
+              <span>
+                ➕ "{searchQuery.trim()}" {isAr ? 'مكايناش — ورك هنا: غتتسجل وتتباع بالعبار والوحدات' : 'not found — click to register & sell'}
+              </span>
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Slim Single-Line Category Chips Strip */}
       <div className="mb-1.5 shrink-0">
@@ -1049,6 +1210,18 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
                         title={isAr ? 'مسح المنتج' : 'Delete Product'}
                       >
                         <Trash2 className="w-3 h-3 stroke-[2]" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMahaliModalTarget({ product: prod });
+                        }}
+                        className="p-1 rounded-lg bg-white/95 dark:bg-slate-900/95 hover:bg-sky-600 hover:text-white text-sky-700 dark:text-sky-300 shadow-sm backdrop-blur-xs transition-all active:scale-90"
+                        title={isAr ? 'بيع بالعبار / الكيلو / اللتر / الحبة' : 'Sell by unit / Abar'}
+                      >
+                        <Scale className="w-3 h-3 stroke-[2]" />
                       </button>
 
                       <TberkikaButton
@@ -1620,6 +1793,19 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
           </div>
         </div>
       )}
+
+      {/* Mahali Quick Unit / Abar / Kilo / Liter Sale Modal */}
+      <MahaliUnitSellModal
+        isOpen={!!mahaliModalTarget}
+        product={mahaliModalTarget?.product}
+        initialName={mahaliModalTarget?.initialName}
+        onClose={() => setMahaliModalTarget(null)}
+        onSaleComplete={(msg) => {
+          setBarcodeToast(msg);
+          setTimeout(() => setBarcodeToast(null), 3200);
+          setSearchQuery('');
+        }}
+      />
     </div>
   );
 };

@@ -303,6 +303,21 @@ interface PosContextType {
     taxRatePct: number;
     note?: string;
   }) => Order;
+  recordMahaliUnitSale: (params: {
+    product?: Product;
+    newProductName?: string;
+    unitType: 'piece' | 'kg' | 'gram' | 'liter';
+    quantityInBaseUnit: number;
+    unitDisplayLabel: string;
+    unitPriceOverride?: number;
+    paymentMethod: 'cash' | 'credit';
+    customerId?: string;
+    customerName?: string;
+  }) => {
+    product: Product;
+    createdProduct: boolean;
+    order: Order;
+  };
   updateProductPurchaseCostAndRecalculateProfit: (
     productName: string,
     costPriceDirham: number
@@ -1271,8 +1286,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateProduct = (id: string, updated: Partial<Product>) => {
     const prevProd = products.find((p) => p.id === id);
     const nowTs = Date.now();
+    const resolvedNeedsPrice =
+      updated.needsPriceSetup !== undefined
+        ? updated.needsPriceSetup
+        : updated.price !== undefined && Number(updated.price) > 0
+        ? false
+        : prevProd?.needsPriceSetup;
     setProducts((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, ...updated, updatedAt: nowTs } : p))
+      prev.map((p) =>
+        p.id === id
+          ? { ...p, ...updated, needsPriceSetup: resolvedNeedsPrice, updatedAt: nowTs }
+          : p
+      )
     );
     if (
       updated.costPrice !== undefined &&
@@ -1865,6 +1890,265 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     return newOrder;
+  };
+
+  const recordMahaliUnitSale = (params: {
+    product?: Product;
+    newProductName?: string;
+    unitType: 'piece' | 'kg' | 'gram' | 'liter';
+    quantityInBaseUnit: number;
+    unitDisplayLabel: string;
+    unitPriceOverride?: number;
+    paymentMethod: 'cash' | 'credit';
+    customerId?: string;
+    customerName?: string;
+  }) => {
+    const nowIso = new Date().toISOString();
+    const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    const payMethod: PaymentMethod = params.paymentMethod === 'credit' ? 'credit' : 'cash';
+    const qty = Math.max(0.001, Number(Number(params.quantityInBaseUnit || 1).toFixed(3)));
+    const orderNum = `#KD-${1000 + orders.length + 1}`;
+
+    let targetProduct: Product;
+    let createdProduct = false;
+    let prevStock = 0;
+
+    const cleanNewName = (params.newProductName || '').trim();
+    const matchedExisting =
+      params.product ||
+      (cleanNewName ? matchEntityByName(products, cleanNewName) : undefined);
+
+    if (matchedExisting) {
+      targetProduct = matchedExisting;
+      prevStock = matchedExisting.stock;
+      const nextStock = Math.max(0, Number((matchedExisting.stock - qty).toFixed(3)));
+      const currentBranchStocks = matchedExisting.branchStocks
+        ? { ...matchedExisting.branchStocks }
+        : {};
+      const currentBranchStock =
+        currentBranchStocks[activeBranch.id] !== undefined
+          ? currentBranchStocks[activeBranch.id]
+          : matchedExisting.stock;
+      currentBranchStocks[activeBranch.id] = Math.max(
+        0,
+        Number((currentBranchStock - qty).toFixed(3))
+      );
+      const updatedProd: Product = {
+        ...matchedExisting,
+        stock: nextStock,
+        branchStocks: currentBranchStocks,
+        updatedAt: Date.now()
+      };
+      setProducts((prev) => prev.map((p) => (p.id === matchedExisting.id ? updatedProd : p)));
+      targetProduct = updatedProd;
+    } else {
+      createdProduct = true;
+      const enteredPrice =
+        params.unitPriceOverride !== undefined && params.unitPriceOverride > 0
+          ? Number(params.unitPriceOverride.toFixed(2))
+          : 0;
+      const defaultThreshold = params.unitType === 'gram' ? 500 : params.unitType === 'liter' || params.unitType === 'kg' ? 2 : 5;
+      targetProduct = {
+        id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        name: cleanNewName || 'سلعة جديدة',
+        nameEn: cleanNewName || 'New Item',
+        sku: `MH-${Date.now().toString().slice(-5)}`,
+        barcode: '',
+        categoryId: categories[0]?.id || 'cat-1',
+        price: enteredPrice,
+        costPrice: 0,
+        stock: 0,
+        lowStockThreshold: defaultThreshold,
+        unitType: params.unitType,
+        needsPriceSetup: enteredPrice <= 0,
+        updatedAt: Date.now()
+      };
+      clearDeletedProductTombstone(targetProduct.id, targetProduct.barcode);
+      setProducts((prev) => [targetProduct, ...prev]);
+    }
+
+    const effectiveUnitPrice =
+      params.unitPriceOverride !== undefined && params.unitPriceOverride > 0
+        ? Number(params.unitPriceOverride.toFixed(2))
+        : targetProduct.price;
+    const lineTotal = Number((effectiveUnitPrice * qty).toFixed(2));
+    const lineCost = Number((targetProduct.costPrice * qty).toFixed(2));
+    const lineProfit = Number((lineTotal - lineCost).toFixed(2));
+
+    const movement: StockMovement = {
+      id: `mov-${Date.now()}-${targetProduct.id}`,
+      productId: targetProduct.id,
+      productName: targetProduct.name,
+      date: nowIso,
+      type: 'sale',
+      quantityChange: -qty,
+      previousStock: prevStock,
+      newStock: targetProduct.stock,
+      unit: targetProduct.unitType || params.unitType,
+      costPerUnit: targetProduct.costPrice,
+      orderNumber: orderNum,
+      reason: `بيع سريع (${params.unitDisplayLabel})`
+    };
+    setStockMovements((prev) => [movement, ...prev]);
+
+    // Resolve or auto-create customer when credit or name supplied
+    const cleanCustName = (params.customerName || '').trim();
+    let targetCust: Customer | undefined = params.customerId
+      ? customers.find((c) => c.id === params.customerId)
+      : undefined;
+    if (!targetCust && cleanCustName) {
+      targetCust = matchEntityByName(customers, cleanCustName);
+    }
+
+    let createdCust = false;
+    let pointsEarned = 0;
+
+    if (targetCust || cleanCustName || payMethod === 'credit') {
+      const resolvedCustName = targetCust?.name || cleanCustName || 'زبون';
+      const loyaltyEnabled = settings.loyaltyEnabled !== false;
+      const pointsPer100 = Math.max(0, Number(settings.loyaltyPointsPer100 ?? 10));
+      const loyaltyCalc = computeCumulativeLoyaltyPoints(
+        lineTotal,
+        targetCust?.loyaltyCarrySpend || 0,
+        pointsPer100,
+        loyaltyEnabled
+      );
+      pointsEarned = loyaltyCalc.pointsEarned;
+
+      if (!targetCust) {
+        createdCust = true;
+        targetCust = {
+          id: `cust-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          name: resolvedCustName,
+          phone: '',
+          points: pointsEarned,
+          loyaltyCarrySpend: loyaltyCalc.nextCarrySpend,
+          balance: payMethod === 'credit' ? lineTotal : 0,
+          tier: lineTotal >= 3000 ? 'Platinum' : lineTotal >= 1000 ? 'Gold' : 'Silver',
+          totalSpent: lineTotal,
+          ordersCount: 1,
+          createdAt: nowIso.split('T')[0],
+          lastVisit: nowIso,
+          notes: 'تم إنشاؤه من البيع السريع بالعبار'
+        };
+        setCustomers((prev) => [targetCust!, ...prev]);
+      } else {
+        const nextTotalSpent = Number((targetCust.totalSpent + lineTotal).toFixed(2));
+        const nextBal =
+          payMethod === 'credit'
+            ? Number((targetCust.balance + lineTotal).toFixed(2))
+            : targetCust.balance;
+        const nextTier: Customer['tier'] =
+          nextTotalSpent >= 3000 ? 'Platinum' : nextTotalSpent >= 1000 ? 'Gold' : targetCust.tier;
+        const updatedCust: Customer = {
+          ...targetCust,
+          totalSpent: nextTotalSpent,
+          ordersCount: targetCust.ordersCount + 1,
+          points: targetCust.points + pointsEarned,
+          loyaltyCarrySpend: loyaltyCalc.nextCarrySpend,
+          lastVisit: nowIso,
+          balance: nextBal,
+          tier: nextTier,
+          updatedAt: Date.now()
+        };
+        setCustomers((prev) => prev.map((c) => (c.id === targetCust!.id ? updatedCust : c)));
+        targetCust = updatedCust;
+      }
+    }
+
+    const zatcaQr = generateZatcaTlvBase64(
+      settings.storeName,
+      settings.taxNumber,
+      nowIso,
+      lineTotal.toFixed(2),
+      '0.00'
+    );
+
+    const newOrder: Order = {
+      id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      orderNumber: orderNum,
+      date: nowIso,
+      branchId: activeBranch.id,
+      branchName: activeBranch.name,
+      items: [
+        {
+          productId: targetProduct.id,
+          productName: targetProduct.name,
+          price: effectiveUnitPrice,
+          costPrice: targetProduct.costPrice,
+          quantity: qty,
+          unitType: targetProduct.unitType,
+          variantName: params.unitDisplayLabel,
+          total: lineTotal,
+          discount: 0
+        }
+      ],
+      subtotal: lineTotal,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: lineTotal,
+      costTotal: lineCost,
+      profitTotal: lineProfit,
+      paymentMethod: payMethod,
+      amountTendered: payMethod === 'cash' ? lineTotal : 0,
+      changeAmount: 0,
+      cashierName: currentShift.cashierName || currentUser.name,
+      customerId: targetCust?.id,
+      customerName: targetCust?.name,
+      customerPhone: targetCust?.phone,
+      pointsEarned: pointsEarned > 0 ? pointsEarned : undefined,
+      status: 'completed',
+      note: `بيع بالعبار: ${params.unitDisplayLabel}`,
+      zatcaQrString: zatcaQr,
+      syncStatus: onlineNow ? 'synced' : 'pending_sync',
+      createdOffline: !onlineNow,
+      syncedAt: onlineNow ? nowIso : undefined
+    };
+
+    setOrders((prev) => [newOrder, ...prev]);
+    setLastCompletedOrder(newOrder);
+    adjustTodayVisitors(1);
+
+    if (!onlineNow) {
+      const queueItem: OfflineSaleQueueItem = {
+        id: newOrder.id,
+        order: newOrder,
+        queuedAt: nowIso,
+        attempts: 0,
+        status: 'pending'
+      };
+      offlineQueueRef.current = [queueItem, ...offlineQueueRef.current];
+      setOfflineSalesQueue((prev) => [queueItem, ...prev]);
+      void enqueueOfflineSale(queueItem);
+    }
+
+    if (payMethod === 'credit' && targetCust) {
+      const prevBal = createdCust ? 0 : Number((targetCust.balance - lineTotal).toFixed(2));
+      const creditTx: CreditTransaction = {
+        id: `cred-tx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        customerId: targetCust.id,
+        customerName: targetCust.name,
+        type: 'debt',
+        amount: lineTotal,
+        date: nowIso,
+        notes: `${targetProduct.name} (${params.unitDisplayLabel})`,
+        receiptNumber: orderNum,
+        previousBalance: prevBal,
+        newBalance: targetCust.balance,
+        recordedBy: currentUser.name
+      };
+      setCreditTransactions((prev) => [creditTx, ...prev]);
+    }
+
+    if (settings.enableSoundEffects) {
+      playSound('success');
+    }
+
+    return {
+      product: targetProduct,
+      createdProduct,
+      order: newOrder
+    };
   };
 
   const updateProductPurchaseCostAndRecalculateProfit = (
@@ -8241,6 +8525,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         completeCheckout,
         recordVoiceSale,
         createManualInvoice,
+        recordMahaliUnitSale,
         updateProductPurchaseCostAndRecalculateProfit,
         refundOrder,
         processReturnAndExchange,
