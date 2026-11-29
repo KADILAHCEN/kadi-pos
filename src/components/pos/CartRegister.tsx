@@ -23,7 +23,8 @@ import {
   Receipt,
   MessageCircle,
   AlertTriangle,
-  Search
+  Search,
+  PackagePlus
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
 import { computeCustomerVisitInsight } from '../../utils/customerInsights';
@@ -43,7 +44,10 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
   const {
     cart,
     products,
+    categories,
     orders,
+    addProduct,
+    addToCart,
     addCustomItemToCart,
     updateCartItemQuantity,
     setCartItemQuantity,
@@ -142,12 +146,29 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
   const [editingQtyId, setEditingQtyId] = useState<string | null>(null);
   const [editingQtyDraft, setEditingQtyDraft] = useState<string>('');
 
-  // Quick unlisted item ("سلعة وخا مكيناش في التطبيق بالثمن") state
+  // Quick unlisted item ("سلعة وخا مكيناش في التطبيق بالثمن") + register-or-pass popup state
   const [customItemName, setCustomItemName] = useState('');
   const [customItemPrice, setCustomItemPrice] = useState('');
   const [customItemQty, setCustomItemQty] = useState('1');
   const [customItemError, setCustomItemError] = useState<string | null>(null);
   const customItemNameRef = useRef<HTMLInputElement | null>(null);
+  const [showRegisterQuickModal, setShowRegisterQuickModal] = useState(false);
+  const [pendingQuickItem, setPendingQuickItem] = useState<{
+    name: string;
+    price: number;
+    qty: number;
+  } | null>(null);
+  const [quickCostInput, setQuickCostInput] = useState('');
+  const [quickStockInput, setQuickStockInput] = useState('');
+  const [quickModalError, setQuickModalError] = useState<string | null>(null);
+
+  const resetQuickItemInputs = () => {
+    setCustomItemName('');
+    setCustomItemPrice('');
+    setCustomItemQty('1');
+    setCustomItemError(null);
+    window.setTimeout(() => customItemNameRef.current?.focus(), 20);
+  };
 
   const handleAddUnlistedItem = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -155,25 +176,101 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
     const cleanName = customItemName.trim();
     const parsedPrice = parseMoroccanNumber(customItemPrice);
     const parsedQty = parseMoroccanNumber(customItemQty);
+    const qty = parsedQty !== null && parsedQty > 0 ? parsedQty : 1;
 
     if (!cleanName) {
       if (settings.enableSoundEffects) playSound('error');
-      setCustomItemError(isAr ? 'اكتب سمية السلعة أولا' : 'Enter item name');
+      setCustomItemError(isAr ? 'كتب اسم السلعة أولا' : 'Enter item name');
       customItemNameRef.current?.focus();
       return;
     }
-    if (parsedPrice === null || parsedPrice <= 0) {
-      if (settings.enableSoundEffects) playSound('error');
-      setCustomItemError(isAr ? 'اكتب الثمن صحيح (مثلا 12.50)' : 'Enter valid price');
+
+    const normalizedName = cleanName.toLowerCase();
+    const existingProduct = products.find(
+      (p) =>
+        p.name.trim().toLowerCase() === normalizedName ||
+        (p.nameEn && p.nameEn.trim().toLowerCase() === normalizedName) ||
+        (p.barcode && p.barcode.trim().toLowerCase() === normalizedName)
+    );
+
+    if (existingProduct) {
+      addToCart(existingProduct, undefined, undefined, qty);
+      resetQuickItemInputs();
       return;
     }
 
-    const qty = parsedQty !== null && parsedQty > 0 ? parsedQty : 1;
-    addCustomItemToCart(cleanName, parsedPrice, qty);
-    setCustomItemName('');
-    setCustomItemPrice('');
-    setCustomItemQty('1');
-    customItemNameRef.current?.focus();
+    if (parsedPrice === null || parsedPrice <= 0) {
+      if (settings.enableSoundEffects) playSound('error');
+      setCustomItemError(isAr ? 'كتب ثمن البيع صحيح (مثلا: 7)' : 'Enter valid selling price');
+      return;
+    }
+
+    setPendingQuickItem({
+      name: cleanName,
+      price: Number(parsedPrice.toFixed(2)),
+      qty
+    });
+    setQuickCostInput('');
+    setQuickStockInput('');
+    setQuickModalError(null);
+    setShowRegisterQuickModal(true);
+  };
+
+  const handleSaveAndPassQuickItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingQuickItem) return;
+
+    const costTrimmed = quickCostInput.trim();
+    const parsedCost = parseMoroccanNumber(quickCostInput);
+    if (costTrimmed && (parsedCost === null || parsedCost < 0)) {
+      setQuickModalError(isAr ? 'أدخل ثمن شراء صحيح' : 'Enter a valid purchase price');
+      return;
+    }
+
+    const stockTrimmed = quickStockInput.trim();
+    const parsedStock = parseMoroccanNumber(quickStockInput);
+    if (stockTrimmed && (parsedStock === null || parsedStock < 0)) {
+      setQuickModalError(isAr ? 'أدخل كمية مخزون صحيحة' : 'Enter a valid stock quantity');
+      return;
+    }
+
+    const finalCost = parsedCost !== null && parsedCost >= 0 ? Number(parsedCost.toFixed(2)) : 0;
+    const finalStock =
+      stockTrimmed && parsedStock !== null && parsedStock >= 0
+        ? Number(parsedStock.toFixed(2))
+        : Math.max(1, Math.ceil(pendingQuickItem.qty));
+    const defaultCategory = categories.find((c) => c.id !== 'cat-all') || categories[0];
+
+    const res = addProduct({
+      name: pendingQuickItem.name,
+      nameEn: pendingQuickItem.name,
+      sku: `SKU-${Date.now().toString().slice(-6)}`,
+      barcode: '',
+      categoryId: defaultCategory?.id || 'cat-1',
+      price: pendingQuickItem.price,
+      costPrice: finalCost,
+      stock: finalStock,
+      lowStockThreshold: 5,
+      unitType: 'piece'
+    });
+
+    if (!res.success || !res.product) {
+      setQuickModalError(res.message || (isAr ? 'تعذر تسجيل السلعة' : 'Could not register product'));
+      return;
+    }
+
+    addToCart(res.product, undefined, undefined, pendingQuickItem.qty);
+    setShowRegisterQuickModal(false);
+    setPendingQuickItem(null);
+    resetQuickItemInputs();
+  };
+
+  const handlePassWithoutRegisterQuickItem = () => {
+    if (!pendingQuickItem) return;
+    addCustomItemToCart(pendingQuickItem.name, pendingQuickItem.price, pendingQuickItem.qty);
+    setShowRegisterQuickModal(false);
+    setPendingQuickItem(null);
+    resetQuickItemInputs();
   };
 
   const todaySalesSummary = useMemo(() => {
@@ -321,7 +418,8 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
         showDiscountModal ||
         showHoldModal ||
         showQuickCreditModal ||
-        showPriceOverrideModal
+        showPriceOverrideModal ||
+        showRegisterQuickModal
       ) {
         return;
       }
@@ -586,7 +684,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
             )}
           </div>
 
-          {/* Inline Quick-Add Box for Unlisted Products ("سلعة وخا مكيناش في التطبيق بالثمن") */}
+          {/* Inline Quick-Add Box for Products ("+ زيد في الفاتورة") */}
           <form
             onSubmit={handleAddUnlistedItem}
             className="mt-1.5 p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-emerald-300 dark:border-emerald-800/80 space-y-1"
@@ -594,10 +692,10 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
             <div className="flex items-center justify-between text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 px-0.5">
               <span>
                 {isAr
-                  ? '+ سلعة وخا مكيناش في التطبيق (بالثمن)'
+                  ? '+ زيد في الفاتورة (إلا ما مسجلاش كتسجلها)'
                   : isFr
-                  ? '+ Article libre (hors catalogue)'
-                  : '+ Custom item not in app'}
+                  ? '+ Ajouter à la facture'
+                  : '+ Add to invoice'}
               </span>
               {customItemError && (
                 <span className="text-rose-600 dark:text-rose-400 font-bold">
@@ -614,7 +712,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                   setCustomItemName(e.target.value);
                   if (customItemError) setCustomItemError(null);
                 }}
-                placeholder={isAr ? 'السلعة (مثال: زبدة)' : 'Item name'}
+                placeholder={isAr ? 'كتب اسم السلعة... مثال: فول غليظ' : 'Item name'}
                 className="flex-1 min-w-0 px-2 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
               />
               <input
@@ -625,7 +723,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                   setCustomItemPrice(sanitizeDecimalInput(e.target.value));
                   if (customItemError) setCustomItemError(null);
                 }}
-                placeholder={isAr ? `الثمن (${currencySymbol})` : 'Price'}
+                placeholder={isAr ? `ثمن البيع (${currencySymbol})` : 'Price'}
                 className="w-20 px-1.5 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
               />
               <input
@@ -640,7 +738,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
               <button
                 type="submit"
                 className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-0.5 shrink-0 transition-colors"
-                title={isAr ? 'إضافة للفاتورة' : 'Add to invoice'}
+                title={isAr ? '+ زيد في الفاتورة' : 'Add to invoice'}
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{isAr ? 'زيد' : 'Add'}</span>
@@ -1396,6 +1494,130 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
               </button>
             </form>
           </div>
+        </div>
+      )}
+      {/* Register New Product or Pass Without Saving Popup */}
+      {showRegisterQuickModal && pendingQuickItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={() => {
+            setShowRegisterQuickModal(false);
+            setPendingQuickItem(null);
+          }}
+        >
+          <form
+            onSubmit={handleSaveAndPassQuickItem}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-emerald-200 dark:border-emerald-800/70 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                  <PackagePlus className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-black text-base text-slate-900 dark:text-white">
+                    {isAr ? 'تسجيل سلعة جديدة' : 'Register New Product'}
+                  </h3>
+                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                    {pendingQuickItem.name} · {pendingQuickItem.price.toFixed(2)} {currencySymbol}
+                    {pendingQuickItem.qty !== 1 ? ` × ${pendingQuickItem.qty}` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowRegisterQuickModal(false);
+                  setPendingQuickItem(null);
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {isAr ? `ثمن الشراء - باش يتحسب الربح (${currencySymbol})` : `Purchase Price (${currencySymbol})`}
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  autoFocus
+                  value={quickCostInput}
+                  onChange={(e) => {
+                    setQuickCostInput(sanitizeDecimalInput(e.target.value));
+                    if (quickModalError) setQuickModalError(null);
+                  }}
+                  placeholder={isAr ? 'ثمن الشراء - باش يتحسب الربح' : 'Cost price (optional)'}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                />
+                {(() => {
+                  const parsedCost = parseMoroccanNumber(quickCostInput);
+                  if (quickCostInput.trim() === '' || parsedCost === null || parsedCost < 0) return null;
+                  const unitProfit = pendingQuickItem.price - parsedCost;
+                  const marginPct =
+                    pendingQuickItem.price > 0
+                      ? ((unitProfit / pendingQuickItem.price) * 100).toFixed(0)
+                      : '0';
+                  return (
+                    <div
+                      className={`mt-1 text-[11px] font-bold ${
+                        unitProfit >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {isAr
+                        ? `الربح للوحدة: ${unitProfit >= 0 ? '+' : ''}${unitProfit.toFixed(2)} ${currencySymbol} (${marginPct}%)`
+                        : `Profit/unit: ${unitProfit >= 0 ? '+' : ''}${unitProfit.toFixed(2)} ${currencySymbol} (${marginPct}%)`}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {isAr ? 'شحال عندك في المخزون؟' : 'Current Stock Quantity'}
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={quickStockInput}
+                  onChange={(e) => {
+                    setQuickStockInput(sanitizeDecimalInput(e.target.value));
+                    if (quickModalError) setQuickModalError(null);
+                  }}
+                  placeholder={isAr ? 'شحال عندك في المخزون؟' : 'Stock quantity'}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+            </div>
+
+            {quickModalError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
+                {quickModalError}
+              </div>
+            )}
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="submit"
+                className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-black shadow-xs transition-colors"
+              >
+                {isAr ? 'سجل و دوز' : 'Save & Add'}
+              </button>
+              <button
+                type="button"
+                onClick={handlePassWithoutRegisterQuickItem}
+                className="w-full py-2.5 px-4 rounded-xl bg-slate-500 hover:bg-slate-600 text-white text-sm font-bold transition-colors"
+              >
+                {isAr ? 'غير دوز بلا تسجيل' : 'Pass Without Saving'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
