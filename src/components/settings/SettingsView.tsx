@@ -189,6 +189,9 @@ export const SettingsView: React.FC = () => {
   const [showReceiptFooterMsg, setShowReceiptFooterMsg] = useState<boolean>(
     settings.showReceiptFooterMsg ?? true
   );
+  const [showSimplifiedTaxInvoiceLabel, setShowSimplifiedTaxInvoiceLabel] = useState<boolean>(
+    settings.showSimplifiedTaxInvoiceLabel ?? false
+  );
   const [enableSoundEffects, setEnableSoundEffects] = useState(settings.enableSoundEffects);
   const [enableLowStockPushNotifications, setEnableLowStockPushNotifications] = useState(
     settings.enableLowStockPushNotifications ?? true
@@ -346,12 +349,14 @@ export const SettingsView: React.FC = () => {
     setProtectSettingsWithPin(settings.protectSettingsWithPin ?? false);
     setRequirePinForRestoreDefaults(settings.requirePinForRestoreDefaults ?? false);
     setAllowCashierRestoreDefaults(settings.allowCashierRestoreDefaults ?? false);
+    setShowSimplifiedTaxInvoiceLabel(settings.showSimplifiedTaxInvoiceLabel ?? false);
     setManagerPin(settings.managerPin || '1234');
   }, [
     settings.protectInventoryWithPin,
     settings.protectSettingsWithPin,
     settings.requirePinForRestoreDefaults,
     settings.allowCashierRestoreDefaults,
+    settings.showSimplifiedTaxInvoiceLabel,
     settings.managerPin
   ]);
 
@@ -381,6 +386,7 @@ export const SettingsView: React.FC = () => {
       showReceiptHeaderMsg,
       receiptFooterMsg: receiptFooterMsg.trim(),
       showReceiptFooterMsg,
+      showSimplifiedTaxInvoiceLabel,
       enableSoundEffects,
       enableLowStockPushNotifications,
       enableLowStockVisualAlerts,
@@ -1123,6 +1129,44 @@ export const SettingsView: React.FC = () => {
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               {/* Inputs Column */}
               <div className="lg:col-span-2 space-y-3">
+                {/* Simplified Tax Invoice Label ON/OFF Toggle */}
+                <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                      {isAr ? 'إظهار عبارة "فاتورة ضريبية مبسطة"' : 'Show "Simplified Tax Invoice" Label'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {showSimplifiedTaxInvoiceLabel
+                        ? isAr
+                          ? 'مفعل (ON): تظهر عبارة "فاتورة ضريبية مبسطة" أعلى الفاتورة'
+                          : 'ON: "Simplified Tax Invoice" appears on receipts'
+                        : isAr
+                        ? 'معطل (OFF): تخرج الفاتورة بالاسم، العنوان، الهاتف، و ICE بدون جملة الضريبة'
+                        : 'OFF: Receipts show Store Name, Address, Phone & ICE without tax invoice label'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !showSimplifiedTaxInvoiceLabel;
+                      setShowSimplifiedTaxInvoiceLabel(next);
+                      updateSettings({ showSimplifiedTaxInvoiceLabel: next });
+                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 shrink-0 border ${
+                      showSimplifiedTaxInvoiceLabel
+                        ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                        : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full ${
+                        showSimplifiedTaxInvoiceLabel ? 'bg-white' : 'bg-slate-400'
+                      }`}
+                    />
+                    <span>{showSimplifiedTaxInvoiceLabel ? 'ON' : 'OFF'}</span>
+                  </button>
+                </div>
+
                 {/* Welcome / Header Message */}
                 <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -1243,7 +1287,19 @@ export const SettingsView: React.FC = () => {
                   <div className="font-black text-xs text-slate-900 truncate">
                     {storeName || settings.storeName}
                   </div>
+                  <div className="text-[9px] text-slate-500 truncate">{address || settings.address}</div>
                   <div className="text-[9px] text-slate-500 font-mono">{phone || settings.phone}</div>
+                  {(taxNumber || settings.taxNumber) && (
+                    <div className="text-[8px] text-slate-500 font-mono truncate">
+                      {taxNumber || settings.taxNumber}
+                    </div>
+                  )}
+
+                  {showSimplifiedTaxInvoiceLabel && (
+                    <div className="mt-1.5 inline-block px-2 py-0.5 rounded bg-slate-100 text-[9px] font-bold text-slate-800">
+                      {t.tax_invoice}
+                    </div>
+                  )}
 
                   {showReceiptHeaderMsg && receiptHeaderMsg.trim() && (
                     <div className="mt-2 px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold text-[10px] leading-snug">

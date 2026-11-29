@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Order } from '../../types';
+import { Customer, Order } from '../../types';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { generateQRMatrix } from '../../utils/zatca';
@@ -12,7 +12,20 @@ import {
   buildOrderWhatsAppSummaryText
 } from '../../utils/pdfReport';
 import { cleanPhoneForWhatsApp, openExternalLinkSafely } from '../../utils/remoteCatalog';
-import { Printer, Share2, Check, X, Bluetooth, Loader2, FileText, Download, MessageCircle } from 'lucide-react';
+import {
+  Printer,
+  Share2,
+  Check,
+  X,
+  Bluetooth,
+  Loader2,
+  FileText,
+  Download,
+  MessageCircle,
+  Plus,
+  Phone,
+  UserCheck
+} from 'lucide-react';
 
 interface ReceiptModalProps {
   order: Order;
@@ -25,7 +38,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   onClose,
   initialViewMode = 'thermal'
 }) => {
-  const { settings, updateSettings, currencySymbol, language, customers } = usePos();
+  const { settings, updateSettings, currencySymbol, language, customers, addCustomer, linkCustomerToOrder } =
+    usePos();
   const t = getT(language);
   const isAr = language === 'ar';
   const isFr = language === 'fr';
@@ -40,7 +54,24 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [sendingWaPdf, setSendingWaPdf] = useState(false);
 
-  const resolvedCustomerPhone = useMemo(() => {
+  // Quick customer lookup/registration by phone directly on invoice for WhatsApp send
+  const [linkedCustomer, setLinkedCustomer] = useState<Customer | null>(null);
+  const [waPhoneInput, setWaPhoneInput] = useState('');
+  const [showQuickRegForm, setShowQuickRegForm] = useState(false);
+  const [quickRegName, setQuickRegName] = useState('');
+  const [quickRegPhone, setQuickRegPhone] = useState('');
+
+  const effectiveOrder = useMemo<Order>(() => {
+    if (!linkedCustomer) return order;
+    return {
+      ...order,
+      customerId: linkedCustomer.id,
+      customerName: linkedCustomer.name,
+      customerPhone: linkedCustomer.phone
+    };
+  }, [order, linkedCustomer]);
+
+  const initialOrderPhone = useMemo(() => {
     if (order.customerPhone) return order.customerPhone;
     if (order.customerId) {
       return customers.find((c) => c.id === order.customerId)?.phone || '';
@@ -48,9 +79,35 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     return '';
   }, [order.customerPhone, order.customerId, customers]);
 
+  const matchedCustomerByPhone = useMemo(() => {
+    const digits = waPhoneInput.replace(/\D+/g, '');
+    if (digits.length < 6) return null;
+    return (
+      customers.find((c) => {
+        const cDigits = (c.phone || '').replace(/\D+/g, '');
+        return cDigits.length >= 6 && (cDigits === digits || cDigits.endsWith(digits) || digits.endsWith(cDigits));
+      }) || null
+    );
+  }, [waPhoneInput, customers]);
+
+  const waDigits = waPhoneInput.replace(/\D+/g, '');
+  const isUnregisteredPhoneEntered = waDigits.length >= 6 && !matchedCustomerByPhone;
+
+  const resolvedCustomerPhone = useMemo(() => {
+    if (linkedCustomer?.phone) return linkedCustomer.phone;
+    if (matchedCustomerByPhone?.phone) return matchedCustomerByPhone.phone;
+    if (waPhoneInput.trim()) return waPhoneInput.trim();
+    return initialOrderPhone;
+  }, [linkedCustomer, matchedCustomerByPhone, waPhoneInput, initialOrderPhone]);
+
   useEffect(() => {
     setViewMode(initialViewMode);
-  }, [initialViewMode, order.id]);
+    setLinkedCustomer(null);
+    setShowQuickRegForm(false);
+    setQuickRegName('');
+    setQuickRegPhone('');
+    setWaPhoneInput(initialOrderPhone);
+  }, [initialViewMode, order.id, initialOrderPhone]);
 
   useEffect(() => {
     return bluetoothPrinter.subscribe(setBtPrinterState);
@@ -77,7 +134,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const executeBluetoothPrint = async () => {
     setBtFeedback(null);
     const res = await bluetoothPrinter.printOrderReceipt(
-      order,
+      effectiveOrder,
       { ...settings, receiptPaperWidth: paperWidth },
       currencySymbol,
       language
@@ -106,9 +163,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     await executeBluetoothPrint();
   };
 
-  const handleWhatsAppShare = () => {
-    const cleanPhone = cleanPhoneForWhatsApp(resolvedCustomerPhone);
-    const summaryText = buildOrderWhatsAppSummaryText(order, settings, currencySymbol, language);
+  const handleWhatsAppShare = (phoneOverride?: string, orderOverride?: Order) => {
+    const targetOrder = orderOverride || effectiveOrder;
+    const cleanPhone = cleanPhoneForWhatsApp(phoneOverride || resolvedCustomerPhone);
+    const summaryText = buildOrderWhatsAppSummaryText(targetOrder, settings, currencySymbol, language);
     const url = cleanPhone
       ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(summaryText)}`
       : `https://wa.me/?text=${encodeURIComponent(summaryText)}`;
@@ -121,7 +179,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     setBtFeedback(null);
     try {
       const res = generateAndDownloadDetailedInvoicePdf({
-        order,
+        order: effectiveOrder,
         settings,
         currencySymbol,
         language
@@ -148,17 +206,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     }
   };
 
-  const handleDownloadPdfAndSendWhatsApp = async () => {
+  const handleDownloadPdfAndSendWhatsApp = async (phoneOverride?: string, orderOverride?: Order) => {
     if (sendingWaPdf) return;
     setSendingWaPdf(true);
     setBtFeedback(null);
     try {
+      const targetOrder = orderOverride || effectiveOrder;
+      const targetPhone = phoneOverride || resolvedCustomerPhone;
       const res = await downloadAndSendInvoiceViaWhatsApp({
-        order,
+        order: targetOrder,
         settings,
         currencySymbol,
         language,
-        customerPhoneOverride: resolvedCustomerPhone
+        customerPhoneOverride: targetPhone
       });
       playSound('success');
       setBtFeedback({
@@ -189,6 +249,34 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       setSendingWaPdf(false);
       setTimeout(() => setBtFeedback(null), 5500);
     }
+  };
+
+  const handleRegisterAndSendWhatsApp = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = quickRegName.trim();
+    const cleanPhone = quickRegPhone.trim();
+    if (!cleanName || !cleanPhone) return;
+
+    const existing = customers.find((c) => {
+      const cDigits = (c.phone || '').replace(/\D+/g, '');
+      const nDigits = cleanPhone.replace(/\D+/g, '');
+      return cDigits.length >= 6 && cDigits === nDigits;
+    });
+    const customer = existing || addCustomer({ name: cleanName, phone: cleanPhone });
+    linkCustomerToOrder(order.id, customer);
+    setLinkedCustomer(customer);
+    setWaPhoneInput(customer.phone);
+    setShowQuickRegForm(false);
+    setQuickRegName('');
+    setQuickRegPhone('');
+
+    const updatedOrder: Order = {
+      ...order,
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: customer.phone
+    };
+    void handleDownloadPdfAndSendWhatsApp(customer.phone, updatedOrder);
   };
 
   return (
@@ -271,7 +359,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={handleWhatsAppShare}
+              onClick={() => handleWhatsAppShare()}
               className="p-1.5 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded-xl transition-colors"
               title={t.share_whatsapp}
             >
@@ -364,6 +452,103 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           </div>
         )}
 
+        {/* Quick Customer Phone Entry -> + زبون جديد (Name + Phone only) -> Direct WhatsApp Send */}
+        <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0 print:hidden space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[170px]">
+              <Phone className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="tel"
+                dir="ltr"
+                value={waPhoneInput}
+                onChange={(e) => {
+                  setWaPhoneInput(e.target.value);
+                  if (showQuickRegForm) {
+                    setQuickRegPhone(e.target.value);
+                  }
+                }}
+                placeholder={isAr ? 'رقم هاتف الزبون لإرسال الفاتورة في واتساب...' : 'Customer phone for WhatsApp...'}
+                className="w-full ps-8 pe-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            {(matchedCustomerByPhone || linkedCustomer) && (
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold">
+                <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>{(linkedCustomer || matchedCustomerByPhone)?.name}</span>
+              </div>
+            )}
+
+            {isUnregisteredPhoneEntered && !showQuickRegForm && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickRegPhone(waPhoneInput.trim());
+                  setQuickRegName('');
+                  setShowQuickRegForm(true);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black flex items-center gap-1 shadow-2xs transition-colors shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isAr ? '+ زبون جديد' : '+ New Customer'}</span>
+              </button>
+            )}
+
+            {waDigits.length >= 6 && !isUnregisteredPhoneEntered && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadPdfAndSendWhatsApp()}
+                disabled={sendingWaPdf}
+                className="px-3 py-1.5 rounded-xl bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white text-xs font-black flex items-center gap-1 shadow-2xs transition-colors shrink-0"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>{isAr ? 'إرسال في واتساب' : 'Send WhatsApp'}</span>
+              </button>
+            )}
+          </div>
+
+          {showQuickRegForm && (
+            <form
+              onSubmit={handleRegisterAndSendWhatsApp}
+              className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center gap-2"
+            >
+              <input
+                type="text"
+                required
+                autoFocus
+                value={quickRegName}
+                onChange={(e) => setQuickRegName(e.target.value)}
+                placeholder={isAr ? 'الاسم الكامل للزبون' : 'Customer Name'}
+                className="flex-1 min-w-[130px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              />
+              <input
+                type="tel"
+                required
+                dir="ltr"
+                value={quickRegPhone}
+                onChange={(e) => setQuickRegPhone(e.target.value)}
+                placeholder="06xxxxxxxx"
+                className="w-36 px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              />
+              <button
+                type="submit"
+                disabled={!quickRegName.trim() || !quickRegPhone.trim() || sendingWaPdf}
+                className="px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>{isAr ? 'تسجيل وإرسال واتساب' : 'Save & WhatsApp'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowQuickRegForm(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </form>
+          )}
+        </div>
+
         {/* Scrollable Receipt Body & Printable Area */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-100 dark:bg-slate-950/40 flex justify-center">
           {viewMode === 'detailed' ? (
@@ -397,14 +582,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
                 <div className="text-end">
                   <div className="text-sm font-black text-emerald-700">
-                    {isAr ? 'فاتورة مفصلة بالمنتوجات والثمن' : 'Detailed Itemized Invoice'}
+                    {settings.showSimplifiedTaxInvoiceLabel === true
+                      ? t.tax_invoice
+                      : isAr
+                      ? 'فاتورة مفصلة بالمنتوجات والثمن'
+                      : 'Detailed Itemized Invoice'}
                   </div>
                   <div className="text-base font-black font-mono text-slate-900 mt-1">
-                    {order.orderNumber}
+                    {effectiveOrder.orderNumber}
                   </div>
                   <div className="text-xs text-slate-500 font-mono mt-0.5">
-                    {new Date(order.date).toLocaleDateString(isAr ? 'ar-MA' : 'fr-FR')}{' '}
-                    {new Date(order.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {new Date(effectiveOrder.date).toLocaleDateString(isAr ? 'ar-MA' : 'fr-FR')}{' '}
+                    {new Date(effectiveOrder.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                   </div>
                 </div>
               </div>
@@ -420,8 +609,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <div>
                   <div className="text-[11px] text-slate-500">{t.customer_name}</div>
                   <div className="font-bold text-slate-900 mt-0.5">
-                    {order.customerName || (isAr ? 'عميل عام' : 'Walk-in Customer')}
+                    {effectiveOrder.customerName || (isAr ? 'عميل عام' : 'Walk-in Customer')}
                   </div>
+                  {effectiveOrder.customerPhone && (
+                    <div className="text-[10px] font-mono text-slate-500 mt-0.5">{effectiveOrder.customerPhone}</div>
+                  )}
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500">{t.cashier}</div>
@@ -583,9 +775,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <h2 className="text-lg font-black tracking-tight">{settings.storeName}</h2>
                 <div className="text-[10px] text-slate-600 mt-0.5">{settings.address}</div>
                 <div className="text-[10px] text-slate-600 font-mono">{settings.phone}</div>
-                <div className="mt-2 inline-block px-2.5 py-0.5 bg-slate-100 text-[10px] font-bold rounded">
-                  {t.tax_invoice}
-                </div>
+                {settings.showSimplifiedTaxInvoiceLabel === true && (
+                  <div className="mt-2 inline-block px-2.5 py-0.5 bg-slate-100 text-[10px] font-bold rounded">
+                    {t.tax_invoice}
+                  </div>
+                )}
                 {(settings.showReceiptHeaderMsg ?? true) && settings.receiptHeaderMsg?.trim() && (
                   <div className="mt-2 px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[10px] font-bold text-slate-800 leading-snug">
                     {settings.receiptHeaderMsg}
@@ -597,24 +791,30 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <div className="py-3 border-b border-dashed border-slate-300 space-y-1 text-[11px]">
                 <div className="flex justify-between">
                   <span className="text-slate-500">{t.invoice_no}:</span>
-                  <span className="font-bold font-mono">{order.orderNumber}</span>
+                  <span className="font-bold font-mono">{effectiveOrder.orderNumber}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">{t.date_time}:</span>
-                  <span className="font-mono">{new Date(order.date).toLocaleDateString()} {new Date(order.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                  <span className="font-mono">{new Date(effectiveOrder.date).toLocaleDateString()} {new Date(effectiveOrder.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">{t.cashier}:</span>
-                  <span>{order.cashierName}</span>
+                  <span>{effectiveOrder.cashierName}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">{t.tax_no}:</span>
                   <span className="font-mono font-bold">{settings.taxNumber}</span>
                 </div>
-                {order.customerName && (
+                {effectiveOrder.customerName && (
                   <div className="flex justify-between">
                     <span className="text-slate-500">{t.customer_name}:</span>
-                    <span className="font-bold">{order.customerName}</span>
+                    <span className="font-bold">{effectiveOrder.customerName}</span>
+                  </div>
+                )}
+                {effectiveOrder.customerPhone && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">{t.phone}:</span>
+                    <span className="font-mono">{effectiveOrder.customerPhone}</span>
                   </div>
                 )}
               </div>

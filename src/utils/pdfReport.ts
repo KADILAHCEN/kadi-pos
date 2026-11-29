@@ -967,37 +967,55 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
 
   // Top Header Banner
   ctx.fillStyle = '#0f172a';
-  ctx.fillRect(padX, curY, contentW, 88);
+  const hasTaxNo = Boolean(settings?.taxNumber?.trim());
+  const headerH = hasTaxNo ? 102 : 88;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(padX, curY, contentW, headerH);
 
   const invLogoSize = 54;
   const invLogoDrawn = drawStoreLogoBadge(
     ctx,
     settings?.storeLogo,
     isAr ? width - padX - 16 - invLogoSize : padX + 16,
-    curY + 17,
+    curY + (hasTaxNo ? 24 : 17),
     invLogoSize
   );
   const invTitleX = startEdge - (isAr ? 20 + (invLogoDrawn ? invLogoSize + 12 : 0) : -(20 + (invLogoDrawn ? invLogoSize + 12 : 0)));
 
-  drawText(settings?.storeName || 'Kadi POS', invTitleX, curY + 34, {
+  drawText(settings?.storeName || 'Kadi POS', invTitleX, curY + 32, {
     font: 'bold 21px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#ffffff',
     maxWidth: 320
   });
 
   drawText(
-    `${settings?.address || ''} · ${settings?.phone || ''}`,
+    `${settings?.address || ''}${settings?.address && settings?.phone ? ' · ' : ''}${settings?.phone || ''}`,
     invTitleX,
-    curY + 58,
+    curY + 56,
     {
       font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
       color: '#cbd5e1',
-      maxWidth: 340
+      maxWidth: 350
     }
   );
 
+  if (hasTaxNo) {
+    drawText(
+      settings!.taxNumber,
+      invTitleX,
+      curY + 78,
+      {
+        font: 'bold 10.5px monospace',
+        color: '#94a3b8',
+        maxWidth: 350
+      }
+    );
+  }
+
   drawText(
-    isAr ? 'فاتورة مفصلة بالمنتوجات والثمن' : 'Detailed Itemized Invoice',
+    settings?.showSimplifiedTaxInvoiceLabel === true
+      ? (isAr ? 'فاتورة ضريبية مبسطة' : 'Simplified Tax Invoice')
+      : (isAr ? 'فاتورة مفصلة بالمنتوجات والثمن' : 'Detailed Itemized Invoice'),
     endEdge + (isAr ? 20 : -20),
     curY + 34,
     {
@@ -1018,7 +1036,7 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
     }
   );
 
-  curY += 108;
+  curY += headerH + 18;
 
   if ((settings?.showReceiptHeaderMsg ?? true) && settings?.receiptHeaderMsg?.trim()) {
     drawText(settings.receiptHeaderMsg.trim(), width / 2, curY - 4, {
@@ -1341,6 +1359,12 @@ export function buildOrderWhatsAppSummaryText(
 
   const lines: string[] = [
     `🧾 *${settings?.storeName || 'Kadi POS'}*`,
+    ...(settings?.address?.trim() ? [`📍 ${settings.address.trim()}`] : []),
+    ...(settings?.phone?.trim() ? [`📞 ${settings.phone.trim()}`] : []),
+    ...(settings?.taxNumber?.trim() ? [`🏢 ${settings.taxNumber.trim()}`] : []),
+    ...(settings?.showSimplifiedTaxInvoiceLabel === true
+      ? [isAr ? '📋 فاتورة ضريبية مبسطة' : '📋 Simplified Tax Invoice']
+      : []),
     ...((settings?.showReceiptHeaderMsg ?? true) && settings?.receiptHeaderMsg?.trim()
       ? [`✨ ${settings.receiptHeaderMsg.trim()}`]
       : []),

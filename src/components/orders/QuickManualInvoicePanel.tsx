@@ -3,6 +3,7 @@ import { usePos } from '../../context/PosContext';
 import { Order } from '../../types';
 import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAlerts';
 import { playSound } from '../../utils/audio';
+import { downloadAndSendInvoiceViaWhatsApp } from '../../utils/pdfReport';
 import {
   Banknote,
   BookOpen,
@@ -16,7 +17,8 @@ import {
   AlertCircle,
   X,
   Search,
-  Minus
+  Minus,
+  MessageCircle
 } from 'lucide-react';
 
 interface DraftLineItem {
@@ -41,6 +43,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
     customers,
     products,
     categories,
+    addCustomer,
     addProduct,
     createManualInvoice,
     currencySymbol,
@@ -54,6 +57,10 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | undefined>(undefined);
   const [selectedCustomerPhone, setSelectedCustomerPhone] = useState<string | undefined>(undefined);
   const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
+  const [showNewCustomerModal, setShowNewCustomerModal] = useState(false);
+  const [newCustName, setNewCustName] = useState('');
+  const [newCustPhone, setNewCustPhone] = useState('');
+  const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit'>('cash');
 
   // Item entry state
@@ -381,6 +388,78 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
     });
   };
 
+  const handleOpenNewCustomerModal = () => {
+    const q = customerName.trim();
+    const looksLikePhone = /^[\d+\s\-().]{4,}$/.test(q);
+    setNewCustName(looksLikePhone ? '' : q);
+    setNewCustPhone(looksLikePhone ? q : '');
+    setShowCustomerSuggestions(false);
+    setShowNewCustomerModal(true);
+  };
+
+  const handleConfirmRegisterNewCustomer = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newCustName.trim();
+    const cleanPhone = newCustPhone.trim();
+    if (!cleanName || !cleanPhone) return;
+
+    const existing = customers.find((c) => {
+      const cDigits = (c.phone || '').replace(/\D+/g, '');
+      const nDigits = cleanPhone.replace(/\D+/g, '');
+      return cDigits.length >= 6 && cDigits === nDigits;
+    });
+    const created = existing || addCustomer({ name: cleanName, phone: cleanPhone });
+    setCustomerName(created.name);
+    setSelectedCustomerId(created.id);
+    setSelectedCustomerPhone(created.phone);
+    setNewCustName('');
+    setNewCustPhone('');
+    setShowNewCustomerModal(false);
+    setFeedback({
+      type: 'success',
+      msg: isAr
+        ? `✅ تم تسجيل الزبون "${created.name}" (${created.phone}) وربطه بالفاتورة`
+        : `✅ Customer "${created.name}" registered and linked`
+    });
+  };
+
+  const handleSendOrderWhatsApp = async (targetOrder?: Order, phoneOverride?: string) => {
+    if (sendingWhatsApp) return;
+    let orderToSend = targetOrder;
+    const phoneToUse = phoneOverride || targetOrder?.customerPhone || selectedCustomerPhone;
+    if (!orderToSend) {
+      if (draftItems.length > 0) {
+        orderToSend = saveCurrentInvoice() || undefined;
+      } else if (lastSavedOrder) {
+        orderToSend = lastSavedOrder;
+      }
+    }
+    if (!orderToSend) {
+      if (settings.enableSoundEffects) playSound('error');
+      setFeedback({
+        type: 'error',
+        msg: isAr ? 'زيد سلعة واعمّر الفاتورة باش تصيفطها فواتساب' : 'Add items to send via WhatsApp'
+      });
+      return;
+    }
+
+    setSendingWhatsApp(true);
+    try {
+      await downloadAndSendInvoiceViaWhatsApp({
+        order: orderToSend,
+        settings,
+        currencySymbol,
+        language,
+        customerPhoneOverride: phoneToUse
+      });
+      if (settings.enableSoundEffects) playSound('success');
+    } catch {
+      if (settings.enableSoundEffects) playSound('error');
+    } finally {
+      setSendingWhatsApp(false);
+    }
+  };
+
   return (
     <div className="mb-4 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
       {/* Header */}
@@ -431,14 +510,25 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
               <span>{feedback.msg}</span>
             </div>
             {feedback.order && (
-              <button
-                type="button"
-                onClick={() => onPrintThermal(feedback.order!)}
-                className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-black flex items-center gap-1 hover:opacity-90 transition-opacity"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>{isAr ? 'طباعة بحال الحانوت' : 'Print Thermal'}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleSendOrderWhatsApp(feedback.order, feedback.order?.customerPhone)}
+                  disabled={sendingWhatsApp}
+                  className="px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white text-[11px] font-black flex items-center gap-1 transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'PDF + واتساب' : 'PDF + WhatsApp'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPrintThermal(feedback.order!)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-black flex items-center gap-1 hover:opacity-90 transition-opacity"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'طباعة بحال الحانوت' : 'Print Thermal'}</span>
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -471,32 +561,51 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
               />
             </div>
 
-            {showCustomerSuggestions && filteredCustomers.length > 0 && (
-              <div className="absolute z-20 mt-1 w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredCustomers.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setCustomerName(c.name);
-                      setSelectedCustomerId(c.id);
-                      setSelectedCustomerPhone(c.phone);
-                      setShowCustomerSuggestions(false);
-                    }}
-                    className="w-full px-3 py-2 text-right rtl:text-right ltr:text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div>
-                      <div className="font-bold text-slate-900 dark:text-white">{c.name}</div>
-                      {c.phone && <div className="text-[10px] text-slate-500 font-mono">{c.phone}</div>}
-                    </div>
-                    {c.balance > 0 && (
-                      <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-bold tabular-nums">
-                        {isAr ? `كريدي: ${c.balance.toFixed(2)}` : `Debt: ${c.balance.toFixed(2)}`}
-                      </span>
-                    )}
-                  </button>
-                ))}
+            {showCustomerSuggestions && (filteredCustomers.length > 0 || customerName.trim().length > 0) && (
+              <div className="absolute z-20 mt-1 w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredCustomers.length === 0 ? (
+                  <div className="p-2.5 flex items-center justify-between gap-2 bg-amber-50/70 dark:bg-amber-950/30">
+                    <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                      {isAr ? 'هاد الزبون ما مسجلش' : 'Customer not registered'}
+                    </span>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleOpenNewCustomerModal();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{isAr ? '+ زبون جديد' : '+ New Customer'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  filteredCustomers.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setCustomerName(c.name);
+                        setSelectedCustomerId(c.id);
+                        setSelectedCustomerPhone(c.phone);
+                        setShowCustomerSuggestions(false);
+                      }}
+                      className="w-full px-3 py-2 text-right rtl:text-right ltr:text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900 dark:text-white">{c.name}</div>
+                        {c.phone && <div className="text-[10px] text-slate-500 font-mono">{c.phone}</div>}
+                      </div>
+                      {c.balance > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-bold tabular-nums">
+                          {isAr ? `كريدي: ${c.balance.toFixed(2)}` : `Debt: ${c.balance.toFixed(2)}`}
+                        </span>
+                      )}
+                    </button>
+                  ))
+                )}
               </div>
             )}
           </div>
@@ -825,6 +934,16 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
 
             <button
               type="button"
+              onClick={() => void handleSendOrderWhatsApp()}
+              disabled={sendingWhatsApp}
+              className="flex-1 sm:flex-initial py-2.5 px-4 rounded-xl bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-colors min-h-[44px]"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>{isAr ? 'PDF + واتساب' : 'PDF + WhatsApp'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handlePrintStoreStyleClick}
               className="flex-1 sm:flex-initial py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-white hover:opacity-90 text-white dark:text-slate-900 text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-opacity min-h-[44px]"
             >
@@ -842,6 +961,82 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
           </div>
         </div>
       </div>
+
+      {/* Register New Customer Modal (Name + Phone only) */}
+      {showNewCustomerModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={() => setShowNewCustomerModal(false)}
+        >
+          <form
+            onSubmit={handleConfirmRegisterNewCustomer}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-emerald-200 dark:border-emerald-800/70 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="font-black text-base text-slate-900 dark:text-white">
+                {isAr ? '+ زبون جديد' : '+ New Customer'}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setShowNewCustomerModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {isAr ? 'الاسم الكامل' : 'Full Name'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={newCustName}
+                  onChange={(e) => setNewCustName(e.target.value)}
+                  placeholder={isAr ? 'مثال: رشيد بنعلي' : 'Customer name'}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {isAr ? 'رقم الهاتف' : 'Phone Number'}
+                </label>
+                <input
+                  type="tel"
+                  required
+                  dir="ltr"
+                  value={newCustPhone}
+                  onChange={(e) => setNewCustPhone(e.target.value)}
+                  placeholder="06xxxxxxxx"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowNewCustomerModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={!newCustName.trim() || !newCustPhone.trim()}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black shadow-xs"
+              >
+                {isAr ? 'حفظ الزبون' : 'Save Customer'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Register New Product Modal (+ سجلها سلعة جديدة -> زيد و سجل) */}
       {showNewProductModal && (

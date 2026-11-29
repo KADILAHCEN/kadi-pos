@@ -374,7 +374,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                       type="button"
                       onClick={() => {
                         const q = custSearchQuery.trim();
-                        const looksLikePhone = /^[\d+\s\-()]{6,}$/.test(q);
+                        const looksLikePhone = /^[\d+\s\-().]{4,}$/.test(q);
                         setNewCustName(looksLikePhone ? '' : q);
                         setNewCustPhone(looksLikePhone ? q : '');
                         setShowAddCustomer((v) => !v);
@@ -382,7 +382,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                       className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>{isAr ? 'زبون جديد' : 'New'}</span>
+                      <span>{isAr ? '+ زبون جديد' : '+ New'}</span>
                     </button>
                   </div>
 
@@ -391,16 +391,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <input
                           type="text"
+                          required
                           value={newCustName}
                           onChange={(e) => setNewCustName(e.target.value)}
-                          placeholder={isAr ? 'اسم الزبون (اختياري مع الهاتف)' : 'Customer name'}
+                          placeholder={isAr ? 'الاسم الكامل للزبون' : 'Customer name'}
                           className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
                         />
                         <input
                           type="tel"
+                          required
+                          dir="ltr"
                           value={newCustPhone}
                           onChange={(e) => setNewCustPhone(e.target.value)}
-                          placeholder={isAr ? 'رقم الهاتف (اختياري)' : 'Phone (optional)'}
+                          placeholder={isAr ? 'رقم الهاتف' : 'Phone number'}
                           className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
                         />
                       </div>
@@ -414,18 +417,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                         </button>
                         <button
                           type="button"
-                          disabled={!newCustName.trim() && !newCustPhone.trim()}
+                          disabled={!newCustName.trim() || !newCustPhone.trim()}
                           onClick={() => {
-                            const cleanName = newCustName.trim() || newCustPhone.trim();
-                            const cleanPhone = newCustPhone.trim() || '-';
-                            const existingByPhone =
-                              cleanPhone !== '-'
-                                ? customers.find(
-                                    (c) =>
-                                      c.phone.replace(/\D+/g, '') ===
-                                      cleanPhone.replace(/\D+/g, '')
-                                  )
-                                : undefined;
+                            const cleanName = newCustName.trim();
+                            const cleanPhone = newCustPhone.trim();
+                            const existingByPhone = customers.find((c) => {
+                              const cDigits = (c.phone || '').replace(/\D+/g, '');
+                              const nDigits = cleanPhone.replace(/\D+/g, '');
+                              return cDigits.length >= 6 && cDigits === nDigits;
+                            });
                             if (existingByPhone) {
                               setSelectedCustomer(existingByPhone);
                             } else {
@@ -469,8 +469,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                         </button>
                       ))
                     ) : (
-                      <div className="p-2.5 text-center text-[11px] text-slate-500">
-                        {isAr ? 'لا يوجد زبون مطابق — اضغط "زبون جديد" لإضافته فوراً' : 'No match — click New to add'}
+                      <div className="p-2.5 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-500">
+                          {isAr ? 'هاد الرقم/الزبون ما مسجلش' : 'Customer not registered'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const q = custSearchQuery.trim();
+                            const looksLikePhone = /^[\d+\s\-().]{4,}$/.test(q);
+                            setNewCustName(looksLikePhone ? '' : q);
+                            setNewCustPhone(looksLikePhone ? q : '');
+                            setShowAddCustomer(true);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center gap-1 shrink-0"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>{isAr ? '+ زبون جديد' : '+ New Customer'}</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -786,24 +802,31 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                   {!showAddCustomer ? (
                     <button
                       type="button"
-                      onClick={() => setShowAddCustomer(true)}
+                      onClick={() => {
+                        const q = custSearchQuery.trim();
+                        const looksLikePhone = /^[\d+\s\-().]{4,}$/.test(q);
+                        setNewCustName(looksLikePhone ? '' : q);
+                        setNewCustPhone(looksLikePhone ? q : '');
+                        setShowAddCustomer(true);
+                      }}
                       className="w-full py-2 text-xs font-bold text-amber-800 dark:text-amber-300 border border-dashed border-amber-300 dark:border-amber-800 rounded-xl hover:bg-amber-100/50 flex items-center justify-center gap-1.5 transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>{isAr ? '+ تسجيل زبون جديد فوراً في الدفتر' : '+ Register new customer tab'}</span>
+                      <span>{isAr ? '+ زبون جديد' : '+ New Customer'}</span>
                     </button>
                   ) : (
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-amber-200 dark:border-amber-800 space-y-2">
                       <div className="grid grid-cols-2 gap-2">
                         <input
                           type="text"
-                          placeholder={isAr ? 'اسم الزبون (مثال: سي محمد)' : 'Customer name'}
+                          placeholder={isAr ? 'الاسم الكامل للزبون' : 'Customer name'}
                           value={newCustName}
                           onChange={(e) => setNewCustName(e.target.value)}
                           className="px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
                         />
                         <input
                           type="tel"
+                          dir="ltr"
                           placeholder={isAr ? 'رقم الهاتف' : 'Phone'}
                           value={newCustPhone}
                           onChange={(e) => setNewCustPhone(e.target.value)}
@@ -820,18 +843,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                         </button>
                         <button
                           type="button"
+                          disabled={!newCustName.trim() || !newCustPhone.trim()}
                           onClick={() => {
                             if (newCustName.trim() && newCustPhone.trim()) {
-                              addCustomer({
+                              const created = addCustomer({
                                 name: newCustName.trim(),
                                 phone: newCustPhone.trim()
                               });
+                              setSelectedCustomer(created);
                               setShowAddCustomer(false);
                               setNewCustName('');
                               setNewCustPhone('');
+                              setCustSearchQuery('');
                             }
                           }}
-                          className="flex-1 py-1.5 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-lg"
+                          className="flex-1 py-1.5 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-50 rounded-lg"
                         >
                           {isAr ? 'حفظ واختيار' : 'Save'}
                         </button>

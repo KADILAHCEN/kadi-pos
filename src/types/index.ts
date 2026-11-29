@@ -403,6 +403,7 @@ export interface StoreSettings {
   showReceiptHeaderMsg?: boolean;
   receiptFooterMsg: string;
   showReceiptFooterMsg?: boolean;
+  showSimplifiedTaxInvoiceLabel?: boolean;
   enableSoundEffects: boolean;
   enableCameraScanner: boolean;
   theme: 'light' | 'dark';

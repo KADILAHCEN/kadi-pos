@@ -350,6 +350,7 @@ interface PosContextType {
   addCustomer: (customer: Omit<Customer, 'id' | 'points' | 'balance' | 'tier' | 'totalSpent' | 'ordersCount' | 'createdAt'> & { balance?: number }) => Customer;
   updateCustomer: (id: string, updated: Partial<Customer>) => void;
   deleteCustomer: (id: string) => void;
+  linkCustomerToOrder: (orderId: string, customer: Customer) => void;
   creditTransactions: CreditTransaction[];
   addCreditDebt: (customerId: string, amount: number, notes?: string, receiptNumber?: string) => { success: boolean; message?: string };
   settleCustomerCredit: (customerId: string, amount: number, notes?: string) => { success: boolean; message?: string };
@@ -4060,6 +4061,31 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateCustomer = (id: string, updated: Partial<Customer>) => {
     setCustomers((prev) =>
       prev.map((c) => (c.id === id ? { ...c, ...updated } : c))
+    );
+  };
+
+  const linkCustomerToOrder = (orderId: string, customer: Customer) => {
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              customerId: customer.id,
+              customerName: customer.name,
+              customerPhone: customer.phone
+            }
+          : o
+      )
+    );
+    setLastCompletedOrder((prev) =>
+      prev && prev.id === orderId
+        ? {
+            ...prev,
+            customerId: customer.id,
+            customerName: customer.name,
+            customerPhone: customer.phone
+          }
+        : prev
     );
   };
 
@@ -8539,6 +8565,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         addCustomer,
         updateCustomer,
         deleteCustomer,
+        linkCustomerToOrder,
         creditTransactions,
         addCreditDebt,
         settleCustomerCredit,

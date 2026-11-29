@@ -460,8 +460,10 @@ class BluetoothPrinterManager {
         y += isNarrow ? 22 : 26;
       }
 
-      drawCentered(isAr ? 'فاتورة ضريبية مبسطة' : 'SIMPLIFIED TAX INVOICE', isNarrow ? 15 : 18, true);
-      y += 22;
+      if (settings.showSimplifiedTaxInvoiceLabel === true) {
+        drawCentered(isAr ? 'فاتورة ضريبية مبسطة' : 'SIMPLIFIED TAX INVOICE', isNarrow ? 15 : 18, true);
+        y += 22;
+      }
       if (hasWelcome && settings.receiptHeaderMsg) {
         drawCentered(settings.receiptHeaderMsg.trim(), isNarrow ? 14 : 16, true);
         y += 20;

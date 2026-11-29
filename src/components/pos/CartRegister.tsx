@@ -261,12 +261,14 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
     e.preventDefault();
     if (!newCustName.trim() || !newCustPhone.trim()) return;
 
-    addCustomer({
+    const created = addCustomer({
       name: newCustName.trim(),
       phone: newCustPhone.trim()
     });
+    setSelectedCustomer(created);
     setNewCustName('');
     setNewCustPhone('');
+    setCustDropdownSearch('');
     setShowAddCustomerModal(false);
     setShowCustomerDropdown(false);
   };
@@ -362,14 +364,19 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold text-slate-500">{t.select_customer}</span>
                     <button
+                      type="button"
                       onClick={() => {
+                        const q = custDropdownSearch.trim();
+                        const looksLikePhone = /^[\d+\s\-().]{4,}$/.test(q);
+                        setNewCustName(looksLikePhone ? '' : q);
+                        setNewCustPhone(looksLikePhone ? q : '');
                         setShowAddCustomerModal(true);
                         setShowCustomerDropdown(false);
                       }}
                       className="text-[11px] font-bold text-emerald-600 hover:text-emerald-700 flex items-center gap-1"
                     >
                       <Plus className="w-3 h-3" />
-                      <span>{isAr ? 'عميل جديد' : isFr ? 'Nouveau' : 'New'}</span>
+                      <span>{isAr ? '+ زبون جديد' : isFr ? '+ Nouveau' : '+ New'}</span>
                     </button>
                   </div>
                   <div className="relative">
@@ -383,6 +390,28 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                     />
                   </div>
                 </div>
+                {custDropdownSearch.trim().length > 0 && filteredDropdownCustomers.length === 0 && (
+                  <div className="p-2.5 bg-amber-50/70 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 truncate">
+                      {isAr ? 'الزبون غير مسجل' : 'Customer not found'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const q = custDropdownSearch.trim();
+                        const looksLikePhone = /^[\d+\s\-().]{4,}$/.test(q);
+                        setNewCustName(looksLikePhone ? '' : q);
+                        setNewCustPhone(looksLikePhone ? q : '');
+                        setShowAddCustomerModal(true);
+                        setShowCustomerDropdown(false);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center gap-1 shrink-0"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{isAr ? '+ زبون جديد' : '+ New Customer'}</span>
+                    </button>
+                  </div>
+                )}
                 <button
                   onClick={() => {
                     setSelectedCustomer(null);
