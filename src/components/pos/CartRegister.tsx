@@ -338,10 +338,10 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
   });
 
   return (
-    <div className="w-full lg:w-96 xl:w-[420px] flex flex-col h-full bg-white dark:bg-slate-900 border-l rtl:border-l-0 rtl:border-r border-slate-200 dark:border-slate-800 shrink-0">
+    <div className="w-full lg:w-96 xl:w-[420px] flex flex-col h-full min-h-0 overflow-hidden bg-white dark:bg-slate-900 border-l rtl:border-l-0 rtl:border-r border-slate-200 dark:border-slate-800 shrink-0">
       {/* Ticket Header & Customer Selection */}
-      <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 shrink-0">
-        <div className="flex items-center justify-between gap-2 mb-1.5">
+      <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 shrink-0 relative z-30">
+        <div className="flex items-center justify-between gap-2">
           {/* Customer button */}
           <div className="relative flex-1">
             <button
@@ -477,176 +477,180 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
             </button>
           )}
         </div>
-
-        {/* Selected Customer Visit History & 15-Day Win-Back Alert */}
-        {selectedCustomer && selectedCustomerInsight && (selectedCustomerInsight.isAbsent15Days || selectedCustomerInsight.isReturningCustomer) && (
-          <div
-            className={`mb-2 px-3 py-2 rounded-xl border text-[11px] font-bold flex items-center justify-between gap-2 ${
-              selectedCustomerInsight.isAbsent15Days
-                ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                : 'bg-slate-100 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            <div className="flex items-start gap-1.5 min-w-0">
-              {selectedCustomerInsight.isAbsent15Days && (
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-              )}
-              <span className="leading-snug">
-                {selectedCustomerInsight.isAbsent15Days
-                  ? isAr
-                    ? `هاد الزبون غبر عليك ${selectedCustomerInsight.daysSinceLastVisit} يوم! سيفط ليه مساج: توحشناك، عندنا سلعة جديدة`
-                    : `Absent for ${selectedCustomerInsight.daysSinceLastVisit} days — send a win-back message`
-                  : isAr
-                  ? `هاد الزبون شرى عندك ${selectedCustomerInsight.visits} مرات من قبل، مجموع ${selectedCustomerInsight.totalSpent.toFixed(0)} ${currencySymbol}`
-                  : `Visited ${selectedCustomerInsight.visits} times · Total ${selectedCustomerInsight.totalSpent.toFixed(0)} ${currencySymbol}`}
-              </span>
-            </div>
-            {selectedCustomerInsight.isAbsent15Days && selectedCustomerInsight.whatsappWinBackHref && (
-              <a
-                href={selectedCustomerInsight.whatsappWinBackHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black flex items-center gap-1 whitespace-nowrap shrink-0"
-              >
-                <MessageCircle className="w-3 h-3" />
-                <span>{isAr ? 'واتساب' : 'WhatsApp'}</span>
-              </a>
-            )}
-          </div>
-        )}
-
-        {/* Today's Sales Quick KPI & Recent Invoices Bar */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setShowTodaySalesList((prev) => !prev)}
-            className="w-full px-2.5 py-1.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 flex items-center justify-between text-[11px] hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 transition-colors"
-          >
-            <div className="flex items-center gap-1.5 font-extrabold text-emerald-800 dark:text-emerald-300">
-              <Receipt className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>{isAr ? 'مبيعات اليوم:' : isFr ? "Ventes du jour:" : "Today's Sales:"}</span>
-              <span className="font-mono font-black tabular-nums">
-                {todaySalesSummary.total.toFixed(2)} {currencySymbol}
-              </span>
-            </div>
-            <div className="flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-              <span className="px-1.5 py-0.5 rounded-md bg-white/80 dark:bg-slate-800 tabular-nums">
-                {todaySalesSummary.count} {isAr ? 'فاتورة' : 'inv'}
-              </span>
-              <ChevronDown className={`w-3 h-3 transition-transform ${showTodaySalesList ? 'rotate-180' : ''}`} />
-            </div>
-          </button>
-
-          {showTodaySalesList && (
-            <div className="mt-1.5 p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg space-y-1.5 text-[11px]">
-              {todaySalesSummary.recentOrders.length === 0 ? (
-                <div className="text-center py-2 text-slate-400 font-semibold">
-                  {isAr ? 'لا توجد مبيعات مسجلة اليوم بعد' : 'No sales recorded today yet'}
-                </div>
-              ) : (
-                todaySalesSummary.recentOrders.map((ord) => (
-                  <div
-                    key={ord.id}
-                    className="flex items-center justify-between py-1 px-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70"
-                  >
-                    <div className="min-w-0 truncate">
-                      <span className="font-bold text-slate-800 dark:text-slate-200">{ord.orderNumber}</span>
-                      <span className="text-slate-400 mx-1">·</span>
-                      <span className="text-slate-500 dark:text-slate-400">
-                        {ord.paymentMethod === 'credit'
-                          ? isAr
-                            ? `كريدي (${ord.customerName || 'زبون'})`
-                            : 'Credit'
-                          : isAr
-                          ? 'كاش'
-                          : 'Cash'}
-                      </span>
-                    </div>
-                    <span className="font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
-                      {ord.grandTotal.toFixed(2)} {currencySymbol}
-                    </span>
-                  </div>
-                ))
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowTodaySalesList(false);
-                  setCurrentTab('orders');
-                }}
-                className="w-full py-1 text-center text-[11px] font-black text-emerald-700 dark:text-emerald-400 hover:underline"
-              >
-                {isAr ? 'عرض كل مبيعات اليوم ➔' : 'View all orders ➔'}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Inline Quick-Add Box for Unlisted Products ("سلعة وخا مكيناش في التطبيق بالثمن") */}
-        <form
-          onSubmit={handleAddUnlistedItem}
-          className="mt-1.5 p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-emerald-300 dark:border-emerald-800/80 space-y-1"
-        >
-          <div className="flex items-center justify-between text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 px-0.5">
-            <span>
-              {isAr
-                ? '+ سلعة وخا مكيناش في التطبيق (بالثمن)'
-                : isFr
-                ? '+ Article libre (hors catalogue)'
-                : '+ Custom item not in app'}
-            </span>
-            {customItemError && (
-              <span className="text-rose-600 dark:text-rose-400 font-bold">
-                {customItemError}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1">
-            <input
-              ref={customItemNameRef}
-              type="text"
-              value={customItemName}
-              onChange={(e) => {
-                setCustomItemName(e.target.value);
-                if (customItemError) setCustomItemError(null);
-              }}
-              placeholder={isAr ? 'السلعة (مثال: زبدة)' : 'Item name'}
-              className="flex-1 min-w-0 px-2 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
-            />
-            <input
-              type="text"
-              inputMode="decimal"
-              value={customItemPrice}
-              onChange={(e) => {
-                setCustomItemPrice(sanitizeDecimalInput(e.target.value));
-                if (customItemError) setCustomItemError(null);
-              }}
-              placeholder={isAr ? `الثمن (${currencySymbol})` : 'Price'}
-              className="w-20 px-1.5 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
-            />
-            <input
-              type="text"
-              inputMode="decimal"
-              value={customItemQty}
-              onChange={(e) => setCustomItemQty(sanitizeDecimalInput(e.target.value))}
-              placeholder="1"
-              title={isAr ? 'الكمية' : 'Quantity'}
-              className="w-11 px-1 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
-            />
-            <button
-              type="submit"
-              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-0.5 shrink-0 transition-colors"
-              title={isAr ? 'إضافة للفاتورة' : 'Add to invoice'}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{isAr ? 'زيد' : 'Add'}</span>
-            </button>
-          </div>
-        </form>
       </div>
 
-      {/* Cart Items List (Large Prominent Area) */}
-      <div className="flex-1 min-h-[260px] overflow-y-auto p-2.5 space-y-2 bg-slate-50/40 dark:bg-slate-950/30 border-b border-emerald-500/25">
+      {/* Scrollable Body: Today KPI, Custom Quick Item, Cart Items, Totals, Discount & Hold */}
+      <div className="flex-1 min-h-0 overflow-y-auto bg-slate-50/40 dark:bg-slate-950/30">
+        <div className="px-2.5 pt-2 pb-1.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40">
+          {/* Selected Customer Visit History & 15-Day Win-Back Alert */}
+          {selectedCustomer && selectedCustomerInsight && (selectedCustomerInsight.isAbsent15Days || selectedCustomerInsight.isReturningCustomer) && (
+            <div
+              className={`mb-2 px-3 py-2 rounded-xl border text-[11px] font-bold flex items-center justify-between gap-2 ${
+                selectedCustomerInsight.isAbsent15Days
+                  ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                  : 'bg-slate-100 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <div className="flex items-start gap-1.5 min-w-0">
+                {selectedCustomerInsight.isAbsent15Days && (
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                )}
+                <span className="leading-snug">
+                  {selectedCustomerInsight.isAbsent15Days
+                    ? isAr
+                      ? `هاد الزبون غبر عليك ${selectedCustomerInsight.daysSinceLastVisit} يوم! سيفط ليه مساج: توحشناك، عندنا سلعة جديدة`
+                      : `Absent for ${selectedCustomerInsight.daysSinceLastVisit} days — send a win-back message`
+                    : isAr
+                    ? `هاد الزبون شرى عندك ${selectedCustomerInsight.visits} مرات من قبل، مجموع ${selectedCustomerInsight.totalSpent.toFixed(0)} ${currencySymbol}`
+                    : `Visited ${selectedCustomerInsight.visits} times · Total ${selectedCustomerInsight.totalSpent.toFixed(0)} ${currencySymbol}`}
+                </span>
+              </div>
+              {selectedCustomerInsight.isAbsent15Days && selectedCustomerInsight.whatsappWinBackHref && (
+                <a
+                  href={selectedCustomerInsight.whatsappWinBackHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <MessageCircle className="w-3 h-3" />
+                  <span>{isAr ? 'واتساب' : 'WhatsApp'}</span>
+                </a>
+              )}
+            </div>
+          )}
+
+          {/* Today's Sales Quick KPI & Recent Invoices Bar */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowTodaySalesList((prev) => !prev)}
+              className="w-full px-2.5 py-1.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 flex items-center justify-between text-[11px] hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 transition-colors"
+            >
+              <div className="flex items-center gap-1.5 font-extrabold text-emerald-800 dark:text-emerald-300">
+                <Receipt className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>{isAr ? 'مبيعات اليوم:' : isFr ? "Ventes du jour:" : "Today's Sales:"}</span>
+                <span className="font-mono font-black tabular-nums">
+                  {todaySalesSummary.total.toFixed(2)} {currencySymbol}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                <span className="px-1.5 py-0.5 rounded-md bg-white/80 dark:bg-slate-800 tabular-nums">
+                  {todaySalesSummary.count} {isAr ? 'فاتورة' : 'inv'}
+                </span>
+                <ChevronDown className={`w-3 h-3 transition-transform ${showTodaySalesList ? 'rotate-180' : ''}`} />
+              </div>
+            </button>
+
+            {showTodaySalesList && (
+              <div className="mt-1.5 p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg space-y-1.5 text-[11px]">
+                {todaySalesSummary.recentOrders.length === 0 ? (
+                  <div className="text-center py-2 text-slate-400 font-semibold">
+                    {isAr ? 'لا توجد مبيعات مسجلة اليوم بعد' : 'No sales recorded today yet'}
+                  </div>
+                ) : (
+                  todaySalesSummary.recentOrders.map((ord) => (
+                    <div
+                      key={ord.id}
+                      className="flex items-center justify-between py-1 px-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70"
+                    >
+                      <div className="min-w-0 truncate">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">{ord.orderNumber}</span>
+                        <span className="text-slate-400 mx-1">·</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {ord.paymentMethod === 'credit'
+                            ? isAr
+                              ? `كريدي (${ord.customerName || 'زبون'})`
+                              : 'Credit'
+                            : isAr
+                            ? 'كاش'
+                            : 'Cash'}
+                        </span>
+                      </div>
+                      <span className="font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
+                        {ord.grandTotal.toFixed(2)} {currencySymbol}
+                      </span>
+                    </div>
+                  ))
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTodaySalesList(false);
+                    setCurrentTab('orders');
+                  }}
+                  className="w-full py-1 text-center text-[11px] font-black text-emerald-700 dark:text-emerald-400 hover:underline"
+                >
+                  {isAr ? 'عرض كل مبيعات اليوم ➔' : 'View all orders ➔'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Inline Quick-Add Box for Unlisted Products ("سلعة وخا مكيناش في التطبيق بالثمن") */}
+          <form
+            onSubmit={handleAddUnlistedItem}
+            className="mt-1.5 p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-emerald-300 dark:border-emerald-800/80 space-y-1"
+          >
+            <div className="flex items-center justify-between text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 px-0.5">
+              <span>
+                {isAr
+                  ? '+ سلعة وخا مكيناش في التطبيق (بالثمن)'
+                  : isFr
+                  ? '+ Article libre (hors catalogue)'
+                  : '+ Custom item not in app'}
+              </span>
+              {customItemError && (
+                <span className="text-rose-600 dark:text-rose-400 font-bold">
+                  {customItemError}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              <input
+                ref={customItemNameRef}
+                type="text"
+                value={customItemName}
+                onChange={(e) => {
+                  setCustomItemName(e.target.value);
+                  if (customItemError) setCustomItemError(null);
+                }}
+                placeholder={isAr ? 'السلعة (مثال: زبدة)' : 'Item name'}
+                className="flex-1 min-w-0 px-2 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+              <input
+                type="text"
+                inputMode="decimal"
+                value={customItemPrice}
+                onChange={(e) => {
+                  setCustomItemPrice(sanitizeDecimalInput(e.target.value));
+                  if (customItemError) setCustomItemError(null);
+                }}
+                placeholder={isAr ? `الثمن (${currencySymbol})` : 'Price'}
+                className="w-20 px-1.5 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+              <input
+                type="text"
+                inputMode="decimal"
+                value={customItemQty}
+                onChange={(e) => setCustomItemQty(sanitizeDecimalInput(e.target.value))}
+                placeholder="1"
+                title={isAr ? 'الكمية' : 'Quantity'}
+                className="w-11 px-1 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-0.5 shrink-0 transition-colors"
+                title={isAr ? 'إضافة للفاتورة' : 'Add to invoice'}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isAr ? 'زيد' : 'Add'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+
+        {/* Cart Items List */}
+        <div className="p-2.5 space-y-2">
         {cart.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center p-6 text-slate-400">
             <ShoppingBag className="w-12 h-12 mb-3 stroke-1 text-slate-300 dark:text-slate-700" />
@@ -981,144 +985,149 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
             })}
           </>
         )}
-      </div>
+        </div>
 
-      {/* Ultra-Compact Financial Breakdown & Profit Margin Footer */}
-      {cart.length > 0 && (
-        <div className="px-2.5 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/95 space-y-1 shrink-0">
-          {/* Compact Totals Rows */}
-          <div className="space-y-0.5 text-[11px] leading-tight">
-            <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-              <span>{t.subtotal}</span>
-              <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-200">
-                {cartSubtotal.toFixed(2)} {currencySymbol}
-              </span>
-            </div>
-
-            {cartDiscountTotal > 0 && (
-              <div className="flex items-center justify-between text-rose-600 dark:text-rose-400 font-medium">
-                <span>{t.discount}</span>
-                <span className="font-bold tabular-nums">-{cartDiscountTotal.toFixed(2)} {currencySymbol}</span>
-              </div>
-            )}
-
-            {(() => {
-              const tierSavings = cart.reduce((sum, ci) => {
-                if (
-                  !ci.isPriceOverridden &&
-                  ci.appliedPriceTier &&
-                  ci.appliedPriceTier !== 'retail' &&
-                  ci.baseRetailPrice !== undefined &&
-                  ci.baseRetailPrice > ci.price
-                ) {
-                  return sum + (ci.baseRetailPrice - ci.price) * ci.quantity;
-                }
-                return sum;
-              }, 0);
-              if (tierSavings <= 0.005) return null;
-              return (
-                <div className="flex items-center justify-between text-blue-700 dark:text-blue-400 font-semibold">
-                  <span>{isAr ? 'توفير الجملة' : 'Économie Gros'}</span>
-                  <span className="font-mono font-bold tabular-nums">
-                    -{tierSavings.toFixed(2)} {currencySymbol}
-                  </span>
-                </div>
-              );
-            })()}
-
-            {cartTaxTotal > 0 && (
+        {/* Scrollable Financial Summary + Discount / Hold Ticket */}
+        {cart.length > 0 && (
+          <div className="px-3 py-2.5 border-t border-slate-200/80 dark:border-slate-800 bg-white/70 dark:bg-slate-900/50 space-y-2">
+            {/* Compact Totals Rows */}
+            <div className="space-y-1 text-xs leading-tight">
               <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-                <span>{t.vat_tax} ({settings.taxRate}%)</span>
+                <span>{t.subtotal}</span>
                 <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-200">
-                  {cartTaxTotal.toFixed(2)} {currencySymbol}
+                  {cartSubtotal.toFixed(2)} {currencySymbol}
                 </span>
               </div>
-            )}
 
-            {/* Final Total */}
-            <div className="flex items-center justify-between text-xs font-extrabold text-slate-900 dark:text-white pt-1 border-t border-slate-200 dark:border-slate-800">
-              <span>{t.total_to_pay}</span>
-              <span className="text-[15px] font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {cartGrandTotal.toFixed(2)} {currencySymbol}
+              {cartDiscountTotal > 0 && (
+                <div className="flex items-center justify-between text-rose-600 dark:text-rose-400 font-medium">
+                  <span>{t.discount}</span>
+                  <span className="font-bold tabular-nums">-{cartDiscountTotal.toFixed(2)} {currencySymbol}</span>
+                </div>
+              )}
+
+              {(() => {
+                const tierSavings = cart.reduce((sum, ci) => {
+                  if (
+                    !ci.isPriceOverridden &&
+                    ci.appliedPriceTier &&
+                    ci.appliedPriceTier !== 'retail' &&
+                    ci.baseRetailPrice !== undefined &&
+                    ci.baseRetailPrice > ci.price
+                  ) {
+                    return sum + (ci.baseRetailPrice - ci.price) * ci.quantity;
+                  }
+                  return sum;
+                }, 0);
+                if (tierSavings <= 0.005) return null;
+                return (
+                  <div className="flex items-center justify-between text-blue-700 dark:text-blue-400 font-semibold">
+                    <span>{isAr ? 'توفير الجملة' : 'Économie Gros'}</span>
+                    <span className="font-mono font-bold tabular-nums">
+                      -{tierSavings.toFixed(2)} {currencySymbol}
+                    </span>
+                  </div>
+                );
+              })()}
+
+              {cartTaxTotal > 0 && (
+                <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                  <span>{t.vat_tax} ({settings.taxRate}%)</span>
+                  <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-200">
+                    {cartTaxTotal.toFixed(2)} {currencySymbol}
+                  </span>
+                </div>
+              )}
+
+              {/* Final Total */}
+              <div className="flex items-center justify-between text-xs font-extrabold text-slate-900 dark:text-white pt-1.5 border-t border-slate-200 dark:border-slate-800">
+                <span>{t.total_to_pay}</span>
+                <span className="text-base font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  {cartGrandTotal.toFixed(2)} {currencySymbol}
+                </span>
+              </div>
+            </div>
+
+            {/* Slim 1-Line Profit & Margin Bar */}
+            <div className="px-2 py-1 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/60 dark:border-emerald-800/60 text-[11px] leading-tight flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0 truncate text-emerald-900 dark:text-emerald-200 font-semibold">
+                <TrendingUp className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="truncate tabular-nums">
+                  {t.total_cost}: {cartCostTotal.toFixed(2)} | {t.net_profit}: +{cartProfitTotal.toFixed(2)} {currencySymbol}
+                </span>
+              </div>
+              <span className="px-1.5 py-0.5 text-[10px] font-extrabold bg-emerald-600 text-white rounded-md shrink-0 tabular-nums">
+                {cartProfitMarginPercent}% {isAr ? 'هامش' : isFr ? 'Marge' : 'Margin'}
               </span>
             </div>
-          </div>
 
-          {/* Slim 1-Line Profit & Margin Bar */}
-          <div className="px-2 py-1 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/60 dark:border-emerald-800/60 text-[11px] leading-tight flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0 truncate text-emerald-900 dark:text-emerald-200 font-semibold">
-              <TrendingUp className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span className="truncate tabular-nums">
-                {t.total_cost}: {cartCostTotal.toFixed(2)} | {t.net_profit}: +{cartProfitTotal.toFixed(2)} {currencySymbol}
-              </span>
+            {/* Hold Ticket + Add Discount (scrolls with invoice content) */}
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setShowDiscountModal(true)}
+                className="py-2 px-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-1"
+              >
+                <Percent className="w-3.5 h-3.5 text-amber-500" />
+                <span>{orderDiscount ? `${orderDiscount.value}${orderDiscount.type === 'percent' ? '%' : currencySymbol}` : t.add_discount}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowHoldModal(true)}
+                className="py-2 px-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-1"
+              >
+                <PauseCircle className="w-3.5 h-3.5 text-slate-400" />
+                <span>{t.hold_ticket}</span>
+              </button>
             </div>
-            <span className="px-1.5 py-0.5 text-[10px] font-extrabold bg-emerald-600 text-white rounded-md shrink-0 tabular-nums">
-              {cartProfitMarginPercent}% {isAr ? 'هامش' : isFr ? 'Marge' : 'Margin'}
-            </span>
           </div>
+        )}
+      </div>
 
-          {/* Compact Order Actions + Quick Checkout Buttons */}
-          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-            <button
-              type="button"
-              onClick={() => setShowDiscountModal(true)}
-              className="py-1.5 px-2 text-[11px] font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-1"
-            >
-              <Percent className="w-3 h-3 text-amber-500" />
-              <span>{orderDiscount ? `${orderDiscount.value}${orderDiscount.type === 'percent' ? '%' : currencySymbol}` : t.add_discount}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowHoldModal(true)}
-              className="py-1.5 px-2 text-[11px] font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-1"
-            >
-              <PauseCircle className="w-3 h-3 text-slate-400" />
-              <span>{t.hold_ticket}</span>
-            </button>
-          </div>
-
-          {/* 1-Tap Quick Checkout Buttons (خلص كاش / سجل في الكريدي) */}
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={handleInstantCashCheckout}
-              className="py-2 px-2.5 rounded-xl font-black text-xs sm:text-sm text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-600/20"
-              title={isAr ? 'دفع نقدي فوري (F8)' : 'Quick Cash (F8)'}
-            >
-              <Banknote className="w-3.5 h-3.5 shrink-0" />
-              <span>{isAr ? 'خلص كاش' : isFr ? 'Cash Rapide' : 'Quick Cash'}</span>
-              <kbd className="hidden xl:inline-block px-1 py-0.5 text-[9px] font-mono rounded bg-emerald-700/80 text-emerald-100">F8</kbd>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleInstantCreditCheckout}
-              className="py-2 px-2.5 rounded-xl font-black text-xs sm:text-sm text-white bg-amber-600 hover:bg-amber-700 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-amber-600/20"
-            >
-              <BookOpen className="w-3.5 h-3.5 shrink-0" />
-              <span>{isAr ? 'سجل في الكريدي' : isFr ? 'À Crédit' : 'Save Credit'}</span>
-            </button>
-          </div>
-
-          {/* Full Detailed Checkout Button (Split / Card / Change / Loyalty) */}
+      {/* Fixed Bottom Action Bar: كاش / كريدي / إتمام البيع (always pinned, never hidden) */}
+      <div className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shadow-[0_-6px_18px_rgba(15,23,42,0.08)] dark:shadow-[0_-6px_18px_rgba(0,0,0,0.45)] space-y-2 z-20">
+        <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
-            onClick={onOpenCheckout}
-            className="w-full py-1.5 px-3 rounded-xl font-extrabold text-[11px] sm:text-xs text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 active:scale-[0.99] transition-all flex items-center justify-between"
-            title={isAr ? 'فتح الدفع المفصل (F9)' : 'Detailed Checkout (F9)'}
+            disabled={cart.length === 0}
+            onClick={handleInstantCashCheckout}
+            className="py-3.5 px-3 rounded-xl font-black text-base text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-600/20"
+            title={isAr ? 'دفع نقدي فوري (F8)' : 'Quick Cash (F8)'}
           >
-            <div className="flex items-center gap-1.5">
-              <CreditCard className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>{isAr ? 'دفع مفصل / طرق أخرى (بطاقة، نقط...)' : t.charge}</span>
-              <kbd className="hidden xl:inline-block px-1 py-0.5 text-[9px] font-mono rounded bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300">F9</kbd>
-            </div>
-            <span className="tabular-nums font-mono text-xs font-black tracking-wide text-emerald-700 dark:text-emerald-400">
-              {cartGrandTotal.toFixed(2)} {currencySymbol}
-            </span>
+            <Banknote className="w-4 h-4 shrink-0" />
+            <span>{isAr ? '💵 كاش' : isFr ? '💵 Cash' : '💵 Cash'}</span>
+            <kbd className="hidden xl:inline-block px-1 py-0.5 text-[9px] font-mono rounded bg-emerald-700/80 text-emerald-100">F8</kbd>
+          </button>
+
+          <button
+            type="button"
+            disabled={cart.length === 0}
+            onClick={handleInstantCreditCheckout}
+            className="py-3.5 px-3 rounded-xl font-black text-base text-white bg-amber-500 hover:bg-amber-600 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-amber-500/20"
+          >
+            <BookOpen className="w-4 h-4 shrink-0" />
+            <span>{isAr ? '📒 كريدي' : isFr ? '📒 Crédit' : '📒 Credit'}</span>
           </button>
         </div>
-      )}
+
+        <button
+          type="button"
+          disabled={cart.length === 0}
+          onClick={onOpenCheckout}
+          className="w-full py-2.5 px-4 rounded-xl font-black text-sm text-white bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-700 active:scale-[0.99] disabled:opacity-45 disabled:pointer-events-none transition-all flex items-center justify-between shadow-sm"
+          title={isAr ? 'إتمام البيع (F9)' : 'Complete Sale (F9)'}
+        >
+          <div className="flex items-center gap-1.5">
+            <CreditCard className="w-4 h-4 text-emerald-400 dark:text-white" />
+            <span>{isAr ? 'إتمام البيع' : isFr ? 'Finaliser la vente' : 'Complete Sale'}</span>
+            <kbd className="hidden xl:inline-block px-1 py-0.5 text-[9px] font-mono rounded bg-slate-800 dark:bg-sky-700 text-slate-300 dark:text-sky-100">F9</kbd>
+          </div>
+          <span className="tabular-nums font-mono text-sm font-black tracking-wide text-emerald-400 dark:text-white">
+            {cartGrandTotal.toFixed(2)} {currencySymbol}
+          </span>
+        </button>
+      </div>
 
       {/* Add Quick Customer Modal */}
       {showAddCustomerModal && (

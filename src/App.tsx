@@ -712,7 +712,7 @@ const PosMainContent: React.FC = () => {
             />
 
             {/* Right: The Ticket / Cart Register (Desktop) */}
-            <div className="hidden lg:flex h-full">
+            <div className="hidden lg:flex h-full min-h-0">
               <CartRegister
                 onOpenCheckout={() => setShowCheckout(true)}
                 onOpenHeldTickets={() => setShowHeldTickets(true)}
@@ -743,11 +743,11 @@ const PosMainContent: React.FC = () => {
             {/* Mobile Cart Bottom Sheet */}
             {showMobileCart && (
               <div className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end bg-slate-950/60 backdrop-blur-xs">
-                <div className="w-full h-[88vh] bg-white dark:bg-slate-900 rounded-t-3xl shadow-2xl flex flex-col overflow-hidden">
+                <div className="w-full h-[90dvh] max-h-[90dvh] bg-white dark:bg-slate-900 rounded-t-3xl shadow-2xl flex flex-col overflow-hidden">
                   <div className="pt-2 flex justify-center shrink-0">
                     <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
                   </div>
-                  <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center">
+                  <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center shrink-0">
                     <span className="font-bold text-sm text-slate-900 dark:text-white">{isAr ? 'الفاتورة الحالية' : 'Current Order'}</span>
                     <button
                       onClick={() => setShowMobileCart(false)}
@@ -756,7 +756,7 @@ const PosMainContent: React.FC = () => {
                       {isAr ? 'إغلاق' : 'Close'}
                     </button>
                   </div>
-                  <div className="flex-1 overflow-hidden">
+                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                     <CartRegister
                       onOpenCheckout={() => {
                         setShowMobileCart(false);
