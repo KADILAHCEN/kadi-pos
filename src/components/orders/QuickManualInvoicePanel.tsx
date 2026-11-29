@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { usePos } from '../../context/PosContext';
-import { Order } from '../../types';
+import { Order, UnitType } from '../../types';
 import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAlerts';
 import { playSound } from '../../utils/audio';
 import { downloadAndSendInvoiceViaWhatsApp } from '../../utils/pdfReport';
@@ -21,11 +21,14 @@ import {
   MessageCircle
 } from 'lucide-react';
 
+type QuickUnit = 'piece' | 'kg' | 'liter';
+
 interface DraftLineItem {
   id: string;
   name: string;
   price: number;
   quantity: number;
+  unitType: UnitType;
 }
 
 interface QuickManualInvoicePanelProps {
@@ -68,6 +71,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
   const [showProductSuggestions, setShowProductSuggestions] = useState(false);
   const [itemPriceInput, setItemPriceInput] = useState('');
   const [itemQtyInput, setItemQtyInput] = useState('1');
+  const [itemUnit, setItemUnit] = useState<QuickUnit>('piece');
 
   // Register New Product Modal state (تسجيل سلعة جديدة: سجل و دوز / غير دوز بلا تسجيل)
   const [showNewProductModal, setShowNewProductModal] = useState(false);
@@ -75,8 +79,27 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
   const [newProdPriceInput, setNewProdPriceInput] = useState('');
   const [newProdCostInput, setNewProdCostInput] = useState('');
   const [newProdStockInput, setNewProdStockInput] = useState('');
+  const [newProdStockUnit, setNewProdStockUnit] = useState<QuickUnit>('piece');
+  const [newProdInvoiceUnit, setNewProdInvoiceUnit] = useState<QuickUnit>('piece');
   const [newProdQty, setNewProdQty] = useState(1);
   const [newProdError, setNewProdError] = useState<string | null>(null);
+
+  const getUnitLabel = (u?: UnitType) =>
+    u === 'kg'
+      ? isAr
+        ? 'كغ'
+        : 'kg'
+      : u === 'liter'
+      ? isAr
+        ? 'لتر'
+        : 'L'
+      : u === 'gram'
+      ? isAr
+        ? 'غ'
+        : 'g'
+      : isAr
+      ? 'حبة'
+      : 'pcs';
 
   // Draft lines & optional tax state
   const [draftItems, setDraftItems] = useState<DraftLineItem[]>([]);
@@ -148,13 +171,21 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
     [subtotal, taxAmount]
   );
 
-  const addLineOrIncrement = (name: string, price: number, quantity = 1) => {
+  const addLineOrIncrement = (
+    name: string,
+    price: number,
+    quantity = 1,
+    unitType: UnitType = 'piece'
+  ) => {
     const cleanName = name.trim();
     const cleanPrice = Number(price.toFixed(2));
     const cleanQty = Number(quantity.toFixed(3));
     setDraftItems((prev) => {
       const existingIdx = prev.findIndex(
-        (it) => it.name.trim().toLowerCase() === cleanName.toLowerCase() && it.price === cleanPrice
+        (it) =>
+          it.name.trim().toLowerCase() === cleanName.toLowerCase() &&
+          it.price === cleanPrice &&
+          it.unitType === unitType
       );
       if (existingIdx !== -1) {
         return prev.map((it, idx) =>
@@ -169,28 +200,32 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
           id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: cleanName,
           price: cleanPrice,
-          quantity: cleanQty
+          quantity: cleanQty,
+          unitType
         }
       ];
     });
   };
 
-  const handleSelectCatalogProduct = (prod: { name: string; price: number }) => {
+  const handleSelectCatalogProduct = (prod: { name: string; price: number; unitType?: UnitType }) => {
     setFeedback(null);
-    addLineOrIncrement(prod.name, prod.price, 1);
+    addLineOrIncrement(prod.name, prod.price, 1, prod.unitType || 'piece');
     setItemName('');
     setItemPriceInput('');
     setItemQtyInput('1');
+    setItemUnit('piece');
     setShowProductSuggestions(false);
     if (settings.enableSoundEffects) playSound('beep');
     window.setTimeout(() => itemNameRef.current?.focus(), 10);
   };
 
-  const handleOpenNewProductModal = (qty = 1) => {
+  const handleOpenNewProductModal = (qty = 1, unit: QuickUnit = itemUnit) => {
     setNewProdName(itemName.trim());
     setNewProdPriceInput(itemPriceInput.trim());
     setNewProdCostInput('');
     setNewProdStockInput('');
+    setNewProdStockUnit(unit);
+    setNewProdInvoiceUnit(unit);
     setNewProdQty(qty > 0 ? qty : 1);
     setNewProdError(null);
     setShowProductSuggestions(false);
@@ -242,7 +277,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
       costPrice: cleanCost,
       stock: cleanStock,
       lowStockThreshold: 5,
-      unitType: 'piece'
+      unitType: newProdStockUnit
     });
 
     if (!res.success) {
@@ -250,15 +285,16 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
       return;
     }
 
-    addLineOrIncrement(cleanName, cleanPrice, newProdQty);
+    addLineOrIncrement(cleanName, cleanPrice, newProdQty, newProdInvoiceUnit);
     setItemName('');
     setItemPriceInput('');
     setItemQtyInput('1');
+    setItemUnit('piece');
     setShowNewProductModal(false);
     setFeedback({
       type: 'success',
       msg: isAr
-        ? `✅ تم تسجيل "${cleanName}" (${cleanPrice.toFixed(2)} ${currencySymbol}) وإضافتها للفاتورة`
+        ? `✅ تم تسجيل "${cleanName}" (${cleanPrice.toFixed(2)} ${currencySymbol} / ${getUnitLabel(newProdStockUnit)}) وإضافتها للفاتورة`
         : `✅ Registered "${cleanName}" and added to invoice`
     });
     window.setTimeout(() => itemNameRef.current?.focus(), 20);
@@ -276,10 +312,11 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
       setNewProdError(isAr ? 'أدخل ثمن البيع صحيح (أكبر من 0)' : 'Please enter a valid selling price');
       return;
     }
-    addLineOrIncrement(cleanName, Number(parsedPrice.toFixed(2)), newProdQty);
+    addLineOrIncrement(cleanName, Number(parsedPrice.toFixed(2)), newProdQty, newProdInvoiceUnit);
     setItemName('');
     setItemPriceInput('');
     setItemQtyInput('1');
+    setItemUnit('piece');
     setShowNewProductModal(false);
     if (settings.enableSoundEffects) playSound('beep');
     window.setTimeout(() => itemNameRef.current?.focus(), 20);
@@ -324,10 +361,11 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
     if (existingProduct) {
       const effectivePrice =
         parsedPrice !== null && parsedPrice > 0 ? parsedPrice : existingProduct.price;
-      addLineOrIncrement(existingProduct.name, effectivePrice, qty);
+      addLineOrIncrement(existingProduct.name, effectivePrice, qty, itemUnit);
       setItemName('');
       setItemPriceInput('');
       setItemQtyInput('1');
+      setItemUnit('piece');
       setShowProductSuggestions(false);
       if (settings.enableSoundEffects) playSound('beep');
       itemNameRef.current?.focus();
@@ -343,7 +381,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
       return;
     }
 
-    handleOpenNewProductModal(qty);
+    handleOpenNewProductModal(qty, itemUnit);
   };
 
   const handleRemoveDraftItem = (id: string) => {
@@ -395,7 +433,8 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
       items: draftItems.map((it) => ({
         name: it.name,
         price: it.price,
-        quantity: it.quantity
+        quantity: it.quantity,
+        unitType: it.unitType
       })),
       taxRatePct
     });
@@ -700,7 +739,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
         {/* Row 2: Add Item Form */}
         <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800">
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-            <div className="sm:col-span-5 relative">
+            <div className="sm:col-span-4 relative">
               <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
                 {isAr ? 'السلعة (بحث سريع أو تسجيل جديد)' : 'Item (Search or Add New)'}
               </label>
@@ -728,7 +767,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                       }
                     }
                   }}
-                  placeholder={isAr ? 'السلعة (مثال: مطيشة)' : 'Item name e.g. Tomato'}
+                  placeholder={isAr ? 'كتب اسم السلعة... مثال: فول غليظ' : 'Item name e.g. Tomato'}
                   className="w-full py-2.5 pr-9 pl-3 rtl:pr-9 rtl:pl-3 text-sm font-semibold bg-[#D6E8B0]/65 dark:bg-emerald-950/40 border border-[#9dbb6d] dark:border-emerald-700 rounded-xl text-slate-900 dark:text-white placeholder:text-slate-600/80 dark:placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
@@ -744,7 +783,10 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                         onMouseDown={(e) => {
                           e.preventDefault();
                           const parsedQty = parseMoroccanNumber(itemQtyInput);
-                          handleOpenNewProductModal(parsedQty !== null && parsedQty > 0 ? parsedQty : 1);
+                          handleOpenNewProductModal(
+                            parsedQty !== null && parsedQty > 0 ? parsedQty : 1,
+                            itemUnit
+                          );
                         }}
                         className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-2xs transition-colors"
                       >
@@ -767,7 +809,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                             {p.name}
                           </div>
                           <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                            {p.price.toFixed(2)} {currencySymbol} -{' '}
+                            {p.price.toFixed(2)} {currencySymbol} / {getUnitLabel(p.unitType)} -{' '}
                             {isAr ? `المخزون: ${p.stock}` : `Stock: ${p.stock}`}
                           </div>
                         </div>
@@ -781,9 +823,9 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
               )}
             </div>
 
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2">
               <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                {isAr ? `الثمن (${currencySymbol})` : `Price (${currencySymbol})`}
+                {isAr ? `ثمن البيع (${currencySymbol})` : `Price (${currencySymbol})`}
               </label>
               <input
                 type="text"
@@ -796,7 +838,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                     handleAddDraftItem();
                   }
                 }}
-                placeholder={isAr ? 'الثمن - مثلا 2.60' : 'Price e.g. 2.60'}
+                placeholder={isAr ? 'مثال: 7' : 'e.g. 7'}
                 className="w-full py-2.5 px-3 text-sm font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
               />
             </div>
@@ -819,6 +861,21 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                 placeholder="1"
                 className="w-full py-2.5 px-3 text-sm font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
               />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                {isAr ? 'الوحدة' : 'Unit'}
+              </label>
+              <select
+                value={itemUnit}
+                onChange={(e) => setItemUnit(e.target.value as QuickUnit)}
+                className="w-full py-2.5 px-2.5 text-sm font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="piece">{isAr ? 'حبة' : 'pcs'}</option>
+                <option value="kg">{isAr ? 'كيلوغرام' : 'kg'}</option>
+                <option value="liter">{isAr ? 'لتر' : 'L'}</option>
+              </select>
             </div>
 
             <div className="sm:col-span-2">
@@ -884,8 +941,8 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                             >
                               <Minus className="w-3 h-3" />
                             </button>
-                            <span className="min-w-[28px] text-center font-mono tabular-nums font-bold text-sm">
-                              {it.quantity}
+                            <span className="min-w-[44px] text-center font-mono tabular-nums font-bold text-sm">
+                              {it.quantity} {getUnitLabel(it.unitType)}
                             </span>
                             <button
                               type="button"
@@ -1111,7 +1168,9 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                 </h4>
                 <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
                   {newProdName}
-                  {newProdPriceInput ? ` · ${newProdPriceInput} ${currencySymbol}` : ''}
+                  {newProdPriceInput
+                    ? ` · ${newProdPriceInput} ${currencySymbol} / ${getUnitLabel(newProdInvoiceUnit)}`
+                    : ''}
                 </p>
               </div>
               <button
@@ -1166,17 +1225,28 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   {isAr ? 'شحال عندك في المخزون؟' : 'Current Stock'}
                 </label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={newProdStockInput}
-                  onChange={(e) => {
-                    setNewProdStockInput(sanitizeDecimalInput(e.target.value));
-                    setNewProdError(null);
-                  }}
-                  placeholder={isAr ? 'شحال عندك في المخزون؟' : 'Stock quantity'}
-                  className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={newProdStockInput}
+                    onChange={(e) => {
+                      setNewProdStockInput(sanitizeDecimalInput(e.target.value));
+                      setNewProdError(null);
+                    }}
+                    placeholder={isAr ? 'شحال عندك في المخزون؟' : 'Stock quantity'}
+                    className="flex-1 min-w-0 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                  />
+                  <select
+                    value={newProdStockUnit}
+                    onChange={(e) => setNewProdStockUnit(e.target.value as QuickUnit)}
+                    className="w-28 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                  >
+                    <option value="piece">{isAr ? 'حبة' : 'pcs'}</option>
+                    <option value="kg">{isAr ? 'كيلوغرام' : 'kg'}</option>
+                    <option value="liter">{isAr ? 'لتر' : 'L'}</option>
+                  </select>
+                </div>
               </div>
             </div>
 

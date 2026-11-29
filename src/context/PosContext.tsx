@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useMemo, useRef,
 import {
   Product,
   ProductBatch,
+  UnitType,
   Category,
   CartItem,
   Customer,
@@ -240,7 +241,7 @@ interface PosContextType {
   // Cart & Active Ticket
   cart: CartItem[];
   addToCart: (product: Product, variantId?: string, modifiers?: { id: string; name: string; price: number }[], customQuantity?: number) => void;
-  addCustomItemToCart: (name: string, price: number, quantity?: number) => void;
+  addCustomItemToCart: (name: string, price: number, quantity?: number, unitType?: UnitType) => void;
   updateCartItemQuantity: (cartItemId: string, delta: number) => void;
   setCartItemQuantity: (cartItemId: string, quantity: number) => void;
   removeCartItem: (cartItemId: string) => void;
@@ -299,7 +300,7 @@ interface PosContextType {
     customerName?: string;
     customerPhone?: string;
     paymentMethod: 'cash' | 'credit';
-    items: Array<{ name: string; price: number; quantity: number }>;
+    items: Array<{ name: string; price: number; quantity: number; unitType?: UnitType }>;
     taxRatePct: number;
     note?: string;
   }) => Order;
@@ -1623,7 +1624,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     customerName?: string;
     customerPhone?: string;
     paymentMethod: 'cash' | 'credit';
-    items: Array<{ name: string; price: number; quantity: number }>;
+    items: Array<{ name: string; price: number; quantity: number; unitType?: UnitType }>;
     taxRatePct: number;
     note?: string;
   }): Order => {
@@ -1637,7 +1638,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       .map((it) => ({
         name: it.name.trim() || 'سلعة',
         price: Math.max(0, Number(Number(it.price || 0).toFixed(2))),
-        quantity: Math.max(0.01, Number(Number(it.quantity || 1).toFixed(3)))
+        quantity: Math.max(0.01, Number(Number(it.quantity || 1).toFixed(3))),
+        unitType: it.unitType
       }))
       .filter((it) => it.price >= 0 && it.quantity > 0);
 
@@ -1697,7 +1699,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         price: it.price,
         costPrice: unitCost,
         quantity: it.quantity,
-        unitType: matched?.unitType || 'piece',
+        unitType: it.unitType || matched?.unitType || 'piece',
         total: lineTotal,
         discount: 0
       };
@@ -3579,7 +3581,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  const addCustomItemToCart = (name: string, price: number, quantity = 1) => {
+  const addCustomItemToCart = (
+    name: string,
+    price: number,
+    quantity = 1,
+    unitType: UnitType = 'piece'
+  ) => {
     const cleanName = name.trim() || 'سلعة حرة';
     const cleanPrice = Math.max(0, Number(Number(price || 0).toFixed(2)));
     const cleanQty = quantity && Number(quantity) > 0 ? Number(Number(quantity).toFixed(3)) : 1;
@@ -3595,7 +3602,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       baseRetailPrice: cleanPrice,
       costPrice: 0,
       quantity: cleanQty,
-      unitType: 'piece'
+      unitType
     };
     setCart((prev) => [...prev, newItem]);
     if (settings.enableSoundEffects) {

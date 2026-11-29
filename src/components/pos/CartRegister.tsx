@@ -147,9 +147,11 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
   const [editingQtyDraft, setEditingQtyDraft] = useState<string>('');
 
   // Quick unlisted item ("سلعة وخا مكيناش في التطبيق بالثمن") + register-or-pass popup state
+  type QuickUnit = 'piece' | 'kg' | 'liter';
   const [customItemName, setCustomItemName] = useState('');
   const [customItemPrice, setCustomItemPrice] = useState('');
   const [customItemQty, setCustomItemQty] = useState('1');
+  const [customItemUnit, setCustomItemUnit] = useState<QuickUnit>('piece');
   const [customItemError, setCustomItemError] = useState<string | null>(null);
   const customItemNameRef = useRef<HTMLInputElement | null>(null);
   const [showRegisterQuickModal, setShowRegisterQuickModal] = useState(false);
@@ -157,15 +159,21 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
     name: string;
     price: number;
     qty: number;
+    unitType: QuickUnit;
   } | null>(null);
   const [quickCostInput, setQuickCostInput] = useState('');
   const [quickStockInput, setQuickStockInput] = useState('');
+  const [quickStockUnit, setQuickStockUnit] = useState<QuickUnit>('piece');
   const [quickModalError, setQuickModalError] = useState<string | null>(null);
+
+  const getQuickUnitLabel = (u: QuickUnit) =>
+    u === 'kg' ? (isAr ? 'كغ' : 'kg') : u === 'liter' ? (isAr ? 'لتر' : 'L') : isAr ? 'حبة' : 'pcs';
 
   const resetQuickItemInputs = () => {
     setCustomItemName('');
     setCustomItemPrice('');
     setCustomItemQty('1');
+    setCustomItemUnit('piece');
     setCustomItemError(null);
     window.setTimeout(() => customItemNameRef.current?.focus(), 20);
   };
@@ -208,10 +216,12 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
     setPendingQuickItem({
       name: cleanName,
       price: Number(parsedPrice.toFixed(2)),
-      qty
+      qty,
+      unitType: customItemUnit
     });
     setQuickCostInput('');
     setQuickStockInput('');
+    setQuickStockUnit(customItemUnit);
     setQuickModalError(null);
     setShowRegisterQuickModal(true);
   };
@@ -251,7 +261,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
       costPrice: finalCost,
       stock: finalStock,
       lowStockThreshold: 5,
-      unitType: 'piece'
+      unitType: quickStockUnit
     });
 
     if (!res.success || !res.product) {
@@ -267,7 +277,12 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
 
   const handlePassWithoutRegisterQuickItem = () => {
     if (!pendingQuickItem) return;
-    addCustomItemToCart(pendingQuickItem.name, pendingQuickItem.price, pendingQuickItem.qty);
+    addCustomItemToCart(
+      pendingQuickItem.name,
+      pendingQuickItem.price,
+      pendingQuickItem.qty,
+      pendingQuickItem.unitType
+    );
     setShowRegisterQuickModal(false);
     setPendingQuickItem(null);
     resetQuickItemInputs();
@@ -703,46 +718,60 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-1">
-              <input
-                ref={customItemNameRef}
-                type="text"
-                value={customItemName}
-                onChange={(e) => {
-                  setCustomItemName(e.target.value);
-                  if (customItemError) setCustomItemError(null);
-                }}
-                placeholder={isAr ? 'كتب اسم السلعة... مثال: فول غليظ' : 'Item name'}
-                className="flex-1 min-w-0 px-2 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
-              />
-              <input
-                type="text"
-                inputMode="decimal"
-                value={customItemPrice}
-                onChange={(e) => {
-                  setCustomItemPrice(sanitizeDecimalInput(e.target.value));
-                  if (customItemError) setCustomItemError(null);
-                }}
-                placeholder={isAr ? `ثمن البيع (${currencySymbol})` : 'Price'}
-                className="w-20 px-1.5 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
-              />
-              <input
-                type="text"
-                inputMode="decimal"
-                value={customItemQty}
-                onChange={(e) => setCustomItemQty(sanitizeDecimalInput(e.target.value))}
-                placeholder="1"
-                title={isAr ? 'الكمية' : 'Quantity'}
-                className="w-11 px-1 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
-              />
-              <button
-                type="submit"
-                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-0.5 shrink-0 transition-colors"
-                title={isAr ? '+ زيد في الفاتورة' : 'Add to invoice'}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{isAr ? 'زيد' : 'Add'}</span>
-              </button>
+            <div className="space-y-1">
+              <div className="flex items-center gap-1">
+                <input
+                  ref={customItemNameRef}
+                  type="text"
+                  value={customItemName}
+                  onChange={(e) => {
+                    setCustomItemName(e.target.value);
+                    if (customItemError) setCustomItemError(null);
+                  }}
+                  placeholder={isAr ? 'كتب اسم السلعة... مثال: فول غليظ' : 'Item name'}
+                  className="flex-1 min-w-0 px-2 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-0.5 shrink-0 transition-colors"
+                  title={isAr ? '+ زيد في الفاتورة' : 'Add to invoice'}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'زيد' : 'Add'}</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={customItemPrice}
+                  onChange={(e) => {
+                    setCustomItemPrice(sanitizeDecimalInput(e.target.value));
+                    if (customItemError) setCustomItemError(null);
+                  }}
+                  placeholder={isAr ? `ثمن البيع (${currencySymbol})` : 'Price'}
+                  className="flex-1 min-w-0 px-2 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                />
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={customItemQty}
+                  onChange={(e) => setCustomItemQty(sanitizeDecimalInput(e.target.value))}
+                  placeholder="1"
+                  title={isAr ? 'الكمية' : 'Quantity'}
+                  className="w-14 px-1.5 py-1 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                />
+                <select
+                  value={customItemUnit}
+                  onChange={(e) => setCustomItemUnit(e.target.value as QuickUnit)}
+                  aria-label={isAr ? 'الوحدة' : 'Unit'}
+                  className="w-24 px-1.5 py-1 text-xs font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="piece">{isAr ? 'حبة' : 'pcs'}</option>
+                  <option value="kg">{isAr ? 'كيلوغرام' : 'kg'}</option>
+                  <option value="liter">{isAr ? 'لتر' : 'L'}</option>
+                </select>
+              </div>
             </div>
           </form>
         </div>
@@ -1044,6 +1073,10 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                             ? isAr
                               ? ' كغ'
                               : ' kg'
+                            : item.unitType === 'liter'
+                            ? isAr
+                              ? ' لتر'
+                              : ' L'
                             : ''}
                         </button>
                       )}
@@ -1520,7 +1553,8 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                     {isAr ? 'تسجيل سلعة جديدة' : 'Register New Product'}
                   </h3>
                   <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 truncate">
-                    {pendingQuickItem.name} · {pendingQuickItem.price.toFixed(2)} {currencySymbol}
+                    {pendingQuickItem.name} · {pendingQuickItem.price.toFixed(2)} {currencySymbol} /{' '}
+                    {getQuickUnitLabel(pendingQuickItem.unitType)}
                     {pendingQuickItem.qty !== 1 ? ` × ${pendingQuickItem.qty}` : ''}
                   </p>
                 </div>
@@ -1582,17 +1616,29 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   {isAr ? 'شحال عندك في المخزون؟' : 'Current Stock Quantity'}
                 </label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={quickStockInput}
-                  onChange={(e) => {
-                    setQuickStockInput(sanitizeDecimalInput(e.target.value));
-                    if (quickModalError) setQuickModalError(null);
-                  }}
-                  placeholder={isAr ? 'شحال عندك في المخزون؟' : 'Stock quantity'}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={quickStockInput}
+                    onChange={(e) => {
+                      setQuickStockInput(sanitizeDecimalInput(e.target.value));
+                      if (quickModalError) setQuickModalError(null);
+                    }}
+                    placeholder={isAr ? 'شحال عندك في المخزون؟' : 'Stock quantity'}
+                    className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                  />
+                  <select
+                    value={quickStockUnit}
+                    onChange={(e) => setQuickStockUnit(e.target.value as QuickUnit)}
+                    aria-label={isAr ? 'وحدة المخزون' : 'Stock unit'}
+                    className="w-28 px-2.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                  >
+                    <option value="piece">{isAr ? 'حبة' : 'pcs'}</option>
+                    <option value="kg">{isAr ? 'كيلوغرام' : 'kg'}</option>
+                    <option value="liter">{isAr ? 'لتر' : 'L'}</option>
+                  </select>
+                </div>
               </div>
             </div>
 
