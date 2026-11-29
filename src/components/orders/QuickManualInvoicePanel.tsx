@@ -14,7 +14,9 @@ import {
   Trash2,
   User,
   AlertCircle,
-  X
+  X,
+  Search,
+  Minus
 } from 'lucide-react';
 
 interface DraftLineItem {
@@ -35,7 +37,16 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
   onOrderSaved,
   onClose
 }) => {
-  const { customers, products, createManualInvoice, currencySymbol, settings, language } = usePos();
+  const {
+    customers,
+    products,
+    categories,
+    addProduct,
+    createManualInvoice,
+    currencySymbol,
+    settings,
+    language
+  } = usePos();
   const isAr = language === 'ar';
 
   // Customer & Payment state
@@ -50,6 +61,13 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
   const [showProductSuggestions, setShowProductSuggestions] = useState(false);
   const [itemPriceInput, setItemPriceInput] = useState('');
   const [itemQtyInput, setItemQtyInput] = useState('1');
+
+  // Register New Product Modal state (+ سجلها سلعة جديدة)
+  const [showNewProductModal, setShowNewProductModal] = useState(false);
+  const [newProdName, setNewProdName] = useState('');
+  const [newProdPriceInput, setNewProdPriceInput] = useState('');
+  const [newProdStockInput, setNewProdStockInput] = useState('100');
+  const [newProdError, setNewProdError] = useState<string | null>(null);
 
   // Draft lines & optional tax state
   const [draftItems, setDraftItems] = useState<DraftLineItem[]>([]);
@@ -81,10 +99,20 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
   const filteredProducts = useMemo(() => {
     const q = itemName.trim().toLowerCase();
     if (!q) return [];
+    const catMap = new Map(categories.map((c) => [c.id, `${c.name} ${c.nameEn}`.toLowerCase()]));
     return products
-      .filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q))
-      .slice(0, 6);
-  }, [products, itemName]);
+      .filter((p) => {
+        const catKeywords = catMap.get(p.categoryId) || '';
+        return (
+          p.name.toLowerCase().includes(q) ||
+          (p.nameEn && p.nameEn.toLowerCase().includes(q)) ||
+          p.sku.toLowerCase().includes(q) ||
+          (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+          catKeywords.includes(q)
+        );
+      })
+      .slice(0, 10);
+  }, [products, categories, itemName]);
 
   const subtotal = useMemo(
     () =>
@@ -110,6 +138,116 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
     () => Number((subtotal + taxAmount).toFixed(2)),
     [subtotal, taxAmount]
   );
+
+  const addLineOrIncrement = (name: string, price: number, quantity = 1) => {
+    const cleanName = name.trim();
+    const cleanPrice = Number(price.toFixed(2));
+    const cleanQty = Number(quantity.toFixed(3));
+    setDraftItems((prev) => {
+      const existingIdx = prev.findIndex(
+        (it) => it.name.trim().toLowerCase() === cleanName.toLowerCase() && it.price === cleanPrice
+      );
+      if (existingIdx !== -1) {
+        return prev.map((it, idx) =>
+          idx === existingIdx
+            ? { ...it, quantity: Number((it.quantity + cleanQty).toFixed(3)) }
+            : it
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: cleanName,
+          price: cleanPrice,
+          quantity: cleanQty
+        }
+      ];
+    });
+  };
+
+  const handleSelectCatalogProduct = (prod: { name: string; price: number }) => {
+    setFeedback(null);
+    addLineOrIncrement(prod.name, prod.price, 1);
+    setItemName('');
+    setItemPriceInput('');
+    setItemQtyInput('1');
+    setShowProductSuggestions(false);
+    if (settings.enableSoundEffects) playSound('beep');
+    window.setTimeout(() => itemNameRef.current?.focus(), 10);
+  };
+
+  const handleOpenNewProductModal = () => {
+    setNewProdName(itemName.trim());
+    setNewProdPriceInput(itemPriceInput.trim());
+    setNewProdStockInput('100');
+    setNewProdError(null);
+    setShowProductSuggestions(false);
+    setShowNewProductModal(true);
+  };
+
+  const handleConfirmRegisterNewProduct = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newProdName.trim();
+    const parsedPrice = parseMoroccanNumber(newProdPriceInput);
+    const parsedStock = parseMoroccanNumber(newProdStockInput);
+
+    if (!cleanName) {
+      setNewProdError(isAr ? 'أدخل سمية السلعة أولاً' : 'Product name is required');
+      return;
+    }
+    if (parsedPrice === null || parsedPrice <= 0) {
+      if (settings.enableSoundEffects) playSound('error');
+      setNewProdError(isAr ? 'أدخل الثمن صحيح (أكبر من 0)' : 'Please enter a valid price');
+      return;
+    }
+
+    const cleanPrice = Number(parsedPrice.toFixed(2));
+    const cleanStock = parsedStock !== null && parsedStock >= 0 ? Math.round(parsedStock) : 100;
+    const defaultCategory = categories.find((c) => c.id !== 'cat-all') || categories[0];
+
+    const res = addProduct({
+      name: cleanName,
+      nameEn: cleanName,
+      sku: `SKU-${Date.now().toString().slice(-6)}`,
+      barcode: '',
+      categoryId: defaultCategory?.id || 'cat-1',
+      price: cleanPrice,
+      costPrice: Number((cleanPrice * 0.8).toFixed(2)),
+      stock: cleanStock,
+      lowStockThreshold: 5,
+      unitType: 'piece'
+    });
+
+    if (!res.success) {
+      setNewProdError(res.message || (isAr ? 'تعذر تسجيل السلعة' : 'Could not register product'));
+      return;
+    }
+
+    addLineOrIncrement(cleanName, cleanPrice, 1);
+    setItemName('');
+    setItemPriceInput('');
+    setItemQtyInput('1');
+    setShowNewProductModal(false);
+    setFeedback({
+      type: 'success',
+      msg: isAr
+        ? `✅ تم تسجيل "${cleanName}" (${cleanPrice.toFixed(2)} ${currencySymbol}) وإضافتها للفاتورة`
+        : `✅ Registered "${cleanName}" and added to invoice`
+    });
+    window.setTimeout(() => itemNameRef.current?.focus(), 20);
+  };
+
+  const handleAdjustDraftQty = (id: string, delta: number) => {
+    setDraftItems((prev) =>
+      prev
+        .map((it) =>
+          it.id === id ? { ...it, quantity: Number((it.quantity + delta).toFixed(3)) } : it
+        )
+        .filter((it) => it.quantity > 0)
+    );
+    if (settings.enableSoundEffects) playSound('click');
+  };
 
   const handleAddDraftItem = () => {
     setFeedback(null);
@@ -137,16 +275,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
     }
 
     const qty = parsedQty !== null && parsedQty > 0 ? parsedQty : 1;
-
-    setDraftItems((prev) => [
-      ...prev,
-      {
-        id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: cleanName,
-        price: Number(parsedPrice.toFixed(2)),
-        quantity: Number(qty.toFixed(3))
-      }
-    ]);
+    addLineOrIncrement(cleanName, parsedPrice, qty);
 
     setItemName('');
     setItemPriceInput('');
@@ -410,47 +539,80 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
             <div className="sm:col-span-5 relative">
               <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                {isAr ? 'السلعة' : 'Item'}
+                {isAr ? 'السلعة (بحث سريع أو تسجيل جديد)' : 'Item (Search or Add New)'}
               </label>
-              <input
-                ref={itemNameRef}
-                type="text"
-                value={itemName}
-                onFocus={() => setShowProductSuggestions(true)}
-                onBlur={() => setTimeout(() => setShowProductSuggestions(false), 160)}
-                onChange={(e) => {
-                  setItemName(e.target.value);
-                  setShowProductSuggestions(true);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddDraftItem();
-                  }
-                }}
-                placeholder={isAr ? 'السلعة - مثلا: زبدة' : 'Item name e.g. Butter'}
-                className="w-full py-2.5 px-3 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
-              />
-              {showProductSuggestions && filteredProducts.length > 0 && (
-                <div className="absolute z-20 mt-1 w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg max-h-44 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredProducts.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        setItemName(p.name);
-                        setItemPriceInput(String(p.price));
-                        setShowProductSuggestions(false);
-                      }}
-                      className="w-full px-3 py-2 text-right rtl:text-right ltr:text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <span className="font-bold text-slate-900 dark:text-white">{p.name}</span>
-                      <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                        {p.price.toFixed(2)} {currencySymbol}
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-600 dark:text-emerald-300 absolute right-3 rtl:right-3 rtl:left-auto left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  ref={itemNameRef}
+                  type="text"
+                  value={itemName}
+                  onFocus={() => setShowProductSuggestions(true)}
+                  onBlur={() => setTimeout(() => setShowProductSuggestions(false), 180)}
+                  onChange={(e) => {
+                    setItemName(e.target.value);
+                    setShowProductSuggestions(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (itemPriceInput.trim()) {
+                        handleAddDraftItem();
+                      } else if (filteredProducts.length === 1) {
+                        handleSelectCatalogProduct(filteredProducts[0]);
+                      } else if (itemName.trim() && filteredProducts.length === 0) {
+                        handleOpenNewProductModal();
+                      }
+                    }
+                  }}
+                  placeholder={isAr ? 'السلعة (مثال: مطيشة)' : 'Item name e.g. Tomato'}
+                  className="w-full py-2.5 pr-9 pl-3 rtl:pr-9 rtl:pl-3 text-sm font-semibold bg-[#D6E8B0]/65 dark:bg-emerald-950/40 border border-[#9dbb6d] dark:border-emerald-700 rounded-xl text-slate-900 dark:text-white placeholder:text-slate-600/80 dark:placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+              {showProductSuggestions && itemName.trim().length > 0 && (
+                <div className="absolute z-30 mt-1.5 w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredProducts.length === 0 ? (
+                    <div className="p-3 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        {isAr ? `ما كايناش "${itemName.trim()}"` : `Not found "${itemName.trim()}"`}
                       </span>
-                    </button>
-                  ))}
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleOpenNewProductModal();
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-2xs transition-colors"
+                      >
+                        {isAr ? '+ سجلها سلعة جديدة' : '+ Register New Item'}
+                      </button>
+                    </div>
+                  ) : (
+                    filteredProducts.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleSelectCatalogProduct(p);
+                        }}
+                        className="w-full px-3 py-2.5 text-right rtl:text-right ltr:text-left hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center justify-between gap-2 transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                            {p.name}
+                          </div>
+                          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                            {p.price.toFixed(2)} {currencySymbol} -{' '}
+                            {isAr ? `المخزون: ${p.stock}` : `Stock: ${p.stock}`}
+                          </div>
+                        </div>
+                        <span className="px-2 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-black shrink-0">
+                          + {isAr ? 'أضف' : 'Add'}
+                        </span>
+                      </button>
+                    ))
+                  )}
                 </div>
               )}
             </div>
@@ -548,8 +710,28 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                         <td className="py-3 px-3 text-center font-mono tabular-nums text-sm">
                           {it.price.toFixed(2)} {currencySymbol}
                         </td>
-                        <td className="py-3 px-3 text-center font-mono tabular-nums font-bold text-sm">
-                          {it.quantity}
+                        <td className="py-2.5 px-3 text-center">
+                          <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustDraftQty(it.id, -1)}
+                              className="w-6 h-6 rounded-md bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 flex items-center justify-center transition-colors"
+                              title={isAr ? 'نقص' : 'Decrease'}
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="min-w-[28px] text-center font-mono tabular-nums font-bold text-sm">
+                              {it.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustDraftQty(it.id, 1)}
+                              className="w-6 h-6 rounded-md bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 hover:text-emerald-600 flex items-center justify-center transition-colors"
+                              title={isAr ? 'زيد' : 'Increase'}
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-center font-mono tabular-nums font-black text-emerald-700 dark:text-emerald-400 text-sm">
                           {lineTotal.toFixed(2)} {currencySymbol}
@@ -660,6 +842,96 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
           </div>
         </div>
       </div>
+
+      {/* Register New Product Modal (+ سجلها سلعة جديدة -> زيد و سجل) */}
+      {showNewProductModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={() => setShowNewProductModal(false)}
+        >
+          <form
+            onSubmit={handleConfirmRegisterNewProduct}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-emerald-200 dark:border-emerald-800/70 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="font-black text-base text-slate-900 dark:text-white">
+                  {isAr ? `سلعة جديدة: ${newProdName}` : `New Item: ${newProdName}`}
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {isAr
+                    ? 'غادي تسجل هاد السلعة فالمخزون وتزاد مباشرة للفاتورة'
+                    : 'This item will be saved to inventory and added to the invoice'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNewProductModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {isAr ? `الثمن (${currencySymbol})` : `Price (${currencySymbol})`}
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={newProdPriceInput}
+                  onChange={(e) => {
+                    setNewProdPriceInput(sanitizeDecimalInput(e.target.value));
+                    setNewProdError(null);
+                  }}
+                  placeholder="0.00"
+                  autoFocus
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-base font-mono font-black text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {isAr ? 'الكمية فالمخزون' : 'Initial Stock'}
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={newProdStockInput}
+                  onChange={(e) => setNewProdStockInput(e.target.value.replace(/\D/g, ''))}
+                  placeholder="100"
+                  className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+            </div>
+
+            {newProdError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
+                {newProdError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowNewProductModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-xs"
+              >
+                {isAr ? 'زيد و سجل' : 'Add & Save'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

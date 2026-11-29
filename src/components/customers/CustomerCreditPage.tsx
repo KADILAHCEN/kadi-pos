@@ -12,6 +12,8 @@ import {
   CreditCard,
   DollarSign,
   Edit3,
+  Eye,
+  EyeOff,
   FileText,
   History,
   Lock,
@@ -123,6 +125,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
   const [editEmail, setEditEmail] = useState(customer.email || '');
   const [editLimit, setEditLimit] = useState(customer.creditLimit ? String(customer.creditLimit) : '');
   const [editNotes, setEditNotes] = useState(customer.notes || '');
+  const [showProfit, setShowProfit] = useState(false);
 
   // Ledger row edit / delete / custom entry modals
   const [editingTx, setEditingTx] = useState<CreditTransaction | null>(null);
@@ -154,6 +157,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     setPayAmount('');
     setPayNotes('');
     setActionBanner(null);
+    setShowProfit(false);
   }, [customer.id, customer.name, customer.phone, customer.email, customer.creditLimit, customer.notes]);
 
   const stats = useMemo(() => {
@@ -172,6 +176,26 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     const isNearLimit = limit > 0 && !isOverLimit && limitUsagePct >= 80;
     const remainingLimit = limit > 0 ? Math.max(0, limit - customer.balance) : 0;
 
+    const completedCustOrders = customerOrders.filter((o) => o.status === 'completed');
+    const targetProfitOrders = completedCustOrders.some((o) => o.paymentMethod === 'credit')
+      ? completedCustOrders.filter((o) => o.paymentMethod === 'credit')
+      : completedCustOrders;
+    const totalOrderRevenue = targetProfitOrders.reduce((s, o) => s + (o.grandTotal || 0), 0);
+    const totalOrderProfit = Number(
+      targetProfitOrders
+        .reduce(
+          (s, o) =>
+            s +
+            (typeof o.profitTotal === 'number'
+              ? o.profitTotal
+              : Math.max(0, (o.grandTotal || 0) - (o.costTotal || 0))),
+          0
+        )
+        .toFixed(2)
+    );
+    const profitMarginPct =
+      totalOrderRevenue > 0 ? Number(((totalOrderProfit / totalOrderRevenue) * 100).toFixed(1)) : 0;
+
     return {
       totalDebtTaken,
       totalPayments,
@@ -181,9 +205,11 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
       limitUsagePct,
       isOverLimit,
       isNearLimit,
-      remainingLimit
+      remainingLimit,
+      totalOrderProfit,
+      profitMarginPct
     };
-  }, [transactions, customer.balance, customer.creditLimit]);
+  }, [transactions, customerOrders, customer.balance, customer.creditLimit]);
 
   const filteredTransactions = useMemo(() => {
     const q = txSearch.trim().toLowerCase();
@@ -539,7 +565,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
 
           {/* Highlighted Live Balance Box */}
           <div
-            className={`px-5 py-3.5 rounded-2xl border min-w-[215px] text-end ${
+            className={`px-5 py-3.5 rounded-2xl border min-w-[235px] text-end ${
               stats.isOverLimit
                 ? 'bg-rose-50/70 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
                 : customer.balance > 0
@@ -547,9 +573,29 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                 : 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
             }`}
           >
-            <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-              {isAr ? 'الدين الحالي المعلق بذمة الزبون' : 'Current Credit Balance'}
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                {isAr ? 'الدين الحالي المعلق بذمة الزبون' : 'Current Credit Balance'}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProfit((prev) => !prev)}
+                className="p-1 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-100/80 dark:hover:bg-amber-900/50 transition-colors shrink-0"
+                title={
+                  isAr
+                    ? showProfit
+                      ? 'إخفاء الأرباح والنسبة'
+                      : 'إظهار الأرباح والنسبة'
+                    : showProfit
+                    ? 'Hide profit & margin'
+                    : 'Show profit & margin'
+                }
+                aria-label={isAr ? 'إظهار أو إخفاء الأرباح' : 'Toggle profit visibility'}
+              >
+                {showProfit ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+              </button>
             </div>
+
             <div
               className={`text-2xl sm:text-3xl font-extrabold tabular-nums mt-1 ${
                 stats.isOverLimit
@@ -562,6 +608,23 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
               {customer.balance.toFixed(2)}{' '}
               <span className="text-sm font-bold">{currencySymbol}</span>
             </div>
+
+            {showProfit && (
+              <div className="mt-2.5 pt-2 border-t border-amber-300/70 dark:border-amber-700/60 space-y-1 text-xs font-bold tabular-nums">
+                <div className="flex items-center justify-between gap-3 text-slate-800 dark:text-slate-100">
+                  <span>{isAr ? 'الأرباح:' : 'Profit:'}</span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-black">
+                    {stats.totalOrderProfit.toFixed(2)} {currencySymbol}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-3 text-slate-700 dark:text-slate-300">
+                  <span>{isAr ? 'النسبة:' : 'Margin:'}</span>
+                  <span className="font-black text-amber-700 dark:text-amber-300">
+                    {stats.profitMarginPct}%
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
