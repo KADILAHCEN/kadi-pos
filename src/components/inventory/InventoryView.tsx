@@ -1293,76 +1293,310 @@ export const InventoryView: React.FC = () => {
               </div>
             )}
 
-            {/* Table */}
+            {/* Table (Desktop/Tablet horizontal scroll) + Mobile Cards (<640px) */}
             <div className="flex-1 overflow-y-auto">
-              <table className="w-full text-left rtl:text-right border-collapse text-xs">
-                <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/80 backdrop-blur-xs text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-700">
-                  <tr>
-                    <th className="py-3 px-3 w-10 text-center">
+              {/* Mobile Card View */}
+              <div className="sm:hidden p-3 space-y-2.5 bg-slate-50/70 dark:bg-slate-950/40">
+                {paginatedProducts.length > 0 && (
+                  <div className="flex items-center justify-between px-2 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300">
+                    <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={isAllPageSelected}
                         onChange={toggleSelectPage}
                         className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-slate-700 cursor-pointer"
-                        title={isAr ? 'تحديد كل الصفحة' : 'Select all on page'}
                       />
-                    </th>
-                    <th
-                      onClick={() => handleSortClick('name')}
-                      className="py-3 px-4 cursor-pointer select-none group hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
-                      title={isAr ? 'انقر للترتيب حسب اسم المنتج' : 'Click to sort by product name'}
+                      <span>{isAr ? 'تحديد كل الصفحة' : 'Select all on page'}</span>
+                    </label>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {paginatedProducts.length}
+                    </span>
+                  </div>
+                )}
+
+                {paginatedProducts.map((p) => {
+                  const unitProfit = p.price - p.costPrice;
+                  const marginPercent = p.price > 0 ? ((unitProfit / p.price) * 100).toFixed(1) : '0';
+                  const isBelowFive = p.stock > 0 && p.stock < 5;
+                  const isLow = p.stock > 0 && (isBelowFive || p.stock <= p.lowStockThreshold);
+                  const isOut = p.stock <= 0;
+                  const isSelected = selectedProductIds.has(p.id);
+                  const isHighlighted = highlightedProductId === p.id;
+                  const marginNum = Number(marginPercent);
+                  const profitColor =
+                    unitProfit < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : marginNum < 15
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400';
+
+                  let expiryText: string | null = null;
+                  let expiryClass = 'text-slate-500 dark:text-slate-400';
+                  if (p.expiryDate) {
+                    const exp = new Date(p.expiryDate);
+                    if (!isNaN(exp.getTime())) {
+                      const todayTime = new Date().setHours(0, 0, 0, 0);
+                      const expTime = exp.setHours(0, 0, 0, 0);
+                      const diffDays = Math.round((expTime - todayTime) / (1000 * 60 * 60 * 24));
+                      if (diffDays < 0) {
+                        expiryText = isAr ? 'منتهي الصلاحية' : 'Expired';
+                        expiryClass = 'text-rose-600 dark:text-rose-400 font-black';
+                      } else if (diffDays <= 30) {
+                        expiryText = isAr ? `ينتهي خلال ${diffDays} يوم` : `${diffDays}d left`;
+                        expiryClass = 'text-amber-600 dark:text-amber-400 font-black';
+                      } else {
+                        expiryText = p.expiryDate;
+                      }
+                    }
+                  }
+
+                  return (
+                    <div
+                      key={p.id}
+                      className={`rounded-2xl p-3 border shadow-xs space-y-2 transition-colors ${
+                        isHighlighted
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 ring-2 ring-emerald-500'
+                          : isSelected
+                          ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                      }`}
                     >
-                      <div className="flex items-center gap-1.5">
-                        <span>{t.product_name}</span>
-                        {renderSortIndicator('name')}
+                      <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectProduct(p.id)}
+                            className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-slate-700 shrink-0"
+                          />
+                          {p.image ? (
+                            <img
+                              src={p.image}
+                              alt={p.name}
+                              referrerPolicy="no-referrer"
+                              className="w-9 h-9 object-cover rounded-xl border border-slate-200 dark:border-slate-700 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-xl bg-emerald-600 flex items-center justify-center text-white font-bold shrink-0 text-xs">
+                              {p.name.slice(0, 2)}
+                            </div>
+                          )}
+                          <div
+                            onClick={() => setEditingProduct(p)}
+                            className="min-w-0 cursor-pointer"
+                          >
+                            <div className="font-black text-sm text-slate-900 dark:text-white truncate">
+                              {isAr ? p.name : p.nameEn}
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-mono truncate">
+                              {p.sku} {p.barcode ? `· ${p.barcode}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 text-[11px] font-black rounded-lg tabular-nums shrink-0 ${
+                            isOut
+                              ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400'
+                              : isLow
+                              ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-400'
+                              : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
+                          }`}
+                        >
+                          {p.stock} {getUnitName(p.unitType)}
+                        </span>
                       </div>
-                    </th>
-                    <th className="py-3 px-3">{t.unit_type}</th>
-                    <th
-                      onClick={() => handleSortClick('costPrice')}
-                      className="py-3 px-3 font-mono cursor-pointer select-none group hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
-                      title={isAr ? 'انقر للترتيب حسب سعر التكلفة' : 'Click to sort by cost price'}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span>{t.cost}</span>
-                        {renderSortIndicator('costPrice')}
+
+                      <div className="space-y-1 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-500 dark:text-slate-400">{t.unit_type}</span>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            {getUnitName(p.unitType)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-500 dark:text-slate-400">{t.cost}</span>
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {p.costPrice.toFixed(2)} {currencySymbol}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-500 dark:text-slate-400">{t.price}</span>
+                          <span className="font-mono font-black tabular-nums text-slate-900 dark:text-white">
+                            {p.price.toFixed(2)} {currencySymbol}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-500 dark:text-slate-400">{t.profit_margin}</span>
+                          <span className={`font-extrabold tabular-nums ${profitColor}`}>
+                            {unitProfit >= 0 ? '+' : ''}
+                            {marginPercent}% ({unitProfit >= 0 ? '+' : ''}
+                            {unitProfit.toFixed(2)} {currencySymbol})
+                          </span>
+                        </div>
+                        {expiryText && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-500 dark:text-slate-400">
+                              {isAr ? 'تاريخ الصلاحية' : 'Expiry Date'}
+                            </span>
+                            <span className={`font-mono text-[11px] ${expiryClass}`}>{expiryText}</span>
+                          </div>
+                        )}
                       </div>
-                    </th>
-                    <th
-                      onClick={() => handleSortClick('price')}
-                      className="py-3 px-3 font-mono cursor-pointer select-none group hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
-                      title={isAr ? 'انقر للترتيب حسب سعر البيع' : 'Click to sort by price'}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span>{t.price}</span>
-                        {renderSortIndicator('price')}
+
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              adjustStock(p.id, 10, isAr ? 'توريد سريع (+10)' : 'Quick restock (+10)', 'restock');
+                              setProductToast(isAr ? `✅ تزادت +10 لـ "${p.name}"` : `✅ Added +10 to "${p.name}"`);
+                              setTimeout(() => setProductToast(null), 2200);
+                            }}
+                            className="px-2 py-1 text-[11px] font-black rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300"
+                          >
+                            +10
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              adjustStock(p.id, 50, isAr ? 'توريد سريع (+50)' : 'Quick restock (+50)', 'restock');
+                              setProductToast(isAr ? `✅ تزادت +50 لـ "${p.name}"` : `✅ Added +50 to "${p.name}"`);
+                              setTimeout(() => setProductToast(null), 2200);
+                            }}
+                            className="px-2 py-1 text-[11px] font-black rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300"
+                          >
+                            +50
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedProductForAdjust(p);
+                              setShowAdjustModal(true);
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400"
+                          >
+                            {isAr ? 'تعديل / توريد' : 'Adjust'}
+                          </button>
+                          {p.unitType === 'box' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUnpackModalProduct(p);
+                                setUnpackBoxesCount('1');
+                                setUnpackChildId(p.boxChildProductId || '');
+                                setUnpackUnitsPerBox(String(p.unitsPerBox || 24));
+                              }}
+                              className="px-2 py-1 text-[11px] font-black rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
+                            >
+                              {isAr ? 'فك كرتون' : 'Unpack'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingProduct(p)}
+                            className="p-1.5 text-slate-600 hover:text-emerald-600 dark:text-slate-300 rounded-lg"
+                            title={isAr ? 'تعديل' : 'Edit'}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLabelPrintInitialProducts([p]);
+                              setShowLabelPrintModal(true);
+                            }}
+                            className="p-1.5 text-slate-600 hover:text-indigo-600 dark:text-slate-300 rounded-lg"
+                            title={isAr ? 'ملصق' : 'Label'}
+                          >
+                            <Barcode className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteProduct(p.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg"
+                            title={isAr ? 'حذف' : 'Delete'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </th>
-                    <th
-                      onClick={() => handleSortClick('margin')}
-                      className="py-3 px-3 cursor-pointer select-none group hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
-                      title={isAr ? 'انقر للترتيب حسب هامش الربح' : 'Click to sort by profit margin'}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span>{t.profit_margin}</span>
-                        {renderSortIndicator('margin')}
-                      </div>
-                    </th>
-                    <th
-                      onClick={() => handleSortClick('stock')}
-                      className="py-3 px-3 cursor-pointer select-none group hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
-                      title={isAr ? 'انقر للترتيب حسب مستوى المخزون (نواقص وفائض)' : 'Click to sort by stock level'}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span>{t.stock_qty}</span>
-                        {renderSortIndicator('stock')}
-                      </div>
-                    </th>
-                    <th className="py-3 px-3">{isAr ? 'تاريخ الصلاحية' : 'Expiry Date'}</th>
-                    <th className="py-3 px-4 text-center">{t.actions}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-900 dark:text-slate-100">
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop & Tablet Horizontal-Scroll Table */}
+              <div className="hidden sm:block overflow-x-auto">
+                <table className="w-full min-w-[820px] text-left rtl:text-right border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/80 backdrop-blur-xs text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                    <tr>
+                      <th className="py-3 px-3 w-10 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isAllPageSelected}
+                          onChange={toggleSelectPage}
+                          className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-slate-700 cursor-pointer"
+                          title={isAr ? 'تحديد كل الصفحة' : 'Select all on page'}
+                        />
+                      </th>
+                      <th
+                        onClick={() => handleSortClick('name')}
+                        className="py-3 px-4 cursor-pointer select-none group hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
+                        title={isAr ? 'انقر للترتيب حسب اسم المنتج' : 'Click to sort by product name'}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{t.product_name}</span>
+                          {renderSortIndicator('name')}
+                        </div>
+                      </th>
+                      <th className="py-3 px-3">{t.unit_type}</th>
+                      <th
+                        onClick={() => handleSortClick('costPrice')}
+                        className="py-3 px-3 font-mono cursor-pointer select-none group hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
+                        title={isAr ? 'انقر للترتيب حسب سعر التكلفة' : 'Click to sort by cost price'}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{t.cost}</span>
+                          {renderSortIndicator('costPrice')}
+                        </div>
+                      </th>
+                      <th
+                        onClick={() => handleSortClick('price')}
+                        className="py-3 px-3 font-mono cursor-pointer select-none group hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
+                        title={isAr ? 'انقر للترتيب حسب سعر البيع' : 'Click to sort by price'}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{t.price}</span>
+                          {renderSortIndicator('price')}
+                        </div>
+                      </th>
+                      <th
+                        onClick={() => handleSortClick('margin')}
+                        className="py-3 px-3 cursor-pointer select-none group hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
+                        title={isAr ? 'انقر للترتيب حسب هامش الربح' : 'Click to sort by profit margin'}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{t.profit_margin}</span>
+                          {renderSortIndicator('margin')}
+                        </div>
+                      </th>
+                      <th
+                        onClick={() => handleSortClick('stock')}
+                        className="py-3 px-3 cursor-pointer select-none group hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
+                        title={isAr ? 'انقر للترتيب حسب مستوى المخزون (نواقص وفائض)' : 'Click to sort by stock level'}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{t.stock_qty}</span>
+                          {renderSortIndicator('stock')}
+                        </div>
+                      </th>
+                      <th className="py-3 px-3">{isAr ? 'تاريخ الصلاحية' : 'Expiry Date'}</th>
+                      <th className="py-3 px-4 text-center">{t.actions}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-900 dark:text-slate-100 whitespace-nowrap">
                   {paginatedProducts.map((p) => {
                     const unitProfit = p.price - p.costPrice;
                     const marginPercent = p.price > 0 ? ((unitProfit / p.price) * 100).toFixed(1) : '0';
@@ -1614,6 +1848,7 @@ export const InventoryView: React.FC = () => {
                   })}
                 </tbody>
               </table>
+              </div>
             </div>
 
             {/* Pagination Controls Footer for 2,000+ products */}
@@ -1656,29 +1891,43 @@ export const InventoryView: React.FC = () => {
         {/* Tab 2: Stock Movement Audit Log */}
         {activeTab === 'movements' && (
           <div className="flex-1 overflow-y-auto">
-            <table className="w-full text-left rtl:text-right border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/80 backdrop-blur-xs text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-700">
-                <tr>
-                  <th className="py-3 px-4">{t.date_time}</th>
-                  <th className="py-3 px-4">{t.product_name}</th>
-                  <th className="py-3 px-3">{t.movement_type}</th>
-                  <th className="py-3 px-3">{t.quantity_changed}</th>
-                  <th className="py-3 px-3">{t.new_balance}</th>
-                  <th className="py-3 px-4">{t.reason}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-900 dark:text-slate-100 font-medium">
-                {stockMovements.map((mov) => {
+            {/* Mobile Cards View (< 640px) */}
+            <div className="sm:hidden p-3 space-y-2.5 bg-slate-50/70 dark:bg-slate-950/40">
+              {stockMovements.length === 0 ? (
+                <div className="p-8 text-center rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-400">
+                  {isAr ? 'لا توجد حركات مخزون مسجلة بعد' : 'No stock movements recorded yet'}
+                </div>
+              ) : (
+                stockMovements.map((mov) => {
                   const isPositive = mov.quantityChange > 0;
+                  const typeLabel =
+                    mov.type === 'sale'
+                      ? t.movement_sale
+                      : mov.type === 'restock'
+                      ? t.movement_restock
+                      : mov.type === 'waste'
+                      ? t.movement_waste
+                      : t.movement_audit;
                   return (
-                    <tr key={mov.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                      <td className="py-3 px-4 font-mono text-[11px] text-slate-500">
-                        {new Date(mov.date).toLocaleDateString()} {new Date(mov.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </td>
-                      <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">
-                        {mov.productName}
-                      </td>
-                      <td className="py-3 px-3">
+                    <div
+                      key={mov.id}
+                      className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 shadow-xs space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-500 dark:text-slate-400">{t.date_time}</span>
+                        <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 tabular-nums">
+                          {new Date(mov.date).toLocaleDateString()}{' '}
+                          {new Date(mov.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-500 dark:text-slate-400">{t.product_name}</span>
+                        <span className="font-black text-slate-900 dark:text-white text-end">
+                          {mov.productName}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-500 dark:text-slate-400">{t.movement_type}</span>
                         <span
                           className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
                             mov.type === 'sale'
@@ -1688,31 +1937,99 @@ export const InventoryView: React.FC = () => {
                               : 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400'
                           }`}
                         >
-                          {mov.type === 'sale'
-                            ? t.movement_sale
-                            : mov.type === 'restock'
-                            ? t.movement_restock
-                            : mov.type === 'waste'
-                            ? t.movement_waste
-                            : t.movement_audit}
+                          {typeLabel}
                         </span>
-                      </td>
-                      <td className="py-3 px-3 font-mono font-bold tabular-nums">
-                        <span className={isPositive ? 'text-emerald-600' : 'text-rose-600'}>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-500 dark:text-slate-400">{t.quantity_changed}</span>
+                        <span
+                          className={`font-mono font-black tabular-nums ${
+                            isPositive ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
                           {isPositive ? `+${mov.quantityChange}` : mov.quantityChange} {getUnitName(mov.unit)}
                         </span>
-                      </td>
-                      <td className="py-3 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                        {mov.newStock} {getUnitName(mov.unit)}
-                      </td>
-                      <td className="py-3 px-4 text-slate-500 text-[11px]">
-                        {mov.reason || '-'}
-                      </td>
-                    </tr>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-500 dark:text-slate-400">{t.new_balance}</span>
+                        <span className="font-mono font-bold tabular-nums text-slate-700 dark:text-slate-300">
+                          {mov.newStock} {getUnitName(mov.unit)}
+                        </span>
+                      </div>
+                      {mov.reason && (
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                          <span className="font-bold text-slate-500 dark:text-slate-400 shrink-0">{t.reason}</span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 text-end">
+                            {mov.reason}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   );
-                })}
-              </tbody>
-            </table>
+                })
+              )}
+            </div>
+
+            {/* Desktop & Tablet Horizontal-Scroll Table */}
+            <div className="hidden sm:block overflow-x-auto">
+              <table className="w-full min-w-[650px] text-left rtl:text-right border-collapse text-xs">
+                <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/80 backdrop-blur-xs text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                  <tr>
+                    <th className="py-3 px-4">{t.date_time}</th>
+                    <th className="py-3 px-4">{t.product_name}</th>
+                    <th className="py-3 px-3">{t.movement_type}</th>
+                    <th className="py-3 px-3">{t.quantity_changed}</th>
+                    <th className="py-3 px-3">{t.new_balance}</th>
+                    <th className="py-3 px-4">{t.reason}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-900 dark:text-slate-100 font-medium whitespace-nowrap">
+                  {stockMovements.map((mov) => {
+                    const isPositive = mov.quantityChange > 0;
+                    return (
+                      <tr key={mov.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                        <td className="py-3 px-4 font-mono text-[11px] text-slate-500">
+                          {new Date(mov.date).toLocaleDateString()} {new Date(mov.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">
+                          {mov.productName}
+                        </td>
+                        <td className="py-3 px-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                              mov.type === 'sale'
+                                ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400'
+                                : mov.type === 'restock'
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
+                                : 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400'
+                            }`}
+                          >
+                            {mov.type === 'sale'
+                              ? t.movement_sale
+                              : mov.type === 'restock'
+                              ? t.movement_restock
+                              : mov.type === 'waste'
+                              ? t.movement_waste
+                              : t.movement_audit}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 font-mono font-bold tabular-nums">
+                          <span className={isPositive ? 'text-emerald-600' : 'text-rose-600'}>
+                            {isPositive ? `+${mov.quantityChange}` : mov.quantityChange} {getUnitName(mov.unit)}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                          {mov.newStock} {getUnitName(mov.unit)}
+                        </td>
+                        <td className="py-3 px-4 text-slate-500 text-[11px]">
+                          {mov.reason || '-'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
@@ -2256,21 +2573,145 @@ export const InventoryView: React.FC = () => {
                   </div>
 
                   <div className="flex-1 overflow-y-auto">
-                    <table className="w-full text-start border-collapse text-xs">
-                      <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700">
-                        <tr>
-                          <th className="py-3 px-3 text-center w-10">#</th>
-                          <th className="py-3 px-4 text-start">{isAr ? 'المنتج والمورد' : 'Product & Supplier'}</th>
-                          <th className="py-3 px-3 text-center">{isAr ? 'الرصيد الحالي' : 'Stock'}</th>
-                          <th className="py-3 px-3 text-center">{isAr ? 'معدل البيع (آخر 30 يوم)' : '30d Sales Rate'}</th>
-                          <th className="py-3 px-3 text-center">{isAr ? 'نقطة إعادة الطلب (ROP)' : 'Reorder Point'}</th>
-                          <th className="py-3 px-3 text-center">{isAr ? 'توقع النفاد' : 'Est. Stockout'}</th>
-                          <th className="py-3 px-3 text-center">{isAr ? `طلبية مقترحة (${poTargetDays} ي)` : `Suggested Qty (${poTargetDays}d)`}</th>
-                          <th className="py-3 px-3 text-end">{isAr ? 'التكلفة التقديرية' : 'Est. Cost'}</th>
-                          <th className="py-3 px-4 text-center">{isAr ? 'توريد فوري' : 'Quick Restock'}</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {/* Mobile Cards View (< 640px) */}
+                    <div className="sm:hidden p-3 space-y-2.5 bg-slate-50/70 dark:bg-slate-950/40">
+                      {displayedTableRows.map((row) => {
+                        const isChecked = selectedPoIds.has(row.product.id);
+                        return (
+                          <div
+                            key={row.product.id}
+                            className={`rounded-2xl p-3 border shadow-xs space-y-1.5 text-xs ${
+                              row.urgency === 'critical'
+                                ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800'
+                                : row.needsReorder
+                                ? 'bg-amber-50/40 dark:bg-amber-950/15 border-amber-200 dark:border-amber-800'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800">
+                              <div className="flex items-start gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => {
+                                    setSelectedPoIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(row.product.id)) next.delete(row.product.id);
+                                      else next.add(row.product.id);
+                                      return next;
+                                    });
+                                  }}
+                                  className="w-4 h-4 rounded text-indigo-600 cursor-pointer mt-0.5 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-black text-slate-900 dark:text-white truncate">
+                                    {row.product.name}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                    {row.supplierName}
+                                  </div>
+                                </div>
+                              </div>
+                              <span
+                                className={`font-mono font-black tabular-nums shrink-0 ${
+                                  row.urgency === 'critical'
+                                    ? 'text-rose-600'
+                                    : row.urgency === 'warning'
+                                    ? 'text-amber-600'
+                                    : 'text-emerald-600'
+                                }`}
+                              >
+                                {row.product.stock} {getUnitName(row.product.unitType)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-500 dark:text-slate-400">
+                                {isAr ? 'معدل البيع (30 يوم)' : '30d Rate'}
+                              </span>
+                              <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                                {row.dailyVelocity.toFixed(2)}/{isAr ? 'يوم' : 'd'} ({row.soldLast30d})
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-500 dark:text-slate-400">
+                                {isAr ? 'نقطة إعادة الطلب (ROP)' : 'ROP'}
+                              </span>
+                              <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                                {row.reorderPoint} {getUnitName(row.product.unitType)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-500 dark:text-slate-400">
+                                {isAr ? 'توقع النفاد' : 'Stockout'}
+                              </span>
+                              <span className="font-bold text-slate-700 dark:text-slate-200">
+                                {row.daysToZero === null
+                                  ? isAr
+                                    ? 'سحب بطيء'
+                                    : 'Slow'
+                                  : row.daysToZero === 0
+                                  ? isAr
+                                    ? 'نفد (0 ي)'
+                                    : 'Out (0d)'
+                                  : isAr
+                                  ? `بعد ${row.daysToZero} ي`
+                                  : `${row.daysToZero}d`}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                              <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
+                                {row.estimatedCost.toFixed(2)} {currencySymbol}
+                              </span>
+                              {row.recommendedQty > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    adjustStock(
+                                      row.product.id,
+                                      row.recommendedQty,
+                                      `توريد تعويضي بناءً على نقطة إعادة الطلب (${row.supplierName})`,
+                                      'restock'
+                                    );
+                                    setProductToast(
+                                      isAr
+                                        ? `✅ تم توريد +${row.recommendedQty} لمنتج "${row.product.name}"`
+                                        : `✅ Restocked +${row.recommendedQty} for ${row.product.name}`
+                                    );
+                                    setTimeout(() => setProductToast(null), 3000);
+                                  }}
+                                  className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black inline-flex items-center gap-1"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>+{row.recommendedQty}</span>
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-emerald-600 font-bold">
+                                  {isAr ? 'مكتفي ✓' : 'OK ✓'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop & Tablet Horizontal-Scroll Table */}
+                    <div className="hidden sm:block overflow-x-auto">
+                      <table className="w-full min-w-[780px] text-start border-collapse text-xs">
+                        <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                          <tr>
+                            <th className="py-3 px-3 text-center w-10">#</th>
+                            <th className="py-3 px-4 text-start">{isAr ? 'المنتج والمورد' : 'Product & Supplier'}</th>
+                            <th className="py-3 px-3 text-center">{isAr ? 'الرصيد الحالي' : 'Stock'}</th>
+                            <th className="py-3 px-3 text-center">{isAr ? 'معدل البيع (آخر 30 يوم)' : '30d Sales Rate'}</th>
+                            <th className="py-3 px-3 text-center">{isAr ? 'نقطة إعادة الطلب (ROP)' : 'Reorder Point'}</th>
+                            <th className="py-3 px-3 text-center">{isAr ? 'توقع النفاد' : 'Est. Stockout'}</th>
+                            <th className="py-3 px-3 text-center">{isAr ? `طلبية مقترحة (${poTargetDays} ي)` : `Suggested Qty (${poTargetDays}d)`}</th>
+                            <th className="py-3 px-3 text-end">{isAr ? 'التكلفة التقديرية' : 'Est. Cost'}</th>
+                            <th className="py-3 px-4 text-center">{isAr ? 'توريد فوري' : 'Quick Restock'}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800 whitespace-nowrap">
                         {displayedTableRows.map((row) => {
                           const isChecked = selectedPoIds.has(row.product.id);
                           return (
@@ -2410,6 +2851,7 @@ export const InventoryView: React.FC = () => {
                         })}
                       </tbody>
                     </table>
+                    </div>
                   </div>
                 </div>
               )}
