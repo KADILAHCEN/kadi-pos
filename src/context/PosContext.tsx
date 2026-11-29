@@ -3822,7 +3822,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const totalDiscount = itemDiscounts + orderDiscountAmt;
     const taxableAmount = Math.max(0, subtotal - totalDiscount);
-    const taxRate = settings.taxRate / 100; // e.g. 0.15 for 15%
+    const taxRate = settings.showTaxOnInvoice === true ? settings.taxRate / 100 : 0; // e.g. 0.15 for 15%
     const taxTotal = Number((taxableAmount * taxRate).toFixed(2));
     const grandTotal = Number((taxableAmount + taxTotal).toFixed(2));
     
@@ -3840,7 +3840,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       cartProfitTotal: profitTotal,
       cartProfitMarginPercent: profitMarginPercent
     };
-  }, [cart, orderDiscount, settings.taxRate]);
+  }, [cart, orderDiscount, settings.taxRate, settings.showTaxOnInvoice]);
 
   // Orders State
   const [orders, setOrders] = useState<Order[]>(() => {

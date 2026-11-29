@@ -725,12 +725,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       </span>
                     </div>
                   )}
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{taxLabel}:</span>
-                    <span className="font-mono tabular-nums font-semibold">
-                      {order.taxTotal.toFixed(2)} {currencySymbol}
-                    </span>
-                  </div>
+                  {settings.showTaxOnInvoice === true && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">{taxLabel}:</span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        {order.taxTotal.toFixed(2)} {currencySymbol}
+                      </span>
+                    </div>
+                  )}
                   {typeof order.deliveryFee === 'number' && order.deliveryFee > 0 && (
                     <div className="flex justify-between text-amber-700 font-bold">
                       <span>{isAr ? `التوصيل (${order.deliveryZoneName || 'توصيل'}):` : `Delivery (${order.deliveryZoneName || ''}):`}</span>
@@ -863,10 +865,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   <span className="font-mono">-{order.discountTotal.toFixed(2)} {currencySymbol}</span>
                 </div>
               )}
-              <div className="flex justify-between">
-                <span className="text-slate-500">{taxLabel}:</span>
-                <span className="font-mono">{order.taxTotal.toFixed(2)} {currencySymbol}</span>
-              </div>
+              {settings.showTaxOnInvoice === true && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">{taxLabel}:</span>
+                  <span className="font-mono">{order.taxTotal.toFixed(2)} {currencySymbol}</span>
+                </div>
+              )}
               {typeof order.deliveryFee === 'number' && order.deliveryFee > 0 && (
                 <div className="flex justify-between text-amber-700 font-bold">
                   <span>{isAr ? `التوصيل (${order.deliveryZoneName || 'توصيل'}):` : `Delivery (${order.deliveryZoneName || ''}):`}</span>

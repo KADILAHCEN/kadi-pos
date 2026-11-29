@@ -377,74 +377,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                         const looksLikePhone = /^[\d+\s\-().]{4,}$/.test(q);
                         setNewCustName(looksLikePhone ? '' : q);
                         setNewCustPhone(looksLikePhone ? q : '');
-                        setShowAddCustomer((v) => !v);
+                        setShowAddCustomer(true);
                       }}
                       className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>{isAr ? '+ زبون جديد' : '+ New'}</span>
+                      <span>{isAr ? 'إضافة زبون جديد' : 'Add Customer'}</span>
                     </button>
                   </div>
-
-                  {showAddCustomer && (
-                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 space-y-2">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          required
-                          value={newCustName}
-                          onChange={(e) => setNewCustName(e.target.value)}
-                          placeholder={isAr ? 'الاسم الكامل للزبون' : 'Customer name'}
-                          className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                        />
-                        <input
-                          type="tel"
-                          required
-                          dir="ltr"
-                          value={newCustPhone}
-                          onChange={(e) => setNewCustPhone(e.target.value)}
-                          placeholder={isAr ? 'رقم الهاتف' : 'Phone number'}
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                        />
-                      </div>
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowAddCustomer(false)}
-                          className="px-2.5 py-1 text-[11px] font-bold text-slate-500 hover:text-slate-700"
-                        >
-                          {isAr ? 'إلغاء' : 'Cancel'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!newCustName.trim() || !newCustPhone.trim()}
-                          onClick={() => {
-                            const cleanName = newCustName.trim();
-                            const cleanPhone = newCustPhone.trim();
-                            const existingByPhone = customers.find((c) => {
-                              const cDigits = (c.phone || '').replace(/\D+/g, '');
-                              const nDigits = cleanPhone.replace(/\D+/g, '');
-                              return cDigits.length >= 6 && cDigits === nDigits;
-                            });
-                            if (existingByPhone) {
-                              setSelectedCustomer(existingByPhone);
-                            } else {
-                              const created = addCustomer({ name: cleanName, phone: cleanPhone });
-                              setSelectedCustomer(created);
-                            }
-                            setNewCustName('');
-                            setNewCustPhone('');
-                            setCustSearchQuery('');
-                            setShowAddCustomer(false);
-                            setShowCustomerPicker(false);
-                          }}
-                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-black"
-                        >
-                          {isAr ? 'حفظ وربط الزبون' : 'Save & Link'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
 
                   <div className="max-h-32 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700">
                     {filteredCustomers.length > 0 ? (
@@ -471,7 +411,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                     ) : (
                       <div className="p-2.5 flex items-center justify-between gap-2">
                         <span className="text-[11px] font-bold text-slate-500">
-                          {isAr ? 'هاد الرقم/الزبون ما مسجلش' : 'Customer not registered'}
+                          {isAr ? 'لم يتم العثور على الزبون' : 'Customer not found'}
                         </span>
                         <button
                           type="button"
@@ -485,7 +425,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                           className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center gap-1 shrink-0"
                         >
                           <Plus className="w-3 h-3" />
-                          <span>{isAr ? '+ زبون جديد' : '+ New Customer'}</span>
+                          <span>{isAr ? 'إضافة زبون جديد' : 'Add Customer'}</span>
                         </button>
                       </div>
                     )}
@@ -770,100 +710,71 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
 
                   {/* Customer Quick List */}
                   <div className="max-h-36 overflow-y-auto divide-y divide-amber-100 dark:divide-amber-900/40 bg-white dark:bg-slate-900 rounded-xl border border-amber-200/70 dark:border-amber-800">
-                    {filteredCustomers.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setSelectedCustomer(c)}
-                        className="w-full p-2 text-start flex items-center justify-between hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors"
-                      >
-                        <div>
-                          <div className="font-bold text-xs text-slate-900 dark:text-white">
-                            {c.name}
+                    {filteredCustomers.length > 0 ? (
+                      filteredCustomers.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setSelectedCustomer(c)}
+                          className="w-full p-2 text-start flex items-center justify-between hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors"
+                        >
+                          <div>
+                            <div className="font-bold text-xs text-slate-900 dark:text-white">
+                              {c.name}
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              {c.phone}
+                            </div>
                           </div>
-                          <div className="text-[10px] text-slate-400 font-mono">
-                            {c.phone}
+                          <div className="text-end">
+                            <span
+                              className={`text-[11px] font-bold tabular-nums ${
+                                c.balance > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'
+                              }`}
+                            >
+                              {isAr ? 'الكريدي السابق:' : 'Tab:'} {c.balance.toFixed(2)} {currencySymbol}
+                            </span>
                           </div>
-                        </div>
-                        <div className="text-end">
-                          <span
-                            className={`text-[11px] font-bold tabular-nums ${
-                              c.balance > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'
-                            }`}
-                          >
-                            {isAr ? 'الكريدي السابق:' : 'Tab:'} {c.balance.toFixed(2)} {currencySymbol}
-                          </span>
-                        </div>
-                      </button>
-                    ))}
+                        </button>
+                      ))
+                    ) : (
+                      <div className="p-2.5 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-500">
+                          {isAr ? 'لم يتم العثور على الزبون' : 'Customer not found'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const q = custSearchQuery.trim();
+                            const looksLikePhone = /^[\d+\s\-().]{4,}$/.test(q);
+                            setNewCustName(looksLikePhone ? '' : q);
+                            setNewCustPhone(looksLikePhone ? q : '');
+                            setShowAddCustomer(true);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black flex items-center gap-1 shrink-0"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>{isAr ? 'إضافة زبون جديد' : 'Add Customer'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  {/* Quick Add Button or Form */}
-                  {!showAddCustomer ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const q = custSearchQuery.trim();
-                        const looksLikePhone = /^[\d+\s\-().]{4,}$/.test(q);
-                        setNewCustName(looksLikePhone ? '' : q);
-                        setNewCustPhone(looksLikePhone ? q : '');
-                        setShowAddCustomer(true);
-                      }}
-                      className="w-full py-2 text-xs font-bold text-amber-800 dark:text-amber-300 border border-dashed border-amber-300 dark:border-amber-800 rounded-xl hover:bg-amber-100/50 flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{isAr ? '+ زبون جديد' : '+ New Customer'}</span>
-                    </button>
-                  ) : (
-                    <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-amber-200 dark:border-amber-800 space-y-2">
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          placeholder={isAr ? 'الاسم الكامل للزبون' : 'Customer name'}
-                          value={newCustName}
-                          onChange={(e) => setNewCustName(e.target.value)}
-                          className="px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                        />
-                        <input
-                          type="tel"
-                          dir="ltr"
-                          placeholder={isAr ? 'رقم الهاتف' : 'Phone'}
-                          value={newCustPhone}
-                          onChange={(e) => setNewCustPhone(e.target.value)}
-                          className="px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                        />
-                      </div>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowAddCustomer(false)}
-                          className="flex-1 py-1.5 text-xs font-semibold text-slate-500 bg-slate-100 hover:bg-slate-200 rounded-lg"
-                        >
-                          {isAr ? 'إلغاء' : 'Cancel'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!newCustName.trim() || !newCustPhone.trim()}
-                          onClick={() => {
-                            if (newCustName.trim() && newCustPhone.trim()) {
-                              const created = addCustomer({
-                                name: newCustName.trim(),
-                                phone: newCustPhone.trim()
-                              });
-                              setSelectedCustomer(created);
-                              setShowAddCustomer(false);
-                              setNewCustName('');
-                              setNewCustPhone('');
-                              setCustSearchQuery('');
-                            }
-                          }}
-                          className="flex-1 py-1.5 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-50 rounded-lg"
-                        >
-                          {isAr ? 'حفظ واختيار' : 'Save'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  {/* Quick Add Button */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const q = custSearchQuery.trim();
+                      const looksLikePhone = /^[\d+\s\-().]{4,}$/.test(q);
+                      setNewCustName(looksLikePhone ? '' : q);
+                      setNewCustPhone(looksLikePhone ? q : '');
+                      setShowAddCustomer(true);
+                    }}
+                    className="w-full py-2 text-xs font-bold text-amber-800 dark:text-amber-300 border border-dashed border-amber-300 dark:border-amber-800 rounded-xl hover:bg-amber-100/50 flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'إضافة زبون جديد' : 'Add New Customer'}</span>
+                  </button>
                 </div>
               ) : (
                 /* Customer Selected - Carnet Ledger Breakdown */
@@ -961,6 +872,104 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
           </button>
         </div>
       </div>
+
+      {/* Add New Customer Popup Modal (Name + Phone only) */}
+      {showAddCustomer && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={() => setShowAddCustomer(false)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const cleanName = newCustName.trim();
+              const cleanPhone = newCustPhone.trim();
+              if (!cleanName || !cleanPhone) return;
+
+              const existingByPhone = customers.find((c) => {
+                const cDigits = (c.phone || '').replace(/\D+/g, '');
+                const nDigits = cleanPhone.replace(/\D+/g, '');
+                return cDigits.length >= 6 && cDigits === nDigits;
+              });
+              if (existingByPhone) {
+                setSelectedCustomer(existingByPhone);
+              } else {
+                const created = addCustomer({ name: cleanName, phone: cleanPhone });
+                setSelectedCustomer(created);
+              }
+              setNewCustName('');
+              setNewCustPhone('');
+              setCustSearchQuery('');
+              setShowAddCustomer(false);
+              setShowCustomerPicker(false);
+            }}
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-emerald-200 dark:border-emerald-800 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-black text-base text-slate-900 dark:text-white">
+                {isAr ? 'إضافة زبون جديد' : 'Add New Customer'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAddCustomer(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {isAr ? 'الاسم' : 'Name'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={newCustName}
+                  onChange={(e) => setNewCustName(e.target.value)}
+                  placeholder={isAr ? 'اسم الزبون' : 'Customer name'}
+                  className="w-full px-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {isAr ? 'رقم الهاتف' : 'Phone Number'}
+                </label>
+                <input
+                  type="tel"
+                  required
+                  dir="ltr"
+                  value={newCustPhone}
+                  onChange={(e) => setNewCustPhone(e.target.value)}
+                  placeholder="06xxxxxxxx"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAddCustomer(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={!newCustName.trim() || !newCustPhone.trim()}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black shadow-xs"
+              >
+                {isAr ? 'حفظ واختيار للفاتورة' : 'Save & Select'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

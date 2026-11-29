@@ -393,7 +393,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                 {custDropdownSearch.trim().length > 0 && filteredDropdownCustomers.length === 0 && (
                   <div className="p-2.5 bg-amber-50/70 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800 flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 truncate">
-                      {isAr ? 'الزبون غير مسجل' : 'Customer not found'}
+                      {isAr ? 'لم يتم العثور عليه' : 'Customer not found'}
                     </span>
                     <button
                       type="button"
@@ -408,7 +408,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                       className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center gap-1 shrink-0"
                     >
                       <Plus className="w-3 h-3" />
-                      <span>{isAr ? '+ زبون جديد' : '+ New Customer'}</span>
+                      <span>{isAr ? 'إضافة زبون جديد' : 'Add Customer'}</span>
                     </button>
                   </div>
                 )}
@@ -1030,7 +1030,7 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                 );
               })()}
 
-              {cartTaxTotal > 0 && (
+              {settings.showTaxOnInvoice === true && (
                 <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
                   <span>{t.vat_tax} ({settings.taxRate}%)</span>
                   <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-200">

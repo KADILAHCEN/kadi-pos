@@ -496,6 +496,7 @@ export const initialSettings: StoreSettings = {
   receiptFooterMsg: 'شكراً لزيارتكم بقالة صفرو للمواد الغذائية! مرحباً بكم دائماً.',
   showReceiptFooterMsg: true,
   showSimplifiedTaxInvoiceLabel: false,
+  showTaxOnInvoice: false,
   enableSoundEffects: true,
   enableCameraScanner: true,
   theme: 'dark',

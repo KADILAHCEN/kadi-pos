@@ -447,14 +447,16 @@ export const CustomerDisplayView: React.FC<CustomerDisplayViewProps> = ({
                   </div>
                 )}
 
-                <div className="flex justify-between items-center">
-                  <span className="opacity-70 font-bold">
-                    {isAr ? 'الضريبة:' : 'Tax (VAT):'}
-                  </span>
-                  <span className="font-mono font-bold tabular-nums">
-                    {(snapshot?.taxTotal || 0).toFixed(2)} {currency}
-                  </span>
-                </div>
+                {(snapshot?.taxTotal || 0) > 0 && (
+                  <div className="flex justify-between items-center">
+                    <span className="opacity-70 font-bold">
+                      {isAr ? 'الضريبة:' : 'Tax (VAT):'}
+                    </span>
+                    <span className="font-mono font-bold tabular-nums">
+                      {(snapshot?.taxTotal || 0).toFixed(2)} {currency}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Giant Amount To Pay Card */}

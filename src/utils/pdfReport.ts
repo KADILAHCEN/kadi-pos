@@ -1226,7 +1226,9 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
   const sumW = 310;
   const sumX = isAr ? padX : width - padX - sumW;
   const hasDelivery = deliveryFee > 0;
-  const sumBoxH = hasDelivery ? 140 : 118;
+  const showTaxRow = settings?.showTaxOnInvoice === true;
+  const rowCount = 2 + (showTaxRow ? 1 : 0) + (hasDelivery ? 1 : 0);
+  const sumBoxH = 52 + rowCount * 22;
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(sumX, curY, sumW, sumBoxH);
   ctx.strokeStyle = '#cbd5e1';
@@ -1236,66 +1238,71 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
   const labelX = isAr ? sumX + sumW - 14 : sumX + 14;
   const valX = isAr ? sumX + 14 : sumX + sumW - 14;
 
-  drawText(isAr ? 'المجموع الفرعي:' : 'Subtotal:', labelX, curY + 24, {
+  let rowY = curY + 24;
+  drawText(isAr ? 'المجموع الفرعي:' : 'Subtotal:', labelX, rowY, {
     font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#475569'
   });
-  drawText(`${subtotal.toFixed(2)} ${currencySymbol}`, valX, curY + 24, {
+  drawText(`${subtotal.toFixed(2)} ${currencySymbol}`, valX, rowY, {
     font: 'bold 11px monospace',
     color: '#0f172a',
     align: isAr ? 'left' : 'right'
   });
 
-  drawText(isAr ? 'الخصم الإجمالي:' : 'Discount:', labelX, curY + 46, {
+  rowY += 22;
+  drawText(isAr ? 'الخصم الإجمالي:' : 'Discount:', labelX, rowY, {
     font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#475569'
   });
-  drawText(`-${discountTotal.toFixed(2)} ${currencySymbol}`, valX, curY + 46, {
+  drawText(`-${discountTotal.toFixed(2)} ${currencySymbol}`, valX, rowY, {
     font: 'bold 11px monospace',
     color: discountTotal > 0 ? '#dc2626' : '#64748b',
     align: isAr ? 'left' : 'right'
   });
 
-  drawText(isAr ? 'الضريبة:' : 'VAT:', labelX, curY + 68, {
-    font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#475569'
-  });
-  drawText(`${taxTotal.toFixed(2)} ${currencySymbol}`, valX, curY + 68, {
-    font: 'bold 11px monospace',
-    color: '#0f172a',
-    align: isAr ? 'left' : 'right'
-  });
+  if (showTaxRow) {
+    rowY += 22;
+    drawText(isAr ? 'الضريبة:' : 'VAT:', labelX, rowY, {
+      font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
+      color: '#475569'
+    });
+    drawText(`${taxTotal.toFixed(2)} ${currencySymbol}`, valX, rowY, {
+      font: 'bold 11px monospace',
+      color: '#0f172a',
+      align: isAr ? 'left' : 'right'
+    });
+  }
 
-  let nextOffset = 80;
   if (hasDelivery) {
+    rowY += 22;
     drawText(
       isAr ? `التوصيل (${order?.deliveryZoneName || 'توصيل'}):` : `Delivery (${order?.deliveryZoneName || 'Zone'}):`,
       labelX,
-      curY + 90,
+      rowY,
       {
         font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
         color: '#b45309'
       }
     );
-    drawText(`+${deliveryFee.toFixed(2)} ${currencySymbol}`, valX, curY + 90, {
+    drawText(`+${deliveryFee.toFixed(2)} ${currencySymbol}`, valX, rowY, {
       font: 'bold 11px monospace',
       color: '#b45309',
       align: isAr ? 'left' : 'right'
     });
-    nextOffset = 102;
   }
 
+  const dividerY = rowY + 12;
   ctx.strokeStyle = '#cbd5e1';
   ctx.beginPath();
-  ctx.moveTo(sumX + 12, curY + nextOffset);
-  ctx.lineTo(sumX + sumW - 12, curY + nextOffset);
+  ctx.moveTo(sumX + 12, dividerY);
+  ctx.lineTo(sumX + sumW - 12, dividerY);
   ctx.stroke();
 
-  drawText(isAr ? 'المجموع النهائي:' : 'Grand Total:', labelX, curY + nextOffset + 22, {
+  drawText(isAr ? 'المجموع النهائي:' : 'Grand Total:', labelX, dividerY + 22, {
     font: 'bold 14px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#0f172a'
   });
-  drawText(`${grandTotal.toFixed(2)} ${currencySymbol}`, valX, curY + nextOffset + 22, {
+  drawText(`${grandTotal.toFixed(2)} ${currencySymbol}`, valX, dividerY + 22, {
     font: 'bold 15px monospace',
     color: '#059669',
     align: isAr ? 'left' : 'right'
@@ -1412,7 +1419,7 @@ export function buildOrderWhatsAppSummaryText(
         : `Discount: -${discountTotal.toFixed(2)} ${currencySymbol}`
     );
   }
-  if (taxTotal > 0) {
+  if (settings?.showTaxOnInvoice === true) {
     lines.push(
       isAr
         ? `الضريبة: ${taxTotal.toFixed(2)} ${currencySymbol}`

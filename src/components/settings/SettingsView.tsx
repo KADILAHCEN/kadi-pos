@@ -192,6 +192,9 @@ export const SettingsView: React.FC = () => {
   const [showSimplifiedTaxInvoiceLabel, setShowSimplifiedTaxInvoiceLabel] = useState<boolean>(
     settings.showSimplifiedTaxInvoiceLabel ?? false
   );
+  const [showTaxOnInvoice, setShowTaxOnInvoice] = useState<boolean>(
+    settings.showTaxOnInvoice ?? false
+  );
   const [enableSoundEffects, setEnableSoundEffects] = useState(settings.enableSoundEffects);
   const [enableLowStockPushNotifications, setEnableLowStockPushNotifications] = useState(
     settings.enableLowStockPushNotifications ?? true
@@ -350,6 +353,7 @@ export const SettingsView: React.FC = () => {
     setRequirePinForRestoreDefaults(settings.requirePinForRestoreDefaults ?? false);
     setAllowCashierRestoreDefaults(settings.allowCashierRestoreDefaults ?? false);
     setShowSimplifiedTaxInvoiceLabel(settings.showSimplifiedTaxInvoiceLabel ?? false);
+    setShowTaxOnInvoice(settings.showTaxOnInvoice ?? false);
     setManagerPin(settings.managerPin || '1234');
   }, [
     settings.protectInventoryWithPin,
@@ -357,6 +361,7 @@ export const SettingsView: React.FC = () => {
     settings.requirePinForRestoreDefaults,
     settings.allowCashierRestoreDefaults,
     settings.showSimplifiedTaxInvoiceLabel,
+    settings.showTaxOnInvoice,
     settings.managerPin
   ]);
 
@@ -387,6 +392,7 @@ export const SettingsView: React.FC = () => {
       receiptFooterMsg: receiptFooterMsg.trim(),
       showReceiptFooterMsg,
       showSimplifiedTaxInvoiceLabel,
+      showTaxOnInvoice,
       enableSoundEffects,
       enableLowStockPushNotifications,
       enableLowStockVisualAlerts,
@@ -1030,11 +1036,50 @@ export const SettingsView: React.FC = () => {
               <input
                 type="number"
                 step="any"
+                disabled={!showTaxOnInvoice}
                 value={taxRate}
                 onChange={(e) => setTaxRate(parseFloat(e.target.value) || 0)}
-                className="w-full px-3.5 py-2.5 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                className="w-full px-3.5 py-2.5 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl disabled:opacity-50"
               />
             </div>
+          </div>
+
+          {/* Tax Toggle on Invoice (إظهار وحساب الضريبة في الفاتورة ON / OFF) */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                {isAr ? 'الضريبة (في الفاتورة)' : 'Tax / VAT on Invoice'}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {showTaxOnInvoice
+                  ? isAr
+                    ? `مفعلة (ON): يظهر سطر الضريبة (${taxRate}%) في الفاتورة والمطبوعات`
+                    : `ON: Tax (${taxRate}%) is shown on invoices`
+                  : isAr
+                  ? 'معطلة (OFF): الفاتورة تخرج بالمجموع الفرعي والخصم والمجموع النهائي بدون سطر الضريبة'
+                  : 'OFF: Tax row is hidden from invoices and not added'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !showTaxOnInvoice;
+                setShowTaxOnInvoice(next);
+                updateSettings({ showTaxOnInvoice: next });
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 shrink-0 border ${
+                showTaxOnInvoice
+                  ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                  : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  showTaxOnInvoice ? 'bg-white' : 'bg-slate-400'
+                }`}
+              />
+              <span>{showTaxOnInvoice ? 'ON' : 'OFF'}</span>
+            </button>
           </div>
 
           {/* Loyalty Points Program Configuration */}
@@ -1314,9 +1359,19 @@ export const SettingsView: React.FC = () => {
                         16.00 {currencySymbol}
                       </span>
                     </div>
+                    {showTaxOnInvoice && (
+                      <div className="flex justify-between text-slate-500">
+                        <span>{isAr ? 'الضريبة:' : 'Tax:'}</span>
+                        <span className="font-mono font-bold">
+                          {(16 * ((Number(taxRate) || 0) / 100)).toFixed(2)} {currencySymbol}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between font-black text-slate-900 pt-1 border-t border-slate-100">
-                      <span>{isAr ? 'المجموع' : 'Total'}</span>
-                      <span className="font-mono">16.00 {currencySymbol}</span>
+                      <span>{isAr ? 'المجموع النهائي' : 'Total'}</span>
+                      <span className="font-mono">
+                        {(showTaxOnInvoice ? 16 * (1 + (Number(taxRate) || 0) / 100) : 16).toFixed(2)} {currencySymbol}
+                      </span>
                     </div>
                   </div>
                 </div>

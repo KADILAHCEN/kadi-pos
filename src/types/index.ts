@@ -404,6 +404,7 @@ export interface StoreSettings {
   receiptFooterMsg: string;
   showReceiptFooterMsg?: boolean;
   showSimplifiedTaxInvoiceLabel?: boolean;
+  showTaxOnInvoice?: boolean;
   enableSoundEffects: boolean;
   enableCameraScanner: boolean;
   theme: 'light' | 'dark';

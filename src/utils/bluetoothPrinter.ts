@@ -530,11 +530,13 @@ class BluetoothPrinterManager {
         y += lineH;
       }
 
-      drawRow(
-        isAr ? 'الضريبة:' : 'Tax:',
-        `${order.taxTotal.toFixed(2)} ${currencySymbol}`
-      );
-      y += lineH;
+      if (settings.showTaxOnInvoice === true) {
+        drawRow(
+          isAr ? 'الضريبة:' : 'Tax:',
+          `${order.taxTotal.toFixed(2)} ${currencySymbol}`
+        );
+        y += lineH;
+      }
 
       drawRow(
         isAr ? 'الإجمالي النهائي:' : 'TOTAL:',
