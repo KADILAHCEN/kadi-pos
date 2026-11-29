@@ -646,7 +646,7 @@ export const InventoryView: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto lg:overflow-hidden bg-slate-50 dark:bg-slate-950 p-3 sm:p-6">
+    <div className="flex-1 flex flex-col h-full overflow-y-auto lg:overflow-hidden bg-slate-50 dark:bg-slate-950 p-2 sm:p-2.5">
       {productToast && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 bg-emerald-600 text-white rounded-xl shadow-xl text-xs font-extrabold flex items-center gap-2 animate-in fade-in slide-in-from-top-2">
           <span>{productToast}</span>
@@ -654,23 +654,23 @@ export const InventoryView: React.FC = () => {
       )}
 
       {/* Always-Visible Top Action Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3 sm:mb-4 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5 shrink-0">
         <div>
-          <h2 className="text-base sm:text-xl font-black text-slate-900 dark:text-white">
+          <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white leading-tight">
             {isAr ? 'إدارة المخزون والسلع والأصناف' : isFr ? 'Inventaire, Produits & Catégories' : 'Inventory, Products & Categories'}
           </h2>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="text-[10px] text-slate-500 dark:text-slate-400">
             {isAr ? 'إضافة السلع والأصناف ومراقبة الرصيد وحركات التوريد' : 'Add items, organize categories, and track stock movements'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+        <div className="flex items-center gap-1 shrink-0 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setShowAddModal(true)}
-            className="flex-1 sm:flex-none min-h-[44px] sm:min-h-0 px-3.5 py-2 text-xs font-extrabold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap"
+            className="flex-1 sm:flex-none min-h-[28px] px-2 py-1 text-[11px] leading-tight font-extrabold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center justify-center gap-1 shadow-xs whitespace-nowrap"
           >
-            <PackagePlus className="w-4 h-4 shrink-0" />
+            <PackagePlus className="w-3 h-3 shrink-0" />
             <span>{isAr ? '+ إضافة سلعة' : t.add_product}</span>
           </button>
 
@@ -680,61 +680,61 @@ export const InventoryView: React.FC = () => {
               setCategoryModalTab('create');
               setShowAddCategoryModal(true);
             }}
-            className="flex-1 sm:flex-none min-h-[44px] sm:min-h-0 px-3.5 py-2 text-xs font-extrabold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap"
+            className="flex-1 sm:flex-none min-h-[28px] px-2 py-1 text-[11px] leading-tight font-extrabold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center justify-center gap-1 shadow-xs whitespace-nowrap"
           >
-            <Layers className="w-4 h-4 shrink-0" />
+            <Layers className="w-3 h-3 shrink-0" />
             <span>{isAr ? '+ إضافة صنف' : '+ Add Category'}</span>
           </button>
         </div>
       </div>
 
       {/* Top Banner KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3.5 mb-4 sm:mb-6 shrink-0">
-        <div className="p-4 rounded-2xl bg-indigo-50/75 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 shadow-2xs">
-          <div className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-1.5 mb-1.5 shrink-0">
+        <div className="p-2 rounded-xl bg-indigo-50/75 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 shadow-2xs">
+          <div className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 leading-tight">
             {isAr ? 'قيمة المخزون (سعر التكلفة)' : 'Stock Cost Value'}
           </div>
-          <div className="text-xl font-black text-indigo-950 dark:text-white mt-1 tabular-nums">
+          <div className="text-sm sm:text-base font-black text-indigo-950 dark:text-white mt-0.5 tabular-nums leading-tight">
             {inventoryMetrics.totalCostVal.toFixed(2)} {currencySymbol}
           </div>
-          <div className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80 mt-1">
+          <div className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5">
             {inventoryMetrics.totalProducts} {isAr ? 'صنف مختلف' : 'distinct products'}
           </div>
         </div>
 
-        <div className="p-4 rounded-2xl bg-blue-50/75 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/70 shadow-2xs">
-          <div className="text-xs font-bold text-blue-700 dark:text-blue-300">
+        <div className="p-2 rounded-xl bg-blue-50/75 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/70 shadow-2xs">
+          <div className="text-[10px] font-bold text-blue-700 dark:text-blue-300 leading-tight">
             {isAr ? 'القيمة البيعية للمخزون' : 'Retail Stock Value'}
           </div>
-          <div className="text-xl font-black text-blue-950 dark:text-white mt-1 tabular-nums">
+          <div className="text-sm sm:text-base font-black text-blue-950 dark:text-white mt-0.5 tabular-nums leading-tight">
             {inventoryMetrics.totalRetailVal.toFixed(2)} {currencySymbol}
           </div>
-          <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-bold mt-1">
+          <div className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold mt-0.5">
             +{inventoryMetrics.expectedGrossProfit.toFixed(2)} {currencySymbol} {t.profit}
           </div>
         </div>
 
-        <div className="p-4 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 shadow-2xs">
-          <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+        <div className="p-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 shadow-2xs">
+          <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 leading-tight">
             {isAr ? 'متوسط نسبة هامش الربح' : 'Avg Profit Margin'}
           </div>
-          <div className="text-xl font-black text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">
+          <div className="text-sm sm:text-base font-black text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums leading-tight">
             {inventoryMetrics.avgMarginPercent}%
           </div>
-          <div className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80 mt-1">
+          <div className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 mt-0.5">
             {isAr ? 'عائد الربح على المبيعات' : 'Return on sales'}
           </div>
         </div>
 
         <div
-          className={`p-4 rounded-2xl border shadow-2xs ${
+          className={`p-2 rounded-xl border shadow-2xs ${
             inventoryMetrics.lowStockCount > 0
               ? 'bg-amber-50/80 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70'
               : 'bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/70'
           }`}
         >
           <div
-            className={`text-xs font-bold ${
+            className={`text-[10px] font-bold leading-tight ${
               inventoryMetrics.lowStockCount > 0
                 ? 'text-amber-800 dark:text-amber-300'
                 : 'text-emerald-700 dark:text-emerald-300'
@@ -743,7 +743,7 @@ export const InventoryView: React.FC = () => {
             {isAr ? 'تنبيهات انخفاض المخزون' : 'Low Stock Alerts'}
           </div>
           <div
-            className={`text-xl font-black mt-1 tabular-nums ${
+            className={`text-sm sm:text-base font-black mt-0.5 tabular-nums leading-tight ${
               inventoryMetrics.lowStockCount > 0
                 ? 'text-amber-600 dark:text-amber-400'
                 : 'text-emerald-600 dark:text-emerald-400'
@@ -751,7 +751,7 @@ export const InventoryView: React.FC = () => {
           >
             {inventoryMetrics.lowStockCount}
           </div>
-          <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 flex items-center justify-between gap-2">
+          <div className="text-[10px] text-slate-600 dark:text-slate-300 mt-0.5 flex items-center justify-between gap-1.5">
             <span>
               {inventoryMetrics.lowStockCount > 0 ? (isAr ? 'أصناف تحتاج إعادة طلب' : 'Reorder needed') : (isAr ? 'المخزون متوازن' : 'Stock healthy')}
             </span>
@@ -764,7 +764,7 @@ export const InventoryView: React.FC = () => {
                   setOnlyLowStock(false);
                   setOnlyStagnant(false);
                 }}
-                className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-black hover:bg-red-700 transition-colors"
+                className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9px] font-black hover:bg-red-700 transition-colors"
                 title={isAr ? 'اضغط لعرض المنتجات النافدة (0)' : 'Show out-of-stock (0)'}
               >
                 {isAr ? `${inventoryMetrics.outOfStockCount} نفذت (0)` : `${inventoryMetrics.outOfStockCount} out (0)`}
@@ -775,7 +775,7 @@ export const InventoryView: React.FC = () => {
 
         <div
           onClick={() => setOnlyExpiring(!onlyExpiring)}
-          className={`p-4 rounded-2xl border transition-all cursor-pointer shadow-2xs ${
+          className={`p-2 rounded-xl border transition-all cursor-pointer shadow-2xs ${
             onlyExpiring
               ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800 ring-2 ring-rose-400'
               : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-rose-300'
@@ -783,15 +783,15 @@ export const InventoryView: React.FC = () => {
           title={isAr ? 'انقر لتصفية المنتجات قريبة الصلاحية' : 'Click to filter expiring products'}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 leading-tight">
               {isAr ? 'تنبيهات تاريخ الصلاحية' : 'Expiry Alerts'}
             </span>
-            <Calendar className="w-4 h-4 text-rose-500" />
+            <Calendar className="w-3.5 h-3.5 text-rose-500" />
           </div>
-          <div className="text-xl font-black text-rose-600 dark:text-rose-400 mt-1 tabular-nums">
+          <div className="text-sm sm:text-base font-black text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums leading-tight">
             {expiringSoonProducts.length}
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">
+          <div className="text-[10px] text-slate-400 mt-0.5">
             {expiringSoonProducts.length > 0
               ? (isAr ? 'أصناف قريبة أو منتهية الصلاحية' : 'Expiring within 30 days')
               : (isAr ? 'جميع التواريخ صالحة' : 'All dates healthy')}
@@ -800,79 +800,79 @@ export const InventoryView: React.FC = () => {
       </div>
 
       {/* Main Container */}
-      <div className="flex-1 min-h-[480px] lg:min-h-0 flex flex-col bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-        {/* Navigation Tabs & Actions Toolbar */}
-        <div className="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex-1 min-h-[480px] lg:min-h-0 flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+        {/* Navigation Tabs & Compact Middle Actions Toolbar */}
+        <div className="p-1.5 mb-0.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-1">
           {/* Segmented Control (Tabs) */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl overflow-x-auto max-w-full">
+          <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg overflow-x-auto max-w-full">
             <button
               onClick={() => setActiveTab('catalog')}
-              className={`px-4 py-1.5 text-xs font-bold rounded-lg transition-colors flex items-center gap-2 ${
+              className={`px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg transition-colors flex items-center gap-1 whitespace-nowrap ${
                 activeTab === 'catalog'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
-              <Layers className="w-4 h-4" />
+              <Layers className="w-3 h-3" />
               <span>{t.catalog_tab}</span>
             </button>
             <button
               onClick={() => setActiveTab('stocktake')}
-              className={`px-4 py-1.5 text-xs font-bold rounded-lg transition-colors flex items-center gap-2 ${
+              className={`px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg transition-colors flex items-center gap-1 whitespace-nowrap ${
                 activeTab === 'stocktake'
                   ? 'bg-emerald-600 text-white shadow-2xs'
                   : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
               }`}
             >
-              <ClipboardCheck className="w-4 h-4" />
+              <ClipboardCheck className="w-3 h-3" />
               <span>{isAr ? 'جرد المخزون الحقيقي' : 'Stocktake'}</span>
             </button>
             <button
               onClick={() => setActiveTab('movements')}
-              className={`px-4 py-1.5 text-xs font-bold rounded-lg transition-colors flex items-center gap-2 ${
+              className={`px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg transition-colors flex items-center gap-1 whitespace-nowrap ${
                 activeTab === 'movements'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
-              <History className="w-4 h-4" />
+              <History className="w-3 h-3" />
               <span>{t.movements_tab}</span>
-              <span className="px-1.5 py-0.2 text-[10px] bg-emerald-600 text-white rounded-full">
+              <span className="px-1 py-0.2 text-[9px] bg-emerald-600 text-white rounded-full">
                 {stockMovements.length}
               </span>
             </button>
             <button
               onClick={() => setActiveTab('ai_prediction')}
-              className={`px-4 py-1.5 text-xs font-bold rounded-lg transition-colors flex items-center gap-2 ${
+              className={`px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg transition-colors flex items-center gap-1 whitespace-nowrap ${
                 activeTab === 'ai_prediction'
                   ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-2xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
-              <Brain className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <Brain className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
               <span>{isAr ? 'التخطيط الذكي وقائمة الشراء' : 'Smart Planning & PO'}</span>
               {aiPredictions.filter((r) => r.needsReorder).length > 0 && (
-                <span className="px-1.5 py-0.2 text-[10px] bg-rose-600 text-white rounded-full font-black font-mono tabular-nums">
+                <span className="px-1 py-0.2 text-[9px] bg-rose-600 text-white rounded-full font-black font-mono tabular-nums">
                   {aiPredictions.filter((r) => r.needsReorder).length}
                 </span>
               )}
             </button>
           </div>
 
-          {/* Action buttons */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Compact Action & OCR buttons */}
+          <div className="flex flex-wrap items-center gap-1">
             {/* Open Dedicated Phone Invoice OCR View */}
             <button
               type="button"
               onClick={() => setCurrentTab('invoice_ocr')}
-              className="px-4 py-2 text-xs font-black rounded-xl bg-teal-600 hover:bg-teal-700 text-white transition-colors flex items-center gap-1.5 shadow-xs shrink-0 whitespace-nowrap"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-black rounded-lg bg-teal-600 hover:bg-teal-700 text-white transition-colors flex items-center gap-1 shadow-xs shrink-0 whitespace-nowrap"
               title={
                 isAr
                   ? 'إدخال صورة الفاتورة من الهاتف أو الألبوم وقراءتها مباشرة'
                   : 'Upload or snap invoice photo from phone (OCR)'
               }
             >
-              <Smartphone className="w-3.5 h-3.5" />
+              <Smartphone className="w-3 h-3" />
               <span>{isAr ? 'فاتورة من الهاتف (OCR)' : 'Phone Invoice OCR'}</span>
             </button>
 
@@ -882,14 +882,14 @@ export const InventoryView: React.FC = () => {
               onClick={() =>
                 window.dispatchEvent(new CustomEvent('kadi:open-purchase-invoice-scanner'))
               }
-              className="px-4 py-2 text-xs font-black rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 transition-colors flex items-center gap-1.5 shadow-xs shrink-0 whitespace-nowrap"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-black rounded-lg bg-amber-400 hover:bg-amber-500 text-slate-950 transition-colors flex items-center gap-1 shadow-xs shrink-0 whitespace-nowrap"
               title={
                 isAr
                   ? 'صور فاتورة الشراء بالهاتف (رسمية ICE للأرشيف أو نوار للمخزون فقط)'
                   : 'Scan purchase invoice photo (Official ICE or Stock-Only)'
               }
             >
-              <Camera className="w-3.5 h-3.5" />
+              <Camera className="w-3 h-3" />
               <span>{isAr ? 'تصوير فاتورة شراء' : 'Scan Purchase Invoice'}</span>
             </button>
 
@@ -903,24 +903,24 @@ export const InventoryView: React.FC = () => {
                   })
                 )
               }
-              className="px-4 py-2 text-xs font-black rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center gap-1.5 shadow-xs shrink-0 whitespace-nowrap"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-black rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center gap-1 shadow-xs shrink-0 whitespace-nowrap"
               title={
                 isAr
                   ? 'إدخال معلومات الفاتورة والمورد والسلع وتسجيلها يدوياً'
                   : 'Enter & save purchase invoice details manually'
               }
             >
-              <FileText className="w-3.5 h-3.5" />
+              <FileText className="w-3 h-3" />
               <span>{isAr ? 'إدخال فاتورة وتسجيلها' : 'Enter & Save Invoice'}</span>
             </button>
 
             {/* Add Product (إضافة منتوج) */}
             <button
               onClick={() => setShowAddModal(true)}
-              className="px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center gap-1.5 shadow-xs shrink-0"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center gap-1 shadow-xs shrink-0 whitespace-nowrap"
               title={isAr ? 'إضافة سلعة جديدة بالاسم والباركود والمخزون' : 'Add new item'}
             >
-              <PackagePlus className="w-3.5 h-3.5" />
+              <PackagePlus className="w-3 h-3" />
               <span>{isAr ? '+ إضافة سلعة' : t.add_product}</span>
             </button>
 
@@ -930,28 +930,28 @@ export const InventoryView: React.FC = () => {
                 setCategoryModalTab('create');
                 setShowAddCategoryModal(true);
               }}
-              className="px-3.5 py-2 text-xs font-bold rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 transition-colors flex items-center gap-1.5 shadow-2xs shrink-0 whitespace-nowrap"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 transition-colors flex items-center gap-1 shadow-2xs shrink-0 whitespace-nowrap"
               title={isAr ? 'إضافة صنف جديد أو إدارة وإلغاء الأصناف' : 'Manage & Add Categories'}
             >
-              <Layers className="w-3.5 h-3.5" />
+              <Layers className="w-3 h-3" />
               <span>{isAr ? '+ إضافة وإدارة الأصناف' : '+ Add / Manage Categories'}</span>
             </button>
 
             <button
               onClick={() => setShowSeedDemoConfirm(true)}
-              className="px-3 py-2 text-xs font-bold rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 hover:bg-purple-100 transition-colors flex items-center gap-1.5 shadow-2xs"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 hover:bg-purple-100 transition-colors flex items-center gap-1 shadow-2xs whitespace-nowrap"
               title={isAr ? 'توليد واختبار أكثر من 2000 منتج مغربي فوراً' : 'Generate 2,000+ products demo'}
             >
-              <Sparkles className="w-3.5 h-3.5 text-purple-600" />
+              <Sparkles className="w-3 h-3 text-purple-600" />
               <span>{isAr ? '+2000 صنف' : '+2000 Items'}</span>
             </button>
 
             <button
               onClick={() => setShowImportModal(true)}
-              className="px-3 py-2 text-xs font-bold rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-400 transition-colors flex items-center gap-1.5 shadow-2xs"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-400 transition-colors flex items-center gap-1 shadow-2xs whitespace-nowrap"
               title={isAr ? 'استيراد آلاف المنتجات من ملف إكسل أو CSV' : 'Import products from Excel / CSV'}
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+              <FileSpreadsheet className="w-3 h-3 text-emerald-600" />
               <span>{isAr ? 'استيراد إكسل / CSV' : 'Import Excel / CSV'}</span>
             </button>
 
@@ -962,9 +962,9 @@ export const InventoryView: React.FC = () => {
                 setProductToast(isAr ? `📊 تم تصدير المخزون إكسل: ${filename}` : `📊 Exported Excel: ${filename}`);
                 setTimeout(() => setProductToast(null), 3500);
               }}
-              className="px-3 py-2 text-xs font-bold rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 transition-colors flex items-center gap-1.5 shadow-2xs"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 transition-colors flex items-center gap-1 shadow-2xs whitespace-nowrap"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <FileSpreadsheet className="w-3 h-3" />
               <span>{isAr ? 'تصدير إكسل' : 'Excel'}</span>
             </button>
 
@@ -980,9 +980,9 @@ export const InventoryView: React.FC = () => {
                 setProductToast(isAr ? `📄 تم تصدير جرد المخزون PDF: ${filename}` : `📄 Exported PDF: ${filename}`);
                 setTimeout(() => setProductToast(null), 3500);
               }}
-              className="px-3 py-2 text-xs font-bold rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-blue-300 transition-colors flex items-center gap-1.5 shadow-2xs"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-blue-300 transition-colors flex items-center gap-1 shadow-2xs whitespace-nowrap"
             >
-              <FileText className="w-3.5 h-3.5" />
+              <FileText className="w-3 h-3" />
               <span>{isAr ? 'تصدير PDF' : 'PDF'}</span>
             </button>
 
@@ -992,28 +992,28 @@ export const InventoryView: React.FC = () => {
                 setLabelPrintInitialProducts(undefined);
                 setShowLabelPrintModal(true);
               }}
-              className="px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 transition-colors flex items-center gap-1.5 shadow-2xs whitespace-nowrap"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 transition-colors flex items-center gap-1 shadow-2xs whitespace-nowrap"
               title={isAr ? 'طباعة ملصقات الأسعار والباركود للرفوف (A4 أو 80mm/58mm)' : 'Print Shelf Price & Barcode Labels'}
             >
-              <Barcode className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <Barcode className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
               <span>{isAr ? 'ملصقات الباركود' : 'Shelf Labels'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowCatalogGmailModal(true)}
-              className="px-3 py-2 text-xs font-black rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-700 dark:text-rose-300 transition-colors flex items-center gap-1.5 shadow-2xs"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-black rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-700 dark:text-rose-300 transition-colors flex items-center gap-1 shadow-2xs whitespace-nowrap"
               title={isAr ? 'تسجيل السلع وصورها وثمنها في ملف وإرساله إلى Gmail' : 'Export catalog with images & prices to Gmail'}
             >
-              <Mail className="w-3.5 h-3.5" />
+              <Mail className="w-3 h-3" />
               <span>{isAr ? 'ملف السلع والصور ➔ Gmail' : 'Catalog + Photos ➔ Gmail'}</span>
             </button>
 
             <button
               onClick={exportCsv}
-              className="px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center gap-1.5 shadow-2xs"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center gap-1 shadow-2xs whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3 h-3" />
               <span>{isAr ? 'تصدير CSV' : 'Export CSV'}</span>
             </button>
 
@@ -1024,20 +1024,20 @@ export const InventoryView: React.FC = () => {
                 setProductToast(isAr ? '💾 تم تحميل النسخة الاحتياطية JSON بنجاح' : '💾 JSON backup downloaded');
                 setTimeout(() => setProductToast(null), 3200);
               }}
-              className="px-3 py-2 text-xs font-black rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors flex items-center gap-1.5 shadow-2xs shrink-0"
+              className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-black rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors flex items-center gap-1 shadow-2xs shrink-0 whitespace-nowrap"
               title={isAr ? 'تحميل نسخة احتياطية كاملة لجميع البيانات والسلع' : 'Download full JSON backup'}
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3 h-3" />
               <span>{isAr ? 'تحميل نسخة احتياطية' : 'Download Backup'}</span>
             </button>
 
             {selectedProductIds.size > 0 && (
               <button
                 onClick={() => setShowBulkModal(true)}
-                className="px-3.5 py-2 text-xs font-bold rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:hover:bg-white dark:text-slate-900 transition-all flex items-center gap-1.5 shadow-xs"
+                className="px-2 py-1 min-h-[28px] text-[11px] leading-tight font-bold rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:hover:bg-white dark:text-slate-900 transition-all flex items-center gap-1 shadow-xs whitespace-nowrap"
                 title={isAr ? `تعديل جماعي لـ ${selectedProductIds.size} منتج محدد` : `Bulk edit ${selectedProductIds.size} items`}
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <SlidersHorizontal className="w-3 h-3" />
                 <span>{isAr ? `تعديل جماعي (${selectedProductIds.size})` : `Bulk Edit (${selectedProductIds.size})`}</span>
               </button>
             )}
@@ -1051,34 +1051,34 @@ export const InventoryView: React.FC = () => {
         {activeTab === 'catalog' && (
           <div className="flex-1 flex flex-col overflow-hidden">
             {/* Filter toolbar */}
-            <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-3 bg-slate-50/50 dark:bg-slate-900/50">
+            <div className="p-1.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1 bg-slate-50/50 dark:bg-slate-900/50">
               {/* Search + Camera Barcode Scanner */}
-              <div className="relative flex-1 min-w-[200px]">
-                <Search className="absolute right-3 rtl:right-3 rtl:left-auto left-3 rtl:right-auto top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <div className="relative flex-1 min-w-[180px]">
+                <Search className="absolute right-2.5 rtl:right-2.5 rtl:left-auto left-2.5 rtl:right-auto top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t.search_placeholder}
-                  className="w-full py-2 ps-9 pe-10 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                  className="w-full py-1 ps-8 pe-8 min-h-[28px] text-[11px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
                 />
                 <button
                   type="button"
                   onClick={() => setShowBarcodeScanner(true)}
-                  className="absolute end-2 top-1/2 -translate-y-1/2 p-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100 transition-colors"
+                  className="absolute end-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100 transition-colors"
                   title={isAr ? 'البحث بالباركود عبر الكاميرا' : 'Search by camera barcode'}
                 >
-                  <Camera className="w-3.5 h-3.5" />
+                  <Camera className="w-3 h-3" />
                 </button>
               </div>
 
               <button
                 type="button"
                 onClick={() => setShowBarcodeScanner(true)}
-                className="py-2 px-3 text-xs font-bold rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white border border-slate-700/60 transition-colors flex items-center gap-1.5 shrink-0"
+                className="py-1 px-2 min-h-[28px] text-[11px] font-bold rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white border border-slate-700/60 transition-colors flex items-center gap-1 shrink-0"
                 title={isAr ? 'فتح الماسح الضوئي بالكاميرا للبحث في المخزون' : 'Scan Barcode with Camera'}
               >
-                <ScanLine className="w-3.5 h-3.5 text-emerald-400" />
+                <ScanLine className="w-3 h-3 text-emerald-400" />
                 <span>{isAr ? 'ماسح الكاميرا' : 'Camera Scan'}</span>
               </button>
 
@@ -1086,7 +1086,7 @@ export const InventoryView: React.FC = () => {
               <select
                 value={selectedCat}
                 onChange={(e) => setSelectedCat(e.target.value)}
-                className="py-2 px-3 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-700 dark:text-slate-300"
+                className="py-1 px-2 min-h-[28px] text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300"
               >
                 <option value="all">{t.all_categories}</option>
                 {categories.filter((c) => c.id !== 'cat-all').map((c) => (
@@ -1100,7 +1100,7 @@ export const InventoryView: React.FC = () => {
               <select
                 value={selectedUnit}
                 onChange={(e) => setSelectedUnit(e.target.value)}
-                className="py-2 px-3 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-700 dark:text-slate-300"
+                className="py-1 px-2 min-h-[28px] text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300"
               >
                 <option value="all">{isAr ? 'جميع الوحدات' : 'All Units'}</option>
                 <option value="piece">{t.unit_piece}</option>
@@ -1118,13 +1118,13 @@ export const InventoryView: React.FC = () => {
                   setOnlyLowStock(next);
                   if (next) setOnlyOutOfStock(false);
                 }}
-                className={`py-2 px-3 text-xs font-bold rounded-xl border transition-colors flex items-center gap-1.5 ${
+                className={`py-1 px-2 min-h-[28px] text-[11px] font-bold rounded-lg border transition-colors flex items-center gap-1 ${
                   onlyLowStock
                     ? 'bg-amber-500 border-amber-500 text-white'
                     : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                 }`}
               >
-                <AlertTriangle className="w-3.5 h-3.5" />
+                <AlertTriangle className="w-3 h-3" />
                 <span>{isAr ? 'المخزون المنخفض فقط' : 'Low stock only'}</span>
               </button>
 
@@ -1139,7 +1139,7 @@ export const InventoryView: React.FC = () => {
                     setOnlyStagnant(false);
                   }
                 }}
-                className={`py-2 px-3 text-xs font-bold rounded-xl border transition-colors flex items-center gap-1.5 ${
+                className={`py-1 px-2 min-h-[28px] text-[11px] font-bold rounded-lg border transition-colors flex items-center gap-1 ${
                   onlyOutOfStock
                     ? 'bg-red-600 border-red-600 text-white shadow-2xs'
                     : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-red-300'
@@ -1150,11 +1150,11 @@ export const InventoryView: React.FC = () => {
                     : 'Show completely out-of-stock products (Quantity = 0) for restocking'
                 }
               >
-                <PackageX className="w-3.5 h-3.5" />
+                <PackageX className="w-3 h-3" />
                 <span>{isAr ? 'نفذت تماماً (0)' : isFr ? 'Rupture totale (0)' : 'Out of stock (0)'}</span>
                 {inventoryMetrics.outOfStockCount > 0 && (
                   <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-black tabular-nums ${
+                    className={`px-1 py-0.2 rounded-full text-[9px] font-black tabular-nums ${
                       onlyOutOfStock
                         ? 'bg-white text-red-600'
                         : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
@@ -1169,16 +1169,16 @@ export const InventoryView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setOnlyExpiring(!onlyExpiring)}
-                className={`py-2 px-3 text-xs font-bold rounded-xl border transition-colors flex items-center gap-1.5 ${
+                className={`py-1 px-2 min-h-[28px] text-[11px] font-bold rounded-lg border transition-colors flex items-center gap-1 ${
                   onlyExpiring
                     ? 'bg-rose-500 border-rose-500 text-white shadow-2xs'
                     : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                 }`}
               >
-                <Calendar className="w-3.5 h-3.5" />
+                <Calendar className="w-3 h-3" />
                 <span>{isAr ? 'قريبة الصلاحية' : 'Expiring soon'}</span>
                 {expiringSoonProducts.length > 0 && (
-                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${onlyExpiring ? 'bg-white text-rose-600' : 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'}`}>
+                  <span className={`px-1 py-0.2 rounded-full text-[9px] font-black ${onlyExpiring ? 'bg-white text-rose-600' : 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'}`}>
                     {expiringSoonProducts.length}
                   </span>
                 )}
@@ -1192,25 +1192,25 @@ export const InventoryView: React.FC = () => {
                   setOnlyStagnant(next);
                   if (next) setOnlyOutOfStock(false);
                 }}
-                className={`py-2 px-3 text-xs font-bold rounded-xl border transition-colors flex items-center gap-1.5 ${
+                className={`py-1 px-2 min-h-[28px] text-[11px] font-bold rounded-lg border transition-colors flex items-center gap-1 ${
                   onlyStagnant
                     ? 'bg-violet-600 border-violet-600 text-white shadow-2xs'
                     : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                 }`}
                 title={isAr ? 'السلع المتوفرة في المخزون ولم تُبع منذ 30 يوماً' : 'Products in stock with 0 sales in last 30 days'}
               >
-                <Clock className="w-3.5 h-3.5" />
+                <Clock className="w-3 h-3" />
                 <span>{isAr ? 'سلع راكدة +30 يوم' : 'Stagnant +30d'}</span>
                 {stagnantProductIds.size > 0 && (
-                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${onlyStagnant ? 'bg-white text-violet-700' : 'bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300'}`}>
+                  <span className={`px-1 py-0.2 rounded-full text-[9px] font-black ${onlyStagnant ? 'bg-white text-violet-700' : 'bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300'}`}>
                     {stagnantProductIds.size}
                   </span>
                 )}
               </button>
 
               {/* Sort selector dropdown for managers */}
-              <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs shadow-2xs">
-                <ArrowUpDown className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <div className="flex items-center gap-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 min-h-[28px] text-[11px] shadow-2xs">
+                <ArrowUpDown className="w-3 h-3 text-emerald-600 shrink-0" />
                 <span className="text-slate-500 dark:text-slate-400 font-semibold shrink-0 hidden sm:inline">
                   {isAr ? 'الترتيب:' : 'Sort:'}
                 </span>
