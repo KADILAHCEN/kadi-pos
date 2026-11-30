@@ -23,6 +23,8 @@ import {
   safeParseJsonResponse,
   buildLocalStoreFallbackReply
 } from '../../utils/aiVoice';
+import { calculateSalesReport } from '../../utils/posLedgerMath';
+import { computeExpenseMetrics } from '../../utils/expenses';
 
 type ChatMode = 'advisor' | 'tutor' | 'investigator';
 
@@ -110,10 +112,11 @@ export const FloatingAiChatButton: React.FC = () => {
   }, []);
 
   const storeSummary = useMemo(() => {
-    const completed = orders.filter((o) => o.status === 'completed');
-    const totalRevenue = completed.reduce((s, o) => s + o.grandTotal, 0);
-    const totalGrossProfit = completed.reduce((s, o) => s + o.profitTotal, 0);
-    const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
+    const activeOrders = orders.filter((o) => o.status !== 'refunded');
+    const salesReport = calculateSalesReport(activeOrders, products);
+    const totalRevenue = salesReport.totalAmount;
+    const totalGrossProfit = salesReport.totalProfit;
+    const totalExpenses = computeExpenseMetrics(expenses).operatingAllTimeTotal;
     const totalReceivables = customers.reduce((s, c) => s + (c.balance > 0 ? c.balance : 0), 0);
     const unpaidCpuTotal = cpuRecords
       .filter((r) => r.status !== 'paid')
@@ -126,11 +129,10 @@ export const FloatingAiChatButton: React.FC = () => {
       storeName: settings.storeName,
       activeTab: currentTab,
       currencySymbol,
-      completedOrdersCount: completed.length,
+      completedOrdersCount: salesReport.totalInvoices,
       totalRevenue: Number(totalRevenue.toFixed(2)),
       totalGrossProfit: Number(totalGrossProfit.toFixed(2)),
-      grossMarginPercent:
-        totalRevenue > 0 ? Number(((totalGrossProfit / totalRevenue) * 100).toFixed(2)) : 0,
+      grossMarginPercent: salesReport.profitRatio,
       totalExpenses: Number(totalExpenses.toFixed(2)),
       netProfitBeforeTax: Number((totalGrossProfit - totalExpenses).toFixed(2)),
       criticalLowStockCount,

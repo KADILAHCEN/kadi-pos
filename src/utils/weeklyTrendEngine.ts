@@ -223,9 +223,11 @@ export function buildWeeklyTrendSummary(params: {
   const computeOrderCost = (o: Order): number => {
     if (o.items && o.items.length > 0) {
       return o.items.reduce((sum, it) => {
+        const soldQty = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
+        if (soldQty <= 0) return sum;
         const live = productMap.get(it.productId);
         const unitCost = live ? Number(live.costPrice) || 0 : Number(it.costPrice) || 0;
-        return sum + unitCost * costShockFactor * (Number(it.quantity) || 0);
+        return sum + unitCost * costShockFactor * soldQty;
       }, 0);
     }
     return (Number(o.costTotal) || 0) * costShockFactor;
@@ -386,15 +388,21 @@ export function buildWeeklyTrendSummary(params: {
     paymentPrior.set(m, 0);
   });
 
-  const completedOrders = orders.filter((o) => o.status === 'completed');
+  const completedOrders = orders.filter((o) => o.status !== 'refunded');
 
   completedOrders.forEach((o) => {
     const ymd = toLocalYMD(o.date);
     if (!ymd) return;
-    const orderSales = Number(o.grandTotal) || 0;
+    const orderSales =
+      o.status === 'partially_refunded'
+        ? Math.max(0, (Number(o.grandTotal) || 0) - (Number(o.refundedAmount) || 0))
+        : Number(o.grandTotal) || 0;
     const orderCost = computeOrderCost(o);
     const orderGross = orderSales - orderCost;
-    const orderUnits = (o.items || []).reduce((s, it) => s + (Number(it.quantity) || 0), 0);
+    const orderUnits = (o.items || []).reduce(
+      (s, it) => s + Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0)),
+      0
+    );
 
     // 1. Weekly calendar buckets
     const dMid = parseYmdMidday(ymd);
@@ -437,9 +445,12 @@ export function buildWeeklyTrendSummary(params: {
       }
 
       (o.items || []).forEach((it) => {
+        const origQty = Number(it.quantity) || 0;
+        const qty = Math.max(0, origQty - (Number(it.returnedQty) || 0));
+        if (qty <= 0) return;
         const live = productMap.get(it.productId);
-        const qty = Number(it.quantity) || 0;
-        const lineSales = Number(it.total) || Number(it.price) * qty;
+        const rawLineSales = Number(it.total) || Number(it.price) * origQty;
+        const lineSales = origQty > 0 ? (rawLineSales * qty) / origQty : rawLineSales;
         const unitCost = live ? Number(live.costPrice) || 0 : Number(it.costPrice) || 0;
         const lineProfit = lineSales - unitCost * costShockFactor * qty;
 

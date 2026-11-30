@@ -57,6 +57,7 @@ export const CustomersView: React.FC = () => {
     language,
     settings,
     orders,
+    products,
     isOnline,
     verifyManagerPin,
     verifyMahalPin
@@ -507,6 +508,7 @@ export const CustomersView: React.FC = () => {
           allCustomers={customers}
           transactions={selectedPageTransactions}
           customerOrders={selectedPageOrders}
+          products={products}
           currencySymbol={currencySymbol}
           language={language}
           storeName={settings.storeName || (isAr ? 'البقالة' : 'Store')}

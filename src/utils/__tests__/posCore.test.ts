@@ -25,13 +25,14 @@ import {
   calculateInventoryReport
 } from '../posLedgerMath';
 import { computeExpenseMetrics, getLocalTodayYMD } from '../expenses';
+import { buildBourseSnapshot } from '../bourseEngine';
 import { parseScaleBarcode } from '../scaleBarcode';
 import {
   compactStoreForFirestore,
   mergePosStoreData,
   LocalStoreSyncPayload
 } from '../firestoreSync';
-import { Product, Shift, SupplierInvoice, CreditTransaction, Expense } from '../../types';
+import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings } from '../../types';
 
 const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
   nameEn: overrides.name,
@@ -328,6 +329,118 @@ describe('POS Financial Ledger Math', () => {
     expect(metrics.operatingAllTimeTotal).toBe(180);
     // Net profit with 1038 gross sales profit & 180 operating expense stays positive (+858), never -13700!
     expect(1038 - metrics.operatingAllTimeTotal).toBe(858);
+  });
+
+  it('excludes merchandise stock purchases from buildBourseSnapshot and handles partial refunds in sales report', () => {
+    const today = getLocalTodayYMD();
+    const products: Product[] = [
+      makeProduct({ id: 'p1', name: 'شاي', price: 20, costPrice: 15, stock: 500 })
+    ];
+    const orders: Order[] = [
+      {
+        id: 'o1',
+        orderNumber: '#KD-1',
+        date: `${today}T11:00:00.000Z`,
+        items: [
+          {
+            productId: 'p1',
+            productName: 'شاي',
+            price: 20,
+            costPrice: 15,
+            quantity: 100,
+            returnedQty: 20,
+            total: 2000,
+            discount: 0
+          }
+        ],
+        subtotal: 2000,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 2000,
+        costTotal: 1500,
+        profitTotal: 500,
+        paymentMethod: 'cash',
+        amountTendered: 2000,
+        changeAmount: 0,
+        cashierName: 'أحمد',
+        status: 'partially_refunded',
+        refundedAmount: 400
+      }
+    ];
+    const expenses: Expense[] = [
+      {
+        id: 'em1',
+        name: 'شراء سلع جملة',
+        category: 'merchandise',
+        amount: 14738,
+        date: today,
+        createdAt: `${today}T09:00:00.000Z`
+      },
+      {
+        id: 'eo1',
+        name: 'كهرباء',
+        category: 'electricity',
+        amount: 20,
+        date: today,
+        createdAt: `${today}T09:30:00.000Z`
+      }
+    ];
+
+    // Net sold = 80 units => sales = 1600, COGS = 80 * 15 = 1200 => profit = 400
+    const partialReport = calculateSalesReport(orders, products);
+    expect(partialReport.totalAmount).toBe(1600);
+    expect(partialReport.totalCost).toBe(1200);
+    expect(partialReport.totalProfit).toBe(400);
+    expect(partialReport.totalItems).toBe(80);
+
+    const snapshot = buildBourseSnapshot({
+      products,
+      orders,
+      expenses,
+      cpuRecords: [],
+      zakatSummary: {
+        goldPricePerGram: 800,
+        nisabGrams: 85,
+        nisabValue: 68000,
+        valuationBasis: 'cost',
+        includeReceivables: true,
+        inventoryCostValue: 7500,
+        inventoryRetailValue: 10000,
+        selectedInventoryValue: 7500,
+        totalUnits: 500,
+        receivablesTotal: 0,
+        cashOnHand: 0,
+        payableDebts: 0,
+        grossZakatableAssets: 7500,
+        zakatableBase: 7500,
+        hasReachedNisab: false,
+        excessOverNisab: 0,
+        remainingToNisab: 60500,
+        nisabProgressPct: 11,
+        zakatRate: 0.025,
+        zakatDue: 0,
+        monthlyReserve: 0
+      },
+      settings: {
+        storeName: 'متجر',
+        taxRate: 0,
+        currency: 'MAD',
+        language: 'ar',
+        subscriptionsSalesPct: 0,
+        dailyFixedExpenses: {
+          rentPerDay: 0,
+          electricityPerDay: 0,
+          internetPerDay: 0,
+          transportPerDay: 0,
+          otherPerDay: 0
+        }
+      } as StoreSettings
+    });
+
+    // Today gross profit 400 - 20 operating expense = +380 (NOT distorted by 14,738 stock purchase!)
+    expect(snapshot.index.todayGrossProfit).toBe(400);
+    expect(snapshot.index.todayExpensesTotal).toBe(20);
+    expect(snapshot.index.netProfitToday).toBe(380);
   });
 });
 

@@ -307,7 +307,7 @@ export function buildBourseSnapshot(params: {
   const productMap = new Map<string, Product>();
   products.forEach((p) => productMap.set(p.id, p));
 
-  const completedOrders = orders.filter((o) => o.status === 'completed');
+  const completedOrders = orders.filter((o) => o.status !== 'refunded');
 
   // Index accumulators
   let todaySales = 0;
@@ -379,13 +379,18 @@ export function buildBourseSnapshot(params: {
 
   completedOrders.forEach((o) => {
     const ymd = toLocalYMD(o.date);
-    const orderSales = Number(o.grandTotal) || 0;
+    const orderSales =
+      o.status === 'partially_refunded'
+        ? Math.max(0, (Number(o.grandTotal) || 0) - (Number(o.refundedAmount) || 0))
+        : Number(o.grandTotal) || 0;
     const orderRealCost =
       o.items && o.items.length > 0
         ? o.items.reduce((sum, it) => {
+            const soldQty = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
+            if (soldQty <= 0) return sum;
             const liveProd = productMap.get(it.productId);
             const baseUnitCost = liveProd ? Number(liveProd.costPrice) || 0 : Number(it.costPrice) || 0;
-            return sum + baseUnitCost * costShockFactor * (Number(it.quantity) || 0);
+            return sum + baseUnitCost * costShockFactor * soldQty;
           }, 0)
         : (Number(o.costTotal) || 0) * costShockFactor;
 
@@ -407,10 +412,13 @@ export function buildBourseSnapshot(params: {
     }
 
     (o.items || []).forEach((it) => {
+      const origQty = Number(it.quantity) || 0;
+      const qty = Math.max(0, origQty - (Number(it.returnedQty) || 0));
+      if (qty <= 0) return;
       const agg = ensureAgg(it.productId);
       const liveProd = productMap.get(it.productId);
-      const qty = Number(it.quantity) || 0;
-      const lineSales = Number(it.total) || Number(it.price) * qty;
+      const rawLineSales = Number(it.total) || Number(it.price) * origQty;
+      const lineSales = origQty > 0 ? (rawLineSales * qty) / origQty : rawLineSales;
       const baseUnitCost = liveProd ? Number(liveProd.costPrice) || 0 : Number(it.costPrice) || 0;
       const effectiveCost = baseUnitCost * costShockFactor;
       const lineProfit = lineSales - effectiveCost * qty;
@@ -465,6 +473,7 @@ export function buildBourseSnapshot(params: {
   let yearLoggedExpenses = 0;
 
   expenses.forEach((exp) => {
+    if (exp.category === 'merchandise') return;
     const ymd = toLocalYMD(exp.date || exp.createdAt);
     const amt = Math.max(0, Number(exp.amount) || 0);
     if (ymd === todayYMD) {

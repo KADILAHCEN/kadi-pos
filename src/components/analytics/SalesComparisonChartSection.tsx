@@ -31,7 +31,7 @@ export const SalesComparisonChartSection: React.FC = () => {
   const [visualType, setVisualType] = useState<'bar' | 'line'>('bar');
 
   const completedOrders = useMemo(
-    () => orders.filter((o) => o.status === 'completed'),
+    () => orders.filter((o) => o.status !== 'refunded'),
     [orders]
   );
 
@@ -143,13 +143,19 @@ export const SalesComparisonChartSection: React.FC = () => {
 
     completedOrders.forEach((o) => {
       o.items.forEach((it) => {
+        const origQty = Number(it.quantity) || 0;
+        const soldQty = Math.max(0, origQty - (Number(it.returnedQty) || 0));
+        if (soldQty <= 0) return;
         const prod = productById.get(it.productId);
         const cat = prod ? catById.get(prod.categoryId) : undefined;
         const catId = cat?.id || 'other';
         const catLabel = cat ? (isAr ? cat.name : cat.nameEn || cat.name) : isAr ? 'أخرى' : 'Other';
         const entry = bucket.get(catId) || { label: catLabel, primary: 0, secondary: 0 };
-        entry.primary += Number(it.total) || 0;
-        entry.secondary += Math.max(0, (Number(it.total) || 0) - (Number(it.costPrice) || 0) * (Number(it.quantity) || 0));
+        const rawTotal = Number(it.total) || Number(it.price) * origQty;
+        const lineSales = origQty > 0 ? (rawTotal * soldQty) / origQty : rawTotal;
+        const unitCost = prod ? Number(prod.costPrice) || 0 : Number(it.costPrice) || 0;
+        entry.primary += lineSales;
+        entry.secondary += lineSales - unitCost * soldQty;
         bucket.set(catId, entry);
       });
     });

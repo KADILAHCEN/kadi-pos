@@ -368,7 +368,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                       {isAr ? 'اليوم:' : 'Today:'}
                     </span>
                     <span className="text-sm font-black text-rose-700 dark:text-rose-400">
-                      {formatNum(expenseMetrics.todayTotal)}
+                      {formatNum(expenseMetrics.operatingTodayTotal)}
                     </span>
                   </div>
                   <span className="text-amber-400 dark:text-amber-700">/</span>
@@ -377,13 +377,20 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                       {isAr ? 'الشهر:' : 'Month:'}
                     </span>
                     <span className="text-sm font-black text-amber-900 dark:text-amber-200">
-                      {formatNum(expenseMetrics.monthTotal)} {currencySymbol}
+                      {formatNum(expenseMetrics.operatingMonthTotal)} {currencySymbol}
                     </span>
                   </div>
                 </div>
 
                 <div className="text-[10px] text-amber-800/80 dark:text-amber-300/80 mt-1 font-mono tabular-nums">
-                  {isAr ? 'الإجمالي الكلي:' : 'All-time:'} {formatNum(expenseMetrics.allTimeTotal)} {currencySymbol} ({expenseMetrics.allCount})
+                  {isAr ? 'مصاريف التشغيل:' : 'Operating:'} {formatNum(expenseMetrics.operatingAllTimeTotal)} {currencySymbol} ({expenseMetrics.operatingAllCount})
+                  {expenseMetrics.merchandiseAllTimeTotal > 0 && (
+                    <span className="block text-[9.5px] font-sans text-slate-600 dark:text-slate-400">
+                      {isAr
+                        ? `+ سلع المخزون: ${formatNum(expenseMetrics.merchandiseAllTimeTotal)} ${currencySymbol}`
+                        : `+ Stock purchases: ${formatNum(expenseMetrics.merchandiseAllTimeTotal)} ${currencySymbol}`}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

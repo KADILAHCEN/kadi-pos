@@ -2,6 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, CalendarDays, FileDown, Printer, UserCheck, X } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
 import { exportVoiceInvoicePdf } from '../../utils/exportReports';
+import {
+  buildProductCostMap,
+  calculateOrderSalesMetrics,
+  calculateSalesReport
+} from '../../utils/posLedgerMath';
 
 export type VoiceInvoiceTab = 'daily' | 'monthly' | 'customer';
 
@@ -18,7 +23,7 @@ export const VoiceInvoicesModal: React.FC<VoiceInvoicesModalProps> = ({
   initialCustomerName,
   onClose
 }) => {
-  const { orders, customers, creditTransactions, expenses, settings, currencySymbol, language } = usePos();
+  const { orders, products, customers, creditTransactions, expenses, settings, currencySymbol, language } = usePos();
   const isAr = language === 'ar';
 
   const [tab, setTab] = useState<VoiceInvoiceTab>(initialTab);
@@ -48,9 +53,11 @@ export const VoiceInvoicesModal: React.FC<VoiceInvoicesModalProps> = ({
   const todayPrefix = new Date().toISOString().slice(0, 10);
   const monthPrefix = new Date().toISOString().slice(0, 7);
 
+  const productCostMap = useMemo(() => buildProductCostMap(products), [products]);
+
   // 1. Daily Invoice Data (grouped by customer for today)
   const dailyData = useMemo(() => {
-    const todayOrders = orders.filter((o) => o.status === 'completed' && o.date.startsWith(todayPrefix));
+    const todayOrders = orders.filter((o) => o.status !== 'refunded' && o.date.startsWith(todayPrefix));
     const byCustomer: Record<
       string,
       {
@@ -66,6 +73,10 @@ export const VoiceInvoicesModal: React.FC<VoiceInvoicesModalProps> = ({
     todayOrders.forEach((o) => {
       const key = o.customerId || o.customerName || 'walkin';
       const label = o.customerName || (isAr ? 'زبون نقدي (عابر)' : 'Walk-in');
+      const netAmount =
+        o.status === 'partially_refunded'
+          ? Math.max(0, o.grandTotal - (o.refundedAmount || 0))
+          : o.grandTotal;
       if (!byCustomer[key]) {
         byCustomer[key] = {
           customerName: label,
@@ -77,43 +88,62 @@ export const VoiceInvoicesModal: React.FC<VoiceInvoicesModalProps> = ({
         };
       }
       byCustomer[key].ordersCount += 1;
-      byCustomer[key].total += o.grandTotal;
-      if (o.paymentMethod === 'credit') byCustomer[key].onCredit += o.grandTotal;
-      else byCustomer[key].paidCash += o.grandTotal;
+      byCustomer[key].total += netAmount;
+      if (o.paymentMethod === 'credit') byCustomer[key].onCredit += netAmount;
+      else byCustomer[key].paidCash += netAmount;
       o.items.forEach((it) => {
-        byCustomer[key].items.push({ name: it.productName, qty: it.quantity, total: it.total });
+        const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
+        if (soldQty <= 0) return;
+        const lineTotal = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
+        byCustomer[key].items.push({ name: it.productName, qty: soldQty, total: lineTotal });
       });
     });
 
     const groups = Object.values(byCustomer).sort((a, b) => b.total - a.total);
-    const totalSales = todayOrders.reduce((s, o) => s + o.grandTotal, 0);
-    const totalProfit = todayOrders.reduce((s, o) => s + o.profitTotal, 0);
-    const totalCredit = todayOrders.filter((o) => o.paymentMethod === 'credit').reduce((s, o) => s + o.grandTotal, 0);
+    const salesReport = calculateSalesReport(todayOrders, products);
+    const totalSales = salesReport.totalAmount;
+    const totalProfit = salesReport.totalProfit;
+    const totalCredit = todayOrders
+      .filter((o) => o.paymentMethod === 'credit')
+      .reduce(
+        (s, o) =>
+          s +
+          (o.status === 'partially_refunded'
+            ? Math.max(0, o.grandTotal - (o.refundedAmount || 0))
+            : o.grandTotal),
+        0
+      );
 
-    return { groups, totalSales, totalProfit, totalCredit, count: todayOrders.length };
-  }, [orders, todayPrefix, isAr]);
+    return { groups, totalSales, totalProfit, totalCredit, count: salesReport.totalInvoices };
+  }, [orders, products, todayPrefix, isAr]);
 
   // 2. Monthly Invoice Data
   const monthlyData = useMemo(() => {
-    const monthOrders = orders.filter((o) => o.status === 'completed' && o.date.startsWith(monthPrefix));
-    const monthExpenses = expenses.filter((e) => e.date.startsWith(monthPrefix));
+    const monthOrders = orders.filter((o) => o.status !== 'refunded' && o.date.startsWith(monthPrefix));
+    const monthOperatingExpenses = expenses.filter(
+      (e) => e.date.startsWith(monthPrefix) && e.category !== 'merchandise'
+    );
     const monthPayments = creditTransactions.filter(
       (tx) => tx.type === 'payment' && tx.date.startsWith(monthPrefix)
     );
 
-    const totalSales = monthOrders.reduce((s, o) => s + o.grandTotal, 0);
-    const totalGrossProfit = monthOrders.reduce((s, o) => s + o.profitTotal, 0);
-    const totalExpenses = monthExpenses.reduce((s, e) => s + e.amount, 0);
+    const salesReport = calculateSalesReport(monthOrders, products);
+    const totalSales = salesReport.totalAmount;
+    const totalGrossProfit = salesReport.totalProfit;
+    const totalExpenses = Number(
+      monthOperatingExpenses.reduce((s, e) => s + e.amount, 0).toFixed(2)
+    );
     const totalPaymentsCollected = monthPayments.reduce((s, p) => s + p.amount, 0);
-    const netProfit = totalGrossProfit - totalExpenses;
+    const netProfit = Number((totalGrossProfit - totalExpenses).toFixed(2));
 
     const byDay: Record<string, { date: string; count: number; sales: number; profit: number }> = {};
     monthOrders.forEach((o) => {
       const d = o.date.slice(0, 10);
       if (!byDay[d]) byDay[d] = { date: d, count: 0, sales: 0, profit: 0 };
+      const m = calculateOrderSalesMetrics(o, productCostMap);
       byDay[d].count += 1;
-      byDay[d].sales += o.grandTotal;
-      byDay[d].profit += o.profitTotal;
+      byDay[d].sales += m.amount;
+      byDay[d].profit += m.profit;
     });
 
     return {
@@ -122,10 +152,10 @@ export const VoiceInvoicesModal: React.FC<VoiceInvoicesModalProps> = ({
       totalExpenses,
       netProfit,
       totalPaymentsCollected,
-      count: monthOrders.length,
+      count: salesReport.totalInvoices,
       days: Object.values(byDay).sort((a, b) => b.date.localeCompare(a.date))
     };
-  }, [orders, expenses, creditTransactions, monthPrefix]);
+  }, [orders, products, productCostMap, expenses, creditTransactions, monthPrefix]);
 
   // 3. Detailed Customer Day-by-Day Invoice
   const customerData = useMemo(() => {

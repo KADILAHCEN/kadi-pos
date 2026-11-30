@@ -1507,37 +1507,58 @@ export const ExpensesView: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
           <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            {isAr ? 'إجمالي المصاريف اليوم' : "Today's Expenses"}
+            {isAr ? 'مصاريف التشغيل اليوم' : "Today's Operating Expenses"}
           </div>
           <div className="text-2xl font-black text-rose-600 dark:text-rose-400 mt-1 font-mono tabular-nums">
-            {expenseMetrics.todayTotal.toFixed(2)} {currencySymbol}
+            {expenseMetrics.operatingTodayTotal.toFixed(2)} {currencySymbol}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            {expenseMetrics.todayCount} {isAr ? 'مصروف مسجل اليوم' : 'entries today'}
+            {expenseMetrics.operatingTodayCount} {isAr ? 'مصروف تشغيلي اليوم' : 'operating today'}
+            {expenseMetrics.merchandiseTodayTotal > 0 && (
+              <span className="block text-[10px] text-slate-500">
+                {isAr
+                  ? `+ شراء بضاعة: ${expenseMetrics.merchandiseTodayTotal.toFixed(0)} ${currencySymbol}`
+                  : `+ Stock: ${expenseMetrics.merchandiseTodayTotal.toFixed(0)} ${currencySymbol}`}
+              </span>
+            )}
           </div>
         </div>
 
         <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
           <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            {isAr ? 'إجمالي المصاريف هذا الشهر' : 'This Month Expenses'}
+            {isAr ? 'مصاريف التشغيل هذا الشهر' : 'Monthly Operating Expenses'}
           </div>
           <div className="text-2xl font-black text-amber-600 dark:text-amber-400 mt-1 font-mono tabular-nums">
-            {expenseMetrics.monthTotal.toFixed(2)} {currencySymbol}
+            {expenseMetrics.operatingMonthTotal.toFixed(2)} {currencySymbol}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            {expenseMetrics.monthCount} {isAr ? 'مصروف هذا الشهر' : 'entries this month'}
+            {expenseMetrics.operatingMonthCount} {isAr ? 'مصروف هذا الشهر' : 'entries this month'}
+            {expenseMetrics.merchandiseMonthTotal > 0 && (
+              <span className="block text-[10px] text-slate-500">
+                {isAr
+                  ? `+ شراء بضاعة: ${expenseMetrics.merchandiseMonthTotal.toFixed(0)} ${currencySymbol}`
+                  : `+ Stock: ${expenseMetrics.merchandiseMonthTotal.toFixed(0)} ${currencySymbol}`}
+              </span>
+            )}
           </div>
         </div>
 
         <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
           <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            {isAr ? 'إجمالي المصاريف الكلي' : 'All-Time Expenses'}
+            {isAr ? 'مصاريف التشغيل الكلية' : 'Total Operating Expenses'}
           </div>
           <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 font-mono tabular-nums">
-            {expenseMetrics.allTimeTotal.toFixed(2)} {currencySymbol}
+            {expenseMetrics.operatingAllTimeTotal.toFixed(2)} {currencySymbol}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            {expenseMetrics.allCount} {isAr ? 'إجمالي العمليات المسجلة' : 'total entries'}
+            {expenseMetrics.operatingAllCount} {isAr ? 'عملية تشغيلية' : 'operating entries'}
+            {expenseMetrics.merchandiseAllTimeTotal > 0 && (
+              <span className="block text-[10px] text-slate-500">
+                {isAr
+                  ? `+ سلع المخزون: ${expenseMetrics.merchandiseAllTimeTotal.toFixed(0)} ${currencySymbol}`
+                  : `+ Stock purchases: ${expenseMetrics.merchandiseAllTimeTotal.toFixed(0)} ${currencySymbol}`}
+              </span>
+            )}
           </div>
         </div>
 

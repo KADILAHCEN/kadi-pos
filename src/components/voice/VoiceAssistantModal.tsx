@@ -28,6 +28,8 @@ import {
 import { VoiceCameraModal } from './VoiceCameraModal';
 import { VoiceInvoicesModal, VoiceInvoiceTab } from './VoiceInvoicesModal';
 import { speakAiText, stopAiSpeech, safeParseJsonResponse } from '../../utils/aiVoice';
+import { calculateSalesReport } from '../../utils/posLedgerMath';
+import { computeExpenseMetrics } from '../../utils/expenses';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -213,10 +215,11 @@ export const VoiceAssistantModal: React.FC = () => {
 
   const answerSpokenQuestion = useCallback(
     async (question: string) => {
-      const completed = orders.filter((o) => o.status === 'completed');
-      const totalRevenue = completed.reduce((s, o) => s + o.grandTotal, 0);
-      const totalGrossProfit = completed.reduce((s, o) => s + o.profitTotal, 0);
-      const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
+      const completed = orders.filter((o) => o.status !== 'refunded');
+      const salesReport = calculateSalesReport(completed, products);
+      const totalRevenue = salesReport.totalAmount;
+      const totalGrossProfit = salesReport.totalProfit;
+      const totalExpenses = computeExpenseMetrics(expenses).operatingAllTimeTotal;
       const totalReceivables = customers.reduce((s, c) => s + (c.balance > 0 ? c.balance : 0), 0);
       const unpaidCpuTotal = cpuRecords
         .filter((r) => r.status !== 'paid')
@@ -228,7 +231,7 @@ export const VoiceAssistantModal: React.FC = () => {
       const storeSummary = {
         storeName: settings.storeName,
         currencySymbol,
-        completedOrdersCount: completed.length,
+        completedOrdersCount: salesReport.totalInvoices,
         totalRevenue: Number(totalRevenue.toFixed(2)),
         totalGrossProfit: Number(totalGrossProfit.toFixed(2)),
         totalExpenses: Number(totalExpenses.toFixed(2)),

@@ -92,6 +92,9 @@ export interface ExpenseMetrics {
   todayCount: number;
   monthCount: number;
   allCount: number;
+  operatingTodayCount: number;
+  operatingMonthCount: number;
+  operatingAllCount: number;
   byCategory: Record<ExpenseCategory, number>;
 }
 
@@ -118,6 +121,9 @@ export function computeExpenseMetrics(expenses: Expense[]): ExpenseMetrics {
   let merchandiseAllTimeTotal = 0;
   let todayCount = 0;
   let monthCount = 0;
+  let operatingTodayCount = 0;
+  let operatingMonthCount = 0;
+  let operatingAllCount = 0;
 
   expenses.forEach((exp) => {
     const amt = Number(exp.amount) || 0;
@@ -129,18 +135,27 @@ export function computeExpenseMetrics(expenses: Expense[]): ExpenseMetrics {
       merchandiseAllTimeTotal += amt;
     } else {
       operatingAllTimeTotal += amt;
+      operatingAllCount++;
     }
 
     if (dayStr === todayStr) {
       todayTotal += amt;
-      if (isMerchandise) merchandiseTodayTotal += amt;
-      else operatingTodayTotal += amt;
+      if (isMerchandise) {
+        merchandiseTodayTotal += amt;
+      } else {
+        operatingTodayTotal += amt;
+        operatingTodayCount++;
+      }
       todayCount++;
     }
     if (dayStr.startsWith(monthPrefix)) {
       monthTotal += amt;
-      if (isMerchandise) merchandiseMonthTotal += amt;
-      else operatingMonthTotal += amt;
+      if (isMerchandise) {
+        merchandiseMonthTotal += amt;
+      } else {
+        operatingMonthTotal += amt;
+        operatingMonthCount++;
+      }
       monthCount++;
     }
     const catKey: ExpenseCategory = byCategory[exp.category] !== undefined ? exp.category : 'other';
@@ -160,6 +175,9 @@ export function computeExpenseMetrics(expenses: Expense[]): ExpenseMetrics {
     todayCount,
     monthCount,
     allCount: expenses.length,
+    operatingTodayCount,
+    operatingMonthCount,
+    operatingAllCount,
     byCategory
   };
 }

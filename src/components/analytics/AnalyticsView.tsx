@@ -316,17 +316,7 @@ export const AnalyticsView: React.FC = () => {
         daySales += m.amount;
         dayProfit += m.profit;
       });
-      let count = dayMatches.length;
-
-      // Realistic historical baseline for Moroccan grocery if fewer historical orders exist in local storage
-      if (count === 0 && i > 0) {
-        const daySeed = (d.getDate() * 47 + d.getMonth() * 101) % 15;
-        const simRevenue = Math.round(950 + daySeed * 85 + (d.getDay() === 5 ? 420 : 0));
-        const simProfit = Math.round(simRevenue * 0.28);
-        daySales = simRevenue;
-        dayProfit = simProfit;
-        count = Math.round(simRevenue / 65);
-      }
+      const count = dayMatches.length;
 
       list.push({
         date: isoDate,
@@ -339,7 +329,7 @@ export const AnalyticsView: React.FC = () => {
     }
 
     return list;
-  }, [completedOrders, isAr, isFr]);
+  }, [completedOrders, productCostMap, isAr, isFr]);
 
   const weeklySalesTrend = useMemo(() => {
     // Build 8 Monday-to-Sunday weekly buckets ending with current week
@@ -424,7 +414,7 @@ export const AnalyticsView: React.FC = () => {
     }
 
     return weeks;
-  }, [completedOrders, last30DaysTrend, isAr]);
+  }, [completedOrders, productCostMap, last30DaysTrend, isAr]);
 
   const activeSalesTrend = chartGranularity === 'daily' ? last30DaysTrend : weeklySalesTrend;
 
@@ -864,7 +854,7 @@ export const AnalyticsView: React.FC = () => {
                   {isAr ? 'اليوم:' : 'Today:'}
                 </span>
                 <span className="text-lg font-black text-rose-700 dark:text-rose-400">
-                  {expenseMetrics.todayTotal.toFixed(2)} {currencySymbol}
+                  {expenseMetrics.operatingTodayTotal.toFixed(2)} {currencySymbol}
                 </span>
               </div>
               <span className="text-amber-400">/</span>
@@ -873,12 +863,19 @@ export const AnalyticsView: React.FC = () => {
                   {isAr ? 'هذا الشهر:' : 'This Month:'}
                 </span>
                 <span className="text-lg font-black text-amber-900 dark:text-amber-200">
-                  {expenseMetrics.monthTotal.toFixed(2)} {currencySymbol}
+                  {expenseMetrics.operatingMonthTotal.toFixed(2)} {currencySymbol}
                 </span>
               </div>
             </div>
             <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80 mt-1 font-mono tabular-nums">
-              {isAr ? 'الإجمالي الكلي:' : 'All-time:'} {expenseMetrics.allTimeTotal.toFixed(2)} {currencySymbol} ({expenseMetrics.allCount})
+              {isAr ? 'مصاريف التشغيل:' : 'Operating:'} {expenseMetrics.operatingAllTimeTotal.toFixed(2)} {currencySymbol} ({expenseMetrics.operatingAllCount})
+              {expenseMetrics.merchandiseAllTimeTotal > 0 && (
+                <span className="block text-[10px] font-sans text-slate-600 dark:text-slate-400">
+                  {isAr
+                    ? `+ مشتريات السلع (للمخزون): ${expenseMetrics.merchandiseAllTimeTotal.toFixed(0)} ${currencySymbol}`
+                    : `+ Merchandise stock: ${expenseMetrics.merchandiseAllTimeTotal.toFixed(0)} ${currencySymbol}`}
+                </span>
+              )}
             </div>
           </div>
 

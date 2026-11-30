@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AppTabId, usePos } from '../../context/PosContext';
 import { computeExpenseMetrics, getLocalTodayYMD } from '../../utils/expenses';
+import { calculateSalesReport } from '../../utils/posLedgerMath';
 import { buildBourseSnapshot, DEFAULT_DAILY_FIXED_EXPENSES } from '../../utils/bourseEngine';
 import {
   exportFinMchaElMhalPdf,
@@ -88,36 +89,28 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
 
   // 1 & 6. Today's Sales, Expenses, Sales - Expenses, and True Product Profit
   const todayStats = useMemo(() => {
-    const completedToday = orders.filter(
-      (o) => o.status === 'completed' && toLocalYMD(o.date) === todayYMD
+    const activeToday = orders.filter(
+      (o) => o.status !== 'refunded' && toLocalYMD(o.date) === todayYMD
     );
-    const sales = completedToday.reduce((sum, o) => sum + (Number(o.grandTotal) || 0), 0);
-    const taxes = completedToday.reduce((sum, o) => sum + (Number(o.taxTotal) || 0), 0);
-    const costOfGoods = completedToday.reduce((sum, o) => {
-      if (Number.isFinite(o.costTotal) && o.costTotal > 0) return sum + o.costTotal;
-      const itemsCost = (o.items || []).reduce(
-        (s, it) => s + (Number(it.costPrice) || 0) * (Number(it.quantity) || 0),
-        0
-      );
-      return sum + itemsCost;
-    }, 0);
+    const salesReport = calculateSalesReport(activeToday, products);
+    const sales = salesReport.totalAmount;
+    const grossProfit = salesReport.totalProfit;
 
-    const grossProfit = sales - taxes - costOfGoods;
     const expMetrics = computeExpenseMetrics(expenses);
-    const todayExpenses = expMetrics.todayTotal;
+    const todayExpenses = expMetrics.operatingTodayTotal;
     const netSalesMinusExpenses = sales - todayExpenses;
     const trueProfit = grossProfit - todayExpenses;
 
     return {
-      ordersCount: completedToday.length,
+      ordersCount: salesReport.totalInvoices,
       sales: Number(sales.toFixed(2)),
       expenses: Number(todayExpenses.toFixed(2)),
       netSalesMinusExpenses: Number(netSalesMinusExpenses.toFixed(2)),
       trueProfit: Number(trueProfit.toFixed(2)),
-      monthExpensesTotal: expMetrics.monthTotal,
-      monthExpensesCount: expMetrics.monthCount
+      monthExpensesTotal: expMetrics.operatingMonthTotal,
+      monthExpensesCount: expMetrics.operatingMonthCount
     };
-  }, [orders, expenses, todayYMD]);
+  }, [orders, products, expenses, todayYMD]);
 
   // Traffic, Buyers & Conversion Pulse (دخلو اليوم / شراو / معدل الشراء / الخلاصة)
   const storePulse = useMemo(() => {

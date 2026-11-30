@@ -34,13 +34,15 @@ import {
   User,
   X
 } from 'lucide-react';
-import { CreditTransaction, Customer, Order } from '../../types';
+import { CreditTransaction, Customer, Order, Product } from '../../types';
+import { calculateSalesReport } from '../../utils/posLedgerMath';
 
 interface CustomerCreditPageProps {
   customer: Customer;
   allCustomers: Customer[];
   transactions: CreditTransaction[];
   customerOrders: Order[];
+  products?: Product[];
   currencySymbol: string;
   language: 'ar' | 'fr' | 'en';
   storeName: string;
@@ -92,6 +94,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
   allCustomers,
   transactions,
   customerOrders,
+  products = [],
   currencySymbol,
   language,
   storeName,
@@ -176,25 +179,13 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     const isNearLimit = limit > 0 && !isOverLimit && limitUsagePct >= 80;
     const remainingLimit = limit > 0 ? Math.max(0, limit - customer.balance) : 0;
 
-    const completedCustOrders = customerOrders.filter((o) => o.status === 'completed');
+    const completedCustOrders = customerOrders.filter((o) => o.status !== 'refunded');
     const targetProfitOrders = completedCustOrders.some((o) => o.paymentMethod === 'credit')
       ? completedCustOrders.filter((o) => o.paymentMethod === 'credit')
       : completedCustOrders;
-    const totalOrderRevenue = targetProfitOrders.reduce((s, o) => s + (o.grandTotal || 0), 0);
-    const totalOrderProfit = Number(
-      targetProfitOrders
-        .reduce(
-          (s, o) =>
-            s +
-            (typeof o.profitTotal === 'number'
-              ? o.profitTotal
-              : Math.max(0, (o.grandTotal || 0) - (o.costTotal || 0))),
-          0
-        )
-        .toFixed(2)
-    );
-    const profitMarginPct =
-      totalOrderRevenue > 0 ? Number(((totalOrderProfit / totalOrderRevenue) * 100).toFixed(1)) : 0;
+    const customerSalesReport = calculateSalesReport(targetProfitOrders, products);
+    const totalOrderProfit = customerSalesReport.totalProfit;
+    const profitMarginPct = customerSalesReport.profitRatio;
 
     return {
       totalDebtTaken,
@@ -209,7 +200,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
       totalOrderProfit,
       profitMarginPct
     };
-  }, [transactions, customerOrders, customer.balance, customer.creditLimit]);
+  }, [transactions, customerOrders, products, customer.balance, customer.creditLimit]);
 
   const filteredTransactions = useMemo(() => {
     const q = txSearch.trim().toLowerCase();
