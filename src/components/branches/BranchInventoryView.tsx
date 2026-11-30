@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Database,
   History,
+  Lock,
   Minus,
   Pencil,
   Plus,
@@ -96,8 +97,10 @@ export const BranchInventoryView: React.FC = () => {
   const [authUser, setAuthUser] = useState<User | null>(() => auth.currentUser);
   const [isProbingRtdb, setIsProbingRtdb] = useState(false);
 
-  // Confirm reset banner (no window.confirm)
-  const [confirmReset, setConfirmReset] = useState(false);
+  // PIN-protected branch reset modal state (no window.prompt/confirm/alert)
+  const [resetModalStep, setResetModalStep] = useState<'closed' | 'pin' | 'confirm'>('closed');
+  const [resetPinInput, setResetPinInput] = useState('');
+  const [resetPinError, setResetPinError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const showToast = (text: string, isError = false) => {
@@ -151,7 +154,9 @@ export const BranchInventoryView: React.FC = () => {
     saveBranchKey(nextKey);
     setBranchKey(nextKey);
     setActiveBranchId(BRANCH_CONFIGS[nextKey].posBranchId);
-    setConfirmReset(false);
+    setResetModalStep('closed');
+    setResetPinInput('');
+    setResetPinError(null);
     setIsEditingDeviceName(false);
   };
 
@@ -705,44 +710,20 @@ export const BranchInventoryView: React.FC = () => {
             })}
           </div>
 
-          {/* Branch Reset control (without window.confirm) */}
+          {/* PIN-Locked Branch Reset control */}
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-            {confirmReset ? (
-              <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 space-y-2">
-                <div className="text-xs font-black text-rose-800 dark:text-rose-200">
-                  واش متأكد باغي ترجع مخزون {branchConfig.labelAr} للأصل (94 / 50 / 80 / 30)؟
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void resetBranchToDefaults(branchKey);
-                      setConfirmReset(false);
-                      showToast(`✅ تم إرجاع مخزون ${branchConfig.labelAr} للقيم الأصلية`);
-                    }}
-                    className="flex-1 py-2 rounded-xl bg-rose-600 text-white text-xs font-black"
-                  >
-                    نعم، رجع المخزون
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmReset(false)}
-                    className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200"
-                  >
-                    إلغاء
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmReset(true)}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>إرجاع مخزون {branchConfig.shortAr} للأصل (94/50/80/30)</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                setResetPinInput('');
+                setResetPinError(null);
+                setResetModalStep('pin');
+              }}
+              className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 hover:border-amber-300 text-slate-700 dark:text-slate-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>🔒 إرجاع مخزون {branchConfig.shortAr} للأصل (94/50/80/30)</span>
+            </button>
           </div>
         </div>
 
@@ -952,6 +933,137 @@ export const BranchInventoryView: React.FC = () => {
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* PIN Lock & Confirmation Modal for Branch Stock Reset */}
+      {resetModalStep !== 'closed' && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          dir="rtl"
+        >
+          <div className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800/70 rounded-3xl shadow-2xl w-full max-w-sm p-6 space-y-4">
+            {resetModalStep === 'pin' ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  let currentStoredPin = '1234';
+                  try {
+                    currentStoredPin = localStorage.getItem('pin_mahal') || '1234';
+                  } catch {
+                    // ignore
+                  }
+                  if (resetPinInput.trim() === currentStoredPin) {
+                    playSound('beep');
+                    setResetPinError(null);
+                    setResetModalStep('confirm');
+                  } else {
+                    playSound('error');
+                    setResetPinError('الكود غالط ❌');
+                  }
+                }}
+                className="space-y-4"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                    <Lock className="w-6 h-6" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-base font-black text-slate-900 dark:text-white">
+                      هاد الزر مقفول 🔒
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      دخل الكود باش ترجع مخزون {branchConfig.labelAr} للأصل:
+                    </p>
+                  </div>
+                </div>
+
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={resetPinInput}
+                  onChange={(e) => {
+                    setResetPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    if (resetPinError) setResetPinError(null);
+                  }}
+                  placeholder="••••"
+                  autoFocus
+                  className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-center font-mono text-lg font-black tracking-widest text-slate-900 dark:text-white focus:border-amber-500 focus:outline-hidden"
+                />
+
+                {resetPinError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-xs font-black text-rose-700 dark:text-rose-300 text-center">
+                    {resetPinError}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetModalStep('closed');
+                      setResetPinInput('');
+                      setResetPinError(null);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black flex items-center gap-1.5"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>تأكيد الكود</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-6 h-6" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-base font-black text-rose-700 dark:text-rose-300">
+                      تأكيد إرجاع المخزون للأصل
+                    </h4>
+                    <p className="text-xs font-bold text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                      متأكد بغيتي ترجع مخزون {branchConfig.labelAr} كامل للأصل (94/50/80/30)؟ هادشي ما كيرجعش!
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetModalStep('closed');
+                      setResetPinInput('');
+                      setResetPinError(null);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void resetBranchToDefaults(branchKey);
+                      setResetModalStep('closed');
+                      setResetPinInput('');
+                      setResetPinError(null);
+                      showToast(`تم إرجاع مخزون ${branchConfig.labelAr} للأصل ✅`);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>نعم، رجع المخزون</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
