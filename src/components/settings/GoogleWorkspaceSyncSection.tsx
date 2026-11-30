@@ -699,6 +699,59 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
         </div>
       )}
 
+      {/* Automatic Shift-Close Google Drive JSON Backup Setting */}
+      <div className="p-4 rounded-2xl bg-blue-50/60 dark:bg-blue-950/25 border border-blue-200/80 dark:border-blue-900/60 flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1">
+          <label className="flex items-center gap-2 text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.autoDriveBackupOnShiftClose !== false}
+              onChange={(e) => updateSettings({ autoDriveBackupOnShiftClose: e.target.checked })}
+              className="rounded border-slate-300 text-blue-600"
+            />
+            <span>
+              {isAr
+                ? 'نسخ احتياطي تلقائي (JSON) في Google Drive عند إغلاق الوردية (Shift Close)'
+                : 'Automatic Google Drive JSON backup on shift close'}
+            </span>
+          </label>
+          <p className="text-[11px] text-slate-600 dark:text-slate-400">
+            {isAr
+              ? 'يرفع تلقائياً نسخة شاملة بصيغة JSON إلى مجلد Kadi POS Backups كلما أغلقت الوردية والاتصال بحساب Google متاح.'
+              : 'Automatically uploads a complete JSON snapshot to Kadi POS Backups whenever a shift is closed.'}
+          </p>
+        </div>
+
+        {settings.lastAutoDriveBackupAt && (
+          <div className="text-[11px] font-mono px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center gap-2">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                settings.lastAutoDriveBackupStatus === 'failed'
+                  ? 'bg-rose-500'
+                  : settings.lastAutoDriveBackupStatus === 'auth_required'
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500'
+              }`}
+            />
+            <span className="text-slate-700 dark:text-slate-300">
+              {settings.lastAutoDriveBackupStatus === 'failed'
+                ? isAr
+                  ? 'فشل آخر رفع تلقائي'
+                  : 'Last auto backup failed'
+                : settings.lastAutoDriveBackupStatus === 'auth_required'
+                ? isAr
+                  ? 'يتطلب تسجيل دخول Google'
+                  : 'Google auth needed'
+                : isAr
+                ? 'آخر نسخ عند إغلاق الوردية:'
+                : 'Last shift backup:'}{' '}
+              {new Date(settings.lastAutoDriveBackupAt).toLocaleString()}
+              {settings.lastAutoDriveBackupFileName ? ` (${settings.lastAutoDriveBackupFileName})` : ''}
+            </span>
+          </div>
+        )}
+      </div>
+
       {/* Scheduled Financial Reports & Instant Gmail Send */}
       <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

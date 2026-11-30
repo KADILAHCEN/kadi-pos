@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import {
   DeliveryZone,
@@ -134,6 +134,37 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       return matchesSearch && matchesCat;
     });
   }, [catalogProducts, searchTerm, selectedCatId]);
+
+  const CATALOG_PAGE_SIZE = 36;
+  const [visibleCatalogLimit, setVisibleCatalogLimit] = useState<number>(CATALOG_PAGE_SIZE);
+  const loadMoreCatalogRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCatalogLimit(CATALOG_PAGE_SIZE);
+  }, [searchTerm, selectedCatId]);
+
+  const visibleCatalogProducts = useMemo(
+    () => filteredProducts.slice(0, visibleCatalogLimit),
+    [filteredProducts, visibleCatalogLimit]
+  );
+
+  useEffect(() => {
+    const sentinel = loadMoreCatalogRef.current;
+    if (!sentinel || visibleCatalogLimit >= filteredProducts.length) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCatalogLimit((prev) =>
+            Math.min(filteredProducts.length, prev + CATALOG_PAGE_SIZE)
+          );
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleCatalogLimit, filteredProducts.length]);
 
   const cartItems: RemoteOrderItem[] = useMemo(() => {
     return Object.entries(quantities)
@@ -383,8 +414,9 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
               </p>
             </div>
           ) : (
+            <div className="space-y-4">
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
-              {filteredProducts.map((prod) => {
+              {visibleCatalogProducts.map((prod) => {
                 const qty = quantities[prod.id] || 0;
                 return (
                   <div
@@ -459,6 +491,39 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                   </div>
                 );
               })}
+            </div>
+            {filteredProducts.length > visibleCatalogProducts.length && (
+              <div
+                ref={loadMoreCatalogRef}
+                className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <span className="font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                  {isAr
+                    ? `عرض ${visibleCatalogProducts.length} من أصل ${filteredProducts.length} منتج`
+                    : `Showing ${visibleCatalogProducts.length} of ${filteredProducts.length}`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVisibleCatalogLimit((prev) =>
+                        Math.min(filteredProducts.length, prev + CATALOG_PAGE_SIZE)
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                  >
+                    {isAr ? `عرض المزيد (+${CATALOG_PAGE_SIZE})` : `Load +${CATALOG_PAGE_SIZE}`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCatalogLimit(filteredProducts.length)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                  >
+                    {isAr ? 'عرض الكل' : 'All'}
+                  </button>
+                </div>
+              </div>
+            )}
             </div>
           )}
         </div>

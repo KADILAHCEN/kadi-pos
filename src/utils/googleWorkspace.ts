@@ -253,6 +253,21 @@ export async function uploadFileToDriveFolder(params: {
   return res.json() as Promise<GoogleDriveFileItem>;
 }
 
+export async function uploadJsonBackupToGoogleDrive(params: {
+  backupObject: Record<string, unknown>;
+  filename: string;
+  preferredFolderId?: string;
+}): Promise<{ folderId: string; file: GoogleDriveFileItem }> {
+  const folderId = await ensureKadiDriveFolder(params.preferredFolderId);
+  const file = await uploadFileToDriveFolder({
+    folderId,
+    filename: params.filename,
+    content: JSON.stringify(params.backupObject, null, 2),
+    mimeType: 'application/json'
+  });
+  return { folderId, file };
+}
+
 export async function downloadDriveFileText(fileId: string): Promise<string> {
   const token = await requireToken();
   const res = await fetch(

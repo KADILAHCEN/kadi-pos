@@ -38,3 +38,11 @@
 - On `update`: `userId`, `userEmail`, `driveFileId`, `driveFolderId`, `fileName`, `mimeType`, `fileSize`, `webViewLink`, and `createdAt` are immutable; only form metadata (`invoiceNumber`, `vendorName`, `date`, `vendorIce`, `totalAmount`, `notes`, `updatedAt`) may be updated, with `updatedAt == request.time`.
 - On `delete`: only the verified owner (`existing().userId == request.auth.uid`) may delete their invoice scan record.
 - Adversarial payloads rejected (`PERMISSION_DENIED`): unauthenticated read/write, unverified email, spoofing `userId` or `userEmail`, querying or reading another user's `scanId`, ghost field injection (`{ ..., role: 'admin' }`), oversized `date` (`> 32` chars) or `vendorName` (`> 160` chars), mutating `driveFileId` or `userId` on update, or forging timestamps != `request.time`.
+
+## 5. Extended Store Sync Fields, Staff RBAC/PIN Hashes & Monthly Archives (`/kadi_pos/{docId}/archives/{archiveId}`)
+- `kadi_pos/{docId}` supports bounded operational sync fields (`shopEarRequests <= 200`, `stockMovements <= 250`, `heldTickets <= 40`) plus owner-only configuration fields (`settings`, `staffUsers <= 30`, `securityConfig`, `allowedEmails <= 20`).
+- Non-owner staff operators (`isStoreOperator`) can update operational collections (`products`, `sales`, `cash`, `customers`, `creditTransactions`, `categories`, `expenses`, `supplierInvoices`, `suppliers`, `remiseBox`, `shopEarRequests`, `stockMovements`, `heldTickets`, `devices`, `lastUpdated`, `updatedBy`, `serverSyncedAt`) but are strictly blocked from modifying `allowedEmails`, `settings`, `staffUsers`, or `securityConfig`.
+- Staff PINs synced in `staffUsers` and `securityConfig` (`mahalPinHash`, `managerPinHash`) use salted SHA-256 / deterministic cryptographic digests rather than plaintext strings.
+- `/kadi_pos/{docId}/archives/{archiveId}` stores monthly archive snapshots (`monthKey` matching `YYYY-MM`, `sales <= 1500`, `expenses <= 600`, `supplierInvoices <= 500`, `shifts <= 150`).
+- Single-doc reads (`get`) on `/archives/{archiveId}` require the Master Gate (`isStoreOperator(storeParent(docId))`); `list` is strictly scoped by `existing().ownerUid == request.auth.uid`; writes (`create`, `update`, `delete`) require `isStoreOwner(storeParent(docId))` with immutable `ownerUid` and `archivedAt == request.time` / `updatedAt == request.time`.
+

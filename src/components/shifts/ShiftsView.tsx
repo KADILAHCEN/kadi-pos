@@ -115,6 +115,31 @@ export const ShiftsView: React.FC = () => {
   const [showDailyReportModal, setShowDailyReportModal] = useState(false);
   const [showStocktakePinModal, setShowStocktakePinModal] = useState(false);
 
+  const SHIFTS_PAGE_SIZE = 25;
+  const [visibleShiftsLimit, setVisibleShiftsLimit] = useState<number>(SHIFTS_PAGE_SIZE);
+  const loadMoreShiftsRef = useRef<HTMLDivElement | null>(null);
+
+  const visibleShifts = useMemo(
+    () => shiftsHistory.slice(0, visibleShiftsLimit),
+    [shiftsHistory, visibleShiftsLimit]
+  );
+
+  useEffect(() => {
+    const sentinel = loadMoreShiftsRef.current;
+    if (!sentinel || visibleShiftsLimit >= shiftsHistory.length) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleShiftsLimit((prev) => Math.min(shiftsHistory.length, prev + SHIFTS_PAGE_SIZE));
+        }
+      },
+      { rootMargin: '220px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleShiftsLimit, shiftsHistory.length]);
+
   // Form values
   const [txAmount, setTxAmount] = useState<number>(50);
   const [txReason, setTxReason] = useState<string>('');
@@ -1487,7 +1512,7 @@ export const ShiftsView: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                shiftsHistory.map((sh) => {
+                visibleShifts.map((sh) => {
                   const diff = sh.discrepancy ?? 0;
                   return (
                     <tr key={sh.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -1553,6 +1578,36 @@ export const ShiftsView: React.FC = () => {
             </tbody>
           </table>
         </div>
+        {shiftsHistory.length > visibleShifts.length && (
+          <div
+            ref={loadMoreShiftsRef}
+            className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <span className="font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+              {isAr
+                ? `عرض ${visibleShifts.length} من أصل ${shiftsHistory.length} وردية`
+                : `Showing ${visibleShifts.length} of ${shiftsHistory.length} shifts`}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleShiftsLimit((prev) => Math.min(shiftsHistory.length, prev + SHIFTS_PAGE_SIZE))
+                }
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+              >
+                {isAr ? `عرض +${SHIFTS_PAGE_SIZE}` : `Show +${SHIFTS_PAGE_SIZE}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleShiftsLimit(shiftsHistory.length)}
+                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold"
+              >
+                {isAr ? 'عرض الكل' : 'Show All'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Pay In Modal */}

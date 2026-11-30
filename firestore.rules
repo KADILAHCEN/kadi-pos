@@ -51,6 +51,12 @@ service cloud.firestore {
           'supplierInvoices',
           'suppliers',
           'remiseBox',
+          'settings',
+          'shopEarRequests',
+          'stockMovements',
+          'heldTickets',
+          'staffUsers',
+          'securityConfig',
           'lastUpdated',
           'updatedBy',
           'devices',
@@ -80,6 +86,18 @@ service cloud.firestore {
           && data.remiseBox.history.size() <= 300
           && (data.remiseBox.history.size() == 0 || data.remiseBox.history[0] is map)
         ))
+        && (!('settings' in data) || (data.settings is map && data.settings.size() <= 120))
+        && (!('shopEarRequests' in data) || (data.shopEarRequests is list && data.shopEarRequests.size() <= 200 && (data.shopEarRequests.size() == 0 || data.shopEarRequests[0] is map)))
+        && (!('stockMovements' in data) || (data.stockMovements is list && data.stockMovements.size() <= 250 && (data.stockMovements.size() == 0 || data.stockMovements[0] is map)))
+        && (!('heldTickets' in data) || (data.heldTickets is list && data.heldTickets.size() <= 40 && (data.heldTickets.size() == 0 || data.heldTickets[0] is map)))
+        && (!('staffUsers' in data) || (data.staffUsers is list && data.staffUsers.size() <= 30 && (data.staffUsers.size() == 0 || data.staffUsers[0] is map)))
+        && (!('securityConfig' in data) || (
+          data.securityConfig is map
+          && data.securityConfig.keys().hasOnly(['mahalPinHash', 'managerPinHash', 'updatedAt'])
+          && (!('mahalPinHash' in data.securityConfig) || (data.securityConfig.mahalPinHash is string && data.securityConfig.mahalPinHash.size() <= 128))
+          && (!('managerPinHash' in data.securityConfig) || (data.securityConfig.managerPinHash is string && data.securityConfig.managerPinHash.size() <= 128))
+          && (!('updatedAt' in data.securityConfig) || (data.securityConfig.updatedAt is number && data.securityConfig.updatedAt >= 0))
+        ))
         && data.lastUpdated is number
         && data.lastUpdated >= 0
         && data.updatedBy is string
@@ -97,6 +115,58 @@ service cloud.firestore {
         && data.allowedEmails.size() <= 20
         && (data.allowedEmails.size() == 0 || data.allowedEmails[0] is string)
         && data.serverSyncedAt is timestamp;
+    }
+
+    function isValidArchiveDoc(data) {
+      return data.keys().hasAll([
+          'monthKey',
+          'sales',
+          'expenses',
+          'supplierInvoices',
+          'shifts',
+          'ordersCount',
+          'totalRevenue',
+          'totalExpenses',
+          'archivedBy',
+          'ownerUid',
+          'archivedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'monthKey',
+          'sales',
+          'expenses',
+          'supplierInvoices',
+          'shifts',
+          'ordersCount',
+          'totalRevenue',
+          'totalExpenses',
+          'archivedBy',
+          'ownerUid',
+          'archivedAt',
+          'updatedAt'
+        ])
+        && data.monthKey is string
+        && data.monthKey.matches('^\\d{4}-\\d{2}$')
+        && data.sales is list
+        && data.sales.size() <= 1500
+        && data.expenses is list
+        && data.expenses.size() <= 600
+        && data.supplierInvoices is list
+        && data.supplierInvoices.size() <= 500
+        && data.shifts is list
+        && data.shifts.size() <= 150
+        && data.ordersCount is number
+        && data.ordersCount >= 0
+        && data.totalRevenue is number
+        && data.totalExpenses is number
+        && data.archivedBy is string
+        && data.archivedBy.size() > 0
+        && data.archivedBy.size() <= 160
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.archivedAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidInvoiceFile(data) {
@@ -246,6 +316,10 @@ service cloud.firestore {
       return isValidId(id) && (id == 'store' || id.matches('^store_[a-zA-Z0-9_\\-]{6,96}$'));
     }
 
+    function storeParent(docId) {
+      return get(/databases/$(database)/documents/kadi_pos/$(docId)).data;
+    }
+
     // Boot connection check document (read-only ping)
     match /test/connection {
       allow get: if true;
@@ -277,7 +351,7 @@ service cloud.firestore {
         && incoming().ownerEmail == existing().ownerEmail
         && incoming().serverSyncedAt == request.time
         && (
-          // Action 1: POS store data & device heartbeat sync
+          // Action 1: Authorized POS terminals can sync operational POS collections
           (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'products',
@@ -290,6 +364,9 @@ service cloud.firestore {
               'supplierInvoices',
               'suppliers',
               'remiseBox',
+              'shopEarRequests',
+              'stockMovements',
+              'heldTickets',
               'lastUpdated',
               'updatedBy',
               'devices',
@@ -297,10 +374,26 @@ service cloud.firestore {
             ])
           )
           ||
-          // Action 2: Owner-only access list / device registry management
+          // Action 2: Owner-only settings, staff RBAC, security PIN hashes & allowlist management
           (
             isStoreOwner(existing())
             && incoming().diff(existing()).affectedKeys().hasOnly([
+              'products',
+              'sales',
+              'cash',
+              'customers',
+              'creditTransactions',
+              'categories',
+              'expenses',
+              'supplierInvoices',
+              'suppliers',
+              'remiseBox',
+              'settings',
+              'shopEarRequests',
+              'stockMovements',
+              'heldTickets',
+              'staffUsers',
+              'securityConfig',
               'devices',
               'allowedEmails',
               'lastUpdated',
@@ -311,6 +404,45 @@ service cloud.firestore {
         );
 
       allow delete: if false;
+
+      // Monthly Archive Subcollection: /kadi_pos/{docId}/archives/{archiveId}
+      match /archives/{archiveId} {
+        allow get: if isVerifiedUser()
+          && isValidStoreDocId(docId)
+          && isValidId(archiveId)
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && isStoreOperator(storeParent(docId));
+
+        allow list: if isVerifiedUser()
+          && existing().ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidStoreDocId(docId)
+          && isValidId(archiveId)
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && isStoreOwner(storeParent(docId))
+          && isValidArchiveDoc(incoming())
+          && incoming().ownerUid == storeParent(docId).ownerUid
+          && incoming().archivedAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidStoreDocId(docId)
+          && isValidId(archiveId)
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && isStoreOwner(storeParent(docId))
+          && isValidArchiveDoc(incoming())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().monthKey == existing().monthKey
+          && incoming().archivedAt == existing().archivedAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isVerifiedUser()
+          && isValidStoreDocId(docId)
+          && isValidId(archiveId)
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && isStoreOwner(storeParent(docId));
+      }
     }
 
     // Legacy archived scanned purchase invoice files

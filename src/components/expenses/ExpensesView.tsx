@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../../firebase';
 import { usePos } from '../../context/PosContext';
@@ -61,6 +61,8 @@ const CategoryIcon: React.FC<{ category: ExpenseCategory; className?: string }> 
       return <MoreHorizontal className={className} />;
   }
 };
+
+const EXPENSES_PAGE_SIZE = 40;
 
 export const ExpensesView: React.FC = () => {
   const {
@@ -383,6 +385,34 @@ export const ExpensesView: React.FC = () => {
       .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
   }, [supplierInvoices, supSearch, supStatusFilter]);
 
+  const [visibleSupLimit, setVisibleSupLimit] = useState<number>(EXPENSES_PAGE_SIZE);
+  const loadMoreSupRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleSupLimit(EXPENSES_PAGE_SIZE);
+  }, [supSearch, supStatusFilter, activeSubTab]);
+
+  const visibleSuppliers = useMemo(
+    () => filteredSuppliers.slice(0, visibleSupLimit),
+    [filteredSuppliers, visibleSupLimit]
+  );
+
+  useEffect(() => {
+    const sentinel = loadMoreSupRef.current;
+    if (!sentinel || visibleSupLimit >= filteredSuppliers.length || activeSubTab !== 'suppliers') return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleSupLimit((prev) => Math.min(filteredSuppliers.length, prev + EXPENSES_PAGE_SIZE));
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleSupLimit, filteredSuppliers.length, activeSubTab]);
+
   const handleAddSupplierInvoiceSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const totalVal = parseFloat(supTotal);
@@ -484,6 +514,34 @@ export const ExpensesView: React.FC = () => {
       .slice()
       .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
   }, [expenses, categoryFilter, periodFilter, searchQuery, todayStr, monthPrefix, language]);
+
+  const [visibleExpLimit, setVisibleExpLimit] = useState<number>(EXPENSES_PAGE_SIZE);
+  const loadMoreExpRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleExpLimit(EXPENSES_PAGE_SIZE);
+  }, [searchQuery, categoryFilter, periodFilter, activeSubTab]);
+
+  const visibleExpenses = useMemo(
+    () => filteredExpenses.slice(0, visibleExpLimit),
+    [filteredExpenses, visibleExpLimit]
+  );
+
+  useEffect(() => {
+    const sentinel = loadMoreExpRef.current;
+    if (!sentinel || visibleExpLimit >= filteredExpenses.length || activeSubTab !== 'expenses') return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleExpLimit((prev) => Math.min(filteredExpenses.length, prev + EXPENSES_PAGE_SIZE));
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleExpLimit, filteredExpenses.length, activeSubTab]);
 
   const filteredTotalAmount = useMemo(
     () => filteredExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
@@ -1169,7 +1227,7 @@ export const ExpensesView: React.FC = () => {
               </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {filteredSuppliers.map((inv) => {
+                {visibleSuppliers.map((inv) => {
                   const remaining = Math.max(0, Number((inv.totalAmount - inv.paidAmount).toFixed(2)));
                   const isOverdue =
                     inv.status !== 'paid' && inv.dueDate && inv.dueDate < todayStr;
@@ -1405,6 +1463,38 @@ export const ExpensesView: React.FC = () => {
                     </div>
                   );
                 })}
+              </div>
+            )}
+            {filteredSuppliers.length > visibleSuppliers.length && (
+              <div
+                ref={loadMoreSupRef}
+                className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <span className="font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                  {isAr
+                    ? `عرض ${visibleSuppliers.length} من أصل ${filteredSuppliers.length} فاتورة (تمرير تدريجي سلس)`
+                    : `Showing ${visibleSuppliers.length} of ${filteredSuppliers.length} invoices`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVisibleSupLimit((prev) =>
+                        Math.min(filteredSuppliers.length, prev + EXPENSES_PAGE_SIZE)
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                  >
+                    {isAr ? `عرض +${EXPENSES_PAGE_SIZE}` : `Show +${EXPENSES_PAGE_SIZE}`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleSupLimit(filteredSuppliers.length)}
+                    className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold"
+                  >
+                    {isAr ? 'عرض الكل' : 'Show All'}
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1791,7 +1881,7 @@ export const ExpensesView: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filteredExpenses.map((exp) => {
+                visibleExpenses.map((exp) => {
                   const meta = getExpenseCategoryMeta(exp.category);
                   const catLabel = getExpenseCategoryLabel(exp.category, language);
                   const isConfirmingDelete = confirmDeleteId === exp.id;
@@ -1890,6 +1980,38 @@ export const ExpensesView: React.FC = () => {
             )}
           </table>
         </div>
+        {filteredExpenses.length > visibleExpenses.length && (
+          <div
+            ref={loadMoreExpRef}
+            className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <span className="font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+              {isAr
+                ? `عرض ${visibleExpenses.length} من أصل ${filteredExpenses.length} مصروف (تمرير تدريجي سلس)`
+                : `Showing ${visibleExpenses.length} of ${filteredExpenses.length} expenses`}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleExpLimit((prev) =>
+                    Math.min(filteredExpenses.length, prev + EXPENSES_PAGE_SIZE)
+                  )
+                }
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+              >
+                {isAr ? `عرض +${EXPENSES_PAGE_SIZE}` : `Show +${EXPENSES_PAGE_SIZE}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleExpLimit(filteredExpenses.length)}
+                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold"
+              >
+                {isAr ? 'عرض الكل' : 'Show All'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
         </>
       )}

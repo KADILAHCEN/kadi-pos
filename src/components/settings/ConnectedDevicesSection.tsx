@@ -19,10 +19,13 @@ import {
   Activity,
   Database,
   AlertTriangle,
-  Link2
+  Link2,
+  Archive,
+  Download
 } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
 import {
+  MonthlyArchiveSummary,
   DEVICE_ACTIVE_WINDOW_MS,
   FIRESTORE_COLLECTION,
   formatFriendlySyncError
@@ -79,6 +82,10 @@ export const ConnectedDevicesSection: React.FC = () => {
     joinCloudStore,
     usePersonalCloudStore,
     estimateFirestoreSnapshotUsage,
+    getArchivablePastMonths,
+    archiveOlderMonthsToCloud,
+    fetchCloudMonthlyArchivesList,
+    restoreMonthFromCloudArchive,
     isOnline,
     language
   } = usePos();
@@ -111,6 +118,11 @@ export const ConnectedDevicesSection: React.FC = () => {
     usagePercent: number;
   } | null>(null);
   const [isPruningScans, setIsPruningScans] = useState(false);
+  const [archivableMonths, setArchivableMonths] = useState<Array<{ monthKey: string; ordersCount: number; expensesCount: number; invoicesCount: number; shiftsCount: number }>>([]);
+  const [cloudArchives, setCloudArchives] = useState<MonthlyArchiveSummary[]>([]);
+  const [isArchivingCloud, setIsArchivingCloud] = useState(false);
+  const [isLoadingArchives, setIsLoadingArchives] = useState(false);
+  const [restoringMonthKey, setRestoringMonthKey] = useState<string | null>(null);
 
   const refreshStorageHealth = async () => {
     try {
@@ -127,6 +139,7 @@ export const ConnectedDevicesSection: React.FC = () => {
         ocrTotalBytes
       });
       setCloudUsage(estimateFirestoreSnapshotUsage());
+      setArchivableMonths(getArchivablePastMonths());
     } catch {
       // ignore
     }
@@ -502,6 +515,159 @@ export const ConnectedDevicesSection: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* Monthly Cloud Archives Card (Subcollection /archives/month_YYYY_MM) */}
+      <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/80 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Archive className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span>{isAr ? 'الأرشيف السحابي الشهري (تخفيف ضغط Firestore)' : 'Monthly Cloud Archives'}</span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              {isAr
+                ? 'نقل مبيعات ومصاريف وفواتير الأشهر الماضية لمجموعات شهرية مستقلة للحفاظ على سرعة المزامنة واستعادتها عند الحاجة.'
+                : 'Archive past months into dedicated subcollections to keep live Firestore sync fast and restore any month anytime.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {cloudSyncState.isOwner && archivableMonths.length > 0 && (
+              <button
+                type="button"
+                disabled={!isOnline || !cloudSyncState.isSignedIn || isArchivingCloud}
+                onClick={async () => {
+                  setIsArchivingCloud(true);
+                  setActionMsg(null);
+                  try {
+                    const res = await archiveOlderMonthsToCloud();
+                    await refreshStorageHealth();
+                    if (res.error) {
+                      setActionMsg({ type: 'err', text: res.error });
+                    } else {
+                      setActionMsg({
+                        type: 'ok',
+                        text: isAr
+                          ? `تمت أرشفة ${res.archivedCount} شهر سحابياً وتقليص حجم المستند المباشر بنجاح.`
+                          : `Archived ${res.archivedCount} month(s) to cloud subcollection.`
+                      });
+                      const listRes = await fetchCloudMonthlyArchivesList();
+                      setCloudArchives(listRes);
+                    }
+                  } finally {
+                    setIsArchivingCloud(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-black text-[11px] flex items-center gap-1.5"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>
+                  {isArchivingCloud
+                    ? isAr
+                      ? 'جاري الأرشفة...'
+                      : 'Archiving...'
+                    : isAr
+                    ? `أرشفة الأشهر السابقة (${archivableMonths.length})`
+                    : `Archive Past Months (${archivableMonths.length})`}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!isOnline || !cloudSyncState.isSignedIn || isLoadingArchives}
+              onClick={async () => {
+                setIsLoadingArchives(true);
+                setActionMsg(null);
+                try {
+                  const archives = await fetchCloudMonthlyArchivesList();
+                  setCloudArchives(archives);
+                  if (archives.length === 0) {
+                    setActionMsg({
+                      type: 'ok',
+                      text: isAr ? 'لا توجد أشهر مؤرشفة سحابياً بعد.' : 'No cloud monthly archives found yet.'
+                    });
+                  }
+                } catch (err) {
+                  setActionMsg({
+                    type: 'err',
+                    text: err instanceof Error ? err.message : (isAr ? 'تعذر جلب الأرشيف' : 'Failed to load archives')
+                  });
+                } finally {
+                  setIsLoadingArchives(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 disabled:opacity-50 text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingArchives ? 'animate-spin' : ''}`} />
+              <span>{isAr ? 'جلب الأرشيف السحابي' : 'Load Cloud Archives'}</span>
+            </button>
+          </div>
+        </div>
+
+        {archivableMonths.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 text-[10px]">
+            <span className="font-bold text-slate-600 dark:text-slate-300 self-center">
+              {isAr ? 'أشهر قديمة جاهزة للأرشفة:' : 'Ready to archive:'}
+            </span>
+            {archivableMonths.slice(0, 6).map((m) => (
+              <span
+                key={m.monthKey}
+                className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-slate-700 dark:text-slate-300"
+              >
+                {m.monthKey} ({m.ordersCount + m.expensesCount + m.invoicesCount + m.shiftsCount})
+              </span>
+            ))}
+          </div>
+        )}
+
+        {cloudArchives.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+            {cloudArchives.map((arch) => (
+              <div
+                key={arch.id}
+                className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="font-mono font-black text-slate-900 dark:text-white">
+                    {arch.monthKey}
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-mono tabular-nums">
+                    {arch.ordersCount} {isAr ? 'طلب' : 'orders'} · {arch.totalRevenue.toFixed(0)} / {arch.totalExpenses.toFixed(0)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={restoringMonthKey === arch.monthKey}
+                  onClick={async () => {
+                    setRestoringMonthKey(arch.monthKey);
+                    setActionMsg(null);
+                    try {
+                      const res = await restoreMonthFromCloudArchive(arch.monthKey);
+                      setActionMsg({
+                        type: res.success ? 'ok' : 'err',
+                        text: res.message
+                      });
+                    } finally {
+                      setRestoringMonthKey(null);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold text-[11px] flex items-center gap-1 shrink-0"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>
+                    {restoringMonthKey === arch.monthKey
+                      ? isAr
+                        ? 'جاري الدمج...'
+                        : 'Restoring...'
+                      : isAr
+                      ? 'استعادة ودمج'
+                      : 'Restore'}
+                  </span>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Offline or Pending Sync Banner */}
       {(!isOnline || cloudSyncState.hasPendingLocalChanges) && (

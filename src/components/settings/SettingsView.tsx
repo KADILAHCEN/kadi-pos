@@ -99,6 +99,8 @@ export const SettingsView: React.FC = () => {
     unresolvedTheftAlerts,
     currentUser,
     verifyManagerPin,
+    verifyMahalPin,
+    updateMahalPin,
     cloudSyncState,
     isOnline
   } = usePos();
@@ -2807,10 +2809,11 @@ export const SettingsView: React.FC = () => {
                             type="button"
                             onClick={() => {
                               if (!editUserName.trim()) return;
+                              const cleanPin = editUserPin.trim();
                               updateUser(u.id, {
                                 name: editUserName.trim(),
                                 role: editUserRole,
-                                pin: editUserPin.trim() || u.pin,
+                                ...(cleanPin && cleanPin !== '****' ? { pin: cleanPin } : {}),
                                 avatar: editUserAvatar
                               });
                               setEditingUserId(null);
@@ -2861,7 +2864,7 @@ export const SettingsView: React.FC = () => {
                             setEditingUserId(u.id);
                             setEditUserName(u.name);
                             setEditUserRole(u.role);
-                            setEditUserPin(u.pin);
+                            setEditUserPin(u.pin === '****' ? '' : u.pin);
                             setEditUserAvatar(u.avatar || '👤');
                           }}
                           className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 transition-colors flex items-center gap-1"
@@ -3702,13 +3705,7 @@ export const SettingsView: React.FC = () => {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  let currentStoredPin = mahalPin;
-                  try {
-                    currentStoredPin = localStorage.getItem('pin_mahal') || mahalPin || '1234';
-                  } catch {
-                    // ignore
-                  }
-                  if (snapshotPinInput.trim() === currentStoredPin) {
+                  if (verifyMahalPin(snapshotPinInput.trim())) {
                     playSound('beep');
                     setSnapshotPinError(null);
                     setIsRestoreButtonUnlocked(true);
@@ -3850,13 +3847,7 @@ export const SettingsView: React.FC = () => {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              let currentStoredPin = mahalPin;
-              try {
-                currentStoredPin = localStorage.getItem('pin_mahal') || mahalPin || '1234';
-              } catch {
-                // ignore
-              }
-              if (currentMahalPinInput.trim() !== currentStoredPin) {
+              if (!verifyMahalPin(currentMahalPinInput.trim())) {
                 playSound('error');
                 setNewMahalPinError(
                   isAr
@@ -3867,11 +3858,7 @@ export const SettingsView: React.FC = () => {
               }
               const cleanPin = newMahalPinInput.trim();
               if (/^\d{4}$/.test(cleanPin)) {
-                try {
-                  localStorage.setItem('pin_mahal', cleanPin);
-                } catch {
-                  // ignore
-                }
+                updateMahalPin(cleanPin);
                 setMahalPin(cleanPin);
                 setShowChangeMahalPinModal(false);
                 setCurrentMahalPinInput('');

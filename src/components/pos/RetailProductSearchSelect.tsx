@@ -161,7 +161,8 @@ export const RetailProductSearchSelect: React.FC<RetailProductSearchSelectProps>
       {showList && (
         <div className="absolute z-40 mt-1 w-full max-h-56 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl divide-y divide-slate-100 dark:divide-slate-800">
           {filteredProducts.length > 0 ? (
-            filteredProducts.map((p) => {
+            <>
+            {filteredProducts.slice(0, 60).map((p) => {
               const isSelected = p.id === value;
               return (
                 <button
@@ -190,7 +191,15 @@ export const RetailProductSearchSelect: React.FC<RetailProductSearchSelectProps>
                   </div>
                 </button>
               );
-            })
+            })}
+            {filteredProducts.length > 60 && (
+              <div className="px-3 py-1.5 text-[10px] font-bold text-slate-500 bg-slate-50 dark:bg-slate-800/60 text-center">
+                {isAr
+                  ? `يتم عرض أول 60 نتيجة من أصل ${filteredProducts.length} — اكتب كلمة أدق للتصفية`
+                  : `Showing top 60 of ${filteredProducts.length} matches — type to refine`}
+              </div>
+            )}
+            </>
           ) : (
             <div className="px-3 py-3 text-center text-xs text-slate-500 dark:text-slate-400">
               {isAr ? 'لا توجد سلعة تطابق هذا البحث' : 'No matching retail products found'}

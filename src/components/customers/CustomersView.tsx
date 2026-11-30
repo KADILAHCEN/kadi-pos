@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { Customer, Order } from '../../types';
@@ -38,6 +38,8 @@ import {
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
 
+const CUSTOMERS_PAGE_SIZE = 40;
+
 export const CustomersView: React.FC = () => {
   const {
     customers,
@@ -56,7 +58,8 @@ export const CustomersView: React.FC = () => {
     settings,
     orders,
     isOnline,
-    verifyManagerPin
+    verifyManagerPin,
+    verifyMahalPin
   } = usePos();
 
   const t = getT(language);
@@ -239,6 +242,36 @@ export const CustomersView: React.FC = () => {
       return b.balance - a.balance || a.name.localeCompare(b.name, isAr ? 'ar' : 'en');
     });
   }, [customers, searchQuery, statusFilter, sortBy, activeTab, customerStatsMap, isAr]);
+
+  const [visibleCustomersLimit, setVisibleCustomersLimit] = useState<number>(CUSTOMERS_PAGE_SIZE);
+  const loadMoreCustomersRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCustomersLimit(CUSTOMERS_PAGE_SIZE);
+  }, [searchQuery, statusFilter, sortBy, activeTab, viewMode]);
+
+  const visibleCustomers = useMemo(
+    () => filteredCustomers.slice(0, visibleCustomersLimit),
+    [filteredCustomers, visibleCustomersLimit]
+  );
+
+  useEffect(() => {
+    const sentinel = loadMoreCustomersRef.current;
+    if (!sentinel || visibleCustomersLimit >= filteredCustomers.length) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCustomersLimit((prev) =>
+            Math.min(filteredCustomers.length, prev + CUSTOMERS_PAGE_SIZE)
+          );
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleCustomersLimit, filteredCustomers.length, viewMode]);
 
   // Overall Credit Ledger KPIs
   const metrics = useMemo(() => {
@@ -903,7 +936,7 @@ export const CustomersView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredCustomers.map((cust) => {
+                {visibleCustomers.map((cust) => {
                   const hasDebt = cust.balance > 0;
                   const cStats = customerStatsMap.get(cust.id);
                   return (
@@ -1023,10 +1056,43 @@ export const CustomersView: React.FC = () => {
                 })}
               </tbody>
             </table>
+            {filteredCustomers.length > visibleCustomers.length && (
+              <div
+                ref={loadMoreCustomersRef}
+                className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <span className="font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                  {isAr
+                    ? `عرض ${visibleCustomers.length} من أصل ${filteredCustomers.length} زبون`
+                    : `Showing ${visibleCustomers.length} of ${filteredCustomers.length} customers`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVisibleCustomersLimit((prev) =>
+                        Math.min(filteredCustomers.length, prev + CUSTOMERS_PAGE_SIZE)
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                  >
+                    {isAr ? `عرض +${CUSTOMERS_PAGE_SIZE}` : `Show +${CUSTOMERS_PAGE_SIZE}`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCustomersLimit(filteredCustomers.length)}
+                    className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold"
+                  >
+                    {isAr ? 'عرض الكل' : 'Show All'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pb-6">
-            {filteredCustomers.map((cust) => {
+          <div className="space-y-4 pb-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {visibleCustomers.map((cust) => {
               const hasDebt = cust.balance > 0;
               const cStats = customerStatsMap.get(cust.id);
               const isCriticalAlert = Boolean(cStats?.isOverLimit || cStats?.isOverdue);
@@ -1274,6 +1340,39 @@ export const CustomersView: React.FC = () => {
                 </div>
               );
             })}
+          </div>
+          {filteredCustomers.length > visibleCustomers.length && (
+            <div
+              ref={loadMoreCustomersRef}
+              className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 text-xs shadow-2xs"
+            >
+              <span className="font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                {isAr
+                  ? `عرض ${visibleCustomers.length} من أصل ${filteredCustomers.length} زبون (تمرير تدريجي سلس)`
+                  : `Showing ${visibleCustomers.length} of ${filteredCustomers.length} customers`}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVisibleCustomersLimit((prev) =>
+                      Math.min(filteredCustomers.length, prev + CUSTOMERS_PAGE_SIZE)
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                >
+                  {isAr ? `عرض +${CUSTOMERS_PAGE_SIZE}` : `Show +${CUSTOMERS_PAGE_SIZE}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCustomersLimit(filteredCustomers.length)}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold"
+                >
+                  {isAr ? 'عرض الكل' : 'Show All'}
+                </button>
+              </div>
+            </div>
+          )}
           </div>
         )}
       </div>
@@ -2541,21 +2640,11 @@ export const CustomersView: React.FC = () => {
                 onSubmit={(e) => {
                   e.preventDefault();
                   const cleanPin = deleteCustomerPinInput.trim();
-                  let storedMahalPin: string | null = null;
-                  try {
-                    storedMahalPin = localStorage.getItem('pin_mahal');
-                  } catch {
-                    // ignore
-                  }
-                  const hasCustomMahalPin = Boolean(storedMahalPin && storedMahalPin !== '1234');
-                  const hasCustomManagerPin = Boolean(settings.managerPin && settings.managerPin !== '1234');
                   const isValid =
-                    (storedMahalPin ? cleanPin === storedMahalPin : false) ||
-                    (hasCustomMahalPin
-                      ? hasCustomManagerPin && verifyManagerPin(cleanPin)
-                      : verifyManagerPin(cleanPin));
+                    cleanPin.length > 0 &&
+                    (verifyMahalPin(cleanPin) || verifyManagerPin(cleanPin));
 
-                  if (isValid && cleanPin.length > 0) {
+                  if (isValid) {
                     playSound('beep');
                     setDeleteCustomerPinError(null);
                     setIsDeleteCustomerUnlocked(true);

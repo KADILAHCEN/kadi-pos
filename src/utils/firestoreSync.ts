@@ -1,23 +1,34 @@
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
+  query,
   runTransaction,
   serverTimestamp,
-  Unsubscribe
+  Unsubscribe,
+  where
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
 import {
   Category,
+  CloudSecurityConfig,
+  CloudSyncedStaffUser,
   ConnectedDeviceInfo,
   CreditTransaction,
   Customer,
   EmergencyOpeningSession,
   Expense,
   FirestoreCashState,
+  HeldTicket,
   Order,
   Product,
   Shift,
+  ShopEarRequest,
+  StockMovement,
+  StoreSettings,
   SupplierInvoice,
   SupplierProfile
 } from '../types';
@@ -102,6 +113,12 @@ export interface LocalStoreSyncPayload {
   supplierInvoices?: SupplierInvoice[];
   suppliers?: SupplierProfile[];
   remiseBox?: RemiseBoxData;
+  settings?: Partial<StoreSettings>;
+  shopEarRequests?: ShopEarRequest[];
+  stockMovements?: StockMovement[];
+  heldTickets?: HeldTicket[];
+  staffUsers?: CloudSyncedStaffUser[];
+  securityConfig?: CloudSecurityConfig;
   lastUpdated: number;
   updatedBy: string;
 }
@@ -112,6 +129,31 @@ export interface FirestoreStoreDocument extends LocalStoreSyncPayload {
   ownerEmail: string;
   allowedEmails: string[];
   serverSyncedAt?: unknown;
+}
+
+export interface MonthlyArchiveSummary {
+  id: string;
+  monthKey: string;
+  ordersCount: number;
+  totalRevenue: number;
+  totalExpenses: number;
+  archivedAtIso: string;
+  archivedBy: string;
+}
+
+export interface MonthlyArchiveDocument {
+  monthKey: string;
+  sales: Order[];
+  expenses: Expense[];
+  supplierInvoices: SupplierInvoice[];
+  shifts: Shift[];
+  ordersCount: number;
+  totalRevenue: number;
+  totalExpenses: number;
+  archivedBy: string;
+  ownerUid: string;
+  archivedAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export function formatFriendlySyncError(rawError: string | null | undefined, isAr = true): string {
@@ -213,6 +255,25 @@ function sanitizeDailyVisitorsMap(raw: unknown): Record<string, number> {
   return Object.fromEntries(entries);
 }
 
+export function sanitizeSettingsForFirestore(
+  raw?: Partial<StoreSettings>
+): Partial<StoreSettings> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const copy: Record<string, unknown> = {};
+  const entries = Object.entries(raw).slice(0, 110);
+  for (const [k, v] of entries) {
+    if (v === undefined) continue;
+    // Never send raw plaintext PINs to Firestore (hashed securityConfig handles cross-device PIN verification)
+    if (k === 'managerPin') continue;
+    // Strip oversized inline base64 logos to protect the 1 MiB Firestore document cap
+    if (k === 'storeLogo' && typeof v === 'string' && v.startsWith('data:') && v.length > 2500) {
+      continue;
+    }
+    copy[k] = v;
+  }
+  return stripUndefinedDeep(copy) as Partial<StoreSettings>;
+}
+
 export function saveLocalCloudBackup(payload: LocalStoreSyncPayload): void {
   try {
     const compact: LocalStoreSyncPayload = {
@@ -242,6 +303,20 @@ export function saveLocalCloudBackup(payload: LocalStoreSyncPayload): void {
               : []
           }
         : undefined,
+      settings: payload.settings ? sanitizeSettingsForFirestore(payload.settings) : undefined,
+      shopEarRequests: Array.isArray(payload.shopEarRequests)
+        ? payload.shopEarRequests.slice(0, 200)
+        : undefined,
+      stockMovements: Array.isArray(payload.stockMovements)
+        ? payload.stockMovements.slice(0, 250)
+        : undefined,
+      heldTickets: Array.isArray(payload.heldTickets)
+        ? payload.heldTickets.slice(0, 40)
+        : undefined,
+      staffUsers: Array.isArray(payload.staffUsers)
+        ? payload.staffUsers.slice(0, 30)
+        : undefined,
+      securityConfig: payload.securityConfig ? { ...payload.securityConfig } : undefined,
       lastUpdated: payload.lastUpdated,
       updatedBy: payload.updatedBy
     };
@@ -284,6 +359,16 @@ export function loadLocalCloudBackup(): LocalStoreSyncPayload | null {
                   : {},
               history: Array.isArray(parsed.remiseBox.history) ? parsed.remiseBox.history : []
             }
+          : undefined,
+      settings:
+        parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : undefined,
+      shopEarRequests: Array.isArray(parsed.shopEarRequests) ? parsed.shopEarRequests : undefined,
+      stockMovements: Array.isArray(parsed.stockMovements) ? parsed.stockMovements : undefined,
+      heldTickets: Array.isArray(parsed.heldTickets) ? parsed.heldTickets : undefined,
+      staffUsers: Array.isArray(parsed.staffUsers) ? parsed.staffUsers : undefined,
+      securityConfig:
+        parsed.securityConfig && typeof parsed.securityConfig === 'object'
+          ? parsed.securityConfig
           : undefined,
       lastUpdated: Number(parsed.lastUpdated) || 0,
       updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : ''
@@ -515,17 +600,62 @@ export function compactStoreForFirestore(
     ? payload.suppliers.slice(0, 190).map((sup) => stripUndefinedDeep({ ...sup }))
     : undefined;
 
-  let compactRemiseBox: RemiseBoxData | undefined = payload.remiseBox
-    ? {
-        wallets: Object.fromEntries(
-          Object.entries(payload.remiseBox.wallets || {})
-            .slice(0, 90)
-            .map(([k, v]) => [k, stripUndefinedDeep({ ...v })])
-        ),
+  let compactRemiseBox = payload.remiseBox
+    ? stripUndefinedDeep({
+        wallets: payload.remiseBox.wallets || {},
         history: Array.isArray(payload.remiseBox.history)
-          ? payload.remiseBox.history.slice(0, 250).map((h) => stripUndefinedDeep({ ...h }))
+          ? payload.remiseBox.history.slice(0, 220)
           : []
-      }
+      })
+    : undefined;
+
+  const compactSettings = sanitizeSettingsForFirestore(payload.settings);
+
+  let compactShopEar = Array.isArray(payload.shopEarRequests)
+    ? payload.shopEarRequests.slice(0, 180).map((r) => stripUndefinedDeep({ ...r }))
+    : undefined;
+
+  let compactStockMovements = Array.isArray(payload.stockMovements)
+    ? payload.stockMovements.slice(0, 220).map((m) => stripUndefinedDeep({ ...m }))
+    : undefined;
+
+  let compactHeldTickets = Array.isArray(payload.heldTickets)
+    ? payload.heldTickets.slice(0, 40).map((t) =>
+        stripUndefinedDeep({
+          ...t,
+          items: (t.items || []).map((it) => {
+            const copy = { ...it };
+            if (typeof copy.image === 'string' && copy.image.startsWith('data:') && copy.image.length > 512) {
+              delete copy.image;
+            }
+            return copy;
+          })
+        })
+      )
+    : undefined;
+
+  const compactStaffUsers = Array.isArray(payload.staffUsers)
+    ? payload.staffUsers.slice(0, 30).map((u) => {
+        const clean = { ...u };
+        if (typeof clean.avatar === 'string' && clean.avatar.startsWith('data:') && clean.avatar.length > 2500) {
+          delete clean.avatar;
+        }
+        return stripUndefinedDeep(clean);
+      })
+    : undefined;
+
+  const compactSecurityConfig: CloudSecurityConfig | undefined = payload.securityConfig
+    ? stripUndefinedDeep({
+        ...(payload.securityConfig.mahalPinHash
+          ? { mahalPinHash: String(payload.securityConfig.mahalPinHash).slice(0, 128) }
+          : {}),
+        ...(payload.securityConfig.managerPinHash
+          ? { managerPinHash: String(payload.securityConfig.managerPinHash).slice(0, 128) }
+          : {}),
+        ...(typeof payload.securityConfig.updatedAt === 'number'
+          ? { updatedAt: payload.securityConfig.updatedAt }
+          : {})
+      })
     : undefined;
 
   const buildResult = (): LocalStoreSyncPayload => {
@@ -543,6 +673,14 @@ export function compactStoreForFirestore(
     if (compactSupplierInvoices) res.supplierInvoices = compactSupplierInvoices;
     if (compactSuppliers) res.suppliers = compactSuppliers;
     if (compactRemiseBox) res.remiseBox = compactRemiseBox;
+    if (compactSettings) res.settings = compactSettings;
+    if (compactShopEar) res.shopEarRequests = compactShopEar;
+    if (compactStockMovements) res.stockMovements = compactStockMovements;
+    if (compactHeldTickets) res.heldTickets = compactHeldTickets;
+    if (compactStaffUsers) res.staffUsers = compactStaffUsers;
+    if (compactSecurityConfig && Object.keys(compactSecurityConfig).length > 0) {
+      res.securityConfig = compactSecurityConfig;
+    }
     return res;
   };
 
@@ -571,6 +709,8 @@ export function compactStoreForFirestore(
     if (compactExpenses) compactExpenses = compactExpenses.slice(0, 220);
     if (compactSupplierInvoices) compactSupplierInvoices = compactSupplierInvoices.slice(0, 150);
     if (compactSuppliers) compactSuppliers = compactSuppliers.slice(0, 150);
+    if (compactShopEar) compactShopEar = compactShopEar.slice(0, 120);
+    if (compactStockMovements) compactStockMovements = compactStockMovements.slice(0, 100);
     if (compactRemiseBox) {
       compactRemiseBox = {
         ...compactRemiseBox,
@@ -591,6 +731,9 @@ export function compactStoreForFirestore(
     if (compactCustomers) compactCustomers = compactCustomers.slice(0, 500);
     if (compactCreditTx) compactCreditTx = compactCreditTx.slice(0, 200);
     if (compactExpenses) compactExpenses = compactExpenses.slice(0, 100);
+    if (compactShopEar) compactShopEar = compactShopEar.slice(0, 80);
+    if (compactStockMovements) compactStockMovements = compactStockMovements.slice(0, 40);
+    if (compactHeldTickets) compactHeldTickets = compactHeldTickets.slice(0, 20);
     if (compactSupplierInvoices) {
       compactSupplierInvoices = compactSupplierInvoices.slice(0, 80).map((inv) => {
         const { itemsSummary: _sum, ...rest } = inv;
@@ -1006,6 +1149,104 @@ export function mergePosStoreData(
     };
   }
 
+  // 11. Merge Shop Ear Requests by ID
+  let mergedShopEar: ShopEarRequest[] | undefined;
+  if (Array.isArray(local.shopEarRequests) || Array.isArray(remote.shopEarRequests)) {
+    const earMap = new Map<string, ShopEarRequest>();
+    (local.shopEarRequests || []).forEach((r) => earMap.set(r.id, r));
+    (remote.shopEarRequests || []).forEach((rr) => {
+      const lr = earMap.get(rr.id);
+      if (!lr) {
+        earMap.set(rr.id, rr);
+        return;
+      }
+      const lTs = lr.updatedAt || Date.parse(lr.notifiedAt || lr.arrivedAt || lr.requestedAt || '') || local.lastUpdated || 0;
+      const rTs = rr.updatedAt || Date.parse(rr.notifiedAt || rr.arrivedAt || rr.requestedAt || '') || remote.lastUpdated || 0;
+      earMap.set(rr.id, rTs > lTs ? rr : rTs < lTs ? lr : remoteIsNewerStore ? rr : lr);
+    });
+    mergedShopEar = Array.from(earMap.values()).sort(
+      (a, b) => Date.parse(b.requestedAt || '') - Date.parse(a.requestedAt || '')
+    );
+  }
+
+  // 12. Merge Stock Movements by ID
+  let mergedStockMovements: StockMovement[] | undefined;
+  if (Array.isArray(local.stockMovements) || Array.isArray(remote.stockMovements)) {
+    const movMap = new Map<string, StockMovement>();
+    (local.stockMovements || []).forEach((m) => movMap.set(m.id, m));
+    (remote.stockMovements || []).forEach((rm) => {
+      if (!movMap.has(rm.id)) movMap.set(rm.id, rm);
+    });
+    mergedStockMovements = Array.from(movMap.values())
+      .sort((a, b) => Date.parse(b.date || '') - Date.parse(a.date || ''))
+      .slice(0, 250);
+  }
+
+  // 13. Merge Held Tickets by ID (newer wins)
+  let mergedHeldTickets: HeldTicket[] | undefined;
+  if (Array.isArray(local.heldTickets) || Array.isArray(remote.heldTickets)) {
+    const heldMap = new Map<string, HeldTicket>();
+    (local.heldTickets || []).forEach((h) => heldMap.set(h.id, h));
+    (remote.heldTickets || []).forEach((rh) => {
+      const lh = heldMap.get(rh.id);
+      if (!lh) {
+        heldMap.set(rh.id, rh);
+        return;
+      }
+      const lTs = lh.updatedAt || Date.parse(lh.date || '') || local.lastUpdated || 0;
+      const rTs = rh.updatedAt || Date.parse(rh.date || '') || remote.lastUpdated || 0;
+      heldMap.set(rh.id, rTs >= lTs ? rh : lh);
+    });
+    mergedHeldTickets = Array.from(heldMap.values()).sort(
+      (a, b) => Date.parse(b.date || '') - Date.parse(a.date || '')
+    );
+  }
+
+  // 14. Merge Staff Users by ID (preserving newer RBAC / PIN hash)
+  let mergedStaffUsers: CloudSyncedStaffUser[] | undefined;
+  if (Array.isArray(local.staffUsers) || Array.isArray(remote.staffUsers)) {
+    const staffMap = new Map<string, CloudSyncedStaffUser>();
+    (local.staffUsers || []).forEach((u) => staffMap.set(u.id, u));
+    (remote.staffUsers || []).forEach((ru) => {
+      const lu = staffMap.get(ru.id);
+      if (!lu) {
+        staffMap.set(ru.id, ru);
+        return;
+      }
+      const lTs = lu.updatedAt || Date.parse(lu.createdAt || '') || local.lastUpdated || 0;
+      const rTs = ru.updatedAt || Date.parse(ru.createdAt || '') || remote.lastUpdated || 0;
+      staffMap.set(ru.id, rTs > lTs ? ru : rTs < lTs ? lu : remoteIsNewerStore ? ru : lu);
+    });
+    mergedStaffUsers = Array.from(staffMap.values()).slice(0, 30);
+  }
+
+  // 15. Merge Settings (preserving local storeLogo & local managerPin)
+  let mergedSettings: Partial<StoreSettings> | undefined;
+  if (local.settings || remote.settings) {
+    const lSet = local.settings || {};
+    const rSet = remote.settings || {};
+    const lTs = Number(lSet.updatedAt) || local.lastUpdated || 0;
+    const rTs = Number(rSet.updatedAt) || remote.lastUpdated || 0;
+    const winner = rTs > lTs ? { ...lSet, ...rSet } : rTs < lTs ? { ...rSet, ...lSet } : remoteIsNewerStore ? { ...lSet, ...rSet } : { ...rSet, ...lSet };
+    const preservedLogo = winner.storeLogo || lSet.storeLogo || rSet.storeLogo;
+    const preservedManagerPin = lSet.managerPin || rSet.managerPin;
+    mergedSettings = {
+      ...winner,
+      ...(preservedLogo ? { storeLogo: preservedLogo } : {}),
+      ...(preservedManagerPin ? { managerPin: preservedManagerPin } : {})
+    };
+  }
+
+  // 16. Merge Security Config (mahalPinHash & managerPinHash by updatedAt)
+  let mergedSecurityConfig: CloudSecurityConfig | undefined;
+  if (local.securityConfig || remote.securityConfig) {
+    const lSec = local.securityConfig || {};
+    const rSec = remote.securityConfig || {};
+    const lTs = Number(lSec.updatedAt) || local.lastUpdated || 0;
+    const rTs = Number(rSec.updatedAt) || remote.lastUpdated || 0;
+    mergedSecurityConfig = rTs >= lTs ? { ...lSec, ...rSec } : { ...rSec, ...lSec };
+  }
+
   const out: LocalStoreSyncPayload = {
     products: Array.from(mergedProductsMap.values()),
     sales: mergedSales,
@@ -1030,6 +1271,12 @@ export function mergePosStoreData(
   if (mergedSupplierInvoices) out.supplierInvoices = mergedSupplierInvoices;
   if (mergedSuppliers) out.suppliers = mergedSuppliers;
   if (mergedRemiseBox) out.remiseBox = mergedRemiseBox;
+  if (mergedSettings) out.settings = mergedSettings;
+  if (mergedShopEar) out.shopEarRequests = mergedShopEar;
+  if (mergedStockMovements) out.stockMovements = mergedStockMovements;
+  if (mergedHeldTickets) out.heldTickets = mergedHeldTickets;
+  if (mergedStaffUsers) out.staffUsers = mergedStaffUsers;
+  if (mergedSecurityConfig) out.securityConfig = mergedSecurityConfig;
 
   return out;
 }
@@ -1095,6 +1342,18 @@ function parseRemoteDocData(
                 : {},
             history: Array.isArray(data.remiseBox.history) ? data.remiseBox.history : []
           }
+        : undefined,
+    settings:
+      data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)
+        ? (data.settings as Partial<StoreSettings>)
+        : undefined,
+    shopEarRequests: Array.isArray(data.shopEarRequests) ? data.shopEarRequests : undefined,
+    stockMovements: Array.isArray(data.stockMovements) ? data.stockMovements : undefined,
+    heldTickets: Array.isArray(data.heldTickets) ? data.heldTickets : undefined,
+    staffUsers: Array.isArray(data.staffUsers) ? data.staffUsers : undefined,
+    securityConfig:
+      data.securityConfig && typeof data.securityConfig === 'object'
+        ? data.securityConfig
         : undefined,
     lastUpdated: Number(data.lastUpdated) || 0,
     updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
@@ -1223,6 +1482,13 @@ export async function pushMergedStoreToFirestore(params: {
         online
       };
 
+      const isOwnerAccount = !baseRemote || baseRemote.ownerUid === user.uid;
+      const effectiveSettings = isOwnerAccount ? compact.settings : baseRemote?.settings;
+      const effectiveStaffUsers = isOwnerAccount ? compact.staffUsers : baseRemote?.staffUsers;
+      const effectiveSecurityConfig = isOwnerAccount
+        ? compact.securityConfig
+        : baseRemote?.securityConfig;
+
       const docToWrite: FirestoreStoreDocument = {
         products: compact.products,
         sales: compact.sales,
@@ -1234,6 +1500,12 @@ export async function pushMergedStoreToFirestore(params: {
         ...(compact.supplierInvoices ? { supplierInvoices: compact.supplierInvoices } : {}),
         ...(compact.suppliers ? { suppliers: compact.suppliers } : {}),
         ...(compact.remiseBox ? { remiseBox: compact.remiseBox } : {}),
+        ...(compact.shopEarRequests ? { shopEarRequests: compact.shopEarRequests } : {}),
+        ...(compact.stockMovements ? { stockMovements: compact.stockMovements } : {}),
+        ...(compact.heldTickets ? { heldTickets: compact.heldTickets } : {}),
+        ...(effectiveSettings ? { settings: effectiveSettings } : {}),
+        ...(effectiveStaffUsers ? { staffUsers: effectiveStaffUsers } : {}),
+        ...(effectiveSecurityConfig ? { securityConfig: effectiveSecurityConfig } : {}),
         lastUpdated: compact.lastUpdated,
         updatedBy: compact.updatedBy,
         devices: nextDevices,
@@ -1306,6 +1578,12 @@ export async function updateDeviceRegistryOnly(params: {
         ...(base.supplierInvoices ? { supplierInvoices: base.supplierInvoices } : {}),
         ...(base.suppliers ? { suppliers: base.suppliers } : {}),
         ...(base.remiseBox ? { remiseBox: base.remiseBox } : {}),
+        ...(base.settings ? { settings: base.settings } : {}),
+        ...(base.shopEarRequests ? { shopEarRequests: base.shopEarRequests } : {}),
+        ...(base.stockMovements ? { stockMovements: base.stockMovements } : {}),
+        ...(base.heldTickets ? { heldTickets: base.heldTickets } : {}),
+        ...(base.staffUsers ? { staffUsers: base.staffUsers } : {}),
+        ...(base.securityConfig ? { securityConfig: base.securityConfig } : {}),
         lastUpdated: Math.max(nowMs, base.lastUpdated || 0),
         updatedBy: `${params.deviceId} · ${params.cashierName}`.slice(0, 160),
         devices: sanitizeDevicesMap(computedDevices),
@@ -1336,6 +1614,189 @@ export async function fetchRemoteStoreOnce(
     const snap = await getDoc(storeRef);
     if (!snap.exists()) return null;
     return parseRemoteDocData(snap.data() as Partial<FirestoreStoreDocument>);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, targetPath);
+  }
+}
+
+// =========================================================================
+// Monthly Archive Subcollection: /kadi_pos/{docId}/archives/month_YYYY_MM
+// =========================================================================
+export function formatMonthlyArchiveDocId(monthKey: string): string {
+  const clean = monthKey.trim();
+  return `month_${clean.replace(/[^0-9]/g, '_')}`;
+}
+
+export async function archiveMonthToFirestore(params: {
+  user: User;
+  storeDocId: string;
+  monthKey: string;
+  sales: Order[];
+  expenses: Expense[];
+  supplierInvoices: SupplierInvoice[];
+  shifts: Shift[];
+  cashierName: string;
+  ownerUid: string;
+}): Promise<MonthlyArchiveSummary> {
+  if (!/^\d{4}-\d{2}$/.test(params.monthKey)) {
+    throw new Error('صيغة الشهر غير صالحة (يجب أن تكون YYYY-MM)');
+  }
+  const targetDocId = isValidStoreDocIdString(params.storeDocId)
+    ? params.storeDocId
+    : resolveActiveStoreDocId(params.user.uid);
+  const archiveId = formatMonthlyArchiveDocId(params.monthKey);
+  const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}/archives/${archiveId}`;
+  const archiveRef = doc(db, FIRESTORE_COLLECTION, targetDocId, 'archives', archiveId);
+
+  const compactSales = params.sales
+    .slice(0, 1500)
+    .map((o) => {
+      const { zatcaQrString: _qr, ...rest } = o;
+      return stripUndefinedDeep(rest as Order);
+    });
+  const compactExpenses = params.expenses
+    .slice(0, 600)
+    .map((e) => stripUndefinedDeep({ ...e }));
+  const compactInvoices = params.supplierInvoices
+    .slice(0, 500)
+    .map((inv) => stripUndefinedDeep({ ...inv }));
+  const compactShifts = params.shifts
+    .slice(0, 150)
+    .map((s) => stripUndefinedDeep({ ...s }));
+
+  const totalRevenue = Number(
+    compactSales
+      .filter((o) => o.status === 'completed')
+      .reduce((s, o) => s + (o.grandTotal || 0), 0)
+      .toFixed(2)
+  );
+  const totalExpenses = Number(
+    compactExpenses.reduce((s, e) => s + (e.amount || 0), 0).toFixed(2)
+  );
+
+  try {
+    await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(archiveRef);
+      const existingData = snap.exists() ? (snap.data() as Partial<MonthlyArchiveDocument>) : null;
+
+      // Merge any previously archived records for that same month ID-by-ID
+      const mergedSalesMap = new Map<string, Order>();
+      (existingData?.sales || []).forEach((o) => mergedSalesMap.set(o.id, o));
+      compactSales.forEach((o) => mergedSalesMap.set(o.id, o));
+
+      const mergedExpMap = new Map<string, Expense>();
+      (existingData?.expenses || []).forEach((e) => mergedExpMap.set(e.id, e));
+      compactExpenses.forEach((e) => mergedExpMap.set(e.id, e));
+
+      const mergedInvMap = new Map<string, SupplierInvoice>();
+      (existingData?.supplierInvoices || []).forEach((i) => mergedInvMap.set(i.id, i));
+      compactInvoices.forEach((i) => mergedInvMap.set(i.id, i));
+
+      const mergedShiftMap = new Map<string, Shift>();
+      (existingData?.shifts || []).forEach((s) => mergedShiftMap.set(s.id, s));
+      compactShifts.forEach((s) => mergedShiftMap.set(s.id, s));
+
+      const finalSales = Array.from(mergedSalesMap.values()).slice(0, 1500);
+      const finalExpenses = Array.from(mergedExpMap.values()).slice(0, 600);
+      const finalInvoices = Array.from(mergedInvMap.values()).slice(0, 500);
+      const finalShifts = Array.from(mergedShiftMap.values()).slice(0, 150);
+
+      const mergedRevenue = Number(
+        finalSales
+          .filter((o) => o.status === 'completed')
+          .reduce((s, o) => s + (o.grandTotal || 0), 0)
+          .toFixed(2)
+      );
+      const mergedExpensesTotal = Number(
+        finalExpenses.reduce((s, e) => s + (e.amount || 0), 0).toFixed(2)
+      );
+
+      const docPayload: MonthlyArchiveDocument = {
+        monthKey: params.monthKey,
+        sales: finalSales,
+        expenses: finalExpenses,
+        supplierInvoices: finalInvoices,
+        shifts: finalShifts,
+        ordersCount: finalSales.length,
+        totalRevenue: mergedRevenue,
+        totalExpenses: mergedExpensesTotal,
+        archivedBy: `${getOrCreateDeviceId()} · ${params.cashierName}`.slice(0, 160),
+        ownerUid: existingData?.ownerUid || params.ownerUid || params.user.uid,
+        archivedAt: existingData?.archivedAt || serverTimestamp(),
+        updatedAt: serverTimestamp()
+      };
+
+      transaction.set(archiveRef, docPayload, { merge: false });
+    });
+
+    return {
+      id: archiveId,
+      monthKey: params.monthKey,
+      ordersCount: compactSales.length,
+      totalRevenue,
+      totalExpenses,
+      archivedAtIso: new Date().toISOString(),
+      archivedBy: params.cashierName
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, targetPath);
+  }
+}
+
+export async function listMonthlyArchivesFromFirestore(params: {
+  storeDocId: string;
+  ownerUid: string;
+}): Promise<MonthlyArchiveSummary[]> {
+  const targetDocId = isValidStoreDocIdString(params.storeDocId)
+    ? params.storeDocId
+    : FIRESTORE_STORE_DOC_ID;
+  const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}/archives`;
+  try {
+    const q = query(
+      collection(db, FIRESTORE_COLLECTION, targetDocId, 'archives'),
+      where('ownerUid', '==', params.ownerUid),
+      limit(36)
+    );
+    const snaps = await getDocs(q);
+    return snaps.docs
+      .map((d) => {
+        const data = d.data() as Partial<MonthlyArchiveDocument> & {
+          updatedAt?: { toDate?: () => Date };
+        };
+        const updatedIso =
+          data.updatedAt && typeof data.updatedAt.toDate === 'function'
+            ? data.updatedAt.toDate().toISOString()
+            : '';
+        return {
+          id: d.id,
+          monthKey: String(data.monthKey || ''),
+          ordersCount: Number(data.ordersCount) || 0,
+          totalRevenue: Number(data.totalRevenue) || 0,
+          totalExpenses: Number(data.totalExpenses) || 0,
+          archivedAtIso: updatedIso,
+          archivedBy: String(data.archivedBy || '')
+        };
+      })
+      .filter((x) => /^\d{4}-\d{2}$/.test(x.monthKey))
+      .sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, targetPath);
+  }
+}
+
+export async function loadMonthlyArchiveFromFirestore(params: {
+  storeDocId: string;
+  monthKey: string;
+}): Promise<MonthlyArchiveDocument | null> {
+  const targetDocId = isValidStoreDocIdString(params.storeDocId)
+    ? params.storeDocId
+    : FIRESTORE_STORE_DOC_ID;
+  const archiveId = formatMonthlyArchiveDocId(params.monthKey);
+  const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}/archives/${archiveId}`;
+  try {
+    const snap = await getDoc(doc(db, FIRESTORE_COLLECTION, targetDocId, 'archives', archiveId));
+    if (!snap.exists()) return null;
+    return snap.data() as MonthlyArchiveDocument;
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, targetPath);
   }

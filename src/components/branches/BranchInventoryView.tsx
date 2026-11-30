@@ -50,7 +50,7 @@ import {
 } from '../../utils/branchRtdbSync';
 
 export const BranchInventoryView: React.FC = () => {
-  const { activeBranchId, setActiveBranchId, settings } = usePos();
+  const { activeBranchId, setActiveBranchId, settings, verifyMahalPin } = usePos();
 
   const [branchKey, setBranchKey] = useState<BranchKey>(() =>
     getBranchKeyFromPosBranchId(activeBranchId)
@@ -946,13 +946,7 @@ export const BranchInventoryView: React.FC = () => {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  let currentStoredPin = '1234';
-                  try {
-                    currentStoredPin = localStorage.getItem('pin_mahal') || '1234';
-                  } catch {
-                    // ignore
-                  }
-                  if (resetPinInput.trim() === currentStoredPin) {
+                  if (verifyMahalPin(resetPinInput.trim())) {
                     playSound('beep');
                     setResetPinError(null);
                     setResetModalStep('confirm');

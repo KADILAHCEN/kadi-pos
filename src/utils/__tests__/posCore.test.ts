@@ -1,0 +1,448 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('../../firebase', () => ({
+  db: {},
+  auth: { currentUser: null },
+  OperationType: {
+    CREATE: 'create',
+    UPDATE: 'update',
+    DELETE: 'delete',
+    LIST: 'list',
+    GET: 'get',
+    WRITE: 'write'
+  },
+  handleFirestoreError: (err: unknown) => {
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+}));
+
+import { hashPosPin, verifyPosPin, toCloudSyncedStaffUser } from '../pinSecurity';
+import {
+  calculateExpectedCashDrawer,
+  allocateSupplierFifoPayment,
+  calculateCustomerCreditBalance
+} from '../posLedgerMath';
+import { parseScaleBarcode } from '../scaleBarcode';
+import {
+  compactStoreForFirestore,
+  mergePosStoreData,
+  LocalStoreSyncPayload
+} from '../firestoreSync';
+import { Product, Shift, SupplierInvoice, CreditTransaction } from '../../types';
+
+const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
+  nameEn: overrides.name,
+  sku: `SKU-${overrides.id}`,
+  barcode: `611${overrides.id}`,
+  categoryId: 'cat_general',
+  price: 10,
+  costPrice: 7,
+  stock: 20,
+  lowStockThreshold: 5,
+  unitType: 'piece',
+  ...overrides
+});
+
+const makeBaseShift = (overrides: Partial<Shift> = {}): Shift => ({
+  id: 'shift_1',
+  shiftNumber: 1,
+  cashierName: 'أحمد',
+  openedAt: '2026-11-30T08:00:00.000Z',
+  startingCash: 500,
+  status: 'open',
+  cashTransactions: [],
+  expectedCash: 500,
+  ...overrides
+});
+
+const makePayload = (overrides: Partial<LocalStoreSyncPayload> = {}): LocalStoreSyncPayload => ({
+  products: [],
+  sales: [],
+  cash: {
+    currentShift: makeBaseShift(),
+    shiftsHistory: [],
+    emergencySessions: [],
+    dailyVisitorsByDate: {}
+  },
+  lastUpdated: 1000,
+  updatedBy: 'terminal_1',
+  ...overrides
+});
+
+describe('PIN Security (SHA-256 deterministic hashing & staff sync)', () => {
+  it('hashes PINs deterministically per store scope without exposing plaintext', () => {
+    const h1 = hashPosPin('4829', 'store_alpha');
+    const h2 = hashPosPin('4829', 'store_alpha');
+    const hOtherScope = hashPosPin('4829', 'store_beta');
+
+    expect(h1).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(h1).toBe(h2);
+    expect(h1).not.toContain('4829');
+    expect(h1).not.toBe(hOtherScope);
+  });
+
+  it('verifies valid PINs and rejects wrong PINs cleanly', () => {
+    const hash = hashPosPin('7391', 'store_x');
+    expect(verifyPosPin('7391', hash, null, 'store_x')).toBe(true);
+    expect(verifyPosPin(' 7391 ', hash, null, 'store_x')).toBe(true);
+    expect(verifyPosPin('1234', hash, null, 'store_x')).toBe(false);
+    expect(verifyPosPin('', hash, null, 'store_x')).toBe(false);
+    expect(verifyPosPin('9999', undefined, '9999', 'store_x')).toBe(true);
+  });
+
+  it('converts AppUser to CloudSyncedStaffUser without leaking plaintext PIN', () => {
+    const synced = toCloudSyncedStaffUser(
+      {
+        id: 'u_mgr',
+        name: 'كريم المدير',
+        role: 'manager',
+        pin: '5512',
+        active: true,
+        createdAt: '2026-01-10',
+        updatedAt: 1700000000
+      },
+      'store_123'
+    );
+
+    expect(synced.pinHash).toBe(hashPosPin('5512', 'store_123'));
+    expect((synced as unknown as Record<string, unknown>).pin).toBeUndefined();
+    expect(verifyPosPin('5512', synced.pinHash, null, 'store_123')).toBe(true);
+
+    const existingHash = synced.pinHash;
+    const preservedFromMasked = toCloudSyncedStaffUser(
+      {
+        id: 'u_mgr',
+        name: 'كريم المدير',
+        role: 'manager',
+        pin: '****',
+        pinHash: existingHash,
+        active: true,
+        createdAt: '2026-01-10',
+        updatedAt: 1700000100
+      },
+      'store_123'
+    );
+    expect(preservedFromMasked.pinHash).toBe(existingHash);
+    expect(verifyPosPin('5512', preservedFromMasked.pinHash, null, 'store_123')).toBe(true);
+  });
+});
+
+describe('POS Financial Ledger Math', () => {
+  it('computes expected cash drawer, discrepancy, and withdrawn cash accurately', () => {
+    const res = calculateExpectedCashDrawer({
+      startingCash: 500,
+      cashSales: 1450.5,
+      payIns: 100,
+      payOuts: 250.25,
+      creditCollectionsCash: 200,
+      includeCreditCollections: true,
+      actualCashCounted: 1995.25,
+      retainedFloatForNextDay: 500
+    });
+
+    // 500 + 1450.5 + 100 - 250.25 + 200 = 2000.25
+    expect(res.expectedCash).toBe(2000.25);
+    expect(res.discrepancy).toBe(-5);
+    expect(res.retainedFloatForNextDay).toBe(500);
+    expect(res.merchantWithdrawnCash).toBe(1495.25);
+  });
+
+  it('allocates supplier FIFO payments across oldest unpaid invoices first', () => {
+    const invoices: SupplierInvoice[] = [
+      {
+        id: 'inv_new',
+        supplierName: 'الموزع أ',
+        invoiceNumber: 'F-02',
+        date: '2026-11-15',
+        totalAmount: 500,
+        paidAmount: 0,
+        status: 'unpaid',
+        createdAt: '2026-11-15T10:00:00.000Z'
+      },
+      {
+        id: 'inv_old',
+        supplierName: 'الموزع أ',
+        invoiceNumber: 'F-01',
+        date: '2026-11-01',
+        totalAmount: 300,
+        paidAmount: 100,
+        status: 'partial',
+        createdAt: '2026-11-01T10:00:00.000Z'
+      }
+    ];
+
+    const fifo = allocateSupplierFifoPayment(invoices, 450);
+    expect(fifo.allocations).toHaveLength(2);
+    expect(fifo.allocations[0]).toEqual({
+      invoiceId: 'inv_old',
+      invoiceNumber: 'F-01',
+      appliedAmount: 200,
+      nextPaidAmount: 300,
+      nextStatus: 'paid'
+    });
+    expect(fifo.allocations[1]).toEqual({
+      invoiceId: 'inv_new',
+      invoiceNumber: 'F-02',
+      appliedAmount: 250,
+      nextPaidAmount: 250,
+      nextStatus: 'partial'
+    });
+    expect(fifo.totalApplied).toBe(450);
+    expect(fifo.unallocatedRemainder).toBe(0);
+  });
+
+  it('recomputes customer credit ledger totals and repayment rate', () => {
+    const txs: CreditTransaction[] = [
+      {
+        id: 't1',
+        customerId: 'c1',
+        customerName: 'سعيد',
+        type: 'debt',
+        amount: 400,
+        date: '2026-11-01',
+        previousBalance: 0,
+        newBalance: 400
+      },
+      {
+        id: 't2',
+        customerId: 'c1',
+        customerName: 'سعيد',
+        type: 'payment',
+        amount: 150,
+        date: '2026-11-05',
+        previousBalance: 400,
+        newBalance: 250
+      },
+      {
+        id: 't3',
+        customerId: 'c1',
+        customerName: 'سعيد',
+        type: 'debt',
+        amount: 100,
+        date: '2026-11-06',
+        previousBalance: 250,
+        newBalance: 350
+      },
+      {
+        id: 't4',
+        customerId: 'c2',
+        customerName: 'حسن',
+        type: 'debt',
+        amount: 900,
+        date: '2026-11-06',
+        previousBalance: 0,
+        newBalance: 900
+      }
+    ];
+    const ledger = calculateCustomerCreditBalance({ balance: 350 }, txs, 'c1');
+    expect(ledger.totalDebtRecorded).toBe(500);
+    expect(ledger.totalPaymentsRecorded).toBe(150);
+    expect(ledger.computedNetBalance).toBe(350);
+    expect(ledger.repaymentRatePct).toBe(30);
+  });
+});
+
+describe('Scale Barcode Parser (EAN-13 weight & embedded price)', () => {
+  const products: Product[] = [
+    makeProduct({
+      id: 'p_olive',
+      name: 'زيتون أسود',
+      price: 40, // per kg
+      unitType: 'kg',
+      scalePlu: '00105'
+    }),
+    makeProduct({
+      id: 'p_saffron',
+      name: 'زعفران',
+      price: 0.5, // per gram
+      stock: 500,
+      unitType: 'gram',
+      scalePlu: '00222'
+    })
+  ];
+
+  it('parses weight-embedded barcode (20 + PLU 00105 + 01250g + check digit)', () => {
+    const parsed = parseScaleBarcode('2000105012509', products);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.mode).toBe('weight');
+    expect(parsed?.product?.id).toBe('p_olive');
+    expect(parsed?.weightKg).toBe(1.25);
+    expect(parsed?.embeddedPrice).toBe(50);
+    expect(parsed?.quantity).toBe(1.25);
+  });
+
+  it('parses gram-unit product from weight barcode cleanly', () => {
+    const parsed = parseScaleBarcode('2100222001001', products);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.product?.id).toBe('p_saffron');
+    expect(parsed?.quantity).toBe(100);
+    expect(parsed?.weightKg).toBe(0.1);
+    expect(parsed?.embeddedPrice).toBe(50);
+  });
+
+  it('parses price-embedded barcode (22 + PLU 00105 + 02000 = 20.00 DH)', () => {
+    const parsed = parseScaleBarcode('2200105020007', products);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.mode).toBe('price');
+    expect(parsed?.embeddedPrice).toBe(20);
+    expect(parsed?.weightKg).toBe(0.5);
+  });
+});
+
+describe('Firestore Sync Merge & Payload Compaction', () => {
+  beforeEach(() => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.clear();
+    }
+  });
+
+  it('merges concurrent changes, preserves local product base64 images, and respects tombstones', () => {
+    const localProd = makeProduct({
+      id: 'p1',
+      name: 'حليب سليم',
+      price: 10,
+      stock: 15,
+      image: 'data:image/webp;base64,' + 'A'.repeat(3000),
+      updatedAt: 1000
+    });
+    const deletedProd = makeProduct({
+      id: 'p_deleted',
+      name: 'منتج محذوف',
+      price: 5,
+      stock: 1,
+      updatedAt: 1200
+    });
+    const remoteProdUpdated = makeProduct({
+      id: 'p1',
+      name: 'حليب سليم',
+      price: 11,
+      stock: 22,
+      updatedAt: 2000
+    });
+
+    const local = makePayload({
+      products: [localProd],
+      settings: {
+        storeName: 'محل النجاح',
+        storeLogo: 'data:image/png;base64,' + 'B'.repeat(4000),
+        managerPin: '9876',
+        updatedAt: 1500
+      },
+      shopEarRequests: [
+        {
+          id: 'ear_1',
+          itemName: 'سكر',
+          normalizedName: 'سكر',
+          requestedAt: '2026-11-30T10:00:00Z',
+          dateKey: '2026-11-30',
+          inputSource: 'manual',
+          status: 'pending',
+          updatedAt: 1500
+        }
+      ],
+      heldTickets: [
+        {
+          id: 'ht_1',
+          title: 'عميل أحمد',
+          items: [],
+          date: '2026-11-30T11:00:00Z',
+          updatedAt: 1500
+        }
+      ],
+      securityConfig: {
+        mahalPinHash: hashPosPin('1111', 's1'),
+        updatedAt: 1000
+      },
+      lastUpdated: 1500
+    });
+
+    const remote = makePayload({
+      products: [remoteProdUpdated, deletedProd],
+      settings: {
+        storeName: 'متجر النجاح الجديد',
+        updatedAt: 2500
+      },
+      shopEarRequests: [
+        {
+          id: 'ear_1',
+          itemName: 'سكر',
+          normalizedName: 'سكر',
+          requestedAt: '2026-11-30T10:00:00Z',
+          dateKey: '2026-11-30',
+          inputSource: 'manual',
+          status: 'arrived',
+          updatedAt: 2600
+        }
+      ],
+      staffUsers: [
+        {
+          id: 'u2',
+          name: 'فاطمة',
+          role: 'cashier',
+          pinHash: hashPosPin('2468', 's1'),
+          active: true,
+          createdAt: '2026-11-01',
+          updatedAt: 2500
+        }
+      ],
+      securityConfig: {
+        mahalPinHash: hashPosPin('8888', 's1'),
+        updatedAt: 3000
+      },
+      lastUpdated: 3000
+    });
+
+    const merged = mergePosStoreData(local, remote, {
+      locallyDeleted: {
+        byId: { p_deleted: 2500 },
+        byBarcode: {}
+      },
+      previouslySyncedProductIds: new Set(['p1', 'p_deleted'])
+    });
+
+    // Deleted tombstone must suppress remote resurrection
+    expect(merged.products.map((p) => p.id)).toEqual(['p1']);
+    // Remote newer price & stock win, while local base64 image is preserved
+    expect(merged.products[0].price).toBe(11);
+    expect(merged.products[0].image).toBe(localProd.image);
+    // Settings preserves local oversized logo & local managerPin while updating storeName
+    expect(merged.settings?.storeName).toBe('متجر النجاح الجديد');
+    expect(merged.settings?.storeLogo).toBe(local.settings?.storeLogo);
+    expect(merged.settings?.managerPin).toBe('9876');
+    // Extended synced collections merged properly
+    expect(merged.shopEarRequests?.[0].status).toBe('arrived');
+    expect(merged.heldTickets).toHaveLength(1);
+    expect(merged.staffUsers?.[0].name).toBe('فاطمة');
+    expect(merged.securityConfig?.mahalPinHash).toBe(hashPosPin('8888', 's1'));
+  });
+
+  it('compacts bulky inline images and caps payload under Firestore safety limit', () => {
+    const oversizedPayload = makePayload({
+      products: Array.from({ length: 50 }, (_, idx) =>
+        makeProduct({
+          id: `prod_${idx}`,
+          name: `سلعة ${idx}`,
+          price: 10 + idx,
+          stock: 50,
+          image: 'data:image/jpeg;base64,' + 'Z'.repeat(20_000)
+        })
+      ),
+      settings: {
+        storeName: 'بقالة الخير',
+        storeLogo: 'data:image/png;base64,' + 'L'.repeat(10_000),
+        managerPin: '4321',
+        autoDriveBackupOnShiftClose: true
+      }
+    });
+
+    const compact = compactStoreForFirestore(oversizedPayload);
+    const bytes = new TextEncoder().encode(JSON.stringify(compact)).length;
+
+    expect(bytes).toBeLessThan(780_000);
+    expect(compact.products[0].image).toBeUndefined();
+    expect(compact.settings?.storeLogo).toBeUndefined();
+    expect(compact.settings?.managerPin).toBeUndefined();
+    expect(compact.settings?.storeName).toBe('بقالة الخير');
+    expect(compact.settings?.autoDriveBackupOnShiftClose).toBe(true);
+  });
+});

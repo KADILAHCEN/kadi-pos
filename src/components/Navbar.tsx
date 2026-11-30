@@ -65,6 +65,7 @@ export const Navbar: React.FC = () => {
     users,
     currentUser,
     setCurrentUserId,
+    verifyUserPin,
     isTabProtected,
     settings,
     updateSettings,
@@ -99,6 +100,9 @@ export const Navbar: React.FC = () => {
   const [showPaletteDropdown, setShowPaletteDropdown] = useState(false);
   const [showPinModal, setShowPinModal] = useState(false);
   const [pendingTab, setPendingTab] = useState<typeof currentTab | null>(null);
+  const [pendingSwitchUserId, setPendingSwitchUserId] = useState<string | null>(null);
+  const [switchPinInput, setSwitchPinInput] = useState('');
+  const [switchPinError, setSwitchPinError] = useState<string | null>(null);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [hasDriveToken, setHasDriveToken] = useState(() => Boolean(getWorkspaceAccessToken()));
   const [isReconnectingDrive, setIsReconnectingDrive] = useState(false);
@@ -625,11 +629,20 @@ export const Navbar: React.FC = () => {
                 <div className="space-y-1">
                   {users.map((u) => {
                     const isSelected = u.id === currentUser.id;
+                    const needsPinPrompt =
+                      !isSelected && u.role === 'manager' && currentUser.role !== 'manager';
                     return (
                       <button
                         key={u.id}
                         type="button"
                         onClick={() => {
+                          if (needsPinPrompt) {
+                            setPendingSwitchUserId(u.id);
+                            setSwitchPinInput('');
+                            setSwitchPinError(null);
+                            return;
+                          }
+                          setPendingSwitchUserId(null);
                           setCurrentUserId(u.id);
                           setShowUserDropdown(false);
                         }}
@@ -646,21 +659,71 @@ export const Navbar: React.FC = () => {
                             <div className="text-[10px] opacity-70">
                               {u.role === 'manager'
                                 ? isAr
-                                  ? !settings.managerPin || settings.managerPin === '1234'
-                                    ? 'مدير (رمز: 1234)'
-                                    : 'مدير'
-                                  : 'Manager'
+                                  ? 'مدير (محمي برقم سري)'
+                                  : 'Manager (PIN protected)'
                                 : u.role === 'courier'
                                 ? isAr ? 'موزّع / توصيل (Livreur)' : 'Courier'
                                 : isAr ? 'كاشير' : 'Cashier'}
                             </div>
                           </div>
                         </div>
-                        {isSelected && <Check className="w-4 h-4 text-emerald-600" />}
+                        {isSelected ? (
+                          <Check className="w-4 h-4 text-emerald-600" />
+                        ) : needsPinPrompt ? (
+                          <Lock className="w-3.5 h-3.5 text-amber-500" />
+                        ) : null}
                       </button>
                     );
                   })}
                 </div>
+                {pendingSwitchUserId && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (verifyUserPin(pendingSwitchUserId, switchPinInput)) {
+                        setCurrentUserId(pendingSwitchUserId);
+                        setPendingSwitchUserId(null);
+                        setSwitchPinInput('');
+                        setSwitchPinError(null);
+                        setShowUserDropdown(false);
+                      } else {
+                        setSwitchPinError(isAr ? 'الرمز السري غير صحيح' : 'Invalid PIN');
+                      }
+                    }}
+                    className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-2"
+                  >
+                    <div className="text-[11px] font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1">
+                      <Lock className="w-3.5 h-3.5 text-amber-600" />
+                      <span>{isAr ? 'أدخل رمز المدير للتحويل:' : 'Enter Manager PIN:'}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={8}
+                        value={switchPinInput}
+                        onChange={(e) => {
+                          setSwitchPinInput(e.target.value);
+                          setSwitchPinError(null);
+                        }}
+                        placeholder="••••"
+                        className="w-full px-2.5 py-1 text-xs font-mono text-center bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg"
+                        autoFocus
+                      />
+                      <button
+                        type="submit"
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold shrink-0"
+                      >
+                        {isAr ? 'دخول' : 'OK'}
+                      </button>
+                    </div>
+                    {switchPinError && (
+                      <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                        {switchPinError}
+                      </div>
+                    )}
+                  </form>
+                )}
               </div>
 
               <div className="p-2 bg-slate-50 dark:bg-slate-800/30 text-center">

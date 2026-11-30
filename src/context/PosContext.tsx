@@ -118,6 +118,8 @@ import {
   FIRESTORE_STORE_DOC_ID,
   FirestoreStoreDocument,
   LocalStoreSyncPayload,
+  MonthlyArchiveSummary,
+  archiveMonthToFirestore,
   clearDeletedProductTombstone,
   clearPendingCloudSyncFlag,
   estimateCompactStoreSizeBytes,
@@ -127,9 +129,11 @@ import {
   getShortDevicePlatform,
   getStoredDeviceName,
   isValidStoreDocIdString,
+  listMonthlyArchivesFromFirestore,
   loadDeletedProductTombstones,
   loadKnownCloudProductIds,
   loadLocalCloudBackup,
+  loadMonthlyArchiveFromFirestore,
   mergePosStoreData,
   pushMergedStoreToFirestore,
   recordDeletedProductTombstone,
@@ -142,6 +146,8 @@ import {
   subscribeStoreSyncDoc,
   updateDeviceRegistryOnly
 } from '../utils/firestoreSync';
+import { hashPosPin, toCloudSyncedStaffUser, verifyPosPin } from '../utils/pinSecurity';
+import { getWorkspaceAccessToken, uploadJsonBackupToGoogleDrive } from '../utils/googleWorkspace';
 import { loadRemiseBoxData, RemiseBoxData, saveRemiseBoxData } from '../utils/remiseVault';
 
 export type AppTabId =
@@ -196,6 +202,9 @@ interface PosContextType {
   updateUser: (id: string, updated: Partial<AppUser>) => void;
   deleteUser: (id: string) => void;
   verifyManagerPin: (pin: string) => boolean;
+  verifyUserPin: (userId: string, pin: string) => boolean;
+  verifyMahalPin: (pin: string) => boolean;
+  updateMahalPin: (newPin: string) => void;
   isTabProtected: (tab: string) => boolean;
 
   // Products & Categories
@@ -551,6 +560,25 @@ interface PosContextType {
     maxBytes: number;
     usagePercent: number;
   };
+  getArchivablePastMonths: () => {
+    monthKey: string;
+    ordersCount: number;
+    expensesCount: number;
+    invoicesCount: number;
+    shiftsCount: number;
+  }[];
+  archiveOlderMonthsToCloud: (monthKeys?: string[]) => Promise<{
+    archivedCount: number;
+    months: string[];
+    error?: string;
+  }>;
+  fetchCloudMonthlyArchivesList: () => Promise<MonthlyArchiveSummary[]>;
+  restoreMonthFromCloudArchive: (monthKey: string) => Promise<{
+    success: boolean;
+    ordersCount: number;
+    expensesCount: number;
+    message: string;
+  }>;
 
   // Utilities
   buildFullBackupObject: () => Record<string, unknown>;
@@ -949,8 +977,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const updateSettings = (newSettings: Partial<StoreSettings>) => {
+    const nowMs = Date.now();
     setSettings((prev) => {
-      const merged: StoreSettings = { ...prev, ...newSettings };
+      const merged: StoreSettings = { ...prev, ...newSettings, updatedAt: nowMs };
       if (newSettings.yearlyProfitTarget !== undefined && newSettings.monthlyProfitTarget === undefined) {
         merged.monthlyProfitTarget = Math.max(100, Math.round(Number(newSettings.yearlyProfitTarget) / 12));
       } else if (
@@ -962,6 +991,20 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       safeLocalStorageSet('kadi_pos_settings_v3', JSON.stringify(merged));
       return merged;
     });
+
+    if (newSettings.managerPin !== undefined) {
+      const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+      const nextHash = newSettings.managerPin ? hashPosPin(newSettings.managerPin, scopeId) : '';
+      setCloudSecurityConfig((prev) => {
+        const next = {
+          ...prev,
+          ...(nextHash ? { managerPinHash: nextHash } : {}),
+          updatedAt: nowMs
+        };
+        safeLocalStorageSet('kadi_pos_security_config_v1', JSON.stringify(next));
+        return next;
+      });
+    }
 
     if (newSettings.storeName || newSettings.taxNumber || newSettings.currency || newSettings.protectSettingsWithPin !== undefined) {
       addActivityLog({
@@ -1096,11 +1139,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return users.find((u) => u.id === currentUserId) || users[0] || initialUsers[0];
   }, [users, currentUserId]);
 
+  // Cloud-synced hashed security PINs (so manager & mahal PINs sync securely across terminals)
+  const [cloudSecurityConfig, setCloudSecurityConfig] = useState<{
+    mahalPinHash?: string;
+    managerPinHash?: string;
+    updatedAt?: number;
+  }>(() => safeReadStorageObject('kadi_pos_security_config_v1', {}));
+
+  useEffect(() => {
+    safeLocalStorageSet('kadi_pos_security_config_v1', JSON.stringify(cloudSecurityConfig));
+  }, [cloudSecurityConfig]);
+
   const addUser = (userData: Omit<AppUser, 'id' | 'createdAt'>) => {
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+    const nowMs = Date.now();
     const newUser: AppUser = {
       ...userData,
-      id: `user-${Date.now()}`,
-      createdAt: new Date().toISOString().slice(0, 10)
+      id: `user-${nowMs}`,
+      pinHash: hashPosPin(userData.pin || '1234', scopeId),
+      createdAt: new Date().toISOString().slice(0, 10),
+      updatedAt: nowMs
     };
     setUsers((prev) => [...prev, newUser]);
     playSound('success');
@@ -1109,17 +1167,27 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateUser = (id: string, updated: Partial<AppUser>) => {
     const existing = users.find((u) => u.id === id);
     const nextName = updated.name !== undefined ? updated.name.trim() || existing?.name || '' : existing?.name;
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+    const nowMs = Date.now();
 
     setUsers((prev) =>
-      prev.map((u) =>
-        u.id === id
-          ? {
-              ...u,
-              ...updated,
-              name: nextName || u.name
-            }
-          : u
-      )
+      prev.map((u) => {
+        if (u.id !== id) return u;
+        const incomingPin = updated.pin !== undefined ? updated.pin.trim() : undefined;
+        const hasNewRealPin = Boolean(incomingPin && incomingPin !== '****');
+        const nextPin = hasNewRealPin ? incomingPin! : u.pin;
+        const nextPinHash = hasNewRealPin
+          ? hashPosPin(incomingPin!, scopeId)
+          : u.pinHash || (u.pin && u.pin !== '****' ? hashPosPin(u.pin, scopeId) : undefined);
+        return {
+          ...u,
+          ...updated,
+          name: nextName || u.name,
+          pin: nextPin,
+          ...(nextPinHash ? { pinHash: nextPinHash } : {}),
+          updatedAt: nowMs
+        };
+      })
     );
 
     if (existing && nextName && existing.name !== nextName) {
@@ -1156,10 +1224,74 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const verifyManagerPin = (pin: string): boolean => {
     const cleanPin = pin.trim();
+    if (!cleanPin) return false;
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
     if (settings.managerPin && settings.managerPin === cleanPin) return true;
-    const manager = users.find((u) => u.role === 'manager' && u.pin === cleanPin);
+    if (
+      cloudSecurityConfig.managerPinHash &&
+      verifyPosPin(cleanPin, cloudSecurityConfig.managerPinHash, null, scopeId)
+    ) {
+      return true;
+    }
+    const manager = users.find(
+      (u) =>
+        u.role === 'manager' &&
+        u.active !== false &&
+        (u.pin === cleanPin || verifyPosPin(cleanPin, u.pinHash, null, scopeId))
+    );
     return !!manager;
   };
+
+  const verifyUserPin = (userId: string, pin: string): boolean => {
+    const cleanPin = (pin || '').trim();
+    if (!cleanPin) return false;
+    const target = users.find((u) => u.id === userId && u.active !== false);
+    if (!target) return false;
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+    if (verifyPosPin(cleanPin, target.pinHash, target.pin !== '****' ? target.pin : null, scopeId)) {
+      return true;
+    }
+    if (target.role === 'manager') {
+      return verifyManagerPin(cleanPin);
+    }
+    return false;
+  };
+
+  const verifyMahalPin = useCallback(
+    (pin: string): boolean => {
+      const cleanPin = (pin || '').trim();
+      if (!cleanPin) return false;
+      const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+      if (cloudSecurityConfig.mahalPinHash) {
+        return verifyPosPin(cleanPin, cloudSecurityConfig.mahalPinHash, null, scopeId);
+      }
+      let stored = '1234';
+      try {
+        stored = localStorage.getItem('pin_mahal') || '1234';
+      } catch {
+        // ignore
+      }
+      return cleanPin === stored;
+    },
+    [cloudSecurityConfig.mahalPinHash]
+  );
+
+  const updateMahalPin = useCallback((newPin: string) => {
+    const clean = (newPin || '').trim();
+    if (!/^\d{4}$/.test(clean)) return;
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+    safeLocalStorageSet('pin_mahal', clean);
+    const nowMs = Date.now();
+    setCloudSecurityConfig((prev) => {
+      const next = {
+        ...prev,
+        mahalPinHash: hashPosPin(clean, scopeId),
+        updatedAt: nowMs
+      };
+      safeLocalStorageSet('kadi_pos_security_config_v1', JSON.stringify(next));
+      return next;
+    });
+  }, []);
 
   const isTabProtected = (tab: string): boolean => {
     if (tab === 'settings') return false;
@@ -6098,6 +6230,51 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       playSound('drawer');
     }
 
+    // Automatic non-blocking Google Drive JSON Backup when closing a shift
+    const autoDriveEnabled = settings.autoDriveBackupOnShiftClose !== false;
+    if (
+      autoDriveEnabled &&
+      getWorkspaceAccessToken() &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
+      const backupStamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      const shiftBackupName = `KadiPOS_ShiftClose_${closedShift.shiftNumber}_${backupStamp}.json`;
+      const shiftBackupPayload = {
+        ...buildFullBackupObject(),
+        shiftsHistory: [closedShift, ...shiftsHistory]
+      };
+      void uploadJsonBackupToGoogleDrive({
+        backupObject: shiftBackupPayload,
+        filename: shiftBackupName,
+        preferredFolderId: settings.driveBackupFolderId
+      })
+        .then(({ folderId, file }) => {
+          const doneIso = new Date().toISOString();
+          updateSettings({
+            driveBackupFolderId: folderId,
+            lastBackupAt: doneIso,
+            lastAutoDriveBackupAt: doneIso,
+            lastAutoDriveBackupStatus: 'ok',
+            lastAutoDriveBackupFileName: file.name
+          });
+          addActivityLog({
+            category: 'system',
+            title: `نسخة احتياطية تلقائية في Google Drive (وردية #${closedShift.shiftNumber})`,
+            description: `تم حفظ ملف "${file.name}" في Google Drive تلقائياً عند إغلاق الصندوق`,
+            actor: currentUser.name,
+            actorRole: currentUser.role,
+            severity: 'success'
+          });
+        })
+        .catch((err) => {
+          const errMsg = err instanceof Error ? err.message : '';
+          updateSettings({
+            lastAutoDriveBackupStatus:
+              errMsg === 'AUTH_REQUIRED' || errMsg === 'AUTH_EXPIRED' ? 'auth_required' : 'failed'
+          });
+        });
+    }
+
     return closedShift;
   };
 
@@ -6157,7 +6334,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       items: [...cart],
       customerId: selectedCustomer?.id,
       customerName: selectedCustomer?.name,
-      note
+      note,
+      updatedAt: Date.now()
     };
 
     setHeldTickets((prev) => [newHeld, ...prev]);
@@ -7328,6 +7506,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const latestExpensesRef = useRef(expenses);
   const latestSupplierInvoicesRef = useRef(supplierInvoices);
   const latestSuppliersRef = useRef(suppliers);
+  const latestSettingsRef = useRef(settings);
+  const latestShopEarRef = useRef(shopEarRequests);
+  const latestStockMovementsRef = useRef(stockMovements);
+  const latestHeldTicketsRef = useRef(heldTickets);
+  const latestUsersRef = useRef(users);
+  const latestSecurityConfigRef = useRef(cloudSecurityConfig);
+  const activeStoreDocIdRef = useRef(activeStoreDocId);
   const latestDeviceNameRef = useRef(deviceName);
   const latestCashierNameRef = useRef(currentUser.name);
 
@@ -7355,6 +7540,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   latestExpensesRef.current = expenses;
   latestSupplierInvoicesRef.current = supplierInvoices;
   latestSuppliersRef.current = suppliers;
+  latestSettingsRef.current = settings;
+  latestShopEarRef.current = shopEarRequests;
+  latestStockMovementsRef.current = stockMovements;
+  latestHeldTicketsRef.current = heldTickets;
+  latestUsersRef.current = users;
+  latestSecurityConfigRef.current = cloudSecurityConfig;
+  activeStoreDocIdRef.current = activeStoreDocId;
   latestDeviceNameRef.current = deviceName;
   latestCashierNameRef.current = currentUser.name;
 
@@ -7370,6 +7562,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     expenses: Map<string, string>;
     supplierInvoices: Map<string, string>;
     suppliers: Map<string, string>;
+    shopEar: Map<string, string>;
+    stockMovementsSig: string;
+    heldTickets: Map<string, string>;
+    staffUsersSig: string;
+    settingsSig: string;
+    securityConfigSig: string;
     remiseBoxSig: string;
     dailyVisitorsSig: string;
     productUpdatedAt: Map<string, number>;
@@ -7388,6 +7586,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     expenses: new Map(),
     supplierInvoices: new Map(),
     suppliers: new Map(),
+    shopEar: new Map(),
+    stockMovementsSig: '',
+    heldTickets: new Map(),
+    staffUsersSig: '',
+    settingsSig: '',
+    securityConfigSig: '',
     remiseBoxSig: '',
     dailyVisitorsSig: '',
     productUpdatedAt: new Map(),
@@ -7429,6 +7633,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return ts ? { ...c, updatedAt: ts } : c;
     });
 
+    const scopeId = activeStoreDocIdRef.current;
+    const curSec = latestSecurityConfigRef.current;
+    let localMahalPin = '1234';
+    try {
+      localMahalPin = localStorage.getItem('pin_mahal') || '1234';
+    } catch {
+      // ignore
+    }
+    const curSettings = latestSettingsRef.current;
+    const effectiveSecConfig = {
+      ...(curSec || {}),
+      mahalPinHash: curSec?.mahalPinHash || hashPosPin(localMahalPin, scopeId),
+      managerPinHash:
+        curSec?.managerPinHash ||
+        (curSettings.managerPin ? hashPosPin(curSettings.managerPin, scopeId) : undefined),
+      updatedAt: curSec?.updatedAt || curSettings.updatedAt || lastLocalUpdatedAtRef.current
+    };
+
     return {
       products: stampedProducts,
       sales: stampedOrders,
@@ -7445,6 +7667,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       supplierInvoices: latestSupplierInvoicesRef.current,
       suppliers: latestSuppliersRef.current,
       remiseBox: loadRemiseBoxData(),
+      settings: curSettings,
+      shopEarRequests: latestShopEarRef.current,
+      stockMovements: latestStockMovementsRef.current,
+      heldTickets: latestHeldTicketsRef.current,
+      staffUsers: latestUsersRef.current.map((u) => toCloudSyncedStaffUser(u, scopeId)),
+      securityConfig: effectiveSecConfig,
       lastUpdated: lastLocalUpdatedAtRef.current,
       updatedBy: `${deviceIdRef.current} · ${latestCashierNameRef.current}`
     };
@@ -7703,6 +7931,54 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const remiseChanged =
           !!merged.remiseBox && mergedRemiseSig !== getRemiseSig(currentLocalRemise);
 
+        const shopEarChanged =
+          Array.isArray(merged.shopEarRequests) &&
+          (merged.shopEarRequests.length !== latestShopEarRef.current.length ||
+            JSON.stringify(
+              merged.shopEarRequests.map((r) => `${r.id}:${r.status}:${r.updatedAt || 0}`)
+            ) !==
+              JSON.stringify(
+                latestShopEarRef.current.map((r) => `${r.id}:${r.status}:${r.updatedAt || 0}`)
+              ));
+
+        const stockMovementsChanged =
+          Array.isArray(merged.stockMovements) &&
+          merged.stockMovements.length > 0 &&
+          JSON.stringify(merged.stockMovements.slice(0, 60).map((m) => m.id)) !==
+            JSON.stringify(latestStockMovementsRef.current.slice(0, 60).map((m) => m.id));
+
+        const heldTicketsChanged =
+          Array.isArray(merged.heldTickets) &&
+          JSON.stringify(merged.heldTickets.map((h) => `${h.id}:${h.items.length}:${h.updatedAt || 0}`)) !==
+            JSON.stringify(latestHeldTicketsRef.current.map((h) => `${h.id}:${h.items.length}:${h.updatedAt || 0}`));
+
+        const staffUsersChanged =
+          Array.isArray(merged.staffUsers) &&
+          JSON.stringify(
+            merged.staffUsers.map((u) => `${u.id}:${u.name}:${u.role}:${u.pinHash}:${u.active}`)
+          ) !==
+            JSON.stringify(
+              latestUsersRef.current.map((u) => {
+                const su = toCloudSyncedStaffUser(u, activeStoreDocId);
+                return `${su.id}:${su.name}:${su.role}:${su.pinHash}:${su.active}`;
+              })
+            );
+
+        const getSettingsSig = (st?: Partial<StoreSettings>) =>
+          st
+            ? `${st.storeName || ''}|${st.currency || ''}|${st.taxRate ?? 0}|${st.updatedAt || 0}|${st.protectInventoryWithPin ? 1 : 0}|${st.protectSettingsWithPin ? 1 : 0}|${st.autoDriveBackupOnShiftClose !== false ? 1 : 0}`
+            : '';
+        const mergedSettingsSig = getSettingsSig(merged.settings);
+        const settingsChanged =
+          !!merged.settings && mergedSettingsSig !== getSettingsSig(latestSettingsRef.current);
+
+        const getSecSig = (sc?: { mahalPinHash?: string; managerPinHash?: string; updatedAt?: number }) =>
+          sc ? `${sc.mahalPinHash || ''}|${sc.managerPinHash || ''}|${sc.updatedAt || 0}` : '';
+        const mergedSecSig = getSecSig(merged.securityConfig);
+        const securityConfigChanged =
+          !!merged.securityConfig &&
+          mergedSecSig !== getSecSig(latestSecurityConfigRef.current);
+
         if (
           prodChanged ||
           salesChanged ||
@@ -7713,7 +7989,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           expChanged ||
           supInvChanged ||
           suppliersChanged ||
-          remiseChanged
+          remiseChanged ||
+          shopEarChanged ||
+          stockMovementsChanged ||
+          heldTicketsChanged ||
+          staffUsersChanged ||
+          settingsChanged ||
+          securityConfigChanged
         ) {
           isApplyingRemoteRef.current = true;
           skipNextLocalPushRef.current = true;
@@ -7792,6 +8074,28 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             prevItemSigsRef.current.suppliers = nextSuppliersSigs;
           }
 
+          if (merged.shopEarRequests) {
+            const nextEarSigs = new Map<string, string>();
+            merged.shopEarRequests.forEach((r) => {
+              nextEarSigs.set(r.id, `${r.itemName}|${r.status}|${r.updatedAt || 0}`);
+            });
+            prevItemSigsRef.current.shopEar = nextEarSigs;
+          }
+
+          if (merged.heldTickets) {
+            const nextHeldSigs = new Map<string, string>();
+            merged.heldTickets.forEach((h) => {
+              nextHeldSigs.set(h.id, `${h.title}|${h.items.length}|${h.updatedAt || 0}`);
+            });
+            prevItemSigsRef.current.heldTickets = nextHeldSigs;
+          }
+
+          if (merged.stockMovements) {
+            prevItemSigsRef.current.stockMovementsSig = JSON.stringify(
+              merged.stockMovements.slice(0, 60).map((m) => m.id)
+            );
+          }
+
           if (prodChanged) setProducts(merged.products);
           if (salesChanged) setOrders(merged.sales);
           if (cashChanged) {
@@ -7827,6 +8131,57 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             saveRemiseBoxData(merged.remiseBox);
             window.dispatchEvent(new CustomEvent('kadi:remise-box-updated'));
           }
+          if (shopEarChanged && merged.shopEarRequests) {
+            setShopEarRequests(merged.shopEarRequests);
+          }
+          if (stockMovementsChanged && merged.stockMovements) {
+            setStockMovements(merged.stockMovements);
+          }
+          if (heldTicketsChanged && merged.heldTickets) {
+            setHeldTickets(merged.heldTickets);
+          }
+          if (staffUsersChanged && merged.staffUsers) {
+            const localById = new Map(latestUsersRef.current.map((u) => [u.id, u]));
+            const hydratedUsers: AppUser[] = merged.staffUsers.map((su) => {
+              const existingLocal = localById.get(su.id);
+              const pinMatchesExisting =
+                existingLocal &&
+                existingLocal.pin &&
+                hashPosPin(existingLocal.pin, activeStoreDocId) === su.pinHash;
+              return {
+                id: su.id,
+                name: su.name,
+                role: su.role,
+                pin: pinMatchesExisting ? existingLocal.pin : '',
+                pinHash: su.pinHash,
+                avatar: su.avatar ?? existingLocal?.avatar,
+                active: su.active !== false,
+                createdAt: su.createdAt,
+                updatedAt: su.updatedAt
+              };
+            });
+            prevItemSigsRef.current.staffUsersSig = JSON.stringify(
+              merged.staffUsers.map((u) => `${u.id}:${u.name}:${u.role}:${u.pinHash}:${u.active}`)
+            );
+            setUsers(hydratedUsers);
+          }
+          if (settingsChanged && merged.settings) {
+            prevItemSigsRef.current.settingsSig = mergedSettingsSig;
+            setSettings((prev) => {
+              const nextNormalized = normalizeStoreSettings({
+                ...prev,
+                ...merged.settings,
+                storeLogo: merged.settings?.storeLogo || prev.storeLogo,
+                managerPin: prev.managerPin
+              });
+              safeLocalStorageSet('kadi_pos_settings_v3', JSON.stringify(nextNormalized));
+              return nextNormalized;
+            });
+          }
+          if (securityConfigChanged && merged.securityConfig) {
+            prevItemSigsRef.current.securityConfigSig = mergedSecSig;
+            setCloudSecurityConfig(merged.securityConfig);
+          }
 
           window.setTimeout(() => {
             isApplyingRemoteRef.current = false;
@@ -7859,6 +8214,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             (merged.expenses?.length || 0) > (remoteDoc.expenses?.length || 0) ||
             (merged.supplierInvoices?.length || 0) > (remoteDoc.supplierInvoices?.length || 0) ||
             (merged.suppliers?.length || 0) > (remoteDoc.suppliers?.length || 0) ||
+            (merged.shopEarRequests?.length || 0) > (remoteDoc.shopEarRequests?.length || 0) ||
+            (merged.heldTickets?.length || 0) > (remoteDoc.heldTickets?.length || 0) ||
             (merged.remiseBox?.history?.length || 0) > (remoteDoc.remiseBox?.history?.length || 0) ||
             Object.keys(merged.remiseBox?.wallets || {}).length >
               Object.keys(remoteDoc.remiseBox?.wallets || {}).length)
@@ -8048,6 +8405,47 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const remiseModified = sigs.initialized && sigs.remiseBoxSig !== nextRemiseSig;
     sigs.remiseBoxSig = nextRemiseSig;
 
+    const nextShopEarSigs = new Map<string, string>();
+    let shopEarModified = false;
+    shopEarRequests.forEach((r) => {
+      const sig = `${r.itemName}|${r.status}|${r.updatedAt || 0}`;
+      nextShopEarSigs.set(r.id, sig);
+      if (sigs.initialized && sigs.shopEar.get(r.id) !== sig) shopEarModified = true;
+    });
+    if (sigs.initialized && shopEarRequests.length !== sigs.shopEar.size) shopEarModified = true;
+    sigs.shopEar = nextShopEarSigs;
+
+    const nextMovSig = JSON.stringify(stockMovements.slice(0, 60).map((m) => m.id));
+    const stockMovementsModified = sigs.initialized && sigs.stockMovementsSig !== nextMovSig;
+    sigs.stockMovementsSig = nextMovSig;
+
+    const nextHeldSigs = new Map<string, string>();
+    let heldTicketsModified = false;
+    heldTickets.forEach((h) => {
+      const sig = `${h.title}|${h.items.length}|${h.updatedAt || 0}`;
+      nextHeldSigs.set(h.id, sig);
+      if (sigs.initialized && sigs.heldTickets.get(h.id) !== sig) heldTicketsModified = true;
+    });
+    if (sigs.initialized && heldTickets.length !== sigs.heldTickets.size) heldTicketsModified = true;
+    sigs.heldTickets = nextHeldSigs;
+
+    const nextStaffUsersSig = JSON.stringify(
+      users.map((u) => {
+        const su = toCloudSyncedStaffUser(u, activeStoreDocId);
+        return `${su.id}:${su.name}:${su.role}:${su.pinHash}:${su.active}`;
+      })
+    );
+    const staffUsersModified = sigs.initialized && sigs.staffUsersSig !== nextStaffUsersSig;
+    sigs.staffUsersSig = nextStaffUsersSig;
+
+    const nextSettingsSig = `${settings.storeName || ''}|${settings.currency || ''}|${settings.taxRate ?? 0}|${settings.updatedAt || 0}|${settings.protectInventoryWithPin ? 1 : 0}|${settings.protectSettingsWithPin ? 1 : 0}|${settings.autoDriveBackupOnShiftClose !== false ? 1 : 0}`;
+    const settingsModified = sigs.initialized && sigs.settingsSig !== nextSettingsSig;
+    sigs.settingsSig = nextSettingsSig;
+
+    const nextSecSig = `${cloudSecurityConfig.mahalPinHash || ''}|${cloudSecurityConfig.managerPinHash || ''}|${cloudSecurityConfig.updatedAt || 0}`;
+    const securityConfigModified = sigs.initialized && sigs.securityConfigSig !== nextSecSig;
+    sigs.securityConfigSig = nextSecSig;
+
     if (!sigs.initialized) {
       sigs.initialized = true;
       saveLocalCloudBackup(buildCurrentLocalPayload());
@@ -8088,6 +8486,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       activity = 'تحديث سجل المصاريف';
     } else if (categoriesModified) {
       activity = 'تحديث تصنيفات المنتجات';
+    } else if (shopEarModified) {
+      activity = 'تحديث دفتر ودن الحانوت';
+    } else if (heldTicketsModified) {
+      activity = 'تحديث التذاكر المعلقة';
+    } else if (stockMovementsModified) {
+      activity = 'تحديث حركات المخزون';
+    } else if (staffUsersModified || securityConfigModified) {
+      activity = 'تحديث حسابات الموظفين والأكواد السرية';
+    } else if (settingsModified) {
+      activity = 'تحديث إعدادات المتجر';
     }
 
     lastLocalActivityRef.current = activity;
@@ -8128,6 +8536,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     expenses,
     supplierInvoices,
     suppliers,
+    shopEarRequests,
+    stockMovements,
+    heldTickets,
+    users,
+    settings,
+    cloudSecurityConfig,
+    activeStoreDocId,
     remiseBoxSyncTick,
     productsHydrated,
     ordersHydrated,
@@ -8489,6 +8904,221 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCloudSyncError(null);
   }, []);
 
+  // Monthly Firestore Archive Helpers (/kadi_pos/{docId}/archives/month_YYYY_MM)
+  const getArchivablePastMonths = useCallback(() => {
+    const currentMonthKey = new Date().toISOString().slice(0, 7);
+    const bucket = new Map<
+      string,
+      { ordersCount: number; expensesCount: number; invoicesCount: number; shiftsCount: number }
+    >();
+    const bump = (
+      isoOrDate: string | undefined,
+      field: 'ordersCount' | 'expensesCount' | 'invoicesCount' | 'shiftsCount'
+    ) => {
+      const mKey = (isoOrDate || '').slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(mKey) || mKey >= currentMonthKey) return;
+      const prev = bucket.get(mKey) || {
+        ordersCount: 0,
+        expensesCount: 0,
+        invoicesCount: 0,
+        shiftsCount: 0
+      };
+      prev[field] += 1;
+      bucket.set(mKey, prev);
+    };
+    orders.forEach((o) => bump(o.date, 'ordersCount'));
+    expenses.forEach((e) => bump(e.date || e.createdAt, 'expensesCount'));
+    supplierInvoices.forEach((i) => bump(i.date || i.createdAt, 'invoicesCount'));
+    shiftsHistory.forEach((s) => bump(s.closedAt || s.openedAt, 'shiftsCount'));
+
+    return Array.from(bucket.entries())
+      .map(([monthKey, counts]) => ({ monthKey, ...counts }))
+      .sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+  }, [orders, expenses, supplierInvoices, shiftsHistory]);
+
+  const archiveOlderMonthsToCloud = useCallback(
+    async (
+      monthKeys?: string[]
+    ): Promise<{ archivedCount: number; months: string[]; error?: string }> => {
+      const user = auth.currentUser;
+      if (!user || !user.emailVerified || !isOnline) {
+        return {
+          archivedCount: 0,
+          months: [],
+          error: 'يرجى الاتصال بالإنترنت وتسجيل الدخول بحساب Google أولاً'
+        };
+      }
+      const targetMonths =
+        monthKeys && monthKeys.length > 0
+          ? monthKeys
+          : getArchivablePastMonths().map((m) => m.monthKey);
+      if (targetMonths.length === 0) {
+        return { archivedCount: 0, months: [] };
+      }
+
+      const ownerUid = cachedRemoteDocRef.current?.ownerUid || user.uid;
+      const doneMonths: string[] = [];
+      try {
+        for (const mKey of targetMonths) {
+          const mSales = orders.filter((o) => (o.date || '').startsWith(mKey));
+          const mExpenses = expenses.filter((e) =>
+            (e.date || e.createdAt || '').startsWith(mKey)
+          );
+          const mInvoices = supplierInvoices.filter((i) =>
+            (i.date || i.createdAt || '').startsWith(mKey)
+          );
+          const mShifts = shiftsHistory.filter((s) =>
+            (s.closedAt || s.openedAt || '').startsWith(mKey)
+          );
+          await archiveMonthToFirestore({
+            user,
+            storeDocId: activeStoreDocId,
+            monthKey: mKey,
+            sales: mSales,
+            expenses: mExpenses,
+            supplierInvoices: mInvoices,
+            shifts: mShifts,
+            cashierName: latestCashierNameRef.current,
+            ownerUid
+          });
+          doneMonths.push(mKey);
+        }
+        return { archivedCount: doneMonths.length, months: doneMonths };
+      } catch (err) {
+        return {
+          archivedCount: doneMonths.length,
+          months: doneMonths,
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    },
+    [
+      isOnline,
+      getArchivablePastMonths,
+      orders,
+      expenses,
+      supplierInvoices,
+      shiftsHistory,
+      activeStoreDocId
+    ]
+  );
+
+  const fetchCloudMonthlyArchivesList = useCallback(async (): Promise<MonthlyArchiveSummary[]> => {
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified || !isOnline) return [];
+    const ownerUid = cachedRemoteDocRef.current?.ownerUid || user.uid;
+    return listMonthlyArchivesFromFirestore({
+      storeDocId: activeStoreDocId,
+      ownerUid
+    });
+  }, [isOnline, activeStoreDocId]);
+
+  const restoreMonthFromCloudArchive = useCallback(
+    async (
+      monthKey: string
+    ): Promise<{
+      success: boolean;
+      ordersCount: number;
+      expensesCount: number;
+      message: string;
+    }> => {
+      if (!auth.currentUser?.emailVerified || !isOnline) {
+        return {
+          success: false,
+          ordersCount: 0,
+          expensesCount: 0,
+          message: 'يجب الاتصال بالإنترنت وحساب Google لاستعادة الأرشيف'
+        };
+      }
+      try {
+        const archive = await loadMonthlyArchiveFromFirestore({
+          storeDocId: activeStoreDocId,
+          monthKey
+        });
+        if (!archive) {
+          return {
+            success: false,
+            ordersCount: 0,
+            expensesCount: 0,
+            message: `لا يوجد أرشيف محفوظ لشهر ${monthKey}`
+          };
+        }
+
+        let addedOrders = 0;
+        let addedExpenses = 0;
+
+        if (Array.isArray(archive.sales) && archive.sales.length > 0) {
+          setOrders((prev) => {
+            const map = new Map(prev.map((o) => [o.id, o]));
+            archive.sales.forEach((o) => {
+              if (!map.has(o.id)) {
+                map.set(o.id, o);
+                addedOrders++;
+              }
+            });
+            return Array.from(map.values()).sort(
+              (a, b) => Date.parse(b.date || '') - Date.parse(a.date || '')
+            );
+          });
+        }
+
+        if (Array.isArray(archive.expenses) && archive.expenses.length > 0) {
+          setExpenses((prev) => {
+            const map = new Map(prev.map((e) => [e.id, e]));
+            archive.expenses.forEach((e) => {
+              if (!map.has(e.id)) {
+                map.set(e.id, e);
+                addedExpenses++;
+              }
+            });
+            return Array.from(map.values()).sort(
+              (a, b) => Date.parse(b.createdAt || b.date || '') - Date.parse(a.createdAt || a.date || '')
+            );
+          });
+        }
+
+        if (Array.isArray(archive.supplierInvoices) && archive.supplierInvoices.length > 0) {
+          setSupplierInvoices((prev) => {
+            const map = new Map(prev.map((i) => [i.id, i]));
+            archive.supplierInvoices.forEach((i) => {
+              if (!map.has(i.id)) map.set(i.id, i);
+            });
+            return Array.from(map.values()).sort(
+              (a, b) => Date.parse(b.createdAt || b.date || '') - Date.parse(a.createdAt || a.date || '')
+            );
+          });
+        }
+
+        if (Array.isArray(archive.shifts) && archive.shifts.length > 0) {
+          setShiftsHistory((prev) => {
+            const map = new Map(prev.map((s) => [s.id, s]));
+            archive.shifts.forEach((s) => {
+              if (!map.has(s.id)) map.set(s.id, s);
+            });
+            return Array.from(map.values()).sort(
+              (a, b) => Date.parse(b.openedAt || '') - Date.parse(a.openedAt || '')
+            );
+          });
+        }
+
+        return {
+          success: true,
+          ordersCount: archive.sales?.length || 0,
+          expensesCount: archive.expenses?.length || 0,
+          message: `تم تحميل ودمج أرشيف شهر ${monthKey} (${archive.sales?.length || 0} طلب و ${archive.expenses?.length || 0} مصروف)`
+        };
+      } catch (err) {
+        return {
+          success: false,
+          ordersCount: 0,
+          expensesCount: 0,
+          message: err instanceof Error ? err.message : String(err)
+        };
+      }
+    },
+    [isOnline, activeStoreDocId]
+  );
+
   const cloudSyncState = useMemo<FirestoreSyncState>(() => {
     const isSignedIn = !!firebaseUser && firebaseUser.emailVerified;
     let status: FirestoreSyncStatus = 'offline';
@@ -8575,6 +9205,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         updateUser,
         deleteUser,
         verifyManagerPin,
+        verifyUserPin,
+        verifyMahalPin,
+        updateMahalPin,
         isTabProtected,
         products,
         categories,
@@ -8756,6 +9389,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         usePersonalCloudStore,
         estimateFirestoreSnapshotUsage: () =>
           estimateCompactStoreSizeBytes(buildCurrentLocalPayload()),
+        getArchivablePastMonths,
+        archiveOlderMonthsToCloud,
+        fetchCloudMonthlyArchivesList,
+        restoreMonthFromCloudArchive,
         buildFullBackupObject,
         resetToDemoData,
         exportDatabaseJson,

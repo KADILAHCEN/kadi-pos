@@ -794,7 +794,8 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                       </button>
                     </div>
                   ) : (
-                    filteredProducts.map((p) => (
+                    <>
+                    {filteredProducts.slice(0, 60).map((p) => (
                       <button
                         key={p.id}
                         type="button"
@@ -817,7 +818,15 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                           + {isAr ? 'أضف' : 'Add'}
                         </span>
                       </button>
-                    ))
+                    ))}
+                    {filteredProducts.length > 60 && (
+                      <div className="px-3 py-1.5 text-[10px] font-bold text-slate-500 bg-slate-50 dark:bg-slate-800/60 text-center">
+                        {isAr
+                          ? `يتم عرض أول 60 سلعة من أصل ${filteredProducts.length}`
+                          : `Showing top 60 of ${filteredProducts.length}`}
+                      </div>
+                    )}
+                    </>
                   )}
                 </div>
               )}

@@ -53,6 +53,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
     users,
     currentUser,
     setCurrentUserId,
+    verifyUserPin,
     currentShift,
     currentEmergencySession,
     openEmergencySession,
@@ -60,6 +61,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
   } = usePos();
 
   const [showMoreSheet, setShowMoreSheet] = useState(false);
+  const [pendingSwitchUserId, setPendingSwitchUserId] = useState<string | null>(null);
+  const [switchPinInput, setSwitchPinInput] = useState('');
+  const [switchPinError, setSwitchPinError] = useState<string | null>(null);
 
   const isAr = language === 'ar';
   const isFr = language === 'fr';
@@ -411,22 +415,83 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
                     {isAr ? 'تبديل المستخدم:' : 'Switch User:'}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {users.map((u) => (
-                      <button
-                        key={u.id}
-                        type="button"
-                        onClick={() => setCurrentUserId(u.id)}
-                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 border ${
-                          u.id === currentUser.id
-                            ? 'bg-slate-900 dark:bg-emerald-600 text-white border-transparent'
-                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        <span>{u.avatar || '👤'}</span>
-                        <span>{u.name}</span>
-                      </button>
-                    ))}
+                    {users.map((u) => {
+                      const isSelected = u.id === currentUser.id;
+                      const needsPinPrompt =
+                        !isSelected && u.role === 'manager' && currentUser.role !== 'manager';
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => {
+                            if (needsPinPrompt) {
+                              setPendingSwitchUserId(u.id);
+                              setSwitchPinInput('');
+                              setSwitchPinError(null);
+                              return;
+                            }
+                            setPendingSwitchUserId(null);
+                            setCurrentUserId(u.id);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 border ${
+                            isSelected
+                              ? 'bg-slate-900 dark:bg-emerald-600 text-white border-transparent'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <span>{u.avatar || '👤'}</span>
+                          <span>{u.name}</span>
+                          {needsPinPrompt && <Lock className="w-3 h-3 text-amber-500" />}
+                        </button>
+                      );
+                    })}
                   </div>
+                  {pendingSwitchUserId && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (verifyUserPin(pendingSwitchUserId, switchPinInput)) {
+                          setCurrentUserId(pendingSwitchUserId);
+                          setPendingSwitchUserId(null);
+                          setSwitchPinInput('');
+                          setSwitchPinError(null);
+                        } else {
+                          setSwitchPinError(isAr ? 'الرمز السري غير صحيح' : 'Invalid PIN');
+                        }
+                      }}
+                      className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-1.5"
+                    >
+                      <div className="text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                        {isAr ? 'أدخل رمز المدير للتحويل:' : 'Enter Manager PIN:'}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={8}
+                          value={switchPinInput}
+                          onChange={(e) => {
+                            setSwitchPinInput(e.target.value);
+                            setSwitchPinError(null);
+                          }}
+                          placeholder="••••"
+                          className="flex-1 px-2.5 py-1.5 text-xs font-mono text-center bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg"
+                          autoFocus
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold"
+                        >
+                          {isAr ? 'تأكيد' : 'Unlock'}
+                        </button>
+                      </div>
+                      {switchPinError && (
+                        <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                          {switchPinError}
+                        </div>
+                      )}
+                    </form>
+                  )}
                 </div>
               </div>
 

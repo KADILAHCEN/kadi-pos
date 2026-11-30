@@ -15,6 +15,7 @@ export interface StockMovement {
   costPerUnit: number;
   reason?: string;
   orderNumber?: string;
+  updatedAt?: number;
 }
 
 export interface ProductVariant {
@@ -274,6 +275,7 @@ export interface HeldTicket {
   customerId?: string;
   customerName?: string;
   note?: string;
+  updatedAt?: number;
 }
 
 export interface CashTransaction {
@@ -349,6 +351,7 @@ export interface ShopEarRequest {
   arrivedAt?: string;
   notifiedAt?: string;
   notes?: string;
+  updatedAt?: number;
 }
 
 export type UserRole = 'manager' | 'cashier' | 'courier';
@@ -357,10 +360,29 @@ export interface AppUser {
   id: string;
   name: string;
   role: UserRole;
-  pin: string; // 4-digit PIN e.g. '1234'
+  pin: string; // 4-digit PIN e.g. '1234' (never pushed raw to Firestore)
+  pinHash?: string; // Synced deterministic salted digest for cross-device verification
   avatar?: string;
   active: boolean;
   createdAt: string;
+  updatedAt?: number;
+}
+
+export interface CloudSyncedStaffUser {
+  id: string;
+  name: string;
+  role: UserRole;
+  pinHash: string;
+  avatar?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt?: number;
+}
+
+export interface CloudSecurityConfig {
+  mahalPinHash?: string;
+  managerPinHash?: string;
+  updatedAt?: number;
 }
 
 export type ThemeMode = 'light' | 'dark' | 'auto_system' | 'auto_time';
@@ -464,6 +486,10 @@ export interface StoreSettings {
   lastScheduledReportSentAt?: string;
   driveBackupFolderId?: string;
   driveInvoicesFolderId?: string;
+  autoDriveBackupOnShiftClose?: boolean;
+  lastAutoDriveBackupAt?: string;
+  lastAutoDriveBackupStatus?: 'ok' | 'auth_required' | 'failed';
+  lastAutoDriveBackupFileName?: string;
   // Low-Stock Push & Visual Alerts Settings
   enableLowStockPushNotifications?: boolean;
   enableLowStockVisualAlerts?: boolean;
@@ -480,6 +506,7 @@ export interface StoreSettings {
   tabCustomizations?: Record<string, { icon?: string; color?: string }>;
   // Focused Cashier Mode (إخفاء الأقسام الإدارية المتقدمة أثناء البيع السريع)
   simpleCashierMode?: boolean;
+  updatedAt?: number;
 }
 
 export type TheftAlertCategory =

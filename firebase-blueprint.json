@@ -45,6 +45,30 @@
           "type": "object",
           "description": "Synced Remise Box wallets map (max 100) and history entries array (max 300)."
         },
+        "settings": {
+          "type": "object",
+          "description": "Synced store settings (excluding oversized inline data URIs) across connected terminals."
+        },
+        "shopEarRequests": {
+          "type": "array",
+          "description": "Synced Shop Ear customer demand requests (max 200)."
+        },
+        "stockMovements": {
+          "type": "array",
+          "description": "Synced bounded recent inventory movement history (max 250)."
+        },
+        "heldTickets": {
+          "type": "array",
+          "description": "Synced active held/parked cart tickets shared across POS terminals (max 40)."
+        },
+        "staffUsers": {
+          "type": "array",
+          "description": "Owner-managed staff RBAC profiles with salted pinHash (max 30, never plaintext PINs)."
+        },
+        "securityConfig": {
+          "type": "object",
+          "description": "Owner-managed hashed security PIN configuration (mahalPinHash, managerPinHash, updatedAt)."
+        },
         "lastUpdated": {
           "type": "number",
           "description": "Epoch milliseconds timestamp of latest merged store update."
@@ -90,6 +114,82 @@
         "ownerEmail",
         "allowedEmails",
         "serverSyncedAt"
+      ]
+    },
+    "KadiPosMonthlyArchive": {
+      "title": "KadiPosMonthlyArchive",
+      "description": "Monthly archive snapshot of older sales orders, expenses, supplier invoices, and closed shifts stored under /kadi_pos/{docId}/archives/{archiveId} to keep the live sync document compact.",
+      "type": "object",
+      "properties": {
+        "monthKey": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^\\d{4}-\\d{2}$",
+          "description": "Calendar month key in YYYY-MM format."
+        },
+        "sales": {
+          "type": "array",
+          "description": "Archived sales orders for the month (max 1500)."
+        },
+        "expenses": {
+          "type": "array",
+          "description": "Archived expenses for the month (max 600)."
+        },
+        "supplierInvoices": {
+          "type": "array",
+          "description": "Archived supplier invoices for the month (max 500)."
+        },
+        "shifts": {
+          "type": "array",
+          "description": "Archived closed shifts for the month (max 150)."
+        },
+        "ordersCount": {
+          "type": "number",
+          "description": "Total count of archived orders in this monthly bucket."
+        },
+        "totalRevenue": {
+          "type": "number",
+          "description": "Total completed order revenue for the archived month."
+        },
+        "totalExpenses": {
+          "type": "number",
+          "description": "Total recorded expenses for the archived month."
+        },
+        "archivedBy": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Terminal/operator label that created or updated the archive."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase UID matching parent store."
+        },
+        "archivedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when archive was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when archive was last updated."
+        }
+      },
+      "required": [
+        "monthKey",
+        "sales",
+        "expenses",
+        "supplierInvoices",
+        "shifts",
+        "ordersCount",
+        "totalRevenue",
+        "totalExpenses",
+        "archivedBy",
+        "ownerUid",
+        "archivedAt",
+        "updatedAt"
       ]
     },
     "InvoiceDriveFile": {
@@ -299,7 +399,13 @@
       "schema": {
         "$ref": "#/entities/KadiPosStore"
       },
-      "description": "Per-merchant isolated store synchronization documents (store_<uid>) or shared store document (store) storing products, sales, cash drawer state, customers, credit ledger, categories, lastUpdated, updatedBy, and connected devices registry."
+      "description": "Per-merchant isolated store synchronization documents (store_<uid>) or shared store document (store) storing products, sales, cash drawer state, customers, credit ledger, categories, settings, heldTickets, stockMovements, shopEarRequests, staffUsers, securityConfig, lastUpdated, updatedBy, and connected devices registry."
+    },
+    "/kadi_pos/{docId}/archives/{archiveId}": {
+      "schema": {
+        "$ref": "#/entities/KadiPosMonthlyArchive"
+      },
+      "description": "Monthly archive subcollection storing older sales, expenses, supplier invoices, and shifts per calendar month (month_YYYY_MM) to keep live sync docs compact."
     },
     "/kadi_pos_invoice_files/{fileId}": {
       "schema": {
