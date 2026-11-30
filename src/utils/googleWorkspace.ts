@@ -29,9 +29,21 @@ const provider = new GoogleAuthProvider();
 WORKSPACE_SCOPES.forEach((scope) => provider.addScope(scope));
 provider.setCustomParameters({ prompt: 'consent' });
 
+export const WORKSPACE_AUTH_CHANGED_EVENT = 'kadi:workspace-auth-changed';
+
 // Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
 let isSigningIn = false;
+
+function notifyWorkspaceAuthChanged() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(WORKSPACE_AUTH_CHANGED_EVENT, {
+        detail: { hasToken: Boolean(cachedAccessToken) }
+      })
+    );
+  }
+}
 
 export interface GoogleDriveFileItem {
   id: string;
@@ -52,6 +64,7 @@ export const initGoogleWorkspaceAuth = (
       onAuthSuccess?.(user, cachedAccessToken);
     } else if (!user) {
       cachedAccessToken = null;
+      notifyWorkspaceAuthChanged();
       onAuthCleared?.();
     } else if (!isSigningIn && !cachedAccessToken) {
       onAuthCleared?.();
@@ -72,6 +85,7 @@ export const signInWithGoogleWorkspace = async (): Promise<{
       throw new Error('لم يتم استلام رمز الوصول من Google Auth');
     }
     cachedAccessToken = credential.accessToken;
+    notifyWorkspaceAuthChanged();
     return { user: result.user, accessToken: cachedAccessToken };
   } finally {
     isSigningIn = false;
@@ -91,6 +105,7 @@ export const getCurrentWorkspaceUser = (): User | null => {
 export const signOutGoogleWorkspace = async (): Promise<void> => {
   const auth = getAuth(getFirebaseApp());
   cachedAccessToken = null;
+  notifyWorkspaceAuthChanged();
   await auth.signOut();
 };
 
@@ -113,6 +128,7 @@ async function driveFetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (res.status === 401) {
     cachedAccessToken = null;
+    notifyWorkspaceAuthChanged();
     throw new Error('AUTH_EXPIRED');
   }
 
@@ -225,6 +241,7 @@ export async function uploadFileToDriveFolder(params: {
 
   if (res.status === 401) {
     cachedAccessToken = null;
+    notifyWorkspaceAuthChanged();
     throw new Error('AUTH_EXPIRED');
   }
 
@@ -246,6 +263,7 @@ export async function downloadDriveFileText(fileId: string): Promise<string> {
   );
   if (res.status === 401) {
     cachedAccessToken = null;
+    notifyWorkspaceAuthChanged();
     throw new Error('AUTH_EXPIRED');
   }
   if (!res.ok) {
@@ -264,6 +282,7 @@ export async function downloadDriveFileBlob(fileId: string): Promise<Blob> {
   );
   if (res.status === 401) {
     cachedAccessToken = null;
+    notifyWorkspaceAuthChanged();
     throw new Error('AUTH_EXPIRED');
   }
   if (!res.ok) {
@@ -283,6 +302,7 @@ export async function deleteDriveFile(fileId: string): Promise<void> {
   );
   if (res.status === 401) {
     cachedAccessToken = null;
+    notifyWorkspaceAuthChanged();
     throw new Error('AUTH_EXPIRED');
   }
   if (!res.ok && res.status !== 204) {
@@ -342,6 +362,7 @@ export async function sendGmailHtmlMessage(params: {
 
   if (res.status === 401) {
     cachedAccessToken = null;
+    notifyWorkspaceAuthChanged();
     throw new Error('AUTH_EXPIRED');
   }
 
@@ -410,6 +431,7 @@ export async function sendGmailMessageWithAttachment(params: {
 
   if (res.status === 401) {
     cachedAccessToken = null;
+    notifyWorkspaceAuthChanged();
     throw new Error('AUTH_EXPIRED');
   }
 

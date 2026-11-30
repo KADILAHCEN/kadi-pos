@@ -3,48 +3,119 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { PosProvider, usePos } from './context/PosContext';
 import { Navbar } from './components/Navbar';
 import { ProductGrid } from './components/pos/ProductGrid';
 import { CartRegister } from './components/pos/CartRegister';
-import { CheckoutModal } from './components/pos/CheckoutModal';
-import { ReceiptModal } from './components/pos/ReceiptModal';
-import { HeldTicketsModal } from './components/pos/HeldTicketsModal';
-import { BarcodeScannerModal } from './components/pos/BarcodeScannerModal';
-import { InventoryView } from './components/inventory/InventoryView';
-import { InvoiceOcrView } from './components/inventory/InvoiceOcrView';
-import { OrdersView } from './components/orders/OrdersView';
-import { ShiftsView } from './components/shifts/ShiftsView';
-import { CustomersView } from './components/customers/CustomersView';
-import { ExpensesView } from './components/expenses/ExpensesView';
-import { RemiseBoxView } from './components/remise/RemiseBoxView';
-import { RemoteSalesView } from './components/remote/RemoteSalesView';
-import { PublicCatalogView } from './components/remote/PublicCatalogView';
-import { CpuTaxView } from './components/cpu/CpuTaxView';
-import { AnalyticsView } from './components/analytics/AnalyticsView';
-import { CustomersPeakView } from './components/analytics/CustomersPeakView';
-import { DreamView } from './components/analytics/DreamView';
-import { BourseHanoutView } from './components/bourse/BourseHanoutView';
-import { SmartDreamGoalBanner } from './components/analytics/SmartDreamGoalBanner';
-import { ShopEarView } from './components/shopEar/ShopEarView';
-import { MarketRadarView } from './components/marketRadar/MarketRadarView';
-import { FinMchaElMhalView } from './components/home/FinMchaElMhalView';
-import { StoreMapView } from './components/home/StoreMapView';
-import { ShopEarQuickModal } from './components/shopEar/ShopEarQuickModal';
-import { PurchaseInvoiceScanModal } from './components/inventory/PurchaseInvoiceScanModal';
-import { PriceCheckerModal } from './components/pos/PriceCheckerModal';
-import { AiAssistantView } from './components/ai/AiAssistantView';
 import { FloatingAiChatButton } from './components/ai/FloatingAiChatButton';
-import { VoiceAssistantModal } from './components/voice/VoiceAssistantModal';
 import { StockAlertOverlay } from './components/alerts/StockAlertOverlay';
 import { TheftAlertOverlay } from './components/alerts/TheftAlertOverlay';
-import { TheftSecurityModal } from './components/alerts/TheftSecurityModal';
-import { AlertsView } from './components/alerts/AlertsView';
-import { SettingsView } from './components/settings/SettingsView';
-import { CustomerDisplayView } from './components/pos/CustomerDisplayView';
-import { CustomerDisplayLauncherModal } from './components/pos/CustomerDisplayLauncherModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
+
+// Lazy-loaded global modals so camera/OCR/PDF/voice engines don't bloat startup bundle
+const CheckoutModal = lazy(() =>
+  import('./components/pos/CheckoutModal').then((m) => ({ default: m.CheckoutModal }))
+);
+const ReceiptModal = lazy(() =>
+  import('./components/pos/ReceiptModal').then((m) => ({ default: m.ReceiptModal }))
+);
+const HeldTicketsModal = lazy(() =>
+  import('./components/pos/HeldTicketsModal').then((m) => ({ default: m.HeldTicketsModal }))
+);
+const BarcodeScannerModal = lazy(() =>
+  import('./components/pos/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
+const ShopEarQuickModal = lazy(() =>
+  import('./components/shopEar/ShopEarQuickModal').then((m) => ({ default: m.ShopEarQuickModal }))
+);
+const PurchaseInvoiceScanModal = lazy(() =>
+  import('./components/inventory/PurchaseInvoiceScanModal').then((m) => ({ default: m.PurchaseInvoiceScanModal }))
+);
+const PriceCheckerModal = lazy(() =>
+  import('./components/pos/PriceCheckerModal').then((m) => ({ default: m.PriceCheckerModal }))
+);
+const VoiceAssistantModal = lazy(() =>
+  import('./components/voice/VoiceAssistantModal').then((m) => ({ default: m.VoiceAssistantModal }))
+);
+const TheftSecurityModal = lazy(() =>
+  import('./components/alerts/TheftSecurityModal').then((m) => ({ default: m.TheftSecurityModal }))
+);
+const CustomerDisplayLauncherModal = lazy(() =>
+  import('./components/pos/CustomerDisplayLauncherModal').then((m) => ({ default: m.CustomerDisplayLauncherModal }))
+);
+const QuickNewBarcodeProductModal = lazy(() =>
+  import('./components/pos/QuickNewBarcodeProductModal').then((m) => ({ default: m.QuickNewBarcodeProductModal }))
+);
+
+// Lazy-loaded secondary views to keep initial POS boot fast on mobile hardware
+const InventoryView = lazy(() =>
+  import('./components/inventory/InventoryView').then((m) => ({ default: m.InventoryView }))
+);
+const InvoiceOcrView = lazy(() =>
+  import('./components/inventory/InvoiceOcrView').then((m) => ({ default: m.InvoiceOcrView }))
+);
+const OrdersView = lazy(() =>
+  import('./components/orders/OrdersView').then((m) => ({ default: m.OrdersView }))
+);
+const ShiftsView = lazy(() =>
+  import('./components/shifts/ShiftsView').then((m) => ({ default: m.ShiftsView }))
+);
+const CustomersView = lazy(() =>
+  import('./components/customers/CustomersView').then((m) => ({ default: m.CustomersView }))
+);
+const ExpensesView = lazy(() =>
+  import('./components/expenses/ExpensesView').then((m) => ({ default: m.ExpensesView }))
+);
+const RemiseBoxView = lazy(() =>
+  import('./components/remise/RemiseBoxView').then((m) => ({ default: m.RemiseBoxView }))
+);
+const RemoteSalesView = lazy(() =>
+  import('./components/remote/RemoteSalesView').then((m) => ({ default: m.RemoteSalesView }))
+);
+const PublicCatalogView = lazy(() =>
+  import('./components/remote/PublicCatalogView').then((m) => ({ default: m.PublicCatalogView }))
+);
+const CpuTaxView = lazy(() =>
+  import('./components/cpu/CpuTaxView').then((m) => ({ default: m.CpuTaxView }))
+);
+const AnalyticsView = lazy(() =>
+  import('./components/analytics/AnalyticsView').then((m) => ({ default: m.AnalyticsView }))
+);
+const CustomersPeakView = lazy(() =>
+  import('./components/analytics/CustomersPeakView').then((m) => ({ default: m.CustomersPeakView }))
+);
+const DreamView = lazy(() =>
+  import('./components/analytics/DreamView').then((m) => ({ default: m.DreamView }))
+);
+const BourseHanoutView = lazy(() =>
+  import('./components/bourse/BourseHanoutView').then((m) => ({ default: m.BourseHanoutView }))
+);
+import { SmartDreamGoalBanner } from './components/analytics/SmartDreamGoalBanner';
+const ShopEarView = lazy(() =>
+  import('./components/shopEar/ShopEarView').then((m) => ({ default: m.ShopEarView }))
+);
+const MarketRadarView = lazy(() =>
+  import('./components/marketRadar/MarketRadarView').then((m) => ({ default: m.MarketRadarView }))
+);
+const FinMchaElMhalView = lazy(() =>
+  import('./components/home/FinMchaElMhalView').then((m) => ({ default: m.FinMchaElMhalView }))
+);
+const StoreMapView = lazy(() =>
+  import('./components/home/StoreMapView').then((m) => ({ default: m.StoreMapView }))
+);
+const AiAssistantView = lazy(() =>
+  import('./components/ai/AiAssistantView').then((m) => ({ default: m.AiAssistantView }))
+);
+const AlertsView = lazy(() =>
+  import('./components/alerts/AlertsView').then((m) => ({ default: m.AlertsView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const CustomerDisplayView = lazy(() =>
+  import('./components/pos/CustomerDisplayView').then((m) => ({ default: m.CustomerDisplayView }))
+);
 import {
   CUSTOMER_DISPLAY_CHANNEL,
   broadcastCustomerDisplaySnapshot,
@@ -55,10 +126,7 @@ import { playSound } from './utils/audio';
 import { bluetoothPrinter } from './utils/bluetoothPrinter';
 import { bluetoothScanner } from './utils/bluetoothScanner';
 import { parseScaleBarcode } from './utils/scaleBarcode';
-import {
-  QuickBarcodeSourceContext,
-  QuickNewBarcodeProductModal
-} from './components/pos/QuickNewBarcodeProductModal';
+import type { QuickBarcodeSourceContext } from './components/pos/QuickNewBarcodeProductModal';
 import { preloadStoreLogo } from './utils/pdfReport';
 import {
   ensureKadiDriveFolder,
@@ -81,7 +149,17 @@ import {
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { PinGateModal } from './components/auth/PinGateModal';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
-import { BranchInventoryView } from './components/branches/BranchInventoryView';
+
+const BranchInventoryView = lazy(() =>
+  import('./components/branches/BranchInventoryView').then((m) => ({ default: m.BranchInventoryView }))
+);
+
+const TabLoadingFallback: React.FC<{ isAr?: boolean }> = ({ isAr = true }) => (
+  <div className="flex-1 flex flex-col items-center justify-center p-8 text-slate-500 dark:text-slate-400 gap-3">
+    <div className="w-8 h-8 rounded-full border-3 border-emerald-500 border-t-transparent animate-spin" />
+    <span className="text-xs font-bold">{isAr ? 'جاري تحميل الشاشة...' : 'Loading view...'}</span>
+  </div>
+);
 
 const PosMainContent: React.FC = () => {
   const {
@@ -508,11 +586,19 @@ const PosMainContent: React.FC = () => {
   };
 
   if (isCustomerDisplayMode) {
-    return <CustomerDisplayView />;
+    return (
+      <Suspense fallback={<TabLoadingFallback isAr={isAr} />}>
+        <CustomerDisplayView />
+      </Suspense>
+    );
   }
 
   if (isPublicCatalogMode) {
-    return <PublicCatalogView />;
+    return (
+      <Suspense fallback={<TabLoadingFallback isAr={isAr} />}>
+        <PublicCatalogView />
+      </Suspense>
+    );
   }
 
   return (
@@ -703,8 +789,7 @@ const PosMainContent: React.FC = () => {
 
       {/* Main View Area */}
       <main className="flex-1 flex overflow-hidden relative pb-16 lg:pb-0">
-        {currentTab === 'store_map' && <StoreMapView onSelectSection={handleSelectFromMap} />}
-        {currentTab === 'pos' && (
+        {currentTab === 'pos' ? (
           <div className="flex-1 flex w-full h-full overflow-hidden">
             {/* Left: Visual Product Grid ("واجهة للفئة بالصور") */}
             <ProductGrid
@@ -773,99 +858,107 @@ const PosMainContent: React.FC = () => {
               </div>
             )}
           </div>
+        ) : (
+          <Suspense fallback={<TabLoadingFallback isAr={isAr} />}>
+            {currentTab === 'store_map' && <StoreMapView onSelectSection={handleSelectFromMap} />}
+            {currentTab === 'home_summary' && <FinMchaElMhalView onNavigate={handleProtectedTab} />}
+            {currentTab === 'branch_stock' && <BranchInventoryView />}
+            {currentTab === 'bourse' && <BourseHanoutView />}
+            {currentTab === 'inventory' && <InventoryView />}
+            {currentTab === 'invoice_ocr' && <InvoiceOcrView />}
+            {currentTab === 'orders' && <OrdersView />}
+            {currentTab === 'shifts' && <ShiftsView />}
+            {currentTab === 'customers' && <CustomersView />}
+            {currentTab === 'expenses' && <ExpensesView />}
+            {currentTab === 'remise_box' && <RemiseBoxView />}
+            {currentTab === 'remote_sales' && <RemoteSalesView />}
+            {currentTab === 'cpu_tax' && <CpuTaxView />}
+            {currentTab === 'analytics' && <AnalyticsView />}
+            {currentTab === 'customers_peak' && <CustomersPeakView />}
+            {currentTab === 'dream' && <DreamView />}
+            {currentTab === 'shop_ear' && <ShopEarView />}
+            {currentTab === 'market_radar' && <MarketRadarView />}
+            {currentTab === 'ai_assistant' && <AiAssistantView />}
+            {currentTab === 'alerts' && <AlertsView />}
+            {currentTab === 'settings' && <SettingsView />}
+          </Suspense>
         )}
-
-        {currentTab === 'home_summary' && <FinMchaElMhalView onNavigate={handleProtectedTab} />}
-        {currentTab === 'branch_stock' && <BranchInventoryView />}
-        {currentTab === 'bourse' && <BourseHanoutView />}
-        {currentTab === 'inventory' && <InventoryView />}
-        {currentTab === 'invoice_ocr' && <InvoiceOcrView />}
-        {currentTab === 'orders' && <OrdersView />}
-        {currentTab === 'shifts' && <ShiftsView />}
-        {currentTab === 'customers' && <CustomersView />}
-        {currentTab === 'expenses' && <ExpensesView />}
-        {currentTab === 'remise_box' && <RemiseBoxView />}
-        {currentTab === 'remote_sales' && <RemoteSalesView />}
-        {currentTab === 'cpu_tax' && <CpuTaxView />}
-        {currentTab === 'analytics' && <AnalyticsView />}
-        {currentTab === 'customers_peak' && <CustomersPeakView />}
-        {currentTab === 'dream' && <DreamView />}
-        {currentTab === 'shop_ear' && <ShopEarView />}
-        {currentTab === 'market_radar' && <MarketRadarView />}
-        {currentTab === 'ai_assistant' && <AiAssistantView />}
-        {currentTab === 'alerts' && <AlertsView />}
-        {currentTab === 'settings' && <SettingsView />}
       </main>
 
       {/* Mobile Bottom Tab Bar & Module Sheet */}
       <MobileBottomNav onSelectProtectedTab={handleProtectedTab} />
 
-      {/* Global Modals */}
-      {showCheckout && (
-        <CheckoutModal
-          onClose={() => setShowCheckout(false)}
-          onSuccess={handleCheckoutSuccess}
-        />
-      )}
+      {/* Global Modals (Lazy-loaded for fast startup) */}
+      <Suspense fallback={null}>
+        {showCheckout && (
+          <CheckoutModal
+            onClose={() => setShowCheckout(false)}
+            onSuccess={handleCheckoutSuccess}
+          />
+        )}
 
-      {activeReceipt && (
-        <ReceiptModal
-          order={activeReceipt}
-          onClose={() => setActiveReceipt(null)}
-        />
-      )}
+        {activeReceipt && (
+          <ReceiptModal
+            order={activeReceipt}
+            onClose={() => setActiveReceipt(null)}
+          />
+        )}
 
-      {showHeldTickets && (
-        <HeldTicketsModal
-          onClose={() => setShowHeldTickets(false)}
-        />
-      )}
+        {showHeldTickets && (
+          <HeldTicketsModal
+            onClose={() => setShowHeldTickets(false)}
+          />
+        )}
 
-      {showBarcodeScanner && (
-        <BarcodeScannerModal
-          onClose={() => setShowBarcodeScanner(false)}
-          onScanned={handleBarcodeScanned}
-        />
-      )}
+        {showBarcodeScanner && (
+          <BarcodeScannerModal
+            onClose={() => setShowBarcodeScanner(false)}
+            onScanned={handleBarcodeScanned}
+          />
+        )}
 
-      <ShopEarQuickModal />
-      <PurchaseInvoiceScanModal />
-      <PriceCheckerModal />
-      <QuickNewBarcodeProductModal
-        isOpen={!!quickNewBarcodeReq}
-        scannedBarcode={quickNewBarcodeReq?.barcode || ''}
-        sourceContext={quickNewBarcodeReq?.sourceContext || 'pos'}
-        onClose={() => setQuickNewBarcodeReq(null)}
-        onProductSaved={(created: Product) => {
-          const ctx = quickNewBarcodeReq?.sourceContext || 'pos';
-          if (ctx === 'pos' || ctx === 'global') {
-            if (created.stock > 0) {
-              addToCart(created);
-              setScanFeedbackToast({
-                text: isAr
-                  ? `🔊 بيب! تسجلات "${created.name}" + تحفظ الباركود وتزادت للسلة`
-                  : `🔊 Saved "${created.name}" & added to cart`
-              });
-            } else {
-              setScanFeedbackToast({
-                text: isAr
-                  ? `✅ تسجلات "${created.name}" بمخزون 0 (نفذ)`
-                  : `✅ Saved "${created.name}" with 0 stock`
-              });
-            }
-            setTimeout(() => setScanFeedbackToast(null), 3200);
-          }
-          window.dispatchEvent(
-            new CustomEvent('kadi:quick-barcode-product-created', {
-              detail: {
-                barcode: created.barcode,
-                product: created,
-                sourceContext: ctx
+        <ShopEarQuickModal />
+        <PurchaseInvoiceScanModal />
+        <PriceCheckerModal />
+
+        {quickNewBarcodeReq && (
+          <QuickNewBarcodeProductModal
+            isOpen={!!quickNewBarcodeReq}
+            scannedBarcode={quickNewBarcodeReq.barcode || ''}
+            sourceContext={quickNewBarcodeReq.sourceContext || 'pos'}
+            onClose={() => setQuickNewBarcodeReq(null)}
+            onProductSaved={(created: Product) => {
+              const ctx = quickNewBarcodeReq?.sourceContext || 'pos';
+              if (ctx === 'pos' || ctx === 'global') {
+                if (created.stock > 0) {
+                  addToCart(created);
+                  setScanFeedbackToast({
+                    text: isAr
+                      ? `🔊 بيب! تسجلات "${created.name}" + تحفظ الباركود وتزادت للسلة`
+                      : `🔊 Saved "${created.name}" & added to cart`
+                  });
+                } else {
+                  setScanFeedbackToast({
+                    text: isAr
+                      ? `✅ تسجلات "${created.name}" بمخزون 0 (نفذ)`
+                      : `✅ Saved "${created.name}" with 0 stock`
+                  });
+                }
+                setTimeout(() => setScanFeedbackToast(null), 3200);
               }
-            })
-          );
-        }}
-      />
+              window.dispatchEvent(
+                new CustomEvent('kadi:quick-barcode-product-created', {
+                  detail: {
+                    barcode: created.barcode,
+                    product: created,
+                    sourceContext: ctx
+                  }
+                })
+              );
+            }}
+          />
+        )}
+      </Suspense>
 
       {/* PIN Gate Modal for protected routes */}
       <PinGateModal
@@ -902,27 +995,31 @@ const PosMainContent: React.FC = () => {
       {/* Global Floating AI Chat Launcher & Window */}
       <FloatingAiChatButton />
 
-      {/* Global Kadi Voice Assistant, Camera & 3 Invoices Modals */}
-      <VoiceAssistantModal />
+      {/* Global Kadi Voice Assistant, Security & Customer Display Modals */}
+      <Suspense fallback={null}>
+        <VoiceAssistantModal />
+
+        {showTheftSecurityModal && (
+          <TheftSecurityModal
+            isOpen={showTheftSecurityModal}
+            onClose={() => setShowTheftSecurityModal(false)}
+            onOpenSettings={() => handleProtectedTab('settings')}
+          />
+        )}
+
+        {showCustomerDisplayModal && (
+          <CustomerDisplayLauncherModal
+            isOpen={showCustomerDisplayModal}
+            onClose={() => setShowCustomerDisplayModal(false)}
+          />
+        )}
+      </Suspense>
 
       {/* Global Real-Time Low Stock Visual Push Alert Stack */}
       <StockAlertOverlay onNavigateInventory={() => handleProtectedTab('inventory')} />
 
       {/* Global Real-Time Anti-Theft Visual Alert & Siren Banner */}
       <TheftAlertOverlay />
-
-      {/* Anti-Theft Security Center Modal */}
-      <TheftSecurityModal
-        isOpen={showTheftSecurityModal}
-        onClose={() => setShowTheftSecurityModal(false)}
-        onOpenSettings={() => handleProtectedTab('settings')}
-      />
-
-      {/* Customer Display (Dual-Screen / Popup Live View) */}
-      <CustomerDisplayLauncherModal
-        isOpen={showCustomerDisplayModal}
-        onClose={() => setShowCustomerDisplayModal(false)}
-      />
     </div>
   );
 };

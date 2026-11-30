@@ -536,13 +536,18 @@ export const SettingsView: React.FC = () => {
       setLogoError(isAr ? 'الرجاء اختيار ملف صورة صالح (PNG, JPG, WEBP)' : 'Please choose a valid image file');
       return;
     }
+    if (file.size > 8 * 1024 * 1024) {
+      setLogoError(isAr ? 'حجم الصورة كبير جداً (الحد الأقصى 8 ميغابايت)' : 'Image too large (max 8MB)');
+      e.target.value = '';
+      return;
+    }
     setLogoError(null);
     const reader = new FileReader();
     reader.onload = () => {
       const src = reader.result as string;
       const img = new Image();
       img.onload = () => {
-        const maxDim = 320;
+        const maxDim = 260;
         const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
         const targetW = Math.max(1, Math.round(img.width * scale));
         const targetH = Math.max(1, Math.round(img.height * scale));
@@ -553,7 +558,20 @@ export const SettingsView: React.FC = () => {
         if (ctx) {
           ctx.clearRect(0, 0, targetW, targetH);
           ctx.drawImage(img, 0, 0, targetW, targetH);
-          const compressed = canvas.toDataURL('image/png');
+          let compressed = canvas.toDataURL('image/png');
+          // Protect Firestore 1MiB document budget if PNG transparency isn't small enough
+          if (compressed.length > 85_000) {
+            const whiteCanvas = document.createElement('canvas');
+            whiteCanvas.width = targetW;
+            whiteCanvas.height = targetH;
+            const wctx = whiteCanvas.getContext('2d');
+            if (wctx) {
+              wctx.fillStyle = '#FFFFFF';
+              wctx.fillRect(0, 0, targetW, targetH);
+              wctx.drawImage(img, 0, 0, targetW, targetH);
+              compressed = whiteCanvas.toDataURL('image/jpeg', 0.78);
+            }
+          }
           setStoreLogo(compressed);
           updateSettings({ storeLogo: compressed });
         }

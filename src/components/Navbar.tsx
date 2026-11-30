@@ -39,6 +39,11 @@ import {
   resolveTabVisual
 } from '../utils/tabCustomization';
 import { formatFriendlySyncError } from '../utils/firestoreSync';
+import {
+  getWorkspaceAccessToken,
+  signInWithGoogleWorkspace,
+  WORKSPACE_AUTH_CHANGED_EVENT
+} from '../utils/googleWorkspace';
 
 export const Navbar: React.FC = () => {
   const {
@@ -95,7 +100,15 @@ export const Navbar: React.FC = () => {
   const [showPinModal, setShowPinModal] = useState(false);
   const [pendingTab, setPendingTab] = useState<typeof currentTab | null>(null);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
+  const [hasDriveToken, setHasDriveToken] = useState(() => Boolean(getWorkspaceAccessToken()));
+  const [isReconnectingDrive, setIsReconnectingDrive] = useState(false);
   const [loggedPriceAlertsCount, setLoggedPriceAlertsCount] = useState(() => loadPriceAlerts().length);
+
+  useEffect(() => {
+    const syncDriveToken = () => setHasDriveToken(Boolean(getWorkspaceAccessToken()));
+    window.addEventListener(WORKSPACE_AUTH_CHANGED_EVENT, syncDriveToken);
+    return () => window.removeEventListener(WORKSPACE_AUTH_CHANGED_EVENT, syncDriveToken);
+  }, []);
 
   useEffect(() => {
     const syncPriceAlerts = () => setLoggedPriceAlertsCount(loadPriceAlerts().length);
@@ -419,6 +432,43 @@ export const Navbar: React.FC = () => {
                     : 'Google Login'}
                 </button>
               )}
+
+              {isOnline &&
+                cloudSyncState.isSignedIn &&
+                !hasSyncError &&
+                settings.scheduledReportAutoDrive &&
+                !hasDriveToken && (
+                  <button
+                    type="button"
+                    disabled={isReconnectingDrive}
+                    onClick={async () => {
+                      setIsReconnectingDrive(true);
+                      try {
+                        await signInWithGoogleWorkspace();
+                      } catch {
+                        // User cancelled popup
+                      } finally {
+                        setIsReconnectingDrive(false);
+                      }
+                    }}
+                    className="hidden sm:inline-flex items-center gap-1 px-2 py-1 text-[10px] font-black rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-slate-950 shadow-2xs transition-colors whitespace-nowrap shrink-0"
+                    title={
+                      isAr
+                        ? 'اضغط لتجديد صلاحية النسخ التلقائي إلى Google Drive بعد إعادة تحميل الصفحة'
+                        : 'Click to reconnect Google Drive auto-backup session'
+                    }
+                  >
+                    <span>
+                      {isReconnectingDrive
+                        ? isAr
+                          ? 'جاري الربط...'
+                          : 'Linking...'
+                        : isAr
+                        ? 'ربط Drive'
+                        : 'Link Drive'}
+                    </span>
+                  </button>
+                )}
             </div>
           );
         })()}

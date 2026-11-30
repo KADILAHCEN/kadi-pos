@@ -60,6 +60,7 @@ import {
 } from '../data/initialData';
 import { playSound, startSecuritySiren, stopSecuritySiren } from '../utils/audio';
 import { generateZatcaTlvBase64 } from '../utils/zatca';
+import { enqueuePriceLabelProducts } from '../utils/priceLabelQueue';
 import {
   saveProductsToIndexedDB,
   loadProductsFromIndexedDB,
@@ -1302,6 +1303,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       )
     );
     if (
+      updated.price !== undefined &&
+      prevProd &&
+      Number(updated.price) !== Number(prevProd.price)
+    ) {
+      enqueuePriceLabelProducts([id]);
+    }
+    if (
       updated.costPrice !== undefined &&
       prevProd &&
       Number(updated.costPrice) !== Number(prevProd.costPrice)
@@ -2232,12 +2240,19 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const newMovements: StockMovement[] = [];
     const nowIso = new Date().toISOString();
 
+    const changedPriceIds: string[] = [];
     setProducts((prev) =>
       prev.map((p) => {
         const item = updateMap.get(p.id);
         if (!item) return p;
 
         const updatedProduct = { ...p, ...item.changes };
+        if (
+          item.changes.price !== undefined &&
+          Number(item.changes.price) !== Number(p.price)
+        ) {
+          changedPriceIds.push(p.id);
+        }
 
         if (item.stockDelta !== undefined && item.stockDelta !== 0) {
           newMovements.push({
@@ -2258,6 +2273,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         return updatedProduct;
       })
     );
+
+    if (changedPriceIds.length > 0) {
+      enqueuePriceLabelProducts(changedPriceIds);
+    }
 
     if (newMovements.length > 0) {
       setStockMovements((prev) => [...newMovements, ...prev]);

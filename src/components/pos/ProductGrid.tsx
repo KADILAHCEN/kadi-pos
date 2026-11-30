@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useDeferredValue } from 'react';
 import { Product, ProductModifier, Category } from '../../types';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
@@ -104,6 +104,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('cat-all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modals state
@@ -283,7 +284,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
   // Fast memoized filtering & optional sorting across thousands of products
   const filteredProducts = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim().toLowerCase();
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -331,7 +332,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
   }, [
     products,
     selectedCategoryId,
-    searchQuery,
+    deferredSearchQuery,
     showOnlyExpiring,
     showOnlyPriceIssues,
     showOnlyInStock,

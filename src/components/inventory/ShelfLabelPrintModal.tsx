@@ -19,6 +19,11 @@ import {
   ShelfLabelLayout,
   ShelfLabelPrintItem
 } from '../../utils/barcodeLabels';
+import {
+  loadPriceLabelQueue,
+  PRICE_LABEL_QUEUE_EVENT,
+  removePriceLabelProducts
+} from '../../utils/priceLabelQueue';
 
 interface ShelfLabelPrintModalProps {
   isOpen: boolean;
@@ -42,11 +47,29 @@ export const ShelfLabelPrintModal: React.FC<ShelfLabelPrintModalProps> = ({
   const [showWholesalePrice, setShowWholesalePrice] = useState(true);
   const [showSku, setShowSku] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [queuedIds, setQueuedIds] = useState<string[]>(() => loadPriceLabelQueue());
+
+  useEffect(() => {
+    const syncQueue = () => setQueuedIds(loadPriceLabelQueue());
+    window.addEventListener(PRICE_LABEL_QUEUE_EVENT, syncQueue);
+    window.addEventListener('storage', syncQueue);
+    return () => {
+      window.removeEventListener(PRICE_LABEL_QUEUE_EVENT, syncQueue);
+      window.removeEventListener('storage', syncQueue);
+    };
+  }, []);
+
+  const queuedPriceChangeProducts = useMemo(() => {
+    if (queuedIds.length === 0) return [];
+    const byId = new Map(products.map((p) => [p.id, p]));
+    return queuedIds.map((id) => byId.get(id)).filter((p): p is Product => Boolean(p));
+  }, [queuedIds, products]);
 
   useEffect(() => {
     if (!isOpen) return;
     setFeedbackMsg(null);
     setSearchQuery('');
+    setQueuedIds(loadPriceLabelQueue());
     if (initialProducts && initialProducts.length > 0) {
       setSelectedItems(initialProducts.map((p) => ({ product: p, copies: 1 })));
     } else {
@@ -117,6 +140,7 @@ export const ShelfLabelPrintModal: React.FC<ShelfLabelPrintModalProps> = ({
       showSku
     });
     if (file) {
+      removePriceLabelProducts(selectedItems.map((it) => it.product.id));
       setFeedbackMsg(
         isAr ? `تم تحميل ملف PDF: ${file}` : `PDF téléchargé : ${file}`
       );
@@ -135,6 +159,7 @@ export const ShelfLabelPrintModal: React.FC<ShelfLabelPrintModalProps> = ({
       showWholesalePrice,
       showSku
     });
+    removePriceLabelProducts(selectedItems.map((it) => it.product.id));
     setFeedbackMsg(isAr ? 'تم إرسال الملصقات للطباعة.' : 'Étiquettes envoyées à l’impression.');
   };
 
@@ -199,6 +224,32 @@ export const ShelfLabelPrintModal: React.FC<ShelfLabelPrintModalProps> = ({
                 {isAr ? 'تحديد الكل (أول 21)' : 'Tout (21)'}
               </button>
             </div>
+
+            {queuedPriceChangeProducts.length > 0 && (
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs">
+                <span className="font-bold text-amber-800 dark:text-amber-300 truncate">
+                  {isAr
+                    ? `🏷️ ${queuedPriceChangeProducts.length} سلع تغيّر ثمنها وتنتظر تحديث ملصق الرف`
+                    : `${queuedPriceChangeProducts.length} price-updated items ready`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedItems((prev) => {
+                      const existing = new Set(prev.map((it) => it.product.id));
+                      const merged = [...prev];
+                      queuedPriceChangeProducts.forEach((p) => {
+                        if (!existing.has(p.id)) merged.push({ product: p, copies: 1 });
+                      });
+                      return merged;
+                    });
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-[11px] whitespace-nowrap shrink-0"
+                >
+                  {isAr ? 'إضافة للقائمة' : 'Add to Queue'}
+                </button>
+              </div>
+            )}
 
             {/* Searchable catalog list */}
             <div className="max-h-48 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">

@@ -55,6 +55,11 @@ import {
 } from '../../utils/exportReports';
 import { ScanLine, FileText, Brain, ShoppingCart, CheckCircle2, Mail, ClipboardCheck, Truck, Copy, Check } from 'lucide-react';
 import { SupplierInvoice } from '../../types';
+import {
+  clearPriceLabelQueue,
+  loadPriceLabelQueue,
+  PRICE_LABEL_QUEUE_EVENT
+} from '../../utils/priceLabelQueue';
 
 const resolveProductSupplier = (
   product: Product,
@@ -189,6 +194,7 @@ export const InventoryView: React.FC = () => {
   const [onlyNeedsReorder, setOnlyNeedsReorder] = useState<boolean>(false);
   const [copiedSupplierKey, setCopiedSupplierKey] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = React.useDeferredValue(searchQuery);
   const [selectedCat, setSelectedCat] = useState('all');
   const [selectedUnit, setSelectedUnit] = useState<string>('all');
   const [onlyLowStock, setOnlyLowStock] = useState(false);
@@ -221,6 +227,23 @@ export const InventoryView: React.FC = () => {
   const [productToast, setProductToast] = useState<string | null>(null);
   const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
   const [showMobileTools, setShowMobileTools] = useState(false);
+  const [priceLabelQueueIds, setPriceLabelQueueIds] = useState<string[]>(() => loadPriceLabelQueue());
+
+  React.useEffect(() => {
+    const syncQueue = () => setPriceLabelQueueIds(loadPriceLabelQueue());
+    window.addEventListener(PRICE_LABEL_QUEUE_EVENT, syncQueue);
+    window.addEventListener('storage', syncQueue);
+    return () => {
+      window.removeEventListener(PRICE_LABEL_QUEUE_EVENT, syncQueue);
+      window.removeEventListener('storage', syncQueue);
+    };
+  }, []);
+
+  const priceChangedQueueProducts = React.useMemo(() => {
+    if (priceLabelQueueIds.length === 0) return [];
+    const byId = new Map(products.map((p) => [p.id, p]));
+    return priceLabelQueueIds.map((id) => byId.get(id)).filter((p): p is Product => Boolean(p));
+  }, [priceLabelQueueIds, products]);
 
   // Listen for Bluetooth HID barcode scanner while on Stock screen
   React.useEffect(() => {
@@ -479,7 +502,7 @@ export const InventoryView: React.FC = () => {
 
   // High-capacity memoized filtering & sorting for 2,000+ items
   const filteredProducts = React.useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim().toLowerCase();
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -531,7 +554,7 @@ export const InventoryView: React.FC = () => {
       }
       return sortOrder === 'asc' ? comparison : -comparison;
     });
-  }, [products, selectedCat, selectedUnit, onlyLowStock, onlyOutOfStock, onlyExpiring, onlyStagnant, stagnantProductIds, searchQuery, sortField, sortOrder, isAr]);
+  }, [products, selectedCat, selectedUnit, onlyLowStock, onlyOutOfStock, onlyExpiring, onlyStagnant, stagnantProductIds, deferredSearchQuery, sortField, sortOrder, isAr]);
 
   const totalPages = Math.ceil(filteredProducts.length / pageSize) || 1;
   const paginatedProducts = React.useMemo(() => {
@@ -1009,7 +1032,9 @@ export const InventoryView: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setLabelPrintInitialProducts(undefined);
+                setLabelPrintInitialProducts(
+                  priceChangedQueueProducts.length > 0 ? priceChangedQueueProducts : undefined
+                );
                 setShowLabelPrintModal(true);
               }}
               className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-bold rounded-[10px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-2xs whitespace-nowrap"
@@ -1017,6 +1042,11 @@ export const InventoryView: React.FC = () => {
             >
               <Barcode className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span className="truncate">{isAr ? 'ملصقات الباركود' : 'Shelf Labels'}</span>
+              {priceChangedQueueProducts.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 font-black text-[10px] tabular-nums">
+                  {priceChangedQueueProducts.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -1257,6 +1287,39 @@ export const InventoryView: React.FC = () => {
                 </select>
               </div>
             </div>
+
+            {/* Price-Change Shelf Label Queue Banner */}
+            {priceChangedQueueProducts.length > 0 && (
+              <div className="mx-3 sm:mx-4 mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Barcode className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span className="font-bold text-amber-900 dark:text-amber-200 truncate">
+                    {isAr
+                      ? `تغيّر ثمن ${priceChangedQueueProducts.length} سلعة وتنتظر تحديث ملصق الرف`
+                      : `${priceChangedQueueProducts.length} products changed price & need shelf labels`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLabelPrintInitialProducts(priceChangedQueueProducts);
+                      setShowLabelPrintModal(true);
+                    }}
+                    className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-[11px] transition-colors whitespace-nowrap"
+                  >
+                    {isAr ? 'طباعة الملصقات المحدّثة' : 'Print Updated Labels'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => clearPriceLabelQueue()}
+                    className="px-2 py-1 rounded-lg text-[11px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-200/50 dark:hover:bg-amber-900/50 transition-colors"
+                  >
+                    {isAr ? 'مسح' : 'Clear'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Bulk Selection Summary Bar */}
             {selectedProductIds.size > 0 && (
