@@ -27,6 +27,12 @@ import {
   FIRESTORE_COLLECTION,
   formatFriendlySyncError
 } from '../../utils/firestoreSync';
+import {
+  getStorageEstimate,
+  loadCompressedOcrScansFromIndexedDB,
+  pruneOldCompressedOcrScans
+} from '../../utils/storage';
+import { formatCompactBytes } from '../../utils/imageUtils';
 
 function formatRelativeTime(ms: number, nowMs: number, isAr: boolean): string {
   if (!ms || ms <= 0) return isAr ? 'غير متوفر' : 'N/A';
@@ -72,6 +78,7 @@ export const ConnectedDevicesSection: React.FC = () => {
     removeAllowedSyncEmail,
     joinCloudStore,
     usePersonalCloudStore,
+    estimateFirestoreSnapshotUsage,
     isOnline,
     language
   } = usePos();
@@ -90,15 +97,51 @@ export const ConnectedDevicesSection: React.FC = () => {
   const [newStaffEmail, setNewStaffEmail] = useState('');
   const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [idbStats, setIdbStats] = useState<{
+    usageMB: number;
+    quotaMB: number;
+    percentage: number;
+    ocrCount: number;
+    ocrTotalBytes: number;
+  } | null>(null);
+  const [cloudUsage, setCloudUsage] = useState<{
+    rawBytes: number;
+    compactBytes: number;
+    maxBytes: number;
+    usagePercent: number;
+  } | null>(null);
+  const [isPruningScans, setIsPruningScans] = useState(false);
+
+  const refreshStorageHealth = async () => {
+    try {
+      const [est, scans] = await Promise.all([
+        getStorageEstimate(),
+        loadCompressedOcrScansFromIndexedDB()
+      ]);
+      const ocrTotalBytes = scans.reduce((s, item) => s + (item.compressedBytes || 0), 0);
+      setIdbStats({
+        usageMB: est.usageMB,
+        quotaMB: est.quotaMB,
+        percentage: est.percentage,
+        ocrCount: scans.length,
+        ocrTotalBytes
+      });
+      setCloudUsage(estimateFirestoreSnapshotUsage());
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     setDraftDeviceName(cloudSyncState.deviceName);
   }, [cloudSyncState.deviceName]);
 
   useEffect(() => {
+    void refreshStorageHealth();
     const t = setInterval(() => setNowMs(Date.now()), 10_000);
     return () => clearInterval(t);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudSyncState.lastSyncedAtIso]);
 
   const isConnectedAndSynced =
     isOnline &&
@@ -381,6 +424,84 @@ export const ConnectedDevicesSection: React.FC = () => {
           </span>
         </div>
       </div>
+
+      {/* Firestore Capacity & IndexedDB Storage Health Card */}
+      {cloudUsage && (
+        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <Database className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{isAr ? 'سعة مستند Firestore السحابي' : 'Firestore Snapshot Budget'}</span>
+              </span>
+              <span className="font-mono font-black text-[11px] tabular-nums text-slate-800 dark:text-slate-100" dir="ltr">
+                {formatCompactBytes(cloudUsage.compactBytes)} / {formatCompactBytes(cloudUsage.maxBytes)} ({cloudUsage.usagePercent}%)
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  cloudUsage.usagePercent >= 85
+                    ? 'bg-rose-500'
+                    : cloudUsage.usagePercent >= 65
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500'
+                }`}
+                style={{ width: `${Math.max(4, cloudUsage.usagePercent)}%` }}
+              />
+            </div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              {isAr
+                ? 'محمي تلقائياً بضغط الصور وحفظ الأرشيف محلياً قبل المزامنة'
+                : 'Auto-compacted before cloud sync to stay well under 1 MiB ceiling'}
+            </div>
+          </div>
+
+          {idbStats && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-700 dark:text-slate-200">
+                  {isAr ? 'التخزين المحلي (IndexedDB + صور OCR)' : 'Local IndexedDB + OCR Archive'}
+                </span>
+                <span className="font-mono font-black text-[11px] tabular-nums text-slate-800 dark:text-slate-100" dir="ltr">
+                  {idbStats.usageMB} MB · {idbStats.ocrCount} {isAr ? 'فاتورة' : 'scans'} ({formatCompactBytes(idbStats.ocrTotalBytes)})
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {isAr
+                    ? `السعة المتاحة بالمتصفح: ${idbStats.quotaMB} MB`
+                    : `Browser quota: ${idbStats.quotaMB} MB`}
+                </span>
+                {idbStats.ocrCount > 10 && (
+                  <button
+                    type="button"
+                    disabled={isPruningScans}
+                    onClick={async () => {
+                      setIsPruningScans(true);
+                      try {
+                        await pruneOldCompressedOcrScans(10);
+                        await refreshStorageHealth();
+                        setActionMsg({
+                          type: 'ok',
+                          text: isAr
+                            ? 'تم الاحتفاظ بآخر 10 صور مضغوطة للفواتير وتنظيف القديم بنجاح'
+                            : 'Kept latest 10 compressed scans and cleared older copies'
+                        });
+                      } finally {
+                        setIsPruningScans(false);
+                      }
+                    }}
+                    className="px-2 py-0.5 rounded-lg bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/60 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-200 text-[10px] font-black"
+                  >
+                    {isAr ? 'تنظيف الأرشيف القديم (>10)' : 'Keep Latest 10'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Offline or Pending Sync Banner */}
       {(!isOnline || cloudSyncState.hasPendingLocalChanges) && (

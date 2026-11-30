@@ -531,6 +531,92 @@ export async function loadStockMovementsFromIndexedDB(): Promise<StockMovement[]
   return rows.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 }
 
+export interface SavedCompressedOcrScan {
+  id: string;
+  createdAt: string;
+  supplierName: string;
+  invoiceNumber?: string;
+  date: string;
+  totalAmount: number;
+  itemsCount: number;
+  originalBytes: number;
+  compressedBytes: number;
+  width: number;
+  height: number;
+  imageDataUrl: string;
+  thumbnailDataUrl: string;
+  extractedTextPreview?: string;
+}
 
+const OCR_SCANS_KEYVAL_KEY = 'kadi_ocr_compressed_scans_v1';
+const MAX_SAVED_OCR_SCANS = 40;
 
+export async function loadCompressedOcrScansFromIndexedDB(): Promise<SavedCompressedOcrScan[]> {
+  try {
+    const existing = await getKeyVal<SavedCompressedOcrScan[]>(OCR_SCANS_KEYVAL_KEY);
+    if (!Array.isArray(existing)) return [];
+    return existing.filter(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        typeof item.imageDataUrl === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCompressedOcrScanToIndexedDB(
+  scan: SavedCompressedOcrScan
+): Promise<SavedCompressedOcrScan[]> {
+  const existing = await loadCompressedOcrScansFromIndexedDB();
+  const next = [scan, ...existing.filter((item) => item.id !== scan.id)].slice(
+    0,
+    MAX_SAVED_OCR_SCANS
+  );
+  await setKeyVal(OCR_SCANS_KEYVAL_KEY, next);
+  return next;
+}
+
+export async function deleteCompressedOcrScanFromIndexedDB(
+  id: string
+): Promise<SavedCompressedOcrScan[]> {
+  const existing = await loadCompressedOcrScansFromIndexedDB();
+  const next = existing.filter((item) => item.id !== id);
+  await setKeyVal(OCR_SCANS_KEYVAL_KEY, next);
+  return next;
+}
+
+export async function pruneOldCompressedOcrScans(
+  keepLatest: number = 10
+): Promise<SavedCompressedOcrScan[]> {
+  const existing = await loadCompressedOcrScansFromIndexedDB();
+  const next = existing.slice(0, Math.max(0, keepLatest));
+  await setKeyVal(OCR_SCANS_KEYVAL_KEY, next);
+  return next;
+}
+
+const SUPPLIERS_KEYVAL_KEY = 'kadi_pos_suppliers_v1';
+const CATEGORIES_KEYVAL_KEY = 'kadi_pos_categories_v3';
+
+export async function saveSuppliersToIndexedDB<T>(suppliers: T[]): Promise<boolean> {
+  return setKeyVal(SUPPLIERS_KEYVAL_KEY, suppliers);
+}
+
+export async function loadSuppliersFromIndexedDB<T>(): Promise<T[] | null> {
+  const data = await getKeyVal<T[]>(SUPPLIERS_KEYVAL_KEY);
+  return Array.isArray(data) ? data : null;
+}
+
+export async function saveCategoriesToIndexedDB(categories: Category[]): Promise<boolean> {
+  return saveList(STORES.CATEGORIES, categories);
+}
+
+export async function loadCategoriesFromIndexedDB(): Promise<Category[] | null> {
+  const rows = await loadList<Category>(STORES.CATEGORIES);
+  if (rows && rows.length > 0) return rows;
+  const fallback = await getKeyVal<Category[]>(CATEGORIES_KEYVAL_KEY);
+  return Array.isArray(fallback) && fallback.length > 0 ? fallback : null;
+}
 

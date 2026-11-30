@@ -77,6 +77,7 @@ export const ExpensesView: React.FC = () => {
     updateSupplier,
     deleteSupplier,
     paySupplierBalanceFIFO,
+    addCashTransaction,
     orders,
     currencySymbol,
     language,
@@ -138,6 +139,8 @@ export const ExpensesView: React.FC = () => {
     remainingDebt: number;
   } | null>(null);
   const [fifoPayAmount, setFifoPayAmount] = useState('');
+  const [deductFifoFromDrawer, setDeductFifoFromDrawer] = useState(true);
+  const [deductManualSupFromDrawer, setDeductManualSupFromDrawer] = useState(false);
   const [confirmDeleteSupplierId, setConfirmDeleteSupplierId] = useState<string | null>(null);
 
   // Linked invoice_scans (Google Drive archive)
@@ -327,12 +330,20 @@ export const ExpensesView: React.FC = () => {
     if (!fifoPayTarget) return;
     const amt = parseFloat(fifoPayAmount);
     if (isNaN(amt) || amt <= 0) return;
-    const res = paySupplierBalanceFIFO(fifoPayTarget.name, amt, fifoPayTarget.ice);
+    const targetName = fifoPayTarget.name;
+    const res = paySupplierBalanceFIFO(targetName, amt, fifoPayTarget.ice);
+    if (deductFifoFromDrawer && res.appliedAmount > 0) {
+      addCashTransaction(
+        'pay_out',
+        res.appliedAmount,
+        isAr ? `تسديد حساب المورد (${targetName})` : `Supplier FIFO payment (${targetName})`
+      );
+    }
     setFifoPayTarget(null);
     setFifoPayAmount('');
     setToastMsg(
       isAr
-        ? `تم تسديد ${res.appliedAmount.toFixed(2)} ${currencySymbol} أوتوماتيكياً على ${res.paidCount} فاتورة للمورد ${fifoPayTarget.name}`
+        ? `تم تسديد ${res.appliedAmount.toFixed(2)} ${currencySymbol} أوتوماتيكياً على ${res.paidCount} فاتورة للمورد ${targetName}${deductFifoFromDrawer ? ' (وخُصم من الصندوق)' : ''}`
         : `Paid ${res.appliedAmount.toFixed(2)} ${currencySymbol} across ${res.paidCount} invoices (FIFO)`
     );
     setTimeout(() => setToastMsg(null), 4000);
@@ -381,6 +392,7 @@ export const ExpensesView: React.FC = () => {
     const invNum =
       supInvoiceNumber.trim() || `SUP-${String(supplierInvoices.length + 1).padStart(3, '0')}`;
 
+    const appliedInitialPaid = Number(Math.min(totalVal, paidVal).toFixed(2));
     addSupplierInvoice({
       supplierName: supName.trim(),
       supplierIce: supIce.trim() || undefined,
@@ -390,9 +402,19 @@ export const ExpensesView: React.FC = () => {
       date: supDate || todayStr,
       dueDate: supDueDate || undefined,
       totalAmount: Number(totalVal.toFixed(2)),
-      paidAmount: Number(Math.min(totalVal, paidVal).toFixed(2)),
+      paidAmount: appliedInitialPaid,
       notes: supNotes.trim() || undefined
     });
+
+    if (deductManualSupFromDrawer && appliedInitialPaid > 0) {
+      addCashTransaction(
+        'pay_out',
+        appliedInitialPaid,
+        isAr
+          ? `تسبيق فاتورة المورد (${supName.trim()} #${invNum})`
+          : `Supplier invoice payment (${supName.trim()} #${invNum})`
+      );
+    }
 
     setSupName('');
     setSupIce('');
@@ -1043,7 +1065,21 @@ export const ExpensesView: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={deductManualSupFromDrawer}
+                  onChange={(e) => setDeductManualSupFromDrawer(e.target.checked)}
+                  className="w-4 h-4 accent-indigo-600 rounded"
+                />
+                <span>
+                  {isAr
+                    ? 'خصم التسبيق المؤدى الآن من صندوق الكاشير (Pay Out)'
+                    : 'Deduct initial payment from active cash drawer'}
+                </span>
+              </label>
+
               <button
                 type="submit"
                 className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-xs transition-all flex items-center gap-1.5"
@@ -2170,6 +2206,20 @@ export const ExpensesView: React.FC = () => {
                   : 'Amount is automatically applied to the oldest unpaid invoices first.'}
               </p>
             </div>
+
+            <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={deductFifoFromDrawer}
+                onChange={(e) => setDeductFifoFromDrawer(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 rounded"
+              />
+              <span>
+                {isAr
+                  ? 'خصم المبلغ من درج الكاشير الحالي (Cash Out)'
+                  : 'Deduct from current cash drawer (Pay Out)'}
+              </span>
+            </label>
 
             <div className="flex justify-end gap-2 pt-1">
               <button

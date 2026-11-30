@@ -489,11 +489,26 @@ export function compactStoreForFirestore(
     : undefined;
 
   let compactExpenses = Array.isArray(payload.expenses)
-    ? payload.expenses.slice(0, 380).map((e) => stripUndefinedDeep({ ...e }))
+    ? payload.expenses.slice(0, 380).map((e) => {
+        const clean = { ...e } as Expense & { receiptImage?: string };
+        if (typeof clean.receiptImage === 'string' && clean.receiptImage.length > 2500) {
+          delete clean.receiptImage;
+        }
+        return stripUndefinedDeep(clean);
+      })
     : undefined;
 
   let compactSupplierInvoices = Array.isArray(payload.supplierInvoices)
-    ? payload.supplierInvoices.slice(0, 280).map((inv) => stripUndefinedDeep({ ...inv }))
+    ? payload.supplierInvoices.slice(0, 280).map((inv) => {
+        const clean = { ...inv };
+        if (Array.isArray(clean.itemsSummary) && clean.itemsSummary.length > 60) {
+          clean.itemsSummary = clean.itemsSummary.slice(0, 60);
+        }
+        if (typeof clean.notes === 'string' && clean.notes.length > 500) {
+          clean.notes = clean.notes.slice(0, 500);
+        }
+        return stripUndefinedDeep(clean);
+      })
     : undefined;
 
   let compactSuppliers = Array.isArray(payload.suppliers)
@@ -598,6 +613,20 @@ export function compactStoreForFirestore(
   }
 
   return result;
+}
+
+export function estimateCompactStoreSizeBytes(payload: LocalStoreSyncPayload): {
+  rawBytes: number;
+  compactBytes: number;
+  maxBytes: number;
+  usagePercent: number;
+} {
+  const maxBytes = 780_000;
+  const rawBytes = estimatePayloadBytes(payload);
+  const compact = compactStoreForFirestore(payload);
+  const compactBytes = estimatePayloadBytes(compact);
+  const usagePercent = Math.min(100, Math.round((compactBytes / maxBytes) * 100));
+  return { rawBytes, compactBytes, maxBytes, usagePercent };
 }
 
 function getItemTimestamp(item: { updatedAt?: number; syncedAt?: string; date?: string }): number {

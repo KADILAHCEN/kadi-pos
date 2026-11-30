@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { Order } from '../../types';
@@ -59,6 +59,8 @@ export const OrdersView: React.FC = () => {
   const [exchangeOrder, setExchangeOrder] = useState<Order | null>(null);
   const [showAccountingExportModal, setShowAccountingExportModal] = useState(false);
   const [showQuickInvoice, setShowQuickInvoice] = useState(true);
+  const [visibleOrdersLimit, setVisibleOrdersLimit] = useState<number>(40);
+  const ordersSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const handleDirectDownloadPdf = (order: Order) => {
     try {
@@ -130,17 +132,44 @@ export const OrdersView: React.FC = () => {
     setTimeout(() => setPdfFeedback(null), 5000);
   };
 
-  const filteredOrders = orders.filter((o) => {
-    const matchesMethod = filterMethod === 'all' || o.paymentMethod === filterMethod;
+  const filteredOrders = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    const matchesQuery =
-      !query ||
-      o.orderNumber.toLowerCase().includes(query) ||
-      (o.customerName && o.customerName.toLowerCase().includes(query)) ||
-      o.items.some((i) => i.productName.toLowerCase().includes(query));
+    return orders.filter((o) => {
+      const matchesMethod = filterMethod === 'all' || o.paymentMethod === filterMethod;
+      const matchesQuery =
+        !query ||
+        o.orderNumber.toLowerCase().includes(query) ||
+        (o.customerName && o.customerName.toLowerCase().includes(query)) ||
+        o.items.some((i) => i.productName.toLowerCase().includes(query));
 
-    return matchesMethod && matchesQuery;
-  });
+      return matchesMethod && matchesQuery;
+    });
+  }, [orders, filterMethod, searchQuery]);
+
+  const displayedOrders = useMemo(
+    () => filteredOrders.slice(0, visibleOrdersLimit),
+    [filteredOrders, visibleOrdersLimit]
+  );
+
+  useEffect(() => {
+    setVisibleOrdersLimit(40);
+  }, [searchQuery, filterMethod]);
+
+  useEffect(() => {
+    const el = ordersSentinelRef.current;
+    if (!el || visibleOrdersLimit >= filteredOrders.length) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleOrdersLimit((prev) => Math.min(filteredOrders.length, prev + 40));
+        }
+      },
+      { rootMargin: '200px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visibleOrdersLimit, filteredOrders.length]);
 
   const handleRefund = (order: Order) => {
     setRefundConfirmOrder(order);
@@ -406,7 +435,7 @@ export const OrdersView: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filteredOrders.map((o) => {
+                displayedOrders.map((o) => {
                   const isRefunded = o.status === 'refunded';
                   const isPartiallyRefunded = o.status === 'partially_refunded';
                   const totalItems = o.items.reduce((sum, it) => sum + it.quantity, 0);
@@ -546,6 +575,36 @@ export const OrdersView: React.FC = () => {
               )}
             </tbody>
           </table>
+          {visibleOrdersLimit < filteredOrders.length && (
+            <div
+              ref={ordersSentinelRef}
+              className="p-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50/80 dark:bg-slate-900/80"
+            >
+              <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                {isAr
+                  ? `يُعرض ${displayedOrders.length} من أصل ${filteredOrders.length} فاتورة`
+                  : `Showing ${displayedOrders.length} of ${filteredOrders.length} invoices`}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVisibleOrdersLimit((prev) => Math.min(filteredOrders.length, prev + 50))
+                  }
+                  className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                >
+                  {isAr ? '+50 فاتورة أخرى' : '+50 More'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleOrdersLimit(filteredOrders.length)}
+                  className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold"
+                >
+                  {isAr ? 'عرض الكل' : 'Show All'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

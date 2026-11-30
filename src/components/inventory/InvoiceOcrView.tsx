@@ -9,7 +9,19 @@ import {
 } from '../../utils/offlineInvoiceOcr';
 import { playSound } from '../../utils/audio';
 import { getLocalTodayYMD } from '../../utils/expenses';
-import { safeLocalStorageGet, safeLocalStorageSet } from '../../utils/storage';
+import {
+  deleteCompressedOcrScanFromIndexedDB,
+  loadCompressedOcrScansFromIndexedDB,
+  safeLocalStorageGet,
+  safeLocalStorageSet,
+  saveCompressedOcrScanToIndexedDB,
+  SavedCompressedOcrScan
+} from '../../utils/storage';
+import {
+  CompressedInvoiceOcrResult,
+  compressInvoiceOcrImage,
+  formatCompactBytes
+} from '../../utils/imageUtils';
 import {
   Camera,
   Upload,
@@ -81,88 +93,7 @@ const loadSavedSupplierMap = (): Record<string, string> => {
   }
 };
 
-/**
- * Normalizes any phone camera / gallery photo:
- * - Applies EXIF orientation (`imageOrientation: 'from-image'`)
- * - Applies optional manual 0/90/180/270 rotation
- * - Scales huge 12–50MP phone shots safely to max 2000px JPEG
- * - Boosts contrast/brightness slightly so thermal & paper invoices read accurately in Tesseract
- */
-const preparePhoneInvoiceImage = async (
-  fileOrBlob: Blob,
-  rotationDeg: 0 | 90 | 180 | 270 = 0,
-  maxDim = 2000
-): Promise<string> => {
-  let source: CanvasImageSource;
-  let srcW = 1;
-  let srcH = 1;
-  let closeBitmap: (() => void) | null = null;
-  let revokeUrl: (() => void) | null = null;
-
-  if (typeof createImageBitmap === 'function') {
-    try {
-      const bitmap = await createImageBitmap(fileOrBlob, {
-        imageOrientation: 'from-image'
-      });
-      source = bitmap;
-      srcW = Math.max(1, bitmap.width);
-      srcH = Math.max(1, bitmap.height);
-      closeBitmap = () => bitmap.close();
-    } catch {
-      // Fallback to HTMLImageElement below
-    }
-  }
-
-  if (!closeBitmap) {
-    const objectUrl = URL.createObjectURL(fileOrBlob);
-    revokeUrl = () => URL.revokeObjectURL(objectUrl);
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Unsupported image format'));
-      el.src = objectUrl;
-    });
-    source = img;
-    srcW = Math.max(1, img.naturalWidth || img.width || 1);
-    srcH = Math.max(1, img.naturalHeight || img.height || 1);
-  }
-
-  try {
-    const rotated = rotationDeg === 90 || rotationDeg === 270;
-    const orientedW = rotated ? srcH : srcW;
-    const orientedH = rotated ? srcW : srcH;
-    const scale = Math.min(1, maxDim / Math.max(orientedW, orientedH));
-    const outW = Math.max(1, Math.round(orientedW * scale));
-    const outH = Math.max(1, Math.round(orientedH * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = outW;
-    canvas.height = outH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas unavailable');
-
-    ctx.save();
-    ctx.translate(outW / 2, outH / 2);
-    if (rotationDeg !== 0) {
-      ctx.rotate((rotationDeg * Math.PI) / 180);
-    }
-    if ('filter' in ctx) {
-      ctx.filter = 'contrast(1.22) brightness(1.06)';
-    }
-    const drawW = Math.round(srcW * scale);
-    const drawH = Math.round(srcH * scale);
-    ctx.drawImage(source!, -drawW / 2, -drawH / 2, drawW, drawH);
-    ctx.restore();
-
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-    canvas.width = 0;
-    canvas.height = 0;
-    return dataUrl;
-  } finally {
-    closeBitmap?.();
-    revokeUrl?.();
-  }
-};
+// Image compression & EXIF/contrast normalization now handled by compressInvoiceOcrImage in utils/imageUtils.ts
 
 const matchProductByName = (rawName: string, catalog: Product[]): Product | undefined => {
   const clean = rawName.trim().toLowerCase();
@@ -207,6 +138,7 @@ export const InvoiceOcrView: React.FC = () => {
     updateProductPurchaseCostAndRecalculateProfit,
     addSupplierInvoice,
     supplierInvoices,
+    suppliers,
     settings,
     currencySymbol,
     language
@@ -220,9 +152,16 @@ export const InvoiceOcrView: React.FC = () => {
   const sourceBlobRef = useRef<Blob | null>(null);
 
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
+  const [compressionInfo, setCompressionInfo] = useState<CompressedInvoiceOcrResult | null>(null);
+  const [savedOcrScans, setSavedOcrScans] = useState<SavedCompressedOcrScan[]>([]);
+  const [selectedArchiveScan, setSelectedArchiveScan] = useState<SavedCompressedOcrScan | null>(null);
   const [rotationDeg, setRotationDeg] = useState<0 | 90 | 180 | 270>(0);
   const [autoReadOnSelect, setAutoReadOnSelect] = useState<boolean>(true);
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
+
+  useEffect(() => {
+    void loadCompressedOcrScansFromIndexedDB().then(setSavedOcrScans);
+  }, []);
 
   // Live camera state (for direct rear camera capture inside browser/mobile)
   const [isLiveCamOpen, setIsLiveCamOpen] = useState<boolean>(false);
@@ -249,7 +188,11 @@ export const InvoiceOcrView: React.FC = () => {
   const [supplierRc, setSupplierRc] = useState<string>(() =>
     safeLocalStorageGet(DEFAULT_SUPPLIER_RC_KEY, '')
   );
+  const [supplierPhone, setSupplierPhone] = useState<string>('');
   const [invoiceDate, setInvoiceDate] = useState<string>(() => getLocalTodayYMD());
+  const [dueDate, setDueDate] = useState<string>('');
+  const [paymentMode, setPaymentMode] = useState<'paid' | 'partial' | 'unpaid'>('paid');
+  const [partialPaidAmount, setPartialPaidAmount] = useState<string>('');
   const [defaultSell, setDefaultSell] = useState<string>(() =>
     safeLocalStorageGet(DEFAULT_SELL_STORAGE_KEY, '')
   );
@@ -420,17 +363,24 @@ export const InvoiceOcrView: React.FC = () => {
       setSuccessMessage(null);
 
       try {
-        const preparedUrl = await preparePhoneInvoiceImage(blob, rot, 2000);
-        setPreviewDataUrl(preparedUrl);
+        const compressed = await compressInvoiceOcrImage(blob, {
+          maxDim: 1650,
+          targetMaxBytes: 280 * 1024,
+          rotationDeg: rot,
+          enhanceContrast: true,
+          autoBrightenDarkScene: true
+        });
+        setCompressionInfo(compressed);
+        setPreviewDataUrl(compressed.dataUrl);
         if (shouldAutoRead) {
-          await runOcrOnImageDataUrl(preparedUrl);
+          await runOcrOnImageDataUrl(compressed.dataUrl);
         } else {
           setStatusMessage(
             isAr
-              ? 'التصويرة واجدة — اضغط على "قرا الفاتورة دابا"'
+              ? `التصويرة مضغوطة وواجدة (${formatCompactBytes(compressed.compressedBytes)}) — اضغط على "قرا الفاتورة دابا"`
               : isFr
-              ? 'Photo prête — cliquez sur Lire la facture'
-              : 'Photo ready — click Read Invoice Now'
+              ? `Photo compressée prête (${formatCompactBytes(compressed.compressedBytes)}) — cliquez sur Lire la facture`
+              : `Compressed photo ready (${formatCompactBytes(compressed.compressedBytes)}) — click Read Invoice Now`
           );
         }
       } catch {
@@ -774,20 +724,50 @@ export const InvoiceOcrView: React.FC = () => {
     setProductSuppliers(updatedSupplierMap);
     safeLocalStorageSet(PRODUCT_SUPPLIER_MAP_KEY, JSON.stringify(updatedSupplierMap));
 
+    const generatedInvNum = `OCR-${Date.now().toString().slice(-5)}`;
+    const roundedTotal = Number(totalBuyValue.toFixed(2));
+    const resolvedPaidAmount =
+      paymentMode === 'unpaid'
+        ? 0
+        : paymentMode === 'partial'
+        ? Math.min(roundedTotal, Math.max(0, Number(partialPaidAmount) || 0))
+        : roundedTotal;
+
     if (archiveToSupplierLedger && snapshotItems.length > 0) {
       addSupplierInvoice({
         supplierName: cleanSupplier,
+        supplierPhone: supplierPhone.trim() || undefined,
         supplierIce: cleanIce || undefined,
         invoiceType: cleanIce ? 'official_ice' : 'informal_noir',
-        invoiceNumber: `OCR-${Date.now().toString().slice(-5)}`,
+        invoiceNumber: generatedInvNum,
         date: cleanDate,
-        totalAmount: Number(totalBuyValue.toFixed(2)),
-        paidAmount: Number(totalBuyValue.toFixed(2)),
+        dueDate: paymentMode !== 'paid' && dueDate ? dueDate : undefined,
+        totalAmount: roundedTotal,
+        paidAmount: Number(resolvedPaidAmount.toFixed(2)),
         itemsCount: snapshotItems.length,
         itemsSummary: snapshotItems,
         scannedViaCamera: Boolean(previewDataUrl),
         notes: reason
       });
+    }
+
+    if (compressionInfo) {
+      void saveCompressedOcrScanToIndexedDB({
+        id: `ocr-scan-${Date.now()}`,
+        createdAt: new Date().toISOString(),
+        supplierName: cleanSupplier,
+        invoiceNumber: generatedInvNum,
+        date: cleanDate,
+        totalAmount: Number(totalBuyValue.toFixed(2)),
+        itemsCount: snapshotItems.length,
+        originalBytes: compressionInfo.originalBytes,
+        compressedBytes: compressionInfo.compressedBytes,
+        width: compressionInfo.width,
+        height: compressionInfo.height,
+        imageDataUrl: compressionInfo.dataUrl,
+        thumbnailDataUrl: compressionInfo.thumbnailDataUrl,
+        extractedTextPreview: rawOcrText.slice(0, 400) || undefined
+      }).then(setSavedOcrScans);
     }
 
     if (settings.enableSoundEffects) playSound('success');
@@ -1038,6 +1018,7 @@ export const InvoiceOcrView: React.FC = () => {
                     onClick={() => {
                       sourceBlobRef.current = null;
                       setPreviewDataUrl(null);
+                      setCompressionInfo(null);
                       setRawOcrText('');
                       setStatusMessage(
                         isAr
@@ -1164,12 +1145,27 @@ export const InvoiceOcrView: React.FC = () => {
             )}
 
             {previewDataUrl && !isLiveCamOpen && (
-              <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-950">
-                <img
-                  src={previewDataUrl}
-                  alt={isAr ? 'معاينة الفاتورة' : 'Invoice preview'}
-                  className="w-full max-h-72 object-contain mx-auto"
-                />
+              <div className="space-y-1.5">
+                <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-950">
+                  <img
+                    src={previewDataUrl}
+                    alt={isAr ? 'معاينة الفاتورة' : 'Invoice preview'}
+                    className="w-full max-h-72 object-contain mx-auto"
+                  />
+                </div>
+                {compressionInfo && (
+                  <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-emerald-800 dark:text-emerald-300">
+                      {isAr ? '🗜️ ضغط تلقائي ذكي (Canvas)' : '🗜️ Smart Canvas Compression'}
+                    </span>
+                    <span className="font-mono font-black text-emerald-700 dark:text-emerald-300 tabular-nums" dir="ltr">
+                      {formatCompactBytes(compressionInfo.originalBytes)} ➔{' '}
+                      {formatCompactBytes(compressionInfo.compressedBytes)}
+                      {compressionInfo.savedPercent > 0 ? ` (-${compressionInfo.savedPercent}%)` : ''} ·{' '}
+                      {compressionInfo.width}×{compressionInfo.height}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1245,28 +1241,130 @@ export const InvoiceOcrView: React.FC = () => {
 
           {/* Card 2: Supplier (Name, ICE, RC, Date) & Remembered Default Sell Price */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5">
-            <h2 className="text-sm font-black text-slate-900 dark:text-white">
-              {isAr
-                ? '2. معلومات المورد والفاتورة (ICE / RC / التاريخ)'
-                : isFr
-                ? '2. Fournisseur, ICE, RC & Date'
-                : '2. Supplier, ICE, RC & Date'}
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                {isAr
+                  ? '2. معلومات المورد والفاتورة (ICE / RC / التاريخ)'
+                  : isFr
+                  ? '2. Fournisseur, ICE, RC & Date'
+                  : '2. Supplier, ICE, RC & Date'}
+              </h2>
+              {(() => {
+                const key = supplierName.trim().toLowerCase();
+                const cleanIce = supplierIce.replace(/[^0-9]/g, '');
+                const matched = supplierInvoices.filter((inv) => {
+                  const nameMatch = key && inv.supplierName.trim().toLowerCase() === key;
+                  const iceMatch = cleanIce && inv.supplierIce?.replace(/[^0-9]/g, '') === cleanIce;
+                  return Boolean(nameMatch || iceMatch);
+                });
+                if (matched.length === 0) return null;
+                const debt = matched.reduce(
+                  (s, inv) => s + Math.max(0, (inv.totalAmount || 0) - (inv.paidAmount || 0)),
+                  0
+                );
+                return (
+                  <span
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-black tabular-nums ${
+                      debt > 0
+                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    }`}
+                  >
+                    {isAr
+                      ? debt > 0
+                        ? `دين المورد: ${debt.toFixed(2)} ${currencySymbol}`
+                        : `حساب مصفى ✓ (${matched.length})`
+                      : debt > 0
+                      ? `Due: ${debt.toFixed(2)} ${currencySymbol}`
+                      : `Settled ✓ (${matched.length})`}
+                  </span>
+                );
+              })()}
+            </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                {isAr ? 'المورد:' : isFr ? 'Fournisseur :' : 'Supplier:'}
-              </label>
-              <input
-                type="text"
-                value={supplierName}
-                onChange={(e) => {
-                  setSupplierName(e.target.value);
-                  safeLocalStorageSet(DEFAULT_SUPPLIER_STORAGE_KEY, e.target.value);
-                }}
-                placeholder={isAr ? 'سمية المورد (مثال: Marrakech)' : 'Supplier name'}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
+            {suppliers.length > 0 && (
+              <div className="space-y-1">
+                <span className="block text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  {isAr ? 'اختر مورد مسجل (ملء تلقائي):' : 'Pick registered supplier:'}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {suppliers.slice(0, 8).map((sup) => {
+                    const isActive =
+                      supplierName.trim().toLowerCase() === sup.name.trim().toLowerCase();
+                    const debt = supplierInvoices
+                      .filter(
+                        (inv) =>
+                          inv.supplierName.trim().toLowerCase() === sup.name.trim().toLowerCase()
+                      )
+                      .reduce(
+                        (s, inv) => s + Math.max(0, (inv.totalAmount || 0) - (inv.paidAmount || 0)),
+                        0
+                      );
+                    return (
+                      <button
+                        key={sup.id}
+                        type="button"
+                        onClick={() => {
+                          setSupplierName(sup.name);
+                          safeLocalStorageSet(DEFAULT_SUPPLIER_STORAGE_KEY, sup.name);
+                          if (sup.ice) {
+                            setSupplierIce(sup.ice);
+                            safeLocalStorageSet(DEFAULT_SUPPLIER_ICE_KEY, sup.ice);
+                          }
+                          if (sup.phone) setSupplierPhone(sup.phone);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                          isActive
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                        }`}
+                      >
+                        <span>{sup.name}</span>
+                        {debt > 0 && (
+                          <span
+                            className={`ms-1 font-mono text-[10px] ${
+                              isActive ? 'text-amber-200' : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            ({debt.toFixed(0)})
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  {isAr ? 'المورد:' : isFr ? 'Fournisseur :' : 'Supplier:'}
+                </label>
+                <input
+                  type="text"
+                  value={supplierName}
+                  onChange={(e) => {
+                    setSupplierName(e.target.value);
+                    safeLocalStorageSet(DEFAULT_SUPPLIER_STORAGE_KEY, e.target.value);
+                  }}
+                  placeholder={isAr ? 'سمية المورد (مثال: Marrakech)' : 'Supplier name'}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  {isAr ? 'هاتف المورد (اختياري):' : 'Supplier Phone (Opt.):'}
+                </label>
+                <input
+                  type="tel"
+                  value={supplierPhone}
+                  onChange={(e) => setSupplierPhone(e.target.value)}
+                  placeholder="06XXXXXXXX"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1344,12 +1442,78 @@ export const InvoiceOcrView: React.FC = () => {
               />
               <span>
                 {isAr
-                  ? 'تسجيل الفاتورة تلقائياً في سجل وتاريخ الموردين'
+                  ? 'تسجيل الفاتورة تلقائياً في سجل وحساب الموردين'
                   : isFr
                   ? 'Enregistrer automatiquement chez le fournisseur'
                   : 'Automatically log invoice under Supplier History'}
               </span>
             </label>
+
+            {archiveToSupplierLedger && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                <div className="text-[11px] font-black text-slate-700 dark:text-slate-200">
+                  {isAr ? 'حالة الأداء لحساب المورد:' : 'Supplier Payment Mode:'}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'paid', ar: 'خالص 100%', en: 'Paid Full' },
+                      { id: 'partial', ar: 'دفع جزئي', en: 'Partial' },
+                      { id: 'unpaid', ar: 'كريدي / أجل', en: 'Credit' }
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPaymentMode(opt.id)}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-black border transition-colors ${
+                        paymentMode === opt.id
+                          ? opt.id === 'paid'
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : opt.id === 'partial'
+                            ? 'bg-amber-500 text-slate-950 border-amber-500'
+                            : 'bg-rose-600 text-white border-rose-600'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {isAr ? opt.ar : opt.en}
+                    </button>
+                  ))}
+                </div>
+
+                {paymentMode !== 'paid' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {paymentMode === 'partial' && (
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                          {isAr ? `المبلغ المؤدى (${currencySymbol}):` : `Paid (${currencySymbol}):`}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={partialPaidAmount}
+                          onChange={(e) => setPartialPaidAmount(e.target.value)}
+                          placeholder="0.00"
+                          className="w-full px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-xs font-mono font-black text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    )}
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        {isAr ? 'تاريخ الاستحقاق (اختياري):' : 'Due Date (Opt.):'}
+                      </label>
+                      <input
+                        type="date"
+                        value={dueDate}
+                        onChange={(e) => setDueDate(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1782,9 +1946,104 @@ export const InvoiceOcrView: React.FC = () => {
                 })}
               </div>
             )}
+
+            {savedOcrScans.length > 0 && (
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-slate-800 dark:text-slate-200">
+                    {isAr
+                      ? `🗄️ صور الفواتير المضغوطة المحفوظة محلياً (IndexedDB: ${savedOcrScans.length})`
+                      : `🗄️ Compressed OCR Scans (IndexedDB: ${savedOcrScans.length})`}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {savedOcrScans.slice(0, 8).map((scan) => (
+                    <div
+                      key={scan.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 overflow-hidden flex flex-col"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedArchiveScan(scan)}
+                        className="relative block w-full h-20 bg-slate-950"
+                      >
+                        <img
+                          src={scan.thumbnailDataUrl || scan.imageDataUrl}
+                          alt={scan.supplierName}
+                          className="w-full h-full object-cover"
+                        />
+                        <span
+                          className="absolute bottom-1 end-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-emerald-300"
+                          dir="ltr"
+                        >
+                          {formatCompactBytes(scan.compressedBytes)}
+                        </span>
+                      </button>
+                      <div className="p-2 flex items-center justify-between gap-1 text-[10px]">
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 dark:text-white truncate">
+                            {scan.supplierName}
+                          </div>
+                          <div className="text-slate-500 font-mono truncate">{scan.date}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void deleteCompressedOcrScanFromIndexedDB(scan.id).then(setSavedOcrScans)
+                          }
+                          className="p-1 text-rose-500 hover:text-rose-600 shrink-0"
+                          aria-label="Delete"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
+
+      {selectedArchiveScan && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={() => setSelectedArchiveScan(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden flex flex-col"
+          >
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+              <div>
+                <div className="font-black text-slate-900 dark:text-white">
+                  {selectedArchiveScan.supplierName} · {selectedArchiveScan.date}
+                </div>
+                <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400" dir="ltr">
+                  {formatCompactBytes(selectedArchiveScan.originalBytes)} ➔{' '}
+                  {formatCompactBytes(selectedArchiveScan.compressedBytes)} ·{' '}
+                  {selectedArchiveScan.width}×{selectedArchiveScan.height}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedArchiveScan(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto bg-slate-950 p-3 flex items-center justify-center">
+              <img
+                src={selectedArchiveScan.imageDataUrl}
+                alt={selectedArchiveScan.supplierName}
+                className="max-w-full max-h-[72vh] object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

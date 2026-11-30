@@ -87,6 +87,10 @@ import {
   loadCreditTransactionsFromIndexedDB,
   saveStockMovementsToIndexedDB,
   loadStockMovementsFromIndexedDB,
+  saveSuppliersToIndexedDB,
+  loadSuppliersFromIndexedDB,
+  saveCategoriesToIndexedDB,
+  loadCategoriesFromIndexedDB,
   safeLocalStorageSet
 } from '../utils/storage';
 import { getExpenseCategoryLabel, getLocalTodayYMD } from '../utils/expenses';
@@ -116,6 +120,7 @@ import {
   LocalStoreSyncPayload,
   clearDeletedProductTombstone,
   clearPendingCloudSyncFlag,
+  estimateCompactStoreSizeBytes,
   getCustomStoreDocId,
   getOrCreateDeviceId,
   getPendingCloudSyncFlag,
@@ -540,6 +545,12 @@ interface PosContextType {
   removeAllowedSyncEmail: (email: string) => Promise<void>;
   joinCloudStore: (storeDocId: string) => { success: boolean; message: string };
   usePersonalCloudStore: () => void;
+  estimateFirestoreSnapshotUsage: () => {
+    rawBytes: number;
+    compactBytes: number;
+    maxBytes: number;
+    usagePercent: number;
+  };
 
   // Utilities
   buildFullBackupObject: () => Record<string, unknown>;
@@ -1170,6 +1181,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   );
 
   const [productsHydrated, setProductsHydrated] = useState(false);
+  const categoriesHydratedRef = useRef(false);
 
   useEffect(() => {
     // Check IndexedDB on mount for high-capacity 2000+ catalog, falling back to local cloud backup if empty
@@ -1184,6 +1196,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       setProductsHydrated(true);
     });
+    loadCategoriesFromIndexedDB().then((dbCats) => {
+      if (Array.isArray(dbCats) && dbCats.length > 0) {
+        setCategories(dbCats);
+      }
+      categoriesHydratedRef.current = true;
+    });
   }, []);
 
   useEffect(() => {
@@ -1196,6 +1214,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   useEffect(() => {
     safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(categories));
+    if (categoriesHydratedRef.current) {
+      void saveCategoriesToIndexedDB(categories);
+    }
   }, [categories]);
 
   const seedLargeCatalogDemo = (count: number = 2000) => {
@@ -4901,9 +4922,32 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [suppliers, setSuppliers] = useState<SupplierProfile[]>(() =>
     safeReadStorageArray<SupplierProfile>('kadi_pos_suppliers_v1', [])
   );
+  const suppliersDirHydratedRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadSuppliersFromIndexedDB<SupplierProfile>().then((idbSuppliers) => {
+      if (cancelled) return;
+      if (idbSuppliers && idbSuppliers.length > 0) {
+        setSuppliers(idbSuppliers);
+      } else {
+        const cloudBackup = loadLocalCloudBackup();
+        if (cloudBackup?.suppliers && cloudBackup.suppliers.length > 0) {
+          setSuppliers(cloudBackup.suppliers);
+        }
+      }
+      suppliersDirHydratedRef.current = true;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     safeLocalStorageSet('kadi_pos_suppliers_v1', JSON.stringify(suppliers));
+    if (suppliersDirHydratedRef.current) {
+      void saveSuppliersToIndexedDB(suppliers);
+    }
   }, [suppliers]);
 
   // Auto-populate suppliers directory from recorded invoices if not already registered
@@ -6895,6 +6939,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       if (data.categories && Array.isArray(data.categories)) {
         setCategories(data.categories);
+        void saveCategoriesToIndexedDB(data.categories);
       }
       if (data.customers && Array.isArray(data.customers)) {
         setCustomers(data.customers);
@@ -6924,6 +6969,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       if (data.suppliers && Array.isArray(data.suppliers)) {
         setSuppliers(data.suppliers);
+        void saveSuppliersToIndexedDB(data.suppliers);
       }
       if (data.remiseBox && isPlainRecord(data.remiseBox)) {
         const rb = data.remiseBox as Partial<RemiseBoxData>;
@@ -7760,7 +7806,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           if (creditChanged && merged.creditTransactions) {
             setCreditTransactions(merged.creditTransactions);
           }
-          if (catChanged && merged.categories) setCategories(merged.categories);
+          if (catChanged && merged.categories) {
+            setCategories(merged.categories);
+            void saveCategoriesToIndexedDB(merged.categories);
+          }
           if (expChanged && merged.expenses) {
             setExpenses(merged.expenses);
             void saveExpensesToIndexedDB(merged.expenses);
@@ -7771,6 +7820,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           }
           if (suppliersChanged && merged.suppliers) {
             setSuppliers(merged.suppliers);
+            void saveSuppliersToIndexedDB(merged.suppliers);
           }
           if (remiseChanged && merged.remiseBox) {
             prevItemSigsRef.current.remiseBoxSig = mergedRemiseSig;
@@ -8704,6 +8754,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         removeAllowedSyncEmail,
         joinCloudStore,
         usePersonalCloudStore,
+        estimateFirestoreSnapshotUsage: () =>
+          estimateCompactStoreSizeBytes(buildCurrentLocalPayload()),
         buildFullBackupObject,
         resetToDemoData,
         exportDatabaseJson,

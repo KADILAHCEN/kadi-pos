@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { Product, UnitType } from '../../types';
@@ -205,6 +205,15 @@ export const InventoryView: React.FC = () => {
   const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
   const [tablePage, setTablePage] = useState<number>(1);
   const pageSize = 50;
+  const [listScrollMode, setListScrollMode] = useState<'infinite' | 'paged'>(() => {
+    try {
+      return localStorage.getItem('kadi_pos_inv_scroll_mode') === 'paged' ? 'paged' : 'infinite';
+    } catch {
+      return 'infinite';
+    }
+  });
+  const [infiniteLimit, setInfiniteLimit] = useState<number>(40);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
@@ -472,9 +481,10 @@ export const InventoryView: React.FC = () => {
     return set;
   }, [products, orders]);
 
-  // Reset page when filters or sorting change
+  // Reset page & progressive scroll window when filters or sorting change
   React.useEffect(() => {
     setTablePage(1);
+    setInfiniteLimit(40);
   }, [searchQuery, selectedCat, selectedUnit, onlyLowStock, onlyOutOfStock, onlyExpiring, onlyStagnant, sortField, sortOrder]);
 
   // Handle header sort click
@@ -558,9 +568,29 @@ export const InventoryView: React.FC = () => {
 
   const totalPages = Math.ceil(filteredProducts.length / pageSize) || 1;
   const paginatedProducts = React.useMemo(() => {
+    if (listScrollMode === 'infinite') {
+      return filteredProducts.slice(0, infiniteLimit);
+    }
     const start = (tablePage - 1) * pageSize;
     return filteredProducts.slice(start, start + pageSize);
-  }, [filteredProducts, tablePage, pageSize]);
+  }, [filteredProducts, tablePage, pageSize, listScrollMode, infiniteLimit]);
+
+  useEffect(() => {
+    if (listScrollMode !== 'infinite') return;
+    const target = loadMoreSentinelRef.current;
+    if (!target || infiniteLimit >= filteredProducts.length) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInfiniteLimit((prev) => Math.min(filteredProducts.length, prev + 40));
+        }
+      },
+      { rootMargin: '220px' }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [listScrollMode, infiniteLimit, filteredProducts.length]);
 
   // Selected products array for bulk update modal
   const selectedProductsList = React.useMemo(() => {
@@ -1935,40 +1965,98 @@ export const InventoryView: React.FC = () => {
                 </tbody>
               </table>
               </div>
+              {listScrollMode === 'infinite' && infiniteLimit < filteredProducts.length && (
+                <div
+                  ref={loadMoreSentinelRef}
+                  className="py-3 text-center text-[11px] font-bold text-slate-400"
+                >
+                  {isAr ? 'جاري تحميل المزيد أثناء التمرير...' : 'Loading more as you scroll...'}
+                </div>
+              )}
             </div>
 
-            {/* Pagination Controls Footer for 2,000+ products */}
-            <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 flex items-center justify-between text-xs font-semibold">
-              <div className="text-slate-500 dark:text-slate-400">
-                {isAr
-                  ? `يُعرض ${(tablePage - 1) * pageSize + 1} - ${Math.min(tablePage * pageSize, filteredProducts.length)} من إجمالي ${filteredProducts.length} منتج`
-                  : `Showing ${(tablePage - 1) * pageSize + 1} - ${Math.min(tablePage * pageSize, filteredProducts.length)} of ${filteredProducts.length} items`}
+            {/* Pagination / Progressive Scroll Footer for 2,000+ products */}
+            <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+              <div className="flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400">
+                <span>
+                  {listScrollMode === 'infinite'
+                    ? isAr
+                      ? `يُعرض ${paginatedProducts.length} من إجمالي ${filteredProducts.length} منتج`
+                      : `Showing ${paginatedProducts.length} of ${filteredProducts.length} items`
+                    : isAr
+                    ? `يُعرض ${(tablePage - 1) * pageSize + 1} - ${Math.min(tablePage * pageSize, filteredProducts.length)} من إجمالي ${filteredProducts.length} منتج`
+                    : `Showing ${(tablePage - 1) * pageSize + 1} - ${Math.min(tablePage * pageSize, filteredProducts.length)} of ${filteredProducts.length} items`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = listScrollMode === 'infinite' ? 'paged' : 'infinite';
+                    setListScrollMode(next);
+                    try {
+                      localStorage.setItem('kadi_pos_inv_scroll_mode', next);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-black text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-slate-700"
+                >
+                  {listScrollMode === 'infinite'
+                    ? isAr
+                      ? 'وضع: تمرير مستمر ∞'
+                      : 'Mode: Smooth Scroll ∞'
+                    : isAr
+                    ? 'وضع: صفحات (50)'
+                    : 'Mode: Pages (50)'}
+                </button>
               </div>
 
-              {totalPages > 1 && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setTablePage((p) => Math.max(1, p - 1))}
-                    disabled={tablePage === 1}
-                    className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 disabled:opacity-40 hover:bg-slate-100 text-slate-700 dark:text-slate-300 font-bold"
-                  >
-                    {isAr ? '← السابق' : '← Prev'}
-                  </button>
+              {listScrollMode === 'infinite' ? (
+                infiniteLimit < filteredProducts.length && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInfiniteLimit((prev) => Math.min(filteredProducts.length, prev + 60))
+                      }
+                      className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                    >
+                      {isAr ? '+60 سلعة أخرى' : '+60 More'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInfiniteLimit(filteredProducts.length)}
+                      className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold"
+                    >
+                      {isAr ? 'عرض الكل' : 'Show All'}
+                    </button>
+                  </div>
+                )
+              ) : (
+                totalPages > 1 && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTablePage((p) => Math.max(1, p - 1))}
+                      disabled={tablePage === 1}
+                      className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 disabled:opacity-40 hover:bg-slate-100 text-slate-700 dark:text-slate-300 font-bold"
+                    >
+                      {isAr ? '← السابق' : '← Prev'}
+                    </button>
 
-                  <span className="px-2 font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                    {tablePage} / {totalPages}
-                  </span>
+                    <span className="px-2 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {tablePage} / {totalPages}
+                    </span>
 
-                  <button
-                    type="button"
-                    onClick={() => setTablePage((p) => Math.min(totalPages, p + 1))}
-                    disabled={tablePage === totalPages}
-                    className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 disabled:opacity-40 hover:bg-slate-100 text-slate-700 dark:text-slate-300 font-bold"
-                  >
-                    {isAr ? 'التالي →' : 'Next →'}
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => setTablePage((p) => Math.min(totalPages, p + 1))}
+                      disabled={tablePage === totalPages}
+                      className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 disabled:opacity-40 hover:bg-slate-100 text-slate-700 dark:text-slate-300 font-bold"
+                    >
+                      {isAr ? 'التالي →' : 'Next →'}
+                    </button>
+                  </div>
+                )
               )}
             </div>
           </div>

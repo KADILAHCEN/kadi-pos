@@ -15,7 +15,16 @@ import {
   runOfflineInvoiceNumberOcr,
   runTesseractInvoiceOcr
 } from '../../utils/offlineInvoiceOcr';
-import { safeLocalStorageSet, safeLocalStorageGet } from '../../utils/storage';
+import {
+  safeLocalStorageSet,
+  safeLocalStorageGet,
+  saveCompressedOcrScanToIndexedDB
+} from '../../utils/storage';
+import {
+  CompressedInvoiceOcrResult,
+  compressInvoiceOcrImage,
+  formatCompactBytes
+} from '../../utils/imageUtils';
 import {
   downloadDriveFileBlob,
   getWorkspaceAccessToken,
@@ -147,117 +156,7 @@ const normalizeUnitType = (nameOrUnit?: string): UnitType => {
   return 'piece';
 };
 
-/**
- * Prepares any camera or gallery invoice photo for Gemini Vision:
- * - Respects EXIF orientation (`imageOrientation: 'from-image'`)
- * - Supports optional manual rotation (0/90/180/270)
- * - Compresses cleanly up to 2200px JPEG @ 0.90 with light contrast/brightness boost so faint thermal receipt digits stay crystal clear
- * - Gently brightens severely underexposed photos (e.g. dim room / dark carpet background)
- */
-const prepareInvoiceImageForVision = async (
-  fileOrBlob: Blob,
-  maxDim = 2200,
-  quality = 0.9,
-  rotationDeg: 0 | 90 | 180 | 270 = 0
-): Promise<{ base64: string; dataUrl: string }> => {
-  let source: CanvasImageSource;
-  let srcW = 1;
-  let srcH = 1;
-  let closeBitmap: (() => void) | null = null;
-  let revokeUrl: (() => void) | null = null;
-
-  if (typeof createImageBitmap === 'function') {
-    try {
-      const bitmap = await createImageBitmap(fileOrBlob, {
-        imageOrientation: 'from-image'
-      });
-      source = bitmap;
-      srcW = Math.max(1, bitmap.width);
-      srcH = Math.max(1, bitmap.height);
-      closeBitmap = () => bitmap.close();
-    } catch {
-      // Fallback to HTMLImageElement below
-    }
-  }
-
-  if (!closeBitmap) {
-    const objectUrl = URL.createObjectURL(fileOrBlob);
-    revokeUrl = () => URL.revokeObjectURL(objectUrl);
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('صيغة الصورة غير مدعومة'));
-      el.src = objectUrl;
-    });
-    source = img;
-    srcW = Math.max(1, img.naturalWidth || img.width || 1);
-    srcH = Math.max(1, img.naturalHeight || img.height || 1);
-  }
-
-  try {
-    const rotated = rotationDeg === 90 || rotationDeg === 270;
-    const orientedW = rotated ? srcH : srcW;
-    const orientedH = rotated ? srcW : srcH;
-    const scale = Math.min(1, maxDim / Math.max(orientedW, orientedH));
-    const outW = Math.max(1, Math.round(orientedW * scale));
-    const outH = Math.max(1, Math.round(orientedH * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = outW;
-    canvas.height = outH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Canvas unavailable');
-    }
-
-    ctx.save();
-    ctx.translate(outW / 2, outH / 2);
-    if (rotationDeg !== 0) {
-      ctx.rotate((rotationDeg * Math.PI) / 180);
-    }
-    if ('filter' in ctx) {
-      ctx.filter = 'contrast(1.22) brightness(1.06)';
-    }
-    const drawW = Math.round(srcW * scale);
-    const drawH = Math.round(srcH * scale);
-    ctx.drawImage(source!, -drawW / 2, -drawH / 2, drawW, drawH);
-    ctx.restore();
-
-    // Auto-brighten only dark scenes without altering crisp normal photos
-    try {
-      const sampleStep = 4;
-      const imgData = ctx.getImageData(0, 0, outW, outH);
-      const px = imgData.data;
-      let lumSum = 0;
-      let samples = 0;
-      for (let i = 0; i < px.length; i += 4 * sampleStep) {
-        lumSum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-        samples++;
-      }
-      const meanLum = samples > 0 ? lumSum / samples : 128;
-      if (meanLum < 88) {
-        const gain = Math.min(1.55, 118 / Math.max(25, meanLum));
-        for (let i = 0; i < px.length; i += 4) {
-          px[i] = Math.min(255, Math.round((px[i] - 12) * gain + 18));
-          px[i + 1] = Math.min(255, Math.round((px[i + 1] - 12) * gain + 18));
-          px[i + 2] = Math.min(255, Math.round((px[i + 2] - 12) * gain + 18));
-        }
-        ctx.putImageData(imgData, 0, 0);
-      }
-    } catch {
-      // Safe no-op if pixel read fails
-    }
-
-    const dataUrl = canvas.toDataURL('image/jpeg', quality);
-    const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
-    canvas.width = 0;
-    canvas.height = 0;
-    return { base64, dataUrl };
-  } finally {
-    closeBitmap?.();
-    revokeUrl?.();
-  }
-};
+// OCR canvas orientation, contrast clarity, dark-scene boost & adaptive JPEG sizing live in utils/imageUtils.ts (compressInvoiceOcrImage)
 
 /**
  * Smart Moroccan Hanout margin heuristic for newly scanned items:
@@ -341,6 +240,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     updateProduct,
     updateProductPurchaseCostAndRecalculateProfit,
     addSupplierInvoice,
+    supplierInvoices,
+    suppliers,
     settings,
     updateSettings,
     currencySymbol,
@@ -381,6 +282,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
   // Camera / upload states
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
+  const [compressionInfo, setCompressionInfo] = useState<CompressedInvoiceOcrResult | null>(null);
   const [uploadedPdfName, setUploadedPdfName] = useState<string | null>(null);
   const [uploadedDocKind, setUploadedDocKind] = useState<'pdf' | 'xml' | null>(null);
   const [extractedTaxInfo, setExtractedTaxInfo] = useState<{
@@ -483,6 +385,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     setInvoiceMode(mode);
     setEntryMethod(initialEntryMethod);
     setPreviewDataUrl(null);
+    setCompressionInfo(null);
     setUploadedPdfName(null);
     setUploadedDocKind(null);
     setExtractedTaxInfo(null);
@@ -802,8 +705,24 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     setIsUploadingToDrive(true);
     setDriveUploadStatus(null);
     try {
+      let uploadBlob = blob;
+      if (blob.type.startsWith('image/')) {
+        try {
+          const compressed = await compressInvoiceOcrImage(blob, {
+            maxDim: 1650,
+            targetMaxBytes: 280 * 1024,
+            rotationDeg
+          });
+          uploadBlob = compressed.blob;
+          setCompressionInfo(compressed);
+          setPreviewDataUrl(compressed.dataUrl);
+        } catch {
+          // Fallback to original blob if image re-encode fails
+        }
+      }
+
       const driveUploadResult = await uploadInvoiceFileToGoogleDrive({
-        fileBlob: blob,
+        fileBlob: uploadBlob,
         originalFileName,
         preferredFolderId: settings.driveInvoicesFolderId,
         invoiceNumber:
@@ -835,16 +754,25 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    lastCapturedBlobRef.current = file;
+    let fileOrCompressed: Blob = file;
     if (file.type.startsWith('image/')) {
       try {
-        const prepared = await prepareInvoiceImageForVision(file, 2200, 0.9, 0);
+        const prepared = await compressInvoiceOcrImage(file, {
+          maxDim: 1650,
+          targetMaxBytes: 280 * 1024,
+          rotationDeg: 0
+        });
+        fileOrCompressed = prepared.blob;
+        lastCapturedBlobRef.current = prepared.blob;
+        setCompressionInfo(prepared);
         setPreviewDataUrl(prepared.dataUrl);
       } catch {
-        // optional preview
+        lastCapturedBlobRef.current = file;
       }
+    } else {
+      lastCapturedBlobRef.current = file;
     }
-    await uploadBlobToDriveAndFirestore(file, file.name);
+    await uploadBlobToDriveAndFirestore(fileOrCompressed, file.name);
   };
 
   const handlePreviewArchivedDriveImage = async (record: InvoiceDriveRecord) => {
@@ -1213,6 +1141,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
       if (isXmlFile) {
         setPreviewDataUrl(null);
+        setCompressionInfo(null);
         setShowZoomPhoto(false);
         setUploadedPdfName(maybeFileName || 'facture.xml');
         setUploadedDocKind('xml');
@@ -1327,6 +1256,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
           return;
         }
         setPreviewDataUrl(null);
+        setCompressionInfo(null);
         setShowZoomPhoto(false);
         setUploadedPdfName(maybeFileName || 'facture.pdf');
         setUploadedDocKind('pdf');
@@ -1335,8 +1265,16 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       } else {
         setUploadedPdfName(null);
         setUploadedDocKind(null);
-        const prepared = await prepareInvoiceImageForVision(blob, 2200, 0.9, nextRotation);
+        const prepared = await compressInvoiceOcrImage(blob, {
+          maxDim: 1650,
+          targetMaxBytes: 280 * 1024,
+          rotationDeg: nextRotation,
+          enhanceContrast: true,
+          autoBrightenDarkScene: true
+        });
         base64 = prepared.base64;
+        lastCapturedBlobRef.current = prepared.blob;
+        setCompressionInfo(prepared);
         setPreviewDataUrl(prepared.dataUrl);
 
         // Quick client-side image sharpness & lighting audit (helps merchants retake blurry/dark shots)
@@ -2247,6 +2185,24 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         driveWebViewLink: linkedDriveRecord?.webViewLink,
         notes: invoiceNotes.trim() || defaultNote
       });
+
+      if (compressionInfo) {
+        void saveCompressedOcrScanToIndexedDB({
+          id: `ocr-scan-${Date.now()}`,
+          createdAt: new Date().toISOString(),
+          supplierName: supplierName.trim() || (isAr ? 'مورد غير محدد' : 'Vendor'),
+          invoiceNumber: cleanInvNum,
+          date: invoiceDate || todayStr,
+          totalAmount: Number(totalVal.toFixed(2)),
+          itemsCount: activeRows.length,
+          originalBytes: compressionInfo.originalBytes,
+          compressedBytes: compressionInfo.compressedBytes,
+          width: compressionInfo.width,
+          height: compressionInfo.height,
+          imageDataUrl: compressionInfo.dataUrl,
+          thumbnailDataUrl: compressionInfo.thumbnailDataUrl
+        });
+      }
     }
 
     const doneText =
@@ -3211,16 +3167,26 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                     </span>
                   </button>
                   <div className="text-xs text-slate-600 dark:text-slate-300">
-                    <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <div className="font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
                       <span>{isAr ? 'التصويرة واجدة' : 'Photo Ready'}</span>
                       <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
                         Gemini Vision
                       </span>
+                      {compressionInfo && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 text-[10px] font-mono font-bold tabular-nums"
+                          dir="ltr"
+                        >
+                          {formatCompactBytes(compressionInfo.originalBytes)} ➔{' '}
+                          {formatCompactBytes(compressionInfo.compressedBytes)}
+                          {compressionInfo.savedPercent > 0 ? ` (-${compressionInfo.savedPercent}%)` : ''}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500">
                       {isAr
-                        ? 'كليكي على التصويرة باش تكبّرها أو دوّرها إلى بغيتي.'
-                        : 'Click thumbnail to zoom or rotate.'}
+                        ? 'مضغوطة تلقائياً عبر Canvas — كليكي على التصويرة للتكبير أو التدوير.'
+                        : 'Auto-compressed via Canvas — click thumbnail to zoom or rotate.'}
                     </div>
                   </div>
                 </div>
@@ -3614,12 +3580,95 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                       : '2. Invoice & Supplier Details (ICE Archive)'}
                   </span>
                 </div>
-                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                  {isAr
-                    ? 'يمكنك تسجيل الفاتورة بالمبلغ الإجمالي أو مع السلع فالجدول'
-                    : 'Save with line items or summary total'}
-                </span>
+                {(() => {
+                  const key = supplierName.trim().toLowerCase();
+                  const cleanIce = supplierIce.replace(/[^0-9]/g, '');
+                  const matchedInvs = supplierInvoices.filter((inv) => {
+                    const nameMatch = key && inv.supplierName.trim().toLowerCase() === key;
+                    const iceMatch = cleanIce && inv.supplierIce?.replace(/[^0-9]/g, '') === cleanIce;
+                    return Boolean(nameMatch || iceMatch);
+                  });
+                  if (matchedInvs.length > 0) {
+                    const balanceDue = matchedInvs.reduce(
+                      (sum, inv) => sum + Math.max(0, (inv.totalAmount || 0) - (inv.paidAmount || 0)),
+                      0
+                    );
+                    return (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-black tabular-nums ${
+                          balanceDue > 0
+                            ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        }`}
+                      >
+                        {isAr
+                          ? balanceDue > 0
+                            ? `الدين الحالي للمورد: ${balanceDue.toFixed(2)} ${currencySymbol} (${matchedInvs.length} فواتير)`
+                            : `حساب المورد مصفى ✓ (${matchedInvs.length} فواتير)`
+                          : balanceDue > 0
+                          ? `Supplier balance due: ${balanceDue.toFixed(2)} ${currencySymbol}`
+                          : `Supplier settled ✓ (${matchedInvs.length} invoices)`}
+                      </span>
+                    );
+                  }
+                  return (
+                    <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      {isAr
+                        ? 'يمكنك تسجيل الفاتورة بالمبلغ الإجمالي أو مع السلع فالجدول'
+                        : 'Save with line items or summary total'}
+                    </span>
+                  );
+                })()}
               </div>
+
+              {suppliers.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    {isAr ? 'ربط سريع بمورد مسجل:' : 'Quick link supplier:'}
+                  </span>
+                  {suppliers.slice(0, 8).map((sup) => {
+                    const isActive =
+                      supplierName.trim().toLowerCase() === sup.name.trim().toLowerCase();
+                    const debt = supplierInvoices
+                      .filter(
+                        (inv) =>
+                          inv.supplierName.trim().toLowerCase() === sup.name.trim().toLowerCase()
+                      )
+                      .reduce(
+                        (s, inv) => s + Math.max(0, (inv.totalAmount || 0) - (inv.paidAmount || 0)),
+                        0
+                      );
+                    return (
+                      <button
+                        key={sup.id}
+                        type="button"
+                        onClick={() => {
+                          setSupplierName(sup.name);
+                          if (sup.ice) setSupplierIce(sup.ice.replace(/[^0-9]/g, '').slice(0, 15));
+                          if (sup.phone) setSupplierPhone(sup.phone);
+                          if (scanError) setScanError(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors border ${
+                          isActive
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/40'
+                        }`}
+                      >
+                        <span>{sup.name}</span>
+                        {debt > 0 && (
+                          <span
+                            className={`ms-1.5 font-mono text-[10px] ${
+                              isActive ? 'text-amber-200' : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            ({debt.toFixed(0)} {currencySymbol})
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                 <div className="sm:col-span-2">
