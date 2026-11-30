@@ -16,6 +16,12 @@ import {
   getExpenseCategoryMeta,
   getLocalTodayYMD
 } from '../../utils/expenses';
+import {
+  buildProductCostMap,
+  calculateInventoryReport,
+  calculateOrderSalesMetrics,
+  calculateSalesReport
+} from '../../utils/posLedgerMath';
 import { ExpenseCategory } from '../../types';
 import {
   TrendingUp,
@@ -89,6 +95,7 @@ export const AnalyticsView: React.FC = () => {
     const result = generateAndDownloadDailySalesPdf({
       orders,
       expenses,
+      products,
       settings,
       activeBranch,
       cashierName: currentShift?.cashierName,
@@ -103,12 +110,28 @@ export const AnalyticsView: React.FC = () => {
     setTimeout(() => setPdfToast(null), 4000);
   };
 
-  // Compute Aggregated Analytics
-  const completedOrders = orders.filter((o) => o.status === 'completed');
+  // Compute Aggregated Analytics via canonical reports (no stock vs sales mixing)
+  const completedOrders = useMemo(
+    () => orders.filter((o) => o.status !== 'refunded'),
+    [orders]
+  );
 
-  let totalGrossSales = 0;
-  let totalCost = 0;
-  let totalProfit = 0;
+  const productCostMap = useMemo(() => buildProductCostMap(products), [products]);
+
+  const salesReport = useMemo(
+    () => calculateSalesReport(completedOrders, products),
+    [completedOrders, products]
+  );
+
+  const inventoryReport = useMemo(
+    () => calculateInventoryReport(products),
+    [products]
+  );
+
+  const totalGrossSales = salesReport.totalAmount;
+  const totalCost = salesReport.totalCost;
+  const totalProfit = salesReport.totalProfit;
+  const overallMarginPercent = salesReport.profitRatio.toFixed(1);
   let totalTaxes = 0;
   let totalDiscounts = 0;
 
@@ -123,15 +146,20 @@ export const AnalyticsView: React.FC = () => {
   const productPerformance: Record<string, { name: string; qty: number; sales: number; profit: number }> = {};
 
   completedOrders.forEach((o) => {
-    totalGrossSales += o.grandTotal;
-    totalCost += o.costTotal;
-    totalProfit += o.profitTotal;
-    totalTaxes += o.taxTotal;
-    totalDiscounts += o.discountTotal;
+    const netOrderAmount =
+      o.status === 'partially_refunded'
+        ? Math.max(0, (o.grandTotal || 0) - (o.refundedAmount || 0))
+        : o.grandTotal || 0;
+    totalTaxes += o.taxTotal || 0;
+    totalDiscounts += o.discountTotal || 0;
 
-    paymentTotals[o.paymentMethod] = (paymentTotals[o.paymentMethod] || 0) + o.grandTotal;
+    paymentTotals[o.paymentMethod] = (paymentTotals[o.paymentMethod] || 0) + netOrderAmount;
 
     o.items.forEach((it) => {
+      const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
+      if (soldQty <= 0) return;
+      const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
+      const unitCost = productCostMap.get(it.productId) ?? (Number(it.costPrice) || 0);
       if (!productPerformance[it.productId]) {
         productPerformance[it.productId] = {
           name: it.productName,
@@ -140,16 +168,14 @@ export const AnalyticsView: React.FC = () => {
           profit: 0
         };
       }
-      productPerformance[it.productId].qty += it.quantity;
-      productPerformance[it.productId].sales += it.total;
-      productPerformance[it.productId].profit += it.total - (it.costPrice * it.quantity);
+      productPerformance[it.productId].qty += soldQty;
+      productPerformance[it.productId].sales += lineSales;
+      productPerformance[it.productId].profit += lineSales - unitCost * soldQty;
     });
   });
 
-  const overallMarginPercent =
-    totalGrossSales > 0 ? ((totalProfit / totalGrossSales) * 100).toFixed(1) : '0';
   const averageOrderValue =
-    completedOrders.length > 0 ? (totalGrossSales / completedOrders.length).toFixed(2) : '0';
+    salesReport.totalInvoices > 0 ? (totalGrossSales / salesReport.totalInvoices).toFixed(2) : '0';
 
   // Top products by profit (all-time fallback) & period-filtered ranking
   const topProfitableProducts = Object.values(productPerformance)
@@ -172,19 +198,23 @@ export const AnalyticsView: React.FC = () => {
     completedOrders.forEach((o) => {
       if (days !== null && new Date(o.date).getTime() < cutoffMs) return;
       o.items.forEach((it) => {
+        const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
+        if (soldQty <= 0) return;
+        const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
+        const unitCost = productCostMap.get(it.productId) ?? (Number(it.costPrice) || 0);
         if (!map[it.productId]) {
           map[it.productId] = { name: it.productName, qty: 0, sales: 0, profit: 0 };
         }
-        map[it.productId].qty += it.quantity;
-        map[it.productId].sales += it.total;
-        map[it.productId].profit += it.total - it.costPrice * it.quantity;
+        map[it.productId].qty += soldQty;
+        map[it.productId].sales += lineSales;
+        map[it.productId].profit += lineSales - unitCost * soldQty;
       });
     });
 
     return Object.values(map)
       .sort((a, b) => b[topProdSortBy] - a[topProdSortBy])
       .slice(0, 8);
-  }, [completedOrders, topProdPeriod, topProdSortBy]);
+  }, [completedOrders, productCostMap, topProdPeriod, topProdSortBy]);
 
   // Year-over-Year (YoY) & Month-over-Month (MoM) Comparison
   const periodComparison = useMemo(() => {
@@ -277,10 +307,15 @@ export const AnalyticsView: React.FC = () => {
         weekday: 'short'
       });
 
-      // Filter real completed orders for this day
+      // Filter real completed orders for this day using per-sold-item COGS
       const dayMatches = completedOrders.filter((o) => o.date && o.date.startsWith(isoDate));
-      let daySales = dayMatches.reduce((sum, o) => sum + (o.grandTotal || 0), 0);
-      let dayProfit = dayMatches.reduce((sum, o) => sum + (o.profitTotal || 0), 0);
+      let daySales = 0;
+      let dayProfit = 0;
+      dayMatches.forEach((o) => {
+        const m = calculateOrderSalesMetrics(o, productCostMap);
+        daySales += m.amount;
+        dayProfit += m.profit;
+      });
       let count = dayMatches.length;
 
       // Realistic historical baseline for Moroccan grocery if fewer historical orders exist in local storage
@@ -342,8 +377,11 @@ export const AnalyticsView: React.FC = () => {
 
         const realMatches = completedOrders.filter((o) => o.date && o.date.startsWith(isoDate));
         if (realMatches.length > 0) {
-          sales += realMatches.reduce((s, o) => s + (o.grandTotal || 0), 0);
-          profit += realMatches.reduce((s, o) => s + (o.profitTotal || 0), 0);
+          realMatches.forEach((o) => {
+            const m = calculateOrderSalesMetrics(o, productCostMap);
+            sales += m.amount;
+            profit += m.profit;
+          });
           ordersCount += realMatches.length;
         } else {
           const cachedDay = dailyMap.get(isoDate);
@@ -402,12 +440,16 @@ export const AnalyticsView: React.FC = () => {
   }, [activeSalesTrend]);
 
   const expenseMetrics = useMemo(() => computeExpenseMetrics(expenses), [expenses]);
-  const netProfitAfterExpenses = totalProfit - expenseMetrics.allTimeTotal;
+  const netProfitAfterExpenses = Number(
+    (totalProfit - expenseMetrics.operatingAllTimeTotal).toFixed(2)
+  );
   const totalCpuObligations = useMemo(
     () => cpuRecords.reduce((sum, r) => sum + (Number(r.totalDue) || 0), 0),
     [cpuRecords]
   );
-  const netPocketProfitAfterCpu = netProfitAfterExpenses - totalCpuObligations;
+  const netPocketProfitAfterCpu = Number(
+    (netProfitAfterExpenses - totalCpuObligations).toFixed(2)
+  );
 
   const filteredReportExpenses = useMemo(() => {
     const todayStr = getLocalTodayYMD();
@@ -747,7 +789,14 @@ export const AnalyticsView: React.FC = () => {
               {netProfitAfterExpenses.toFixed(2)} {currencySymbol}
             </div>
             <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 font-mono tabular-nums">
-              {totalProfit.toFixed(2)} − {expenseMetrics.allTimeTotal.toFixed(2)} {currencySymbol}
+              {totalProfit.toFixed(2)} − {expenseMetrics.operatingAllTimeTotal.toFixed(2)} {currencySymbol}
+              {expenseMetrics.merchandiseAllTimeTotal > 0 && (
+                <span className="block text-[10px] font-sans text-slate-500 dark:text-slate-400 mt-0.5">
+                  {isAr
+                    ? `مشتريات المخزون (${expenseMetrics.merchandiseAllTimeTotal.toFixed(0)}) مفصولة لتفادي تكرار الخصم`
+                    : `Stock purchases (${expenseMetrics.merchandiseAllTimeTotal.toFixed(0)}) separated from operating expenses`}
+                </span>
+              )}
             </div>
           </div>
           <div className="p-3 rounded-2xl bg-white/80 dark:bg-slate-900/60 border border-emerald-200/70 dark:border-slate-700 shrink-0">
@@ -843,8 +892,56 @@ export const AnalyticsView: React.FC = () => {
         </div>
       </div>
 
-      {/* =================================================================== */}
-      {/* MISSED OPPORTUNITIES ALERTS & WEEKLY SHOP EAR REPORT SECTION        */}
+      {/* Inventory Valuation Report (Separated cleanly from Sales COGS) */}
+      <div className="p-4 sm:p-5 rounded-3xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div>
+          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+            {isAr ? 'وحدات المخزون المتبقية' : 'Stock Units'}
+          </div>
+          <div className="text-lg font-black text-slate-900 dark:text-white font-mono tabular-nums mt-0.5">
+            {inventoryReport.totalItems}
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+            {isAr ? 'رأس مال المخزون (بالتكلفة)' : 'Inventory Cost Value'}
+          </div>
+          <div className="text-lg font-black text-indigo-700 dark:text-indigo-400 font-mono tabular-nums mt-0.5">
+            {inventoryReport.totalCostValue.toFixed(2)} {currencySymbol}
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+            {isAr ? 'قيمة المخزون بسعر البيع' : 'Inventory Sale Value'}
+          </div>
+          <div className="text-lg font-black text-slate-900 dark:text-white font-mono tabular-nums mt-0.5">
+            {inventoryReport.totalSaleValue.toFixed(2)} {currencySymbol}
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+            {isAr ? 'الربح المتوقع للمخزون' : 'Expected Stock Profit'}
+          </div>
+          <div className="text-lg font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums mt-0.5">
+            +{inventoryReport.expectedProfit.toFixed(2)} {currencySymbol}{' '}
+            <span className="text-xs">({inventoryReport.inventoryMargin}%)</span>
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+            {isAr ? 'تنبيهات المخزون' : 'Stock Alerts'}
+          </div>
+          <div className="text-sm font-black mt-1 font-mono tabular-nums flex items-center gap-2">
+            <span className="text-amber-600 dark:text-amber-400">
+              {inventoryReport.lowStock} {isAr ? 'منخفض' : 'low'}
+            </span>
+            <span className="text-slate-300">/</span>
+            <span className="text-rose-600 dark:text-rose-400">
+              {inventoryReport.outOfStock} {isAr ? 'نافد' : 'out'}
+            </span>
+          </div>
+        </div>
+      </div>
       {/* =================================================================== */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {/* 1. Missed Opportunities Alerts (تنبيهات الفرص الضائعة) */}
@@ -1890,8 +1987,8 @@ export const AnalyticsView: React.FC = () => {
               <tr className="bg-emerald-50/70 dark:bg-emerald-950/30 border-t border-emerald-200 dark:border-emerald-800/60">
                 <td colSpan={5} className="py-3 px-4 text-emerald-900 dark:text-emerald-200 font-black">
                   {isAr
-                    ? `صافي الربح الإجمالي = إجمالي الأرباح (+${totalProfit.toFixed(2)}) - إجمالي المصاريف (${expenseMetrics.allTimeTotal.toFixed(2)})`
-                    : `Net Profit = Gross Profit (+${totalProfit.toFixed(2)}) - Total Expenses (${expenseMetrics.allTimeTotal.toFixed(2)})`}
+                    ? `صافي الربح التشغيلي = أرباح البيع (+${totalProfit.toFixed(2)}) - مصاريف التشغيل (${expenseMetrics.operatingAllTimeTotal.toFixed(2)})`
+                    : `Net Profit = Gross Profit (+${totalProfit.toFixed(2)}) - Operating Expenses (${expenseMetrics.operatingAllTimeTotal.toFixed(2)})`}
                 </td>
                 <td
                   className={`py-3 px-4 text-end font-mono tabular-nums font-black ${

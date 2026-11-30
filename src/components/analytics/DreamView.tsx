@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAlerts';
+import { buildProductCostMap, calculateOrderSalesMetrics } from '../../utils/posLedgerMath';
 import {
   Sparkles,
   TrendingUp,
@@ -127,30 +128,33 @@ export const DreamView: React.FC = () => {
     let allTimeSales = 0;
 
     const monthlyMap = new Map<string, number>();
+    const productCostMap = buildProductCostMap(products);
 
     orders.forEach((o) => {
-      if (o.status !== 'completed') return;
+      if (o.status === 'refunded') return;
       const ms = new Date(o.date).getTime();
       if (Number.isNaN(ms)) return;
-      const profit = o.profitTotal ?? Math.max(0, o.grandTotal - (o.costTotal || 0));
+      const orderMetrics = calculateOrderSalesMetrics(o, productCostMap);
+      const profit = orderMetrics.profit;
+      const saleAmt = orderMetrics.amount;
 
       allTimeGrossProfit += profit;
-      allTimeSales += o.grandTotal;
+      allTimeSales += saleAmt;
       const d = new Date(ms);
       const ymKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       monthlyMap.set(ymKey, (monthlyMap.get(ymKey) || 0) + profit);
 
       if (ms >= todayStart) {
         todayGrossProfit += profit;
-        todaySales += o.grandTotal;
+        todaySales += saleAmt;
       }
       if (ms >= weekStart) {
         weekGrossProfit += profit;
-        weekSales += o.grandTotal;
+        weekSales += saleAmt;
       }
       if (ms >= monthStart) {
         monthGrossProfit += profit;
-        monthSales += o.grandTotal;
+        monthSales += saleAmt;
       }
     });
 
@@ -160,6 +164,7 @@ export const DreamView: React.FC = () => {
     let allTimeExpenses = 0;
 
     expenses.forEach((exp) => {
+      if (exp.category === 'merchandise') return;
       const ms = new Date(exp.date || exp.createdAt).getTime();
       if (Number.isNaN(ms)) return;
       allTimeExpenses += exp.amount;

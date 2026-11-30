@@ -20,15 +20,18 @@ import { hashPosPin, verifyPosPin, toCloudSyncedStaffUser } from '../pinSecurity
 import {
   calculateExpectedCashDrawer,
   allocateSupplierFifoPayment,
-  calculateCustomerCreditBalance
+  calculateCustomerCreditBalance,
+  calculateSalesReport,
+  calculateInventoryReport
 } from '../posLedgerMath';
+import { computeExpenseMetrics, getLocalTodayYMD } from '../expenses';
 import { parseScaleBarcode } from '../scaleBarcode';
 import {
   compactStoreForFirestore,
   mergePosStoreData,
   LocalStoreSyncPayload
 } from '../firestoreSync';
-import { Product, Shift, SupplierInvoice, CreditTransaction } from '../../types';
+import { Product, Shift, SupplierInvoice, CreditTransaction, Expense } from '../../types';
 
 const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
   nameEn: overrides.name,
@@ -239,6 +242,92 @@ describe('POS Financial Ledger Math', () => {
     expect(ledger.totalPaymentsRecorded).toBe(150);
     expect(ledger.computedNetBalance).toBe(350);
     expect(ledger.repaymentRatePct).toBe(30);
+  });
+
+  it('calculates sales profit strictly from sold items COGS without mixing inventory capital', () => {
+    // High warehouse inventory capital (~24,500 DH) must NEVER make sales profit negative (-13700)
+    const products: Product[] = [
+      makeProduct({ id: 'p_tea', name: 'شاي', price: 15, costPrice: 12, stock: 1000, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_oil', name: 'زيت', price: 25, costPrice: 20, stock: 500, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_empty', name: 'زبدة', price: 30, costPrice: 22, stock: 0, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_low', name: 'قهوة', price: 20, costPrice: 15, stock: 3, lowStockThreshold: 5 })
+    ];
+
+    // Exact user scenario: sales = 5965, sold COGS = 4927 => profit = +1038, ratio = 17.4%
+    const invoices = [
+      {
+        id: 'inv_1',
+        status: 'completed' as const,
+        totalAmount: 3000,
+        items: [
+          { productId: 'p_tea', quantity: 100 }, // 100 * 12 = 1200
+          { productId: 'p_oil', quantity: 60 }   // 60 * 20 = 1200
+        ]
+      },
+      {
+        id: 'inv_2',
+        status: 'completed' as const,
+        totalAmount: 2965,
+        items: [
+          { productId: 'p_tea', quantity: 100 }, // 100 * 12 = 1200
+          { productId: 'p_oil', quantity: 60 },  // 60 * 20 = 1200
+          { productId: 'p_empty', quantity: 5 }, // 5 * 22 = 110
+          { productId: 'p_low', quantity: 1.133333 } // ~17 -> sum = 4927
+        ]
+      },
+      // Refunded order must be excluded cleanly
+      {
+        id: 'inv_refunded',
+        status: 'refunded' as const,
+        totalAmount: 800,
+        items: [{ productId: 'p_tea', quantity: 50 }]
+      }
+    ];
+
+    const sales = calculateSalesReport(invoices, products);
+    expect(sales.totalAmount).toBe(5965);
+    expect(sales.totalCost).toBe(4927);
+    expect(sales.totalProfit).toBe(1038);
+    expect(sales.profitRatio).toBe(17.4);
+    expect(sales.totalInvoices).toBe(2);
+
+    const inv = calculateInventoryReport(products);
+    // Stock: tea(1000*12=12000, 1000*15=15000) + oil(500*20=10000, 500*25=12500) + empty(0) + low(3*15=45, 3*20=60)
+    expect(inv.totalItems).toBe(1503);
+    expect(inv.totalCostValue).toBe(22045);
+    expect(inv.totalSaleValue).toBe(27560);
+    expect(inv.expectedProfit).toBe(5515);
+    expect(inv.outOfStock).toBe(1);
+    expect(inv.lowStock).toBe(1);
+  });
+
+  it('separates wholesale merchandise stock purchases from operating expenses', () => {
+    const today = getLocalTodayYMD();
+    const expenses: Expense[] = [
+      {
+        id: 'e1',
+        name: 'شراء بضاعة بالجملة (مخزون)',
+        category: 'merchandise',
+        amount: 14738,
+        date: today,
+        createdAt: `${today}T10:00:00.000Z`
+      },
+      {
+        id: 'e2',
+        name: 'فاتورة الكهرباء',
+        category: 'electricity',
+        amount: 180,
+        date: today,
+        createdAt: `${today}T12:00:00.000Z`
+      }
+    ];
+
+    const metrics = computeExpenseMetrics(expenses);
+    expect(metrics.allTimeTotal).toBe(14918);
+    expect(metrics.merchandiseAllTimeTotal).toBe(14738);
+    expect(metrics.operatingAllTimeTotal).toBe(180);
+    // Net profit with 1038 gross sales profit & 180 operating expense stays positive (+858), never -13700!
+    expect(1038 - metrics.operatingAllTimeTotal).toBe(858);
   });
 });
 

@@ -97,12 +97,19 @@ export const PeriodProfitTargetPanel: React.FC<PeriodProfitTargetPanelProps> = (
   }, [products]);
 
   const completedOrders = useMemo(
-    () => orders.filter((o) => o.status === 'completed'),
+    () => orders.filter((o) => o.status !== 'refunded'),
     [orders]
   );
 
   const modeMeta = getMarketModeMeta(marketMode);
   const costShockFactor = modeMeta.costShockFactor;
+
+  const getOrderNetSales = (o: Order): number => {
+    const raw = Number(o.grandTotal) || 0;
+    const refunded =
+      o.status === 'partially_refunded' ? Math.max(0, Number(o.refundedAmount) || 0) : 0;
+    return Math.max(0, raw - refunded);
+  };
 
   const computeOrderRealCost = (o: Order): number => {
     if (o.items && o.items.length > 0) {
@@ -112,7 +119,8 @@ export const PeriodProfitTargetPanel: React.FC<PeriodProfitTargetPanelProps> = (
           liveCost !== undefined
             ? liveCost
             : Number(it.costPrice) || 0;
-        return sum + unitCost * costShockFactor * (Number(it.quantity) || 0);
+        const soldQty = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
+        return sum + unitCost * costShockFactor * soldQty;
       }, 0);
     }
     return (Number(o.costTotal) || 0) * costShockFactor;
@@ -123,7 +131,7 @@ export const PeriodProfitTargetPanel: React.FC<PeriodProfitTargetPanelProps> = (
     let allSales = 0;
     let allCost = 0;
     completedOrders.forEach((o) => {
-      allSales += Number(o.grandTotal) || 0;
+      allSales += getOrderNetSales(o);
       allCost += computeOrderRealCost(o);
     });
     if (allSales > 0 && allSales > allCost) {
@@ -152,9 +160,12 @@ export const PeriodProfitTargetPanel: React.FC<PeriodProfitTargetPanelProps> = (
     Math.max(0, Number(dailyFixedExpenses?.otherPerDay ?? DEFAULT_DAILY_FIXED_EXPENSES.otherPerDay) || 0);
 
   const expenseMetrics = useMemo(() => computeExpenseMetrics(expenses), [expenses]);
-  const monthlyExpenses = fixedDailyTotal * 30 + expenseMetrics.monthTotal;
-  const dailyExpenses = fixedDailyTotal + expenseMetrics.todayTotal + (expenseMetrics.monthTotal - expenseMetrics.todayTotal) / 30;
-  const yearlyExpenses = fixedDailyTotal * 365 + expenseMetrics.monthTotal * 12;
+  const monthlyExpenses = fixedDailyTotal * 30 + expenseMetrics.operatingMonthTotal;
+  const dailyExpenses =
+    fixedDailyTotal +
+    expenseMetrics.operatingTodayTotal +
+    (expenseMetrics.operatingMonthTotal - expenseMetrics.operatingTodayTotal) / 30;
+  const yearlyExpenses = fixedDailyTotal * 365 + expenseMetrics.operatingMonthTotal * 12;
 
   // Subscriptions = CPU Tax + AMO + CNSS Retirement (Quarterly / 3 => Monthly)
   const subscriptionsBreakdown = useMemo(() => {
@@ -197,7 +208,7 @@ export const PeriodProfitTargetPanel: React.FC<PeriodProfitTargetPanelProps> = (
 
     completedOrders.forEach((o) => {
       if (getOrderLocalYMD(o.date) === todayYMD) {
-        sales += Number(o.grandTotal) || 0;
+        sales += getOrderNetSales(o);
         cost += computeOrderRealCost(o);
         ordersCount++;
       }
@@ -251,7 +262,7 @@ export const PeriodProfitTargetPanel: React.FC<PeriodProfitTargetPanelProps> = (
     completedOrders.forEach((o) => {
       const ymd = getOrderLocalYMD(o.date);
       if (ymd.startsWith(monthPrefix)) {
-        sales += Number(o.grandTotal) || 0;
+        sales += getOrderNetSales(o);
         cost += computeOrderRealCost(o);
         ordersCount++;
       }
@@ -345,7 +356,7 @@ export const PeriodProfitTargetPanel: React.FC<PeriodProfitTargetPanelProps> = (
       const ymd = getOrderLocalYMD(o.date);
       if (!ymd.startsWith(yearPrefix)) return;
 
-      const s = Number(o.grandTotal) || 0;
+      const s = getOrderNetSales(o);
       const c = computeOrderRealCost(o);
       yearSales += s;
       yearCost += c;

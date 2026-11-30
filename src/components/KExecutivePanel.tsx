@@ -14,6 +14,11 @@ import {
   Wallet
 } from 'lucide-react';
 import { computeExpenseMetrics } from '../utils/expenses';
+import {
+  buildProductCostMap,
+  calculateInventoryReport,
+  calculateSalesReport
+} from '../utils/posLedgerMath';
 
 interface KExecutivePanelProps {
   isOpen: boolean;
@@ -55,23 +60,22 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
   }, [isOpen, onClose]);
 
   const metrics = useMemo(() => {
-    const completedOrders = orders.filter((o) => o.status === 'completed');
-
-    let totalGrossSales = 0;
-    let totalCost = 0;
-    let totalProfit = 0;
+    const activeOrders = orders.filter((o) => o.status !== 'refunded');
+    const productCostMap = buildProductCostMap(products);
+    const salesReport = calculateSalesReport(activeOrders, products);
+    const inventoryReport = calculateInventoryReport(products);
 
     const productSalesMap: Record<
       string,
       { id: string; name: string; qty: number; sales: number; profit: number }
     > = {};
 
-    completedOrders.forEach((o) => {
-      totalGrossSales += o.grandTotal || 0;
-      totalCost += o.costTotal || 0;
-      totalProfit += o.profitTotal || 0;
-
+    activeOrders.forEach((o) => {
       o.items.forEach((it) => {
+        const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
+        if (soldQty <= 0) return;
+        const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
+        const unitCost = productCostMap.get(it.productId) ?? (Number(it.costPrice) || 0);
         if (!productSalesMap[it.productId]) {
           productSalesMap[it.productId] = {
             id: it.productId,
@@ -81,47 +85,27 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
             profit: 0
           };
         }
-        productSalesMap[it.productId].qty += it.quantity;
-        productSalesMap[it.productId].sales += it.total;
-        productSalesMap[it.productId].profit += it.total - it.costPrice * it.quantity;
+        productSalesMap[it.productId].qty += soldQty;
+        productSalesMap[it.productId].sales += lineSales;
+        productSalesMap[it.productId].profit += lineSales - unitCost * soldQty;
       });
     });
-
-    const profitMarginPct =
-      totalGrossSales > 0 ? (totalProfit / totalGrossSales) * 100 : 0;
-
-    let inventoryCostValue = 0;
-    let inventoryRetailValue = 0;
-    let outOfStockCount = 0;
-    let totalUnitsInStock = 0;
-
-    products.forEach((p) => {
-      const stock = Math.max(0, p.stock || 0);
-      totalUnitsInStock += stock;
-      inventoryCostValue += (p.costPrice || 0) * stock;
-      inventoryRetailValue += (p.price || 0) * stock;
-      if (stock <= 0) outOfStockCount++;
-    });
-
-    const expectedInventoryProfit = inventoryRetailValue - inventoryCostValue;
-    const inventoryMarginPct =
-      inventoryRetailValue > 0 ? (expectedInventoryProfit / inventoryRetailValue) * 100 : 0;
 
     const allSoldProducts = Object.values(productSalesMap);
 
     return {
-      completedCount: completedOrders.length,
-      totalGrossSales,
-      totalCost,
-      totalProfit,
-      profitMarginPct,
+      completedCount: salesReport.totalInvoices,
+      totalGrossSales: salesReport.totalAmount,
+      totalCost: salesReport.totalCost,
+      totalProfit: salesReport.totalProfit,
+      profitMarginPct: salesReport.profitRatio,
       totalProductsCount: products.length,
-      totalUnitsInStock,
-      inventoryCostValue,
-      inventoryRetailValue,
-      expectedInventoryProfit,
-      inventoryMarginPct,
-      outOfStockCount,
+      totalUnitsInStock: inventoryReport.totalItems,
+      inventoryCostValue: inventoryReport.totalCostValue,
+      inventoryRetailValue: inventoryReport.totalSaleValue,
+      expectedInventoryProfit: inventoryReport.expectedProfit,
+      inventoryMarginPct: inventoryReport.inventoryMargin,
+      outOfStockCount: inventoryReport.outOfStock,
       allSoldProducts
     };
   }, [orders, products]);
@@ -137,7 +121,9 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
   }, [metrics.allSoldProducts, bestSellerSort]);
 
   const expenseMetrics = useMemo(() => computeExpenseMetrics(expenses), [expenses]);
-  const netProfitAfterExpenses = metrics.totalProfit - expenseMetrics.allTimeTotal;
+  const netProfitAfterExpenses = Number(
+    (metrics.totalProfit - expenseMetrics.operatingAllTimeTotal).toFixed(2)
+  );
 
   if (!isOpen) return null;
 
@@ -347,7 +333,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                   <span className="text-xs font-semibold ms-1">{currencySymbol}</span>
                 </div>
                 <div className="text-[10px] text-slate-600 dark:text-slate-300 mt-1 font-mono tabular-nums">
-                  {formatNum(metrics.totalProfit)} − {formatNum(expenseMetrics.allTimeTotal)} {currencySymbol}
+                  {formatNum(metrics.totalProfit)} − {formatNum(expenseMetrics.operatingAllTimeTotal)} {currencySymbol}
                 </div>
               </div>
 

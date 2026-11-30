@@ -3,6 +3,13 @@ import { jsPDF } from 'jspdf';
 import { Order, Product, Category, StoreSettings, Expense } from '../types';
 import { drawStoreLogoBadge, saveCanvasAsPaginatedA4Pdf, triggerPdfDownload } from './pdfReport';
 import { BourseProductStock, BourseSnapshot } from './bourseEngine';
+import {
+  buildProductCostMap,
+  calculateInventoryReport,
+  calculateOrderSalesMetrics,
+  calculateSalesReport
+} from './posLedgerMath';
+import { computeExpenseMetrics } from './expenses';
 
 export interface ReplenishmentOrderLine {
   productId: string;
@@ -44,23 +51,28 @@ function downloadWorkbook(wb: XLSX.WorkBook, filename: string) {
 export function exportOrdersToExcel(
   orders: Order[],
   currencySymbol: string,
-  language: 'ar' | 'fr' | 'en'
+  language: 'ar' | 'fr' | 'en',
+  products: Product[] = []
 ): string {
   const isAr = language === 'ar';
-  const rows = orders.map((o, idx) => ({
-    '#': idx + 1,
-    [isAr ? 'رقم الفاتورة' : 'Order #']: o.orderNumber,
-    [isAr ? 'التاريخ' : 'Date']: o.date ? o.date.slice(0, 16).replace('T', ' ') : '',
-    [isAr ? 'الفرع' : 'Branch']: o.branchName || '',
-    [isAr ? 'الكاشير' : 'Cashier']: o.cashierName || '',
-    [isAr ? 'العميل' : 'Customer']: o.customerName || (isAr ? 'عميل نقدي' : 'Walk-in'),
-    [isAr ? 'طريقة الدفع' : 'Payment']: o.paymentMethod,
-    [isAr ? 'عدد الأصناف' : 'Items']: o.items.length,
-    [isAr ? `الإجمالي (${currencySymbol})` : `Total (${currencySymbol})`]: Number(o.grandTotal.toFixed(2)),
-    [isAr ? `التكلفة (${currencySymbol})` : `Cost (${currencySymbol})`]: Number(o.costTotal.toFixed(2)),
-    [isAr ? `الربح (${currencySymbol})` : `Profit (${currencySymbol})`]: Number(o.profitTotal.toFixed(2)),
-    [isAr ? 'الحالة' : 'Status']: o.status
-  }));
+  const productCostMap = buildProductCostMap(products);
+  const rows = orders.map((o, idx) => {
+    const metrics = calculateOrderSalesMetrics(o, productCostMap);
+    return {
+      '#': idx + 1,
+      [isAr ? 'رقم الفاتورة' : 'Order #']: o.orderNumber,
+      [isAr ? 'التاريخ' : 'Date']: o.date ? o.date.slice(0, 16).replace('T', ' ') : '',
+      [isAr ? 'الفرع' : 'Branch']: o.branchName || '',
+      [isAr ? 'الكاشير' : 'Cashier']: o.cashierName || '',
+      [isAr ? 'العميل' : 'Customer']: o.customerName || (isAr ? 'عميل نقدي' : 'Walk-in'),
+      [isAr ? 'طريقة الدفع' : 'Payment']: o.paymentMethod,
+      [isAr ? 'عدد الأصناف' : 'Items']: o.items.length,
+      [isAr ? `الإجمالي (${currencySymbol})` : `Total (${currencySymbol})`]: metrics.amount,
+      [isAr ? `التكلفة (${currencySymbol})` : `Cost (${currencySymbol})`]: metrics.cost,
+      [isAr ? `الربح (${currencySymbol})` : `Profit (${currencySymbol})`]: metrics.profit,
+      [isAr ? 'الحالة' : 'Status']: o.status
+    };
+  });
 
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
@@ -72,13 +84,16 @@ export function exportOrdersToExcel(
 
 export function exportOrdersToPdf(params: {
   orders: Order[];
+  products?: Product[];
   settings: StoreSettings;
   currencySymbol: string;
   language: 'ar' | 'fr' | 'en';
   filterSummary?: string;
 }): string {
-  const { orders, settings, currencySymbol, language, filterSummary } = params;
+  const { orders, products = [], settings, currencySymbol, language, filterSummary } = params;
   const isAr = language === 'ar';
+  const productCostMap = buildProductCostMap(products);
+  const salesSummary = calculateSalesReport(orders, products);
   const capped = orders.slice(0, 80);
 
   const width = 794;
@@ -152,8 +167,8 @@ export function exportOrdersToPdf(params: {
 
   curY += 104;
 
-  const totalRev = orders.filter((o) => o.status === 'completed').reduce((s, o) => s + o.grandTotal, 0);
-  const totalProfit = orders.filter((o) => o.status === 'completed').reduce((s, o) => s + o.profitTotal, 0);
+  const totalRev = salesSummary.totalAmount;
+  const totalProfit = salesSummary.totalProfit;
 
   ctx.fillStyle = '#ecfdf5';
   ctx.fillRect(padX, curY, contentW, 44);
@@ -161,8 +176,8 @@ export function exportOrdersToPdf(params: {
   ctx.strokeRect(padX, curY, contentW, 44);
   drawText(
     isAr
-      ? `عدد الفواتير: ${orders.length} · إجمالي المبيعات: ${totalRev.toFixed(2)} ${currencySymbol} · الأرباح: +${totalProfit.toFixed(2)} ${currencySymbol}`
-      : `Orders: ${orders.length} · Gross Sales: ${totalRev.toFixed(2)} ${currencySymbol} · Profit: +${totalProfit.toFixed(2)} ${currencySymbol}`,
+      ? `عدد الفواتير: ${salesSummary.totalInvoices} · إجمالي المبيعات: ${totalRev.toFixed(2)} ${currencySymbol} · الأرباح: ${totalProfit >= 0 ? '+' : ''}${totalProfit.toFixed(2)} ${currencySymbol}`
+      : `Orders: ${salesSummary.totalInvoices} · Gross Sales: ${totalRev.toFixed(2)} ${currencySymbol} · Profit: ${totalProfit >= 0 ? '+' : ''}${totalProfit.toFixed(2)} ${currencySymbol}`,
     startEdge - (isAr ? 14 : -14),
     curY + 26,
     { font: 'bold 12px "Cairo", sans-serif', color: '#065f46', maxWidth: contentW - 28 }
@@ -203,6 +218,7 @@ export function exportOrdersToPdf(params: {
   curY += rowH;
 
   capped.forEach((o, idx) => {
+    const metrics = calculateOrderSalesMetrics(o, productCostMap);
     ctx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
     ctx.fillRect(padX, curY, contentW, rowH);
     ctx.strokeStyle = '#e2e8f0';
@@ -212,10 +228,10 @@ export function exportOrdersToPdf(params: {
     drawText(o.date ? o.date.slice(0, 10) : '-', cols.date, curY + 18, { font: '10px monospace', align: 'center', color: '#475569' });
     drawText(o.customerName || (isAr ? 'عميل نقدي' : 'Walk-in'), cols.cust, curY + 18, { font: '10px "Cairo", sans-serif', align: 'center', maxWidth: 120 });
     drawText(o.paymentMethod, cols.pay, curY + 18, { font: '10px monospace', align: 'center', color: '#334155' });
-    drawText(`${o.grandTotal.toFixed(2)}`, cols.total, curY + 18, { font: 'bold 10px monospace', align: 'center' });
-    drawText(`+${o.profitTotal.toFixed(2)}`, cols.profit, curY + 18, {
+    drawText(`${metrics.amount.toFixed(2)}`, cols.total, curY + 18, { font: 'bold 10px monospace', align: 'center' });
+    drawText(`${metrics.profit >= 0 ? '+' : ''}${metrics.profit.toFixed(2)}`, cols.profit, curY + 18, {
       font: 'bold 10px monospace',
-      color: o.profitTotal >= 0 ? '#059669' : '#dc2626',
+      color: metrics.profit >= 0 ? '#059669' : '#dc2626',
       align: isAr ? 'left' : 'right'
     });
     curY += rowH;
@@ -341,8 +357,9 @@ export function exportInventoryToPdf(params: {
 
   curY += 104;
 
-  const totalCostVal = products.reduce((s, p) => s + p.stock * p.costPrice, 0);
-  const totalRetailVal = products.reduce((s, p) => s + p.stock * p.price, 0);
+  const invSummary = calculateInventoryReport(products);
+  const totalCostVal = invSummary.totalCostValue;
+  const totalRetailVal = invSummary.totalSaleValue;
 
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(padX, curY, contentW, 42);
@@ -608,15 +625,15 @@ export function buildScheduledFinancialEmailHtml(params: {
   currencySymbol: string;
 }): string {
   const { settings, orders, expenses, products, currencySymbol } = params;
-  const completed = orders.filter((o) => o.status === 'completed');
-  const totalSales = completed.reduce((s, o) => s + o.grandTotal, 0);
-  const grossProfit = completed.reduce((s, o) => s + o.profitTotal, 0);
-  const totalExpenses = expenses.reduce((s, e) => s + (e.amount || 0), 0);
+  const salesReport = calculateSalesReport(orders, products);
+  const invReport = calculateInventoryReport(products);
+  const expMetrics = computeExpenseMetrics(expenses);
+  const totalSales = salesReport.totalAmount;
+  const grossProfit = salesReport.totalProfit;
+  const totalExpenses = expMetrics.operatingAllTimeTotal;
   const netProfit = grossProfit - totalExpenses;
-  const criticalCount = products.filter(
-    (p) => p.lowStockThreshold > 0 && p.stock <= p.lowStockThreshold * 0.2
-  ).length;
-  const lowCount = products.filter((p) => p.stock <= p.lowStockThreshold).length;
+  const criticalCount = invReport.outOfStock;
+  const lowCount = invReport.lowStock;
 
   return `
   <div dir="rtl" style="font-family: 'Segoe UI', Tahoma, Arial, sans-serif; max-width: 640px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
@@ -628,7 +645,7 @@ export function buildScheduledFinancialEmailHtml(params: {
       <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px;">
         <tr>
           <td style="padding: 12px; background: #f8fafc; border: 1px solid #e2e8f0; width: 50%;">
-            <div style="font-size: 12px; color: #64748b;">إجمالي المبيعات (${completed.length} فاتورة)</div>
+            <div style="font-size: 12px; color: #64748b;">إجمالي المبيعات (${salesReport.totalInvoices} فاتورة)</div>
             <div style="font-size: 18px; font-weight: bold; color: #059669;">${totalSales.toFixed(2)} ${currencySymbol}</div>
           </td>
           <td style="padding: 12px; background: #f8fafc; border: 1px solid #e2e8f0; width: 50%;">

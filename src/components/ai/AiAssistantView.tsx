@@ -36,6 +36,8 @@ import {
 } from 'lucide-react';
 import { Product } from '../../types';
 import { exportAiFinancialTaxPdf } from '../../utils/exportReports';
+import { calculateInventoryReport, calculateSalesReport } from '../../utils/posLedgerMath';
+import { computeExpenseMetrics } from '../../utils/expenses';
 import {
   speakAiText,
   stopAiSpeech,
@@ -175,18 +177,23 @@ export const AiAssistantView: React.FC = () => {
 
   // Core Financial & Operational Snapshots
   const metrics = useMemo(() => {
-    const completed = orders.filter((o) => o.status === 'completed');
+    const activeOrders = orders.filter((o) => o.status !== 'refunded');
     const now = Date.now();
-    const last30dOrders = completed.filter((o) => now - new Date(o.date).getTime() <= 30 * 86_400_000);
+    const last30dOrders = activeOrders.filter((o) => now - new Date(o.date).getTime() <= 30 * 86_400_000);
 
-    const totalRevenue = completed.reduce((s, o) => s + o.grandTotal, 0);
-    const totalGrossProfit = completed.reduce((s, o) => s + o.profitTotal, 0);
-    const marginPct = totalRevenue > 0 ? (totalGrossProfit / totalRevenue) * 100 : 0;
-    const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
+    const salesReport = calculateSalesReport(activeOrders, products);
+    const inventoryReport = calculateInventoryReport(products);
+    const expenseSummary = computeExpenseMetrics(expenses);
+
+    const totalRevenue = salesReport.totalAmount;
+    const totalGrossProfit = salesReport.totalProfit;
+    const marginPct = salesReport.profitRatio;
+    const totalExpenses = expenseSummary.operatingAllTimeTotal;
     const netProfitBeforeTax = totalGrossProfit - totalExpenses;
 
     const expenseByCategory: Record<string, number> = {};
     expenses.forEach((e) => {
+      if (e.category === 'merchandise') return;
       expenseByCategory[e.category] = (expenseByCategory[e.category] || 0) + e.amount;
     });
 
@@ -203,7 +210,10 @@ export const AiAssistantView: React.FC = () => {
     const qtySold30d: Record<string, number> = {};
     last30dOrders.forEach((o) => {
       o.items.forEach((it) => {
-        qtySold30d[it.productId] = (qtySold30d[it.productId] || 0) + it.quantity;
+        const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
+        if (soldQty > 0) {
+          qtySold30d[it.productId] = (qtySold30d[it.productId] || 0) + soldQty;
+        }
       });
     });
 
@@ -229,7 +239,7 @@ export const AiAssistantView: React.FC = () => {
       .filter((r) => r.status === 'paid')
       .reduce((s, r) => s + r.totalDue, 0);
     const annualPatente = cpuSettings.annualPatenteTax || 0;
-    const totalInventoryCost = products.reduce((s, p) => s + Math.max(0, p.stock) * p.costPrice, 0);
+    const totalInventoryCost = inventoryReport.totalCostValue;
 
     // Daily break-even revenue needed to cover expenses + annual Patente/CPU reserve
     const effectiveMargin = Math.max(0.12, marginPct / 100);
@@ -237,7 +247,7 @@ export const AiAssistantView: React.FC = () => {
     const dailyBreakEvenSales = monthlyFixedOverhead / 30 / effectiveMargin;
 
     return {
-      ordersCount: completed.length,
+      ordersCount: salesReport.totalInvoices,
       totalRevenue,
       totalGrossProfit,
       marginPct,

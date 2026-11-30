@@ -79,31 +79,39 @@ export const SmartDreamGoalBanner: React.FC<SmartDreamGoalBannerProps> = ({
     const costShock = modeMeta.costShockFactor;
 
     orders.forEach((o) => {
-      if (o.status !== 'completed') return;
+      if (o.status === 'refunded') return;
       const ms = new Date(o.date).getTime();
       if (Number.isNaN(ms)) return;
+      const refunded =
+        o.status === 'partially_refunded' ? Math.max(0, Number(o.refundedAmount) || 0) : 0;
+      const netSale = Math.max(0, (Number(o.grandTotal) || 0) - refunded);
       const liveCost =
         o.items && o.items.length > 0
-          ? o.items.reduce(
-              (s, it) => s + (prodCostMap.get(it.productId) ?? (Number(it.costPrice) || 0)) * costShock * (Number(it.quantity) || 0),
-              0
-            )
+          ? o.items.reduce((s, it) => {
+              const soldQty = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
+              return (
+                s +
+                (prodCostMap.get(it.productId) ?? (Number(it.costPrice) || 0)) *
+                  costShock *
+                  soldQty
+              );
+            }, 0)
           : (Number(o.costTotal) || 0) * costShock;
-      const profit = o.grandTotal - liveCost;
+      const profit = netSale - liveCost;
 
-      allTimeSales += o.grandTotal;
+      allTimeSales += netSale;
       allTimeProfit += profit;
 
       if (ms >= todayStart) {
-        todaySales += o.grandTotal;
+        todaySales += netSale;
         todayProfit += profit;
       }
       if (ms >= weekStart) {
-        weekSales += o.grandTotal;
+        weekSales += netSale;
         weekProfit += profit;
       }
       if (ms >= monthStart) {
-        monthSales += o.grandTotal;
+        monthSales += netSale;
         monthProfit += profit;
       }
     });
@@ -121,6 +129,7 @@ export const SmartDreamGoalBanner: React.FC<SmartDreamGoalBannerProps> = ({
     let allTimeExpenses = fixedDaily * 30;
 
     expenses.forEach((exp) => {
+      if (exp.category === 'merchandise') return;
       const ms = new Date(exp.date || exp.createdAt).getTime();
       if (Number.isNaN(ms)) return;
       allTimeExpenses += exp.amount;

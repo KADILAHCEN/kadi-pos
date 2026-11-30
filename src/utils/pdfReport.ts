@@ -1,9 +1,10 @@
 import { jsPDF } from 'jspdf';
-import { Order, StoreSettings, Branch, Expense, CpuQuarterRecord, CpuTaxSettings, DeliveryZone } from '../types';
+import { Order, Product, StoreSettings, Branch, Expense, CpuQuarterRecord, CpuTaxSettings, DeliveryZone } from '../types';
 import { CustomerDebtInvoiceData } from './debtInvoice';
 import { getExpenseCategoryLabel } from './expenses';
 import { getQuarterLabel, RetirementProgressSummary } from './cpuTax';
 import { cleanPhoneForWhatsApp, openExternalLinkSafely } from './remoteCatalog';
+import { buildProductCostMap, calculateOrderSalesMetrics, calculateSalesReport } from './posLedgerMath';
 
 const preloadedLogoCache = new Map<string, HTMLImageElement>();
 
@@ -180,6 +181,7 @@ export function saveCanvasAsPaginatedA4Pdf(
 export interface DailyPdfReportInput {
   orders: Order[];
   expenses?: Expense[];
+  products?: Product[];
   settings: StoreSettings;
   activeBranch: Branch;
   cashierName?: string;
@@ -196,6 +198,7 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
   const {
     orders,
     expenses = [],
+    products = [],
     settings,
     activeBranch,
     cashierName,
@@ -210,19 +213,22 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
   const dayExpenses = expenses.filter((exp) =>
     exp.date ? exp.date.slice(0, 10) === targetDate : false
   );
-  const dayExpensesTotal = dayExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  // Deduct operating expenses only (exclude wholesale merchandise purchases so stock capital is never double-counted)
+  const dayExpensesTotal = dayExpenses
+    .filter((e) => e.category !== 'merchandise')
+    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
-  // Filter completed orders for the target date
-  let dayOrders = orders.filter((o) => {
-    if (o.status !== 'completed') return false;
+  const dayOrders = orders.filter((o) => {
+    if (o.status === 'refunded') return false;
     const d = o.date ? o.date.slice(0, 10) : '';
     return d === targetDate;
   });
 
-  // Fallback: if caller passed dashboard today and no orders happened today yet, still summarize today (0s) cleanly
-  let revenue = 0;
-  let cost = 0;
-  let profit = 0;
+  const productCostMap = buildProductCostMap(products);
+  const salesReport = calculateSalesReport(dayOrders, products);
+  const revenue = salesReport.totalAmount;
+  const cost = salesReport.totalCost;
+  const profit = salesReport.totalProfit;
   let taxes = 0;
   let discounts = 0;
 
@@ -240,9 +246,7 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
   > = {};
 
   dayOrders.forEach((o) => {
-    revenue += o.grandTotal || 0;
-    cost += o.costTotal || 0;
-    profit += o.profitTotal || 0;
+    const orderMetrics = calculateOrderSalesMetrics(o, productCostMap);
     taxes += o.taxTotal || 0;
     discounts += o.discountTotal || 0;
 
@@ -251,9 +255,13 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
       paymentMethods[pm] = { count: 0, total: 0 };
     }
     paymentMethods[pm].count += 1;
-    paymentMethods[pm].total += o.grandTotal || 0;
+    paymentMethods[pm].total += orderMetrics.amount;
 
     o.items.forEach((it) => {
+      const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
+      if (soldQty <= 0) return;
+      const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
+      const unitCost = productCostMap.get(it.productId) ?? (Number(it.costPrice) || 0);
       if (!productSalesMap[it.productId]) {
         productSalesMap[it.productId] = {
           name: it.productName,
@@ -262,9 +270,9 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
           profit: 0
         };
       }
-      productSalesMap[it.productId].qty += it.quantity;
-      productSalesMap[it.productId].revenue += it.total;
-      productSalesMap[it.productId].profit += it.total - it.costPrice * it.quantity;
+      productSalesMap[it.productId].qty += soldQty;
+      productSalesMap[it.productId].revenue += lineSales;
+      productSalesMap[it.productId].profit += lineSales - unitCost * soldQty;
     });
   });
 
@@ -272,8 +280,8 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
     .sort((a, b) => b.revenue - a.revenue)
     .slice(0, 8);
 
-  const aov = dayOrders.length > 0 ? revenue / dayOrders.length : 0;
-  const margin = revenue > 0 ? (profit / revenue) * 100 : 0;
+  const aov = salesReport.totalInvoices > 0 ? revenue / salesReport.totalInvoices : 0;
+  const margin = salesReport.profitRatio;
   const netProfitAfterExpenses = profit - dayExpensesTotal;
 
   // Render crisp high-resolution A4 canvas (dynamically sized to include Section 4: Expenses Table)

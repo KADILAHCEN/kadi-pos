@@ -471,8 +471,9 @@ export function buildWeeklyTrendSummary(params: {
     }
   });
 
-  // Aggregate logged expenses into weekly buckets and daily 14d buckets
+  // Aggregate operating expenses only (exclude merchandise purchases already reflected in per-item COGS)
   expenses.forEach((exp) => {
+    if (exp.category === 'merchandise') return;
     const ymd = toLocalYMD(exp.date || exp.createdAt);
     if (!ymd) return;
     const amt = Math.max(0, Number(exp.amount) || 0);

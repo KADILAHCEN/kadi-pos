@@ -2,6 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { getExpenseCategoryLabel, getLocalTodayYMD } from '../../utils/expenses';
+import {
+  buildProductCostMap,
+  calculateOrderSalesMetrics,
+  calculateSalesReport
+} from '../../utils/posLedgerMath';
 import { Shift } from '../../types';
 import { DailySalesReportModal } from '../analytics/DailySalesReportModal';
 import {
@@ -174,6 +179,8 @@ export const ShiftsView: React.FC = () => {
         (o.status === 'refunded' || o.status === 'partially_refunded')
     );
 
+    const productCostMap = buildProductCostMap(products);
+
     let liveCashSales = 0;
     let liveCardSales = 0;
     let liveApplePaySales = 0;
@@ -191,9 +198,10 @@ export const ShiftsView: React.FC = () => {
     };
 
     activeOrders.forEach((o) => {
-      liveGrossSales += o.grandTotal;
+      const orderMetrics = calculateOrderSalesMetrics(o, productCostMap);
+      liveGrossSales += orderMetrics.amount;
       liveTaxes += o.taxTotal;
-      liveCostOfGoods += o.costTotal || 0;
+      liveCostOfGoods += orderMetrics.cost;
 
       if (o.paymentMethod === 'cash') {
         liveCashSales += o.grandTotal;
@@ -229,7 +237,10 @@ export const ShiftsView: React.FC = () => {
         new Date(e.createdAt).getTime() >= shiftStartTime ||
         e.date >= shiftStartDateStr
     );
-    const liveExpenses = shiftExpensesList.reduce((sum, e) => sum + e.amount, 0);
+    // Operating expenses only (exclude wholesale merchandise purchases already accounted in COGS)
+    const liveExpenses = shiftExpensesList
+      .filter((e) => e.category !== 'merchandise')
+      .reduce((sum, e) => sum + e.amount, 0);
 
     let totalPayIns = 0;
     let totalPayOuts = 0;
@@ -272,7 +283,7 @@ export const ShiftsView: React.FC = () => {
       baseExpectedCash: Number(baseExpectedCash.toFixed(2)),
       expectedCashInDrawer: Number(expectedCashWithOptionalCredit.toFixed(2))
     };
-  }, [currentShift, orders, expenses, creditTransactions, includeCreditCollections]);
+  }, [currentShift, orders, products, expenses, creditTransactions, includeCreditCollections]);
 
   const eodSummaryData = useMemo(() => {
     const todayYMD = getLocalTodayYMD();
@@ -280,7 +291,7 @@ export const ShiftsView: React.FC = () => {
     const shiftStartDateStr = toLocalYMD(currentShift.openedAt) || currentShift.openedAt.slice(0, 10);
 
     const scopeOrders = orders.filter((o) => {
-      if (o.status !== 'completed') return false;
+      if (o.status === 'refunded') return false;
       if (eodScope === 'shift') {
         return new Date(o.date).getTime() >= shiftStartTime;
       }
@@ -288,6 +299,7 @@ export const ShiftsView: React.FC = () => {
     });
 
     const scopeExpenses = expenses.filter((e) => {
+      if (e.category === 'merchandise') return false;
       if (eodScope === 'shift') {
         return new Date(e.createdAt).getTime() >= shiftStartTime || e.date >= shiftStartDateStr;
       }
@@ -295,9 +307,11 @@ export const ShiftsView: React.FC = () => {
       return expDay === todayYMD;
     });
 
-    let grossSales = 0;
+    const productCostMap = buildProductCostMap(products);
+    const scopeReport = calculateSalesReport(scopeOrders, products);
+    let grossSales = scopeReport.totalAmount;
     let taxes = 0;
-    let cogs = 0;
+    let cogs = scopeReport.totalCost;
 
     const periods = [
       {
@@ -356,21 +370,24 @@ export const ShiftsView: React.FC = () => {
     >();
 
     scopeOrders.forEach((o) => {
-      grossSales += o.grandTotal || 0;
+      const orderMetrics = calculateOrderSalesMetrics(o, productCostMap);
       taxes += o.taxTotal || 0;
-      cogs += o.costTotal || 0;
 
       const orderDate = new Date(o.date);
       const hour = Number.isNaN(orderDate.getTime()) ? 12 : orderDate.getHours();
       const periodIdx =
         hour >= 6 && hour < 12 ? 0 : hour >= 12 && hour < 16 ? 1 : hour >= 16 && hour < 20 ? 2 : 3;
 
-      const orderNetProfitBeforeExp = (o.grandTotal || 0) - (o.taxTotal || 0) - (o.costTotal || 0);
-      periods[periodIdx].sales += o.grandTotal || 0;
+      const orderNetProfitBeforeExp = orderMetrics.profit - (o.taxTotal || 0);
+      periods[periodIdx].sales += orderMetrics.amount;
       periods[periodIdx].profit += orderNetProfitBeforeExp;
       periods[periodIdx].ordersCount += 1;
 
       o.items.forEach((item) => {
+        const soldQty = Math.max(0, (item.quantity || 0) - (item.returnedQty || 0));
+        if (soldQty <= 0) return;
+        const lineSales = item.quantity > 0 ? ((item.total || 0) * soldQty) / item.quantity : item.total || 0;
+        const unitCost = productCostMap.get(item.productId) ?? (Number(item.costPrice) || 0);
         const catId = productCategoryLookup.get(item.productId) || 'uncategorized';
         const catName =
           categoryNameLookup.get(catId) || (isAr ? 'منتجات متنوعة' : 'Uncategorized');
@@ -386,9 +403,9 @@ export const ShiftsView: React.FC = () => {
           };
           categoryMap.set(catId, entry);
         }
-        entry.sales += item.total || 0;
-        entry.profit += (item.total || 0) - (item.costPrice || 0) * (item.quantity || 0);
-        entry.qty += item.quantity || 0;
+        entry.sales += lineSales;
+        entry.profit += lineSales - unitCost * soldQty;
+        entry.qty += soldQty;
         entry.orderIds.add(o.id);
       });
     });

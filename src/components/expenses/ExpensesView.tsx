@@ -15,6 +15,7 @@ import {
   getExpenseCategoryMeta,
   getLocalTodayYMD
 } from '../../utils/expenses';
+import { calculateSalesReport } from '../../utils/posLedgerMath';
 import {
   Wallet,
   Plus,
@@ -81,6 +82,7 @@ export const ExpensesView: React.FC = () => {
     paySupplierBalanceFIFO,
     addCashTransaction,
     orders,
+    products,
     currencySymbol,
     language,
     setCurrentTab
@@ -97,7 +99,7 @@ export const ExpensesView: React.FC = () => {
   const [name, setName] = useState('');
   const [amount, setAmount] = useState<string>('');
   const [date, setDate] = useState<string>(todayStr);
-  const [category, setCategory] = useState<ExpenseCategory>('merchandise');
+  const [category, setCategory] = useState<ExpenseCategory>('other');
   const [notes, setNotes] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -483,16 +485,15 @@ export const ExpensesView: React.FC = () => {
 
   const expenseMetrics = useMemo(() => computeExpenseMetrics(expenses), [expenses]);
 
-  // Gross profit & Net Profit = Gross Profit - Total Expenses
+  // Gross profit (via per-sold-item COGS) & Net Profit = Gross Profit - Operating Expenses
   const totalGrossProfit = useMemo(
-    () =>
-      orders
-        .filter((o) => o.status === 'completed')
-        .reduce((sum, o) => sum + (o.profitTotal || 0), 0),
-    [orders]
+    () => calculateSalesReport(orders, products).totalProfit,
+    [orders, products]
   );
 
-  const netProfitAfterExpenses = totalGrossProfit - expenseMetrics.allTimeTotal;
+  const netProfitAfterExpenses = Number(
+    (totalGrossProfit - expenseMetrics.operatingAllTimeTotal).toFixed(2)
+  );
 
   const filteredExpenses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1567,7 +1568,14 @@ export const ExpensesView: React.FC = () => {
             {netProfitAfterExpenses.toFixed(2)} {currencySymbol}
           </div>
           <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 font-mono tabular-nums">
-            {totalGrossProfit.toFixed(2)} - {expenseMetrics.allTimeTotal.toFixed(2)}
+            {totalGrossProfit.toFixed(2)} - {expenseMetrics.operatingAllTimeTotal.toFixed(2)}
+            {expenseMetrics.merchandiseAllTimeTotal > 0 && (
+              <span className="block text-[10px] font-sans text-slate-500 dark:text-slate-400">
+                {isAr
+                  ? `مشتريات السلع (${expenseMetrics.merchandiseAllTimeTotal.toFixed(0)}) تضاف للمخزون`
+                  : `Merchandise (${expenseMetrics.merchandiseAllTimeTotal.toFixed(0)}) excluded`}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -1758,11 +1766,19 @@ export const ExpensesView: React.FC = () => {
               </span>
             </div>
             <div className="flex justify-between text-slate-600 dark:text-slate-300">
-              <span>{isAr ? '(-) إجمالي المصاريف:' : '(-) Total Expenses:'}</span>
+              <span>{isAr ? '(-) مصاريف التشغيل:' : '(-) Operating Expenses:'}</span>
               <span className="font-mono font-bold text-rose-600 dark:text-rose-400">
-                -{expenseMetrics.allTimeTotal.toFixed(2)} {currencySymbol}
+                -{expenseMetrics.operatingAllTimeTotal.toFixed(2)} {currencySymbol}
               </span>
             </div>
+            {expenseMetrics.merchandiseAllTimeTotal > 0 && (
+              <div className="flex justify-between text-slate-400 dark:text-slate-400 text-[11px]">
+                <span>{isAr ? 'شراء بضاعة (رأس مال مخزني):' : 'Merchandise (Inventory asset):'}</span>
+                <span className="font-mono">
+                  {expenseMetrics.merchandiseAllTimeTotal.toFixed(2)} {currencySymbol}
+                </span>
+              </div>
+            )}
             <div className="pt-1.5 border-t border-slate-200 dark:border-slate-700 flex justify-between font-black">
               <span className="text-slate-900 dark:text-white">
                 {isAr ? '(=) صافي الربح:' : '(=) Net Profit:'}

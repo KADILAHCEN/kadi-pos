@@ -36,6 +36,7 @@ import { QuickManualInvoicePanel } from './QuickManualInvoicePanel';
 export const OrdersView: React.FC = () => {
   const {
     orders,
+    products,
     customers,
     refundOrder,
     settings,
@@ -324,7 +325,7 @@ export const OrdersView: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              const filename = exportOrdersToExcel(filteredOrders, currencySymbol, language);
+              const filename = exportOrdersToExcel(filteredOrders, currencySymbol, language, products);
               if (settings.enableSoundEffects) playSound('success');
               setPdfFeedback({
                 ok: true,
@@ -345,6 +346,7 @@ export const OrdersView: React.FC = () => {
             onClick={() => {
               const filename = exportOrdersToPdf({
                 orders: filteredOrders,
+                products,
                 settings,
                 currencySymbol,
                 language,

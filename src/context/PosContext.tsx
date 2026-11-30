@@ -98,6 +98,7 @@ import { addBatchFefo, deductStockFefo } from '../utils/fefoBatches';
 import { matchEntityByName } from '../utils/darijaVoiceParser';
 import { generate2000MoroccanProducts } from '../utils/catalogGenerator';
 import { calculateTradeZakatSummary, ZakatSummary } from '../utils/zakat';
+import { calculateSalesReport } from '../utils/posLedgerMath';
 import { computeCumulativeLoyaltyPoints } from '../utils/customerInsights';
 import { DEFAULT_DELIVERY_ZONES, REMOTE_ORDERS_CHANNEL } from '../utils/remoteCatalog';
 import {
@@ -1878,7 +1879,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const costTotal = Number(
       orderItems.reduce((sum, it) => sum + it.costPrice * it.quantity, 0).toFixed(2)
     );
-    const profitTotal = Number((subtotal - costTotal).toFixed(2));
+    const profitTotal = Number((grandTotal - costTotal).toFixed(2));
 
     // Resolve or auto-create customer when name/id is supplied
     let targetCust: Customer | undefined = params.customerId
@@ -2361,7 +2362,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const newCostTotal = Number(
           newItems.reduce((s, it) => s + it.costPrice * it.quantity, 0).toFixed(2)
         );
-        const newProfitTotal = Number((ord.subtotal - ord.discountTotal - newCostTotal).toFixed(2));
+        const newProfitTotal = Number((ord.grandTotal - newCostTotal).toFixed(2));
         return {
           ...ord,
           items: newItems,
@@ -6088,12 +6089,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     let totalCreditSales = 0;
     let grossSales = 0;
     let taxesCollected = 0;
-    let totalCostOfGoods = 0;
+    const shiftSalesReport = calculateSalesReport(shiftOrders, products);
+    const totalCostOfGoods = shiftSalesReport.totalCost;
 
     shiftOrders.forEach((o) => {
       grossSales += o.grandTotal;
       taxesCollected += o.taxTotal;
-      totalCostOfGoods += o.costTotal || 0;
 
       if (o.paymentMethod === 'cash') {
         totalCashSales += o.grandTotal;
@@ -6122,8 +6123,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const shiftExpenses = expenses
       .filter(
         (e) =>
-          new Date(e.createdAt).getTime() >= shiftStartTime ||
-          e.date >= shiftStartDateStr
+          e.category !== 'merchandise' &&
+          (new Date(e.createdAt).getTime() >= shiftStartTime || e.date >= shiftStartDateStr)
       )
       .reduce((sum, e) => sum + e.amount, 0);
 

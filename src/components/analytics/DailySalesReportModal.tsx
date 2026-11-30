@@ -5,6 +5,11 @@ import { Order } from '../../types';
 import { generateAndDownloadDailySalesPdf } from '../../utils/pdfReport';
 import { getExpenseCategoryLabel, getExpenseCategoryMeta } from '../../utils/expenses';
 import {
+  buildProductCostMap,
+  calculateOrderSalesMetrics,
+  calculateSalesReport
+} from '../../utils/posLedgerMath';
+import {
   Printer,
   Download,
   X,
@@ -61,7 +66,7 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
   // Filter orders for the selected day
   const dayOrders = useMemo(() => {
     return orders.filter((o) => {
-      if (o.status !== 'completed') return false;
+      if (o.status === 'refunded') return false;
       const orderDay = o.date ? o.date.slice(0, 10) : '';
       return orderDay === selectedDate;
     });
@@ -74,15 +79,20 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
   }, [expenses, selectedDate]);
 
   const dayExpensesTotal = useMemo(
-    () => dayExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+    () =>
+      dayExpenses
+        .filter((e) => e.category !== 'merchandise')
+        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
     [dayExpenses]
   );
 
-  // Aggregate day figures
+  // Aggregate day figures using per-sold-item COGS (isolated from inventory stock)
   const summary = useMemo(() => {
-    let revenue = 0;
-    let cost = 0;
-    let profit = 0;
+    const productCostMap = buildProductCostMap(products);
+    const salesReport = calculateSalesReport(dayOrders, products);
+    const revenue = salesReport.totalAmount;
+    const cost = salesReport.totalCost;
+    const profit = salesReport.totalProfit;
     let taxes = 0;
     let discounts = 0;
 
@@ -97,9 +107,7 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
     const productSalesMap: Record<string, { name: string; qty: number; revenue: number; profit: number }> = {};
 
     dayOrders.forEach((o) => {
-      revenue += o.grandTotal || 0;
-      cost += o.costTotal || 0;
-      profit += o.profitTotal || 0;
+      const orderMetrics = calculateOrderSalesMetrics(o, productCostMap);
       taxes += o.taxTotal || 0;
       discounts += o.discountTotal || 0;
 
@@ -108,9 +116,13 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
         paymentMethods[pm] = { count: 0, total: 0 };
       }
       paymentMethods[pm].count += 1;
-      paymentMethods[pm].total += o.grandTotal || 0;
+      paymentMethods[pm].total += orderMetrics.amount;
 
       o.items.forEach((it) => {
+        const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
+        if (soldQty <= 0) return;
+        const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
+        const unitCost = productCostMap.get(it.productId) ?? (Number(it.costPrice) || 0);
         if (!productSalesMap[it.productId]) {
           productSalesMap[it.productId] = {
             name: it.productName,
@@ -119,9 +131,9 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
             profit: 0
           };
         }
-        productSalesMap[it.productId].qty += it.quantity;
-        productSalesMap[it.productId].revenue += it.total;
-        productSalesMap[it.productId].profit += it.total - (it.costPrice * it.quantity);
+        productSalesMap[it.productId].qty += soldQty;
+        productSalesMap[it.productId].revenue += lineSales;
+        productSalesMap[it.productId].profit += lineSales - unitCost * soldQty;
       });
     });
 
@@ -144,19 +156,23 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
     const categoryTotals = new Map<string, { name: string; sales: number; qty: number }>();
 
     dayOrders.forEach((o) => {
+      const orderMetrics = calculateOrderSalesMetrics(o, productCostMap);
       const dt = new Date(o.date);
       const hr = Number.isNaN(dt.getTime()) ? 12 : dt.getHours();
       const idx = hr >= 6 && hr < 12 ? 0 : hr >= 12 && hr < 16 ? 1 : hr >= 16 && hr < 20 ? 2 : 3;
-      periods[idx].sales += o.grandTotal || 0;
-      periods[idx].profit += o.profitTotal || 0;
+      periods[idx].sales += orderMetrics.amount;
+      periods[idx].profit += orderMetrics.profit;
       periods[idx].count += 1;
 
       o.items.forEach((it) => {
+        const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
+        if (soldQty <= 0) return;
+        const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
         const catId = productCatMap.get(it.productId) || 'other';
         const catName = catNameMap.get(catId) || (isAr ? 'منتجات متنوعة' : 'Other');
         const cur = categoryTotals.get(catId) || { name: catName, sales: 0, qty: 0 };
-        cur.sales += it.total || 0;
-        cur.qty += it.quantity || 0;
+        cur.sales += lineSales;
+        cur.qty += soldQty;
         categoryTotals.set(catId, cur);
       });
     });
@@ -176,8 +192,8 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
         color: REPORT_CHART_COLORS[idx % REPORT_CHART_COLORS.length]
       }));
 
-    const aov = dayOrders.length > 0 ? revenue / dayOrders.length : 0;
-    const margin = revenue > 0 ? (profit / revenue) * 100 : 0;
+    const aov = salesReport.totalInvoices > 0 ? revenue / salesReport.totalInvoices : 0;
+    const margin = salesReport.profitRatio;
 
     return {
       revenue: Number(revenue.toFixed(2)),
@@ -185,7 +201,7 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
       profit: Number(profit.toFixed(2)),
       taxes: Number(taxes.toFixed(2)),
       discounts: Number(discounts.toFixed(2)),
-      ordersCount: dayOrders.length,
+      ordersCount: salesReport.totalInvoices,
       aov: Number(aov.toFixed(2)),
       margin: Number(margin.toFixed(1)),
       paymentMethods,
@@ -205,6 +221,7 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
     generateAndDownloadDailySalesPdf({
       orders,
       expenses,
+      products,
       settings,
       activeBranch,
       cashierName: currentShift?.cashierName,

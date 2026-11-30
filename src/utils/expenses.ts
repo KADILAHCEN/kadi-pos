@@ -83,6 +83,12 @@ export interface ExpenseMetrics {
   todayTotal: number;
   monthTotal: number;
   allTimeTotal: number;
+  operatingTodayTotal: number;
+  operatingMonthTotal: number;
+  operatingAllTimeTotal: number;
+  merchandiseTodayTotal: number;
+  merchandiseMonthTotal: number;
+  merchandiseAllTimeTotal: number;
   todayCount: number;
   monthCount: number;
   allCount: number;
@@ -104,19 +110,37 @@ export function computeExpenseMetrics(expenses: Expense[]): ExpenseMetrics {
   let todayTotal = 0;
   let monthTotal = 0;
   let allTimeTotal = 0;
+  let operatingTodayTotal = 0;
+  let operatingMonthTotal = 0;
+  let operatingAllTimeTotal = 0;
+  let merchandiseTodayTotal = 0;
+  let merchandiseMonthTotal = 0;
+  let merchandiseAllTimeTotal = 0;
   let todayCount = 0;
   let monthCount = 0;
 
   expenses.forEach((exp) => {
     const amt = Number(exp.amount) || 0;
     const dayStr = exp.date ? exp.date.slice(0, 10) : '';
+    const isMerchandise = exp.category === 'merchandise';
+
     allTimeTotal += amt;
+    if (isMerchandise) {
+      merchandiseAllTimeTotal += amt;
+    } else {
+      operatingAllTimeTotal += amt;
+    }
+
     if (dayStr === todayStr) {
       todayTotal += amt;
+      if (isMerchandise) merchandiseTodayTotal += amt;
+      else operatingTodayTotal += amt;
       todayCount++;
     }
     if (dayStr.startsWith(monthPrefix)) {
       monthTotal += amt;
+      if (isMerchandise) merchandiseMonthTotal += amt;
+      else operatingMonthTotal += amt;
       monthCount++;
     }
     const catKey: ExpenseCategory = byCategory[exp.category] !== undefined ? exp.category : 'other';
@@ -127,6 +151,12 @@ export function computeExpenseMetrics(expenses: Expense[]): ExpenseMetrics {
     todayTotal: Number(todayTotal.toFixed(2)),
     monthTotal: Number(monthTotal.toFixed(2)),
     allTimeTotal: Number(allTimeTotal.toFixed(2)),
+    operatingTodayTotal: Number(operatingTodayTotal.toFixed(2)),
+    operatingMonthTotal: Number(operatingMonthTotal.toFixed(2)),
+    operatingAllTimeTotal: Number(operatingAllTimeTotal.toFixed(2)),
+    merchandiseTodayTotal: Number(merchandiseTodayTotal.toFixed(2)),
+    merchandiseMonthTotal: Number(merchandiseMonthTotal.toFixed(2)),
+    merchandiseAllTimeTotal: Number(merchandiseAllTimeTotal.toFixed(2)),
     todayCount,
     monthCount,
     allCount: expenses.length,
