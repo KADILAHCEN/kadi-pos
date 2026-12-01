@@ -70,6 +70,7 @@ export const SettingsView: React.FC = () => {
     resetToDemoData,
     exportDatabaseJson,
     importDatabaseJson,
+    buildFullBackupObject,
     exportImagesBackupJson,
     importImagesBackupJson,
     localSnapshotAt,
@@ -173,7 +174,14 @@ export const SettingsView: React.FC = () => {
   const [commercialRegistration, setCommercialRegistration] = useState(settings.commercialRegistration);
   const [phone, setPhone] = useState(settings.phone);
   const [address, setAddress] = useState(settings.address);
-  const [publicAppUrl, setPublicAppUrl] = useState(settings.publicAppUrl || OFFICIAL_APP_URL);
+  const [publicAppUrl, setPublicAppUrl] = useState(() => {
+    const raw = settings.publicAppUrl?.trim() || '';
+    return raw && !raw.includes('kadi-pos-r433') ? raw : OFFICIAL_APP_URL;
+  });
+  const [showJsonTransferModal, setShowJsonTransferModal] = useState(false);
+  const [jsonTransferMode, setJsonTransferMode] = useState<'copy' | 'paste'>('paste');
+  const [jsonTransferText, setJsonTransferText] = useState('');
+  const [copiedJsonTransfer, setCopiedJsonTransfer] = useState(false);
   const [copiedStoreQr, setCopiedStoreQr] = useState(false);
   const [currency, setCurrency] = useState<CurrencyCode>(settings.currency);
   const [currencySymbol, setCurrencySymbol] = useState(settings.currencySymbol);
@@ -3455,11 +3463,25 @@ export const SettingsView: React.FC = () => {
                 <span>{t.import_db}</span>
                 <input
                   type="file"
-                  accept=".json"
+                  accept=".json,application/json"
                   onChange={handleImportFile}
                   className="hidden"
                 />
               </label>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setJsonTransferMode('copy');
+                  setJsonTransferText(JSON.stringify(buildFullBackupObject()));
+                  setCopiedJsonTransfer(false);
+                  setShowJsonTransferModal(true);
+                }}
+                className="px-4 py-2.5 text-xs font-black rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-200 transition-colors flex items-center gap-2 shadow-2xs whitespace-nowrap shrink-0"
+              >
+                <Copy className="w-4 h-4" />
+                <span>{isAr ? 'نقل سريع JSON (نسخ / لصق للأجهزة و APK)' : 'Quick Copy / Paste JSON Transfer'}</span>
+              </button>
 
               <button
                 type="button"
@@ -3961,6 +3983,134 @@ export const SettingsView: React.FC = () => {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {showJsonTransferModal && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                  {isAr ? 'نقل سريع لبيانات المتجر (Chrome ↔ APK)' : 'Quick Store Data Transfer (JSON)'}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {isAr
+                    ? 'انسخ بياناتك من kadi-pos.vercel.app في Chrome والصقها داخل تطبيق الأندرويد APK لاستعادة السلع والمخزون والأرباح فوراً.'
+                    : 'Copy your JSON backup from Chrome and paste it inside the APK or another device.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setJsonTransferMode('copy');
+                  setJsonTransferText(JSON.stringify(buildFullBackupObject()));
+                }}
+                className={`flex-1 py-2 rounded-xl text-xs font-black transition-colors ${
+                  jsonTransferMode === 'copy'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {isAr ? '1. نسخ بيانات هذا الجهاز' : '1. Copy This Device'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setJsonTransferMode('paste');
+                  setJsonTransferText('');
+                }}
+                className={`flex-1 py-2 rounded-xl text-xs font-black transition-colors ${
+                  jsonTransferMode === 'paste'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {isAr ? '2. لصق واستيراد من جهاز آخر' : '2. Paste & Restore'}
+              </button>
+            </div>
+
+            <textarea
+              dir="ltr"
+              value={jsonTransferText}
+              onChange={(e) => setJsonTransferText(e.target.value)}
+              readOnly={jsonTransferMode === 'copy'}
+              rows={7}
+              placeholder={
+                jsonTransferMode === 'paste'
+                  ? isAr
+                    ? 'الصق نص JSON المنسوخ من متصفح Chrome هنا...'
+                    : 'Paste JSON backup text here...'
+                  : ''
+              }
+              className="w-full rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 p-3 text-[11px] font-mono text-slate-800 dark:text-slate-200 focus:outline-hidden focus:border-emerald-500"
+            />
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowJsonTransferModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+              >
+                {isAr ? 'إغلاق' : 'Close'}
+              </button>
+
+              {jsonTransferMode === 'copy' ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(jsonTransferText);
+                      setCopiedJsonTransfer(true);
+                      setTimeout(() => setCopiedJsonTransfer(false), 2500);
+                    } catch {
+                      // fallback silently
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5"
+                >
+                  {copiedJsonTransfer ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  <span>
+                    {copiedJsonTransfer
+                      ? isAr
+                        ? 'تم النسخ!'
+                        : 'Copied!'
+                      : isAr
+                      ? 'نسخ جميع البيانات'
+                      : 'Copy All Data'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ok = importDatabaseJson(jsonTransferText.trim());
+                    if (ok) {
+                      setImportError(null);
+                      setImportSuccess(
+                        isAr
+                          ? '✅ تم استيراد واسترجاع كافة بيانات المتجر بنجاح!'
+                          : '✅ Store data imported successfully!'
+                      );
+                      setShowJsonTransferModal(false);
+                      setTimeout(() => setImportSuccess(null), 5000);
+                    } else {
+                      setImportError(
+                        isAr ? 'نص JSON غير صالح أو ناقص' : 'Invalid JSON backup text'
+                      );
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center gap-1.5"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>{isAr ? 'استيراد البيانات الآن' : 'Import Now'}</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
         </>

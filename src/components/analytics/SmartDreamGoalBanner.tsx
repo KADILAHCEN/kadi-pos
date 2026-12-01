@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Sparkles, Target, TrendingUp, ArrowUpRight, X, Flame, CheckCircle2 } from 'lucide-react';
 import { DEFAULT_DAILY_FIXED_EXPENSES, getMarketModeMeta } from '../../utils/bourseEngine';
+import { buildProductCostMap, calculateOrderSalesMetrics } from '../../utils/posLedgerMath';
 
 interface DreamGoalConfig {
   title: string;
@@ -73,8 +74,7 @@ export const SmartDreamGoalBanner: React.FC<SmartDreamGoalBannerProps> = ({
     let allTimeProfit = 0;
     let allTimeSales = 0;
 
-    const prodCostMap = new Map<string, number>();
-    products.forEach((p) => prodCostMap.set(p.id, Number(p.costPrice) || 0));
+    const prodCostMap = buildProductCostMap(products);
     const modeMeta = getMarketModeMeta(settings.marketMode || 'normal');
     const costShock = modeMeta.costShockFactor;
 
@@ -82,21 +82,9 @@ export const SmartDreamGoalBanner: React.FC<SmartDreamGoalBannerProps> = ({
       if (o.status === 'refunded') return;
       const ms = new Date(o.date).getTime();
       if (Number.isNaN(ms)) return;
-      const refunded =
-        o.status === 'partially_refunded' ? Math.max(0, Number(o.refundedAmount) || 0) : 0;
-      const netSale = Math.max(0, (Number(o.grandTotal) || 0) - refunded);
-      const liveCost =
-        o.items && o.items.length > 0
-          ? o.items.reduce((s, it) => {
-              const soldQty = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
-              return (
-                s +
-                (prodCostMap.get(it.productId) ?? (Number(it.costPrice) || 0)) *
-                  costShock *
-                  soldQty
-              );
-            }, 0)
-          : (Number(o.costTotal) || 0) * costShock;
+      const metrics = calculateOrderSalesMetrics(o, prodCostMap);
+      const netSale = metrics.amount;
+      const liveCost = metrics.cost * costShock;
       const profit = netSale - liveCost;
 
       allTimeSales += netSale;

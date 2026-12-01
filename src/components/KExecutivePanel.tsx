@@ -17,7 +17,8 @@ import { computeExpenseMetrics } from '../utils/expenses';
 import {
   buildProductCostMap,
   calculateInventoryReport,
-  calculateSalesReport
+  calculateSalesReport,
+  resolveOrderItemUnitCost
 } from '../utils/posLedgerMath';
 
 interface KExecutivePanelProps {
@@ -78,24 +79,12 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
           ? Math.max(0, Math.min(1, origNetOrder / origItemsTotal))
           : 1;
 
-      const origItemCostSum = o.items.reduce((sum, it) => {
-        if (it.costPrice === undefined || it.costPrice === null) return sum;
-        return sum + (Number(it.costPrice) || 0) * (Number(it.quantity) || 0);
-      }, 0);
-      const orderCostScale =
-        o.costTotal !== undefined && o.costTotal !== null && origItemCostSum > 0
-          ? Math.max(0, Number(o.costTotal) || 0) / origItemCostSum
-          : 1;
-
       o.items.forEach((it) => {
         const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
         if (soldQty <= 0) return;
         const baseLineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
         const lineSales = baseLineSales * discountRatio;
-        const unitCost =
-          it.costPrice !== undefined && it.costPrice !== null
-            ? (Number(it.costPrice) || 0) * orderCostScale
-            : productCostMap.get(it.productId) ?? 0;
+        const unitCost = resolveOrderItemUnitCost(it, productCostMap);
         if (!productSalesMap[it.productId]) {
           productSalesMap[it.productId] = {
             id: it.productId,

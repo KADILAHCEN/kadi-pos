@@ -10,6 +10,7 @@ import {
 import { ZakatSummary } from '../../utils/zakat';
 import { computeExpenseMetrics, getLocalTodayYMD } from '../../utils/expenses';
 import { DEFAULT_DAILY_FIXED_EXPENSES, getMarketModeMeta } from '../../utils/bourseEngine';
+import { calculateOrderSalesMetrics } from '../../utils/posLedgerMath';
 import {
   Calendar,
   CalendarDays,
@@ -112,34 +113,8 @@ export const PeriodProfitTargetPanel: React.FC<PeriodProfitTargetPanelProps> = (
   };
 
   const computeOrderRealCost = (o: Order): number => {
-    const rawStoredCost = (o as { costTotal?: number; totalCost?: number; cost?: number }).costTotal
-      ?? (o as { totalCost?: number }).totalCost
-      ?? (o as { cost?: number }).cost;
-    if (rawStoredCost !== undefined && rawStoredCost !== null) {
-      const baseCost = Number(rawStoredCost) || 0;
-      if (o.status === 'partially_refunded' && (Number(o.refundedAmount) || 0) > 0) {
-        const returnedCost = (o.items || []).reduce(
-          (s, it) => s + (Number(it.costPrice) || 0) * Math.max(0, Number(it.returnedQty) || 0),
-          0
-        );
-        if (returnedCost > 0) return Math.max(0, baseCost - returnedCost) * costShockFactor;
-        const rawTotal = Number(o.grandTotal) || 0;
-        const netTotal = getOrderNetSales(o);
-        return rawTotal > 0 ? Math.max(0, baseCost * (netTotal / rawTotal)) * costShockFactor : baseCost * costShockFactor;
-      }
-      return baseCost * costShockFactor;
-    }
-    if (o.items && o.items.length > 0) {
-      return o.items.reduce((sum, it) => {
-        const unitCost =
-          it.costPrice !== undefined && it.costPrice !== null
-            ? Number(it.costPrice) || 0
-            : productCostMap.get(it.productId) ?? 0;
-        const soldQty = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
-        return sum + unitCost * costShockFactor * soldQty;
-      }, 0);
-    }
-    return 0;
+    const metrics = calculateOrderSalesMetrics(o, productCostMap);
+    return metrics.cost * costShockFactor;
   };
 
   // Fallback Average Margin % from all completed orders or product catalog

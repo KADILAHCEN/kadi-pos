@@ -13,6 +13,7 @@ import {
 } from '../../utils/cpuTax';
 import { generateAndDownloadCpuTaxPdf } from '../../utils/pdfReport';
 import { playSound } from '../../utils/audio';
+import { calculateSalesReport } from '../../utils/posLedgerMath';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -71,6 +72,7 @@ export const CpuTaxView: React.FC = () => {
   const {
     orders,
     expenses,
+    products,
     settings,
     currencySymbol,
     language,
@@ -546,9 +548,7 @@ export const CpuTaxView: React.FC = () => {
 
   // Real Net Pocket Profit = Gross Sales Profit - Operating Expenses - CPU & CNSS Obligations
   const pocketProfitSummary = useMemo(() => {
-    const grossProfit = orders
-      .filter((o) => o.status === 'completed')
-      .reduce((s, o) => s + (o.profitTotal || 0), 0);
+    const grossProfit = calculateSalesReport(orders, products).totalProfit;
     const totalExpenses = expenses.reduce((s, e) => s + (e.amount || 0), 0);
     const totalCpuObligations = cpuRecords.reduce((s, r) => s + (r.totalDue || 0), 0);
     const paidCpuObligations = cpuRecords
@@ -567,7 +567,7 @@ export const CpuTaxView: React.FC = () => {
       annualPatente,
       netPocketProfit
     };
-  }, [orders, expenses, cpuRecords, cpuSettings.annualPatenteTax]);
+  }, [orders, products, expenses, cpuRecords, cpuSettings.annualPatenteTax]);
 
   // Recharts dataset
   const chartData = useMemo(() => {

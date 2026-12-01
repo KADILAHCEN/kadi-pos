@@ -14,6 +14,7 @@ import { bluetoothScanner, ScannedBarcodePayload } from '../../utils/bluetoothSc
 import { playSound } from '../../utils/audio';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
+import { buildProductCostMap, calculateOrderSalesMetrics } from '../../utils/posLedgerMath';
 import {
   TberkikaButton,
   TberkikaEntry,
@@ -129,6 +130,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
   const { todaySummary, monthlySummary } = useMemo(() => {
     const todayStr = new Date().toISOString().slice(0, 10);
     const monthStr = todayStr.slice(0, 7);
+    const productCostMap = buildProductCostMap(products);
     let tTotal = 0;
     let tProfit = 0;
     let tCredit = 0;
@@ -139,14 +141,15 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     for (const ord of orders) {
       if (ord.status === 'refunded') continue;
       const ordDate = ord.date.slice(0, 10);
+      const metrics = calculateOrderSalesMetrics(ord, productCostMap);
       if (ordDate === todayStr) {
-        tTotal += ord.grandTotal;
-        tProfit += ord.profitTotal;
-        if (ord.paymentMethod === 'credit') tCredit += ord.grandTotal;
+        tTotal += metrics.amount;
+        tProfit += metrics.profit;
+        if (ord.paymentMethod === 'credit') tCredit += metrics.amount;
       }
       if (ordDate.startsWith(monthStr)) {
-        mTotal += ord.grandTotal;
-        mProfit += ord.profitTotal;
+        mTotal += metrics.amount;
+        mProfit += metrics.profit;
         mCount++;
       }
     }
@@ -155,7 +158,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
       todaySummary: { total: tTotal, profit: tProfit, credit: tCredit },
       monthlySummary: { month: monthStr, total: mTotal, profit: mProfit, count: mCount }
     };
-  }, [orders]);
+  }, [orders, products]);
 
   // Barcode quick test feedback
   const [barcodeToast, setBarcodeToast] = useState<string | null>(null);

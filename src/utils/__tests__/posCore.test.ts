@@ -21,8 +21,10 @@ import {
   calculateExpectedCashDrawer,
   allocateSupplierFifoPayment,
   calculateCustomerCreditBalance,
+  calculateOrderSalesMetrics,
   calculateSalesReport,
-  calculateInventoryReport
+  calculateInventoryReport,
+  normalizeOrderFinancials
 } from '../posLedgerMath';
 import { computeExpenseMetrics, getLocalTodayYMD } from '../expenses';
 import { buildBourseSnapshot } from '../bourseEngine';
@@ -259,10 +261,10 @@ describe('POS Financial Ledger Math', () => {
         totalAmount: 3000,
         totalCost: 2400,
         totalProfit: 600,
-        items: [{ productId: 'p_tea', quantity: 100, costPrice: 12 }]
+        items: [{ productId: 'p_tea', quantity: 200, costPrice: 12 }]
       },
       {
-        // Omits totalCost/totalProfit => falls back strictly to invoice.items[].costPrice * qty
+        // Omits totalCost/totalProfit => calculates strictly from invoice.items[].costPrice * qty
         id: 'inv_2',
         status: 'completed' as const,
         totalAmount: 2965,
@@ -295,8 +297,14 @@ describe('POS Financial Ledger Math', () => {
       id: `b_${idx}`,
       status: 'completed' as const,
       grandTotal: idx === 0 ? 61.55 + 4.65 : 61.55, // sum = 5975.00
-      costTotal: idx === 0 ? 52.28 + 3.84 : 52.28,  // sum = 5075.00
-      items: [{ productId: 'p_tomato', quantity: 1, costPrice: 4.5 }]
+      costTotal: idx === 0 ? 52.28 + 3.84 : 52.28,
+      items: [
+        {
+          productId: 'p_tomato',
+          quantity: 1,
+          costPrice: idx === 0 ? 52.28 + 3.84 : 52.28
+        }
+      ]
     }));
     const report97 = calculateSalesReport(batch97);
     expect(report97.totalInvoices).toBe(97);
@@ -304,6 +312,69 @@ describe('POS Financial Ledger Math', () => {
     expect(report97.totalCost).toBe(5075);
     expect(report97.totalProfit).toBe(900);
     expect(report97.profitRatio).toBe(15.1);
+
+    // Regression: corrupted/stock-inflated stored costTotal (e.g. 19695 vs 6018 sales => -13694)
+    // MUST be ignored whenever order items exist; COGS = sum(soldQty * item.costPrice)
+    const corruptedOrder: Order = {
+      id: 'ord_corrupted',
+      orderNumber: '#KD-999',
+      date: '2026-12-01T10:00:00.000Z',
+      items: [
+        {
+          productId: 'p_tea',
+          productName: 'شاي',
+          price: 15,
+          costPrice: 12,
+          quantity: 200,
+          total: 3000,
+          discount: 0
+        },
+        {
+          productId: 'p_oil',
+          productName: 'زيت',
+          price: 30.18,
+          costPrice: 18,
+          quantity: 100,
+          total: 3018,
+          discount: 0
+        }
+      ],
+      subtotal: 6018,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: 6018,
+      costTotal: 19695,
+      profitTotal: -13694,
+      paymentMethod: 'cash',
+      cashierName: 'أحمد',
+      status: 'completed'
+    };
+
+    const repairedReport = calculateSalesReport([corruptedOrder], distortedCatalog);
+    expect(repairedReport.totalAmount).toBe(6018);
+    expect(repairedReport.totalCost).toBe(4200); // 200*12 + 100*18
+    expect(repairedReport.totalProfit).toBe(1818);
+    expect(repairedReport.profitRatio).toBe(30.2);
+
+    const normalizedOrder = normalizeOrderFinancials(corruptedOrder);
+    expect(normalizedOrder.costTotal).toBe(4200);
+    expect(normalizedOrder.profitTotal).toBe(1818);
+
+    // Fallback to catalog costPrice ONLY when order item lacks costPrice (still multiplied by soldQty, never stock)
+    const missingCostCatalog = [
+      makeProduct({ id: 'p_sugar', name: 'سكر', price: 12, costPrice: 9, stock: 500 })
+    ];
+    const missingCostMetrics = calculateOrderSalesMetrics(
+      {
+        status: 'completed',
+        grandTotal: 60,
+        items: [{ productId: 'p_sugar', quantity: 5 }]
+      },
+      new Map(missingCostCatalog.map((p) => [p.id, p.costPrice]))
+    );
+    expect(missingCostMetrics.amount).toBe(60);
+    expect(missingCostMetrics.cost).toBe(45);
+    expect(missingCostMetrics.profit).toBe(15);
 
     const inventoryProducts: Product[] = [
       makeProduct({ id: 'p_tea', name: 'شاي', price: 15, costPrice: 12, stock: 1000, lowStockThreshold: 5 }),

@@ -20,7 +20,8 @@ import {
   buildProductCostMap,
   calculateInventoryReport,
   calculateOrderSalesMetrics,
-  calculateSalesReport
+  calculateSalesReport,
+  resolveOrderItemUnitCost
 } from '../../utils/posLedgerMath';
 import { ExpenseCategory } from '../../types';
 import {
@@ -155,14 +156,19 @@ export const AnalyticsView: React.FC = () => {
 
     paymentTotals[o.paymentMethod] = (paymentTotals[o.paymentMethod] || 0) + netOrderAmount;
 
+    const origItemsTotal = o.items.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
+    const origNetOrder = Math.max(0, Number(o.grandTotal) || 0);
+    const discountRatio =
+      origItemsTotal > 0 && (Number(o.discountTotal) || 0) > 0
+        ? Math.max(0, Math.min(1, origNetOrder / origItemsTotal))
+        : 1;
+
     o.items.forEach((it) => {
       const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
       if (soldQty <= 0) return;
-      const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-      const unitCost =
-        it.costPrice !== undefined && it.costPrice !== null
-          ? Number(it.costPrice) || 0
-          : productCostMap.get(it.productId) ?? 0;
+      const baseLineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
+      const lineSales = baseLineSales * discountRatio;
+      const unitCost = resolveOrderItemUnitCost(it, productCostMap);
       if (!productPerformance[it.productId]) {
         productPerformance[it.productId] = {
           name: it.productName,
@@ -200,14 +206,18 @@ export const AnalyticsView: React.FC = () => {
     const map: Record<string, { name: string; qty: number; sales: number; profit: number }> = {};
     completedOrders.forEach((o) => {
       if (days !== null && new Date(o.date).getTime() < cutoffMs) return;
+      const origItemsTotal = o.items.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
+      const origNetOrder = Math.max(0, Number(o.grandTotal) || 0);
+      const discountRatio =
+        origItemsTotal > 0 && (Number(o.discountTotal) || 0) > 0
+          ? Math.max(0, Math.min(1, origNetOrder / origItemsTotal))
+          : 1;
       o.items.forEach((it) => {
         const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
         if (soldQty <= 0) return;
-        const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-        const unitCost =
-          it.costPrice !== undefined && it.costPrice !== null
-            ? Number(it.costPrice) || 0
-            : productCostMap.get(it.productId) ?? 0;
+        const baseLineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
+        const lineSales = baseLineSales * discountRatio;
+        const unitCost = resolveOrderItemUnitCost(it, productCostMap);
         if (!map[it.productId]) {
           map[it.productId] = { name: it.productName, qty: 0, sales: 0, profit: 0 };
         }

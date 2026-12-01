@@ -98,7 +98,12 @@ import { addBatchFefo, deductStockFefo } from '../utils/fefoBatches';
 import { matchEntityByName } from '../utils/darijaVoiceParser';
 import { generate2000MoroccanProducts } from '../utils/catalogGenerator';
 import { calculateTradeZakatSummary, ZakatSummary } from '../utils/zakat';
-import { calculateSalesReport } from '../utils/posLedgerMath';
+import {
+  buildProductCostMap,
+  calculateSalesReport,
+  normalizeOrderFinancials,
+  normalizeOrdersList
+} from '../utils/posLedgerMath';
 import { computeCumulativeLoyaltyPoints } from '../utils/customerInsights';
 import { DEFAULT_DELIVERY_ZONES, REMOTE_ORDERS_CHANNEL } from '../utils/remoteCatalog';
 import {
@@ -1468,23 +1473,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       prevProd &&
       Number(updated.costPrice) !== Number(prevProd.costPrice)
     ) {
-      const cleanCost = Math.max(0, Number(Number(updated.costPrice).toFixed(2)));
+      const cleanCost = Math.max(0, Number((Number(updated.costPrice) || 0).toFixed(2)));
       setOrders((prevOrders) =>
         prevOrders.map((ord) => {
           if (!ord.items.some((it) => it.productId === id)) return ord;
           const newItems = ord.items.map((it) =>
             it.productId === id ? { ...it, costPrice: cleanCost } : it
           );
-          const newCostTotal = Number(
-            newItems.reduce((s, it) => s + Number(it.costPrice) * Number(it.quantity), 0).toFixed(2)
-          );
-          const newProfitTotal = Number((ord.grandTotal - newCostTotal).toFixed(2));
-          return {
-            ...ord,
-            items: newItems,
-            costTotal: newCostTotal,
-            profitTotal: newProfitTotal
-          };
+          return normalizeOrderFinancials({ ...ord, items: newItems });
         })
       );
     }
@@ -1661,7 +1657,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     // 3. Record completed Order with all spoken items
     const orderNum = `#KD-${1000 + orders.length + 1}`;
     const itemCost = Number(
-      resolvedItems.reduce((sum, it) => sum + it.product.costPrice * it.qty, 0).toFixed(2)
+      resolvedItems
+        .reduce((sum, it) => sum + Math.max(0, Number(it.product.costPrice) || 0) * it.qty, 0)
+        .toFixed(2)
     );
     const itemProfit = Number((totalPrice - itemCost).toFixed(2));
     const zatcaQr = generateZatcaTlvBase64(
@@ -1685,7 +1683,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         productId: it.product.id,
         productName: it.product.name,
         price: it.unitPrice,
-        costPrice: it.product.costPrice,
+        costPrice: Math.max(0, Number(it.product.costPrice) || 0),
         quantity: it.qty,
         unitType: it.product.unitType,
         total: it.lineTotal,
@@ -1815,7 +1813,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         (p) => p.name.trim().toLowerCase() === it.name.toLowerCase()
       );
       const lineTotal = Number((it.price * it.quantity).toFixed(2));
-      const unitCost = matched ? matched.costPrice : 0;
+      const unitCost = Math.max(0, Number(matched ? matched.costPrice : 0) || 0);
 
       if (matched) {
         const prevStock = matched.stock;
@@ -2136,8 +2134,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       params.unitPriceOverride !== undefined && params.unitPriceOverride > 0
         ? Number(params.unitPriceOverride.toFixed(2))
         : targetProduct.price;
+    const unitCost = Math.max(0, Number(targetProduct.costPrice) || 0);
     const lineTotal = Number((effectiveUnitPrice * qty).toFixed(2));
-    const lineCost = Number((targetProduct.costPrice * qty).toFixed(2));
+    const lineCost = Number((unitCost * qty).toFixed(2));
     const lineProfit = Number((lineTotal - lineCost).toFixed(2));
 
     const movement: StockMovement = {
@@ -2150,7 +2149,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       previousStock: prevStock,
       newStock: targetProduct.stock,
       unit: targetProduct.unitType || params.unitType,
-      costPerUnit: targetProduct.costPrice,
+      costPerUnit: unitCost,
       orderNumber: orderNum,
       reason: `بيع سريع (${params.unitDisplayLabel})`
     };
@@ -2240,7 +2239,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           productId: targetProduct.id,
           productName: targetProduct.name,
           price: effectiveUnitPrice,
-          costPrice: targetProduct.costPrice,
+          costPrice: unitCost,
           quantity: qty,
           unitType: targetProduct.unitType,
           variantName: params.unitDisplayLabel,
@@ -2359,16 +2358,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const newItems = ord.items.map((it) =>
           it.productId === prodId ? { ...it, costPrice: cleanCost } : it
         );
-        const newCostTotal = Number(
-          newItems.reduce((s, it) => s + it.costPrice * it.quantity, 0).toFixed(2)
-        );
-        const newProfitTotal = Number((ord.grandTotal - newCostTotal).toFixed(2));
-        return {
-          ...ord,
-          items: newItems,
-          costTotal: newCostTotal,
-          profitTotal: newProfitTotal
-        };
+        return normalizeOrderFinancials({ ...ord, items: newItems });
       })
     );
 
@@ -3672,14 +3662,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     customQuantity?: number
   ) => {
     let effectivePrice = product.price;
-    let effectiveCost = product.costPrice;
+    let effectiveCost = Math.max(0, Number(product.costPrice) || 0);
     let variantName = '';
 
     if (variantId && product.variants) {
       const v = product.variants.find((item) => item.id === variantId);
       if (v) {
         effectivePrice = v.price;
-        effectiveCost = v.costPrice ?? product.costPrice;
+        effectiveCost = Math.max(0, Number(v.costPrice ?? product.costPrice) || 0);
         variantName = v.name;
       }
     }
@@ -4091,7 +4081,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         zatcaQrString: ''
       }
     ];
-    return safeReadStorageArray<Order>('kadi_pos_orders', sampleOrders);
+    const rawOrders = safeReadStorageArray<Order>('kadi_pos_orders', sampleOrders);
+    return normalizeOrdersList(rawOrders, products);
   });
 
   const [lastCompletedOrder, setLastCompletedOrder] = useState<Order | null>(null);
@@ -4114,6 +4105,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     offlineQueueRef.current = offlineSalesQueue;
   }, [offlineSalesQueue]);
+
+  useEffect(() => {
+    if (!ordersHydrated) return;
+    setOrders((prev) => normalizeOrdersList(prev, products));
+  }, [ordersHydrated, products]);
 
   useEffect(() => {
     safeLocalStorageSet('kadi_pos_orders', JSON.stringify(orders.slice(0, 200)));
@@ -4830,11 +4826,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ([dbOrders, dbQueue]) => {
         if (cancelled) return;
         if (dbOrders && dbOrders.length > 0) {
-          setOrders(dbOrders);
+          setOrders(normalizeOrdersList(dbOrders, products));
         } else {
           const cloudBackup = loadLocalCloudBackup();
           if (cloudBackup && cloudBackup.sales.length > 0) {
-            setOrders(cloudBackup.sales);
+            setOrders(normalizeOrdersList(cloudBackup.sales, products));
           }
         }
         ordersHydratedRef.current = true;
@@ -5411,7 +5407,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const orderItems = target.items.map((it) => {
       const catalogProd = products.find((p) => p.id === it.productId);
-      const unitCost = catalogProd ? catalogProd.costPrice : it.costPrice || it.price * 0.72;
+      const rawUnitCost = catalogProd ? catalogProd.costPrice : it.costPrice ?? it.price * 0.72;
+      const unitCost = Math.max(0, Number(rawUnitCost) || 0);
       return {
         productId: it.productId,
         productName: it.productName,
@@ -6395,7 +6392,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         productId: item.productId,
         productName: item.productName,
         price: item.price,
-        costPrice: item.costPrice,
+        costPrice: Math.max(0, Number(item.costPrice) || 0),
         quantity: item.quantity,
         variantName: item.variantName,
         modifiers: item.modifiers?.map((m) => m.name),
@@ -6403,6 +6400,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         discount: Number(lineDiscount.toFixed(2))
       };
     });
+    const orderCostTotal = Number(
+      orderItems.reduce((sum, it) => sum + it.costPrice * it.quantity, 0).toFixed(2)
+    );
 
     // Loyalty points configuration & redemption calculation
     const loyaltyEnabled = settings.loyaltyEnabled !== false;
@@ -6421,7 +6421,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const loyaltyDiscount = Number(Math.min(cartGrandTotal, pointsRedeemed * pointValue).toFixed(2));
     const finalGrandTotal = Number(Math.max(0, cartGrandTotal - loyaltyDiscount).toFixed(2));
     const finalDiscountTotal = Number((cartDiscountTotal + loyaltyDiscount).toFixed(2));
-    const finalProfitTotal = Number((finalGrandTotal - cartCostTotal).toFixed(2));
+    const finalProfitTotal = Number((finalGrandTotal - orderCostTotal).toFixed(2));
 
     // ZATCA TLV Base64 String for Simplified Tax Invoice
     const zatcaQr = generateZatcaTlvBase64(
@@ -6466,7 +6466,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       discountTotal: finalDiscountTotal,
       taxTotal: cartTaxTotal,
       grandTotal: finalGrandTotal,
-      costTotal: cartCostTotal,
+      costTotal: orderCostTotal,
       profitTotal: finalProfitTotal,
       paymentMethod,
       splitDetails,
@@ -6707,14 +6707,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const refundAmount = full ? order.grandTotal : amount || order.grandTotal;
 
     // 1. Update order status
+    const productCostMap = buildProductCostMap(products);
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id === orderId) {
-          return {
-            ...o,
-            status: full ? 'refunded' : 'partially_refunded',
-            refundedAmount: (o.refundedAmount || 0) + refundAmount
-          };
+          return normalizeOrderFinancials(
+            {
+              ...o,
+              status: full ? 'refunded' : 'partially_refunded',
+              refundedAmount: (o.refundedAmount || 0) + refundAmount
+            },
+            productCostMap
+          );
         }
         return o;
       })
@@ -6946,18 +6950,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ? 'refunded'
         : 'partially_refunded';
 
+    const exchangeCostMap = buildProductCostMap(products);
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== order.id) return o;
         const cashRefundDelta = netDifference < 0 ? Math.abs(netDifference) : 0;
-        return {
-          ...o,
-          items: updatedOrderItems,
-          status: nextOrderStatus,
-          refundedAmount: Number(((o.refundedAmount || 0) + cashRefundDelta).toFixed(2)),
-          exchanges: [exchangeRec, ...(o.exchanges || [])],
-          updatedAt: nowMs
-        };
+        return normalizeOrderFinancials(
+          {
+            ...o,
+            items: updatedOrderItems,
+            status: nextOrderStatus,
+            refundedAmount: Number(((o.refundedAmount || 0) + cashRefundDelta).toFixed(2)),
+            exchanges: [exchangeRec, ...(o.exchanges || [])],
+            updatedAt: nowMs
+          },
+          exchangeCostMap
+        );
       })
     );
 
@@ -7136,7 +7144,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setSettings(importedNormalizedSettings);
       }
       if (data.orders && Array.isArray(data.orders)) {
-        setOrders(data.orders);
+        const importProducts = Array.isArray(data.products) ? data.products : products;
+        setOrders(normalizeOrdersList(data.orders, importProducts));
       }
       if (data.expenses && Array.isArray(data.expenses)) {
         setExpenses(data.expenses);
@@ -8098,7 +8107,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           }
 
           if (prodChanged) setProducts(merged.products);
-          if (salesChanged) setOrders(merged.sales);
+          if (salesChanged) {
+            setOrders(normalizeOrdersList(merged.sales, merged.products || products));
+          }
           if (cashChanged) {
             setCurrentShift(merged.cash.currentShift);
             setShiftsHistory(merged.cash.shiftsHistory);
@@ -9049,11 +9060,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         let addedExpenses = 0;
 
         if (Array.isArray(archive.sales) && archive.sales.length > 0) {
+          const archiveCostMap = buildProductCostMap(products);
           setOrders((prev) => {
             const map = new Map(prev.map((o) => [o.id, o]));
             archive.sales.forEach((o) => {
               if (!map.has(o.id)) {
-                map.set(o.id, o);
+                map.set(o.id, normalizeOrderFinancials(o, archiveCostMap));
                 addedOrders++;
               }
             });

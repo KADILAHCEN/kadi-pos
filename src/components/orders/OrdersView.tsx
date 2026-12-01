@@ -32,6 +32,7 @@ import { exportOrdersToExcel, exportOrdersToPdf } from '../../utils/exportReport
 import { ReturnExchangeModal } from './ReturnExchangeModal';
 import { AccountingTvaExportModal } from '../cpu/AccountingTvaExportModal';
 import { QuickManualInvoicePanel } from './QuickManualInvoicePanel';
+import { buildProductCostMap, calculateOrderSalesMetrics } from '../../utils/posLedgerMath';
 
 export const OrdersView: React.FC = () => {
   const {
@@ -199,8 +200,10 @@ export const OrdersView: React.FC = () => {
       isAr ? 'الحالة' : 'Status'
     ];
 
+    const productCostMap = buildProductCostMap(products);
     const rows = filteredOrders.map((o) => {
       const itemsCount = o.items.reduce((sum, it) => sum + it.quantity, 0);
+      const metrics = calculateOrderSalesMetrics(o, productCostMap);
       return [
         `"${o.orderNumber}"`,
         `"${new Date(o.date).toLocaleString(isAr ? 'ar-MA' : 'fr-FR')}"`,
@@ -211,8 +214,8 @@ export const OrdersView: React.FC = () => {
         o.discountTotal.toFixed(2),
         o.taxTotal.toFixed(2),
         o.grandTotal.toFixed(2),
-        o.costTotal.toFixed(2),
-        o.profitTotal.toFixed(2),
+        metrics.cost.toFixed(2),
+        metrics.profit.toFixed(2),
         `"${o.status === 'refunded' ? (isAr ? 'مسترجع' : 'Refunded') : (isAr ? 'مكتمل' : 'Completed')}"`
       ];
     });
@@ -494,9 +497,21 @@ export const OrdersView: React.FC = () => {
                         )}
                       </td>
                       <td className="py-3 px-3">
-                        <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                          +{o.profitTotal.toFixed(2)}
-                        </span>
+                        {(() => {
+                          const rowProfit = calculateOrderSalesMetrics(o, buildProductCostMap(products)).profit;
+                          return (
+                            <span
+                              className={`font-bold tabular-nums ${
+                                rowProfit >= 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {rowProfit >= 0 ? '+' : ''}
+                              {rowProfit.toFixed(2)}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 px-4 text-center">
                         <div className="flex items-center justify-center gap-1.5">

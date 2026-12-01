@@ -4,7 +4,12 @@ import { CustomerDebtInvoiceData } from './debtInvoice';
 import { getExpenseCategoryLabel } from './expenses';
 import { getQuarterLabel, RetirementProgressSummary } from './cpuTax';
 import { cleanPhoneForWhatsApp, openExternalLinkSafely } from './remoteCatalog';
-import { buildProductCostMap, calculateOrderSalesMetrics, calculateSalesReport } from './posLedgerMath';
+import {
+  buildProductCostMap,
+  calculateOrderSalesMetrics,
+  calculateSalesReport,
+  resolveOrderItemUnitCost
+} from './posLedgerMath';
 
 const preloadedLogoCache = new Map<string, HTMLImageElement>();
 
@@ -261,7 +266,7 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
       const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
       if (soldQty <= 0) return;
       const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-      const unitCost = productCostMap.get(it.productId) ?? (Number(it.costPrice) || 0);
+      const unitCost = resolveOrderItemUnitCost(it, productCostMap);
       if (!productSalesMap[it.productId]) {
         productSalesMap[it.productId] = {
           name: it.productName,

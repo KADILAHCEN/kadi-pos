@@ -1,4 +1,4 @@
-import { CreditTransaction, Customer, SupplierInvoice } from '../types';
+import { CreditTransaction, Customer, Order, SupplierInvoice } from '../types';
 
 export interface ExpectedDrawerResult {
   expectedCash: number;
@@ -173,14 +173,41 @@ export function buildProductCostMap(products: SalesReportProductInput[]): Map<st
   const map = new Map<string, number>();
   for (const product of products) {
     if (!product || !product.id) continue;
-    map.set(product.id, Number(product.costPrice) || 0);
+    const parsed = Number(product.costPrice);
+    map.set(product.id, Number.isFinite(parsed) && parsed >= 0 ? parsed : 0);
   }
   return map;
 }
 
+/**
+ * Resolves the actual unit purchase price (costPrice) of a sold order item:
+ * 1. Always prefers the unit costPrice/cost captured on the order item at the moment of sale.
+ * 2. Falls back to the product catalog's costPrice ONLY when the order item lacks a valid costPrice.
+ * Never depends on unsold stock quantities.
+ */
+export function resolveOrderItemUnitCost(
+  item: SalesReportItemInput,
+  productCostMap?: Map<string, number>
+): number {
+  const rawItemCost = item.costPrice ?? item.cost;
+  if (rawItemCost !== undefined && rawItemCost !== null) {
+    const parsed = Number(rawItemCost);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  if (item.productId && productCostMap) {
+    const catalogCost = productCostMap.get(item.productId);
+    if (catalogCost !== undefined && Number.isFinite(catalogCost) && catalogCost >= 0) {
+      return catalogCost;
+    }
+  }
+  return 0;
+}
+
 export function calculateOrderSalesMetrics(
   invoice: SalesReportInvoiceInput,
-  _productCostMap?: Map<string, number>
+  productCostMap?: Map<string, number>
 ): {
   amount: number;
   cost: number;
@@ -191,60 +218,62 @@ export function calculateOrderSalesMetrics(
     return { amount: 0, cost: 0, profit: 0, itemsCount: 0 };
   }
 
-  // 1. Amount from the invoice itself
-  const rawAmount = Number(invoice.grandTotal ?? invoice.totalAmount ?? invoice.total ?? 0) || 0;
+  // 1. Net sales revenue from the invoice itself
+  const rawAmount = Math.max(
+    0,
+    Number(invoice.grandTotal ?? invoice.totalAmount ?? invoice.total ?? 0) || 0
+  );
   const refunded =
     invoice.status === 'partially_refunded'
       ? Math.max(0, Number(invoice.refundedAmount) || 0)
       : 0;
   const amount = Math.max(0, rawAmount - refunded);
 
-  // 2. Cost from the invoice itself (never recalculated from products inventory table)
+  // 2. COGS = sum(sold item qty * item purchase price at sale time)
+  const items = Array.isArray(invoice.items) ? invoice.items : [];
   let itemsCount = 0;
-  let returnedCostFromItems = 0;
-  let fallbackItemsCost = 0;
+  let itemsCost = 0;
+  let totalReturnedQty = 0;
 
-  for (const item of invoice.items || []) {
-    const origQty = Number(item.quantity ?? 1) || 0;
+  for (const item of items) {
+    const origQty = Math.max(0, Number(item.quantity ?? 1) || 0);
     const returnedQty = Math.min(origQty, Math.max(0, Number(item.returnedQty) || 0));
     const soldQty = Math.max(0, origQty - returnedQty);
-    const itemCost = Number(item.costPrice ?? item.cost ?? 0) || 0;
-    fallbackItemsCost += itemCost * soldQty;
-    returnedCostFromItems += itemCost * returnedQty;
+    const unitCost = resolveOrderItemUnitCost(item, productCostMap);
+    itemsCost += unitCost * soldQty;
     itemsCount += soldQty;
+    totalReturnedQty += returnedQty;
   }
 
-  const storedCost = invoice.costTotal ?? invoice.totalCost ?? invoice.cost;
   let cost = 0;
-  if (storedCost !== undefined && storedCost !== null) {
-    const baseCost = Number(storedCost) || 0;
-    if (invoice.status === 'partially_refunded' && refunded > 0) {
-      if (returnedCostFromItems > 0) {
-        cost = Math.max(0, baseCost - returnedCostFromItems);
-      } else if (rawAmount > 0) {
-        cost = Math.max(0, baseCost * (amount / rawAmount));
-      } else {
-        cost = baseCost;
-      }
+  if (items.length > 0) {
+    // Always trust line-item COGS over stored costTotal so corrupted/stock-polluted totals cannot inflate COGS
+    if (
+      invoice.status === 'partially_refunded' &&
+      refunded > 0 &&
+      totalReturnedQty <= 0 &&
+      rawAmount > 0
+    ) {
+      cost = Math.max(0, itemsCost * (amount / rawAmount));
+    } else {
+      cost = Math.max(0, itemsCost);
+    }
+  } else {
+    // Legacy summary invoice without item lines
+    const storedCost = invoice.costTotal ?? invoice.totalCost ?? invoice.cost;
+    const baseCost =
+      storedCost !== undefined && storedCost !== null
+        ? Math.max(0, Number(storedCost) || 0)
+        : 0;
+    if (invoice.status === 'partially_refunded' && refunded > 0 && rawAmount > 0) {
+      cost = Math.max(0, baseCost * (amount / rawAmount));
     } else {
       cost = baseCost;
     }
-  } else {
-    cost = fallbackItemsCost;
   }
 
-  // 3. Profit from the invoice itself, or amount - cost
-  let profit = 0;
-  const storedProfit = invoice.profitTotal ?? invoice.totalProfit ?? invoice.profit;
-  if (
-    invoice.status !== 'partially_refunded' &&
-    storedProfit !== undefined &&
-    storedProfit !== null
-  ) {
-    profit = Number(storedProfit) || 0;
-  } else {
-    profit = amount - cost;
-  }
+  // 3. Gross Profit = Sales - COGS of sold items
+  const profit = amount - cost;
 
   return {
     amount: Number(amount.toFixed(2)),
@@ -255,13 +284,73 @@ export function calculateOrderSalesMetrics(
 }
 
 /**
+ * Normalizes an Order's item costPrice and costTotal / profitTotal strictly from its sold items.
+ * Preserves stable object identity if already consistent.
+ */
+export function normalizeOrderFinancials<T extends Order>(
+  order: T,
+  productCostMap?: Map<string, number>
+): T {
+  const items = Array.isArray(order.items) ? order.items : [];
+  let itemsChanged = false;
+  const nextItems = items.map((item) => {
+    const resolvedCost = Number(resolveOrderItemUnitCost(item, productCostMap).toFixed(2));
+    const currentCost = Number(item.costPrice);
+    if (!Number.isFinite(currentCost) || currentCost < 0 || currentCost !== resolvedCost) {
+      itemsChanged = true;
+      return { ...item, costPrice: resolvedCost };
+    }
+    return item;
+  });
+
+  const metrics = calculateOrderSalesMetrics(
+    itemsChanged ? { ...order, items: nextItems } : order,
+    productCostMap
+  );
+  const currentCostTotal = Number(order.costTotal);
+  const currentProfitTotal = Number(order.profitTotal);
+  const totalsChanged =
+    !Number.isFinite(currentCostTotal) ||
+    !Number.isFinite(currentProfitTotal) ||
+    Math.abs(currentCostTotal - metrics.cost) > 0.009 ||
+    Math.abs(currentProfitTotal - metrics.profit) > 0.009;
+
+  if (!itemsChanged && !totalsChanged) {
+    return order;
+  }
+
+  return {
+    ...order,
+    items: itemsChanged ? nextItems : order.items,
+    costTotal: metrics.cost,
+    profitTotal: metrics.profit
+  };
+}
+
+export function normalizeOrdersList(
+  orders: Order[],
+  products?: SalesReportProductInput[]
+): Order[] {
+  const costMap = products && products.length > 0 ? buildProductCostMap(products) : undefined;
+  let anyChanged = false;
+  const next = orders.map((order) => {
+    const normalized = normalizeOrderFinancials(order, costMap);
+    if (normalized !== order) anyChanged = true;
+    return normalized;
+  });
+  return anyChanged ? next : orders;
+}
+
+/**
  * Canonical Sales Report Calculator:
- * Aggregates revenue, cost, and profit directly from the invoices (never from the products inventory table).
+ * Aggregates revenue, COGS, and gross profit strictly from sold items per invoice (never from unsold stock).
  */
 export function calculateSalesReport(
   invoices: SalesReportInvoiceInput[],
-  _products?: SalesReportProductInput[]
+  products?: SalesReportProductInput[]
 ): SalesReportResult {
+  const productCostMap =
+    products && products.length > 0 ? buildProductCostMap(products) : undefined;
   let totalAmount = 0;
   let totalCost = 0;
   let totalProfit = 0;
@@ -272,7 +361,7 @@ export function calculateSalesReport(
     if (invoice.status === 'refunded') continue;
     activeInvoicesCount++;
 
-    const metrics = calculateOrderSalesMetrics(invoice);
+    const metrics = calculateOrderSalesMetrics(invoice, productCostMap);
     totalAmount += metrics.amount;
     totalCost += metrics.cost;
     totalProfit += metrics.profit;
