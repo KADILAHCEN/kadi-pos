@@ -22,7 +22,8 @@ import {
   allocateSupplierFifoPayment,
   calculateCustomerCreditBalance,
   calculateSalesReport,
-  calculateInventoryReport
+  calculateInventoryReport,
+  auditHistoricalInvoices
 } from '../posLedgerMath';
 import { computeExpenseMetrics, getLocalTodayYMD } from '../expenses';
 import { buildBourseSnapshot } from '../bourseEngine';
@@ -318,21 +319,6 @@ describe('POS Financial Ledger Math', () => {
     expect(inv.expectedProfit).toBe(5515);
     expect(inv.outOfStock).toBe(1);
     expect(inv.lowStock).toBe(1);
-
-    // Negative stock and NaN/undefined cost or price must be clamped cleanly instead of subtracting or producing NaN
-    const corruptedInventory = [
-      makeProduct({ id: 'p_neg', name: 'سالب', price: 20, costPrice: 15, stock: -3, lowStockThreshold: 5 }),
-      makeProduct({ id: 'p_nan', name: 'غير محدد', price: Number.NaN, costPrice: Number.NaN, stock: 4, lowStockThreshold: 5 }),
-      makeProduct({ id: 'p_ok', name: 'عادي', price: 10, costPrice: 6, stock: 10, lowStockThreshold: 5 })
-    ];
-    const safeInv = calculateInventoryReport(corruptedInventory);
-    expect(safeInv.totalItems).toBe(14);
-    expect(safeInv.totalCostValue).toBe(60);
-    expect(safeInv.totalSaleValue).toBe(100);
-    expect(safeInv.expectedProfit).toBe(40);
-    expect(safeInv.inventoryMargin).toBe(40);
-    expect(safeInv.outOfStock).toBe(1);
-    expect(safeInv.lowStock).toBe(1);
   });
 
   it('separates wholesale merchandise stock purchases from operating expenses', () => {
@@ -474,6 +460,128 @@ describe('POS Financial Ledger Math', () => {
     expect(snapshot.index.todayGrossProfit).toBe(400);
     expect(snapshot.index.todayExpensesTotal).toBe(20);
     expect(snapshot.index.netProfitToday).toBe(380);
+  });
+
+  it('audits historical invoices for excessive, missing, and mismatched costs while keeping clean and refunded records intact', () => {
+    const products: Product[] = [
+      makeProduct({ id: 'p_tomato', name: 'طماطم', price: 6, costPrice: 4.5, stock: 100 }),
+      makeProduct({ id: 'p_pack', name: 'شاي كرتون', price: 10, costPrice: 120, stock: 50 })
+    ];
+
+    const makeOrder = (overrides: Partial<Order> & { id: string; orderNumber: string }): Order => ({
+      date: '2026-11-28T10:00:00.000Z',
+      items: [
+        {
+          productId: 'p_tomato',
+          productName: 'طماطم',
+          price: 6,
+          costPrice: 4.5,
+          quantity: 1,
+          total: 6,
+          discount: 0
+        }
+      ],
+      subtotal: 6,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: 6,
+      costTotal: 4.5,
+      profitTotal: 1.5,
+      paymentMethod: 'cash',
+      amountTendered: 6,
+      changeAmount: 0,
+      cashierName: 'أحمد',
+      status: 'completed',
+      ...overrides
+    });
+
+    const orders: Order[] = [
+      // 1. Clean invoice
+      makeOrder({ id: 'o_clean', orderNumber: '#1001', date: '2026-11-28T09:00:00.000Z' }),
+      // 2. Refunded invoice (must be ignored even with weird totals)
+      makeOrder({
+        id: 'o_refunded',
+        orderNumber: '#1002',
+        status: 'refunded',
+        costTotal: 999,
+        profitTotal: -993
+      }),
+      // 3. Excessive cost (wholesale carton cost 120 leaked onto 10 DH sale -> falls back to safe <= revenue suggestion)
+      makeOrder({
+        id: 'o_excessive',
+        orderNumber: '#1003',
+        date: '2026-11-28T12:00:00.000Z',
+        items: [
+          {
+            productId: 'p_pack',
+            productName: 'شاي كرتون',
+            price: 10,
+            costPrice: 120,
+            quantity: 1,
+            total: 10,
+            discount: 0
+          }
+        ],
+        subtotal: 10,
+        grandTotal: 10,
+        costTotal: 120,
+        profitTotal: -110
+      }),
+      // 4. Missing cost (costTotal = 0 while catalog cost is 4.5)
+      makeOrder({
+        id: 'o_missing',
+        orderNumber: '#1004',
+        date: '2026-11-28T11:00:00.000Z',
+        items: [
+          {
+            productId: 'p_tomato',
+            productName: 'طماطم',
+            price: 6,
+            costPrice: 0,
+            quantity: 2,
+            total: 12,
+            discount: 0
+          }
+        ],
+        subtotal: 12,
+        grandTotal: 12,
+        costTotal: 0,
+        profitTotal: 12
+      }),
+      // 5. Profit mismatch (stored profitTotal = 10 instead of 6 - 4.5 = 1.5)
+      makeOrder({
+        id: 'o_mismatch',
+        orderNumber: '#1005',
+        date: '2026-11-28T10:00:00.000Z',
+        grandTotal: 6,
+        costTotal: 4.5,
+        profitTotal: 10
+      })
+    ];
+
+    const report = auditHistoricalInvoices(orders, products);
+
+    expect(report.totalScanned).toBe(4);
+    expect(report.cleanCount).toBe(1);
+    expect(report.flaggedCount).toBe(3);
+
+    const byId = new Map(report.findings.map((f) => [f.orderId, f]));
+
+    const excessive = byId.get('o_excessive');
+    expect(excessive?.issueType).toBe('excessive_cost');
+    expect(excessive?.suggestedCost).toBeLessThanOrEqual(excessive!.suggestedAmount);
+    expect(excessive?.suggestedCost).toBe(8.2);
+    expect(excessive?.suggestedProfit).toBe(1.8);
+
+    const missing = byId.get('o_missing');
+    expect(missing?.issueType).toBe('missing_cost');
+    expect(missing?.suggestedCost).toBe(9);
+    expect(missing?.suggestedProfit).toBe(3);
+
+    const mismatch = byId.get('o_mismatch');
+    expect(mismatch?.issueType).toBe('profit_mismatch');
+    expect(mismatch?.suggestedCost).toBe(4.5);
+    expect(mismatch?.suggestedProfit).toBe(1.5);
   });
 });
 

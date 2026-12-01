@@ -345,6 +345,14 @@ interface PosContextType {
     unitProfit: number;
     marginPct: number;
   };
+  applyInvoiceAuditRepairs: (
+    repairs: Array<{
+      orderId: string;
+      newCostTotal: number;
+      newProfitTotal?: number;
+      newGrandTotal?: number;
+    }>
+  ) => number;
   refundOrder: (orderId: string, full: boolean, amount?: number) => void;
   processReturnAndExchange: (params: {
     orderId: string;
@@ -2383,6 +2391,77 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unitProfit,
       marginPct
     };
+  };
+
+  const applyInvoiceAuditRepairs = (
+    repairs: Array<{
+      orderId: string;
+      newCostTotal: number;
+      newProfitTotal?: number;
+      newGrandTotal?: number;
+    }>
+  ): number => {
+    if (!repairs || repairs.length === 0) return 0;
+    const repairMap = new Map(repairs.map((r) => [r.orderId, r]));
+    const nowMs = Date.now();
+    const updatedCount = orders.reduce((acc, o) => (repairMap.has(o.id) ? acc + 1 : acc), 0);
+    if (updatedCount === 0) return 0;
+
+    setOrders((prev) =>
+      prev.map((ord) => {
+        const rep = repairMap.get(ord.id);
+        if (!rep) return ord;
+
+        const nextGrand =
+          rep.newGrandTotal !== undefined && Number.isFinite(rep.newGrandTotal)
+            ? Number(Math.max(0, rep.newGrandTotal).toFixed(2))
+            : Number(ord.grandTotal) || 0;
+        const nextCost = Number(Math.max(0, Number(rep.newCostTotal) || 0).toFixed(2));
+        const refunded =
+          ord.status === 'partially_refunded' ? Math.max(0, Number(ord.refundedAmount) || 0) : 0;
+        const netAmount = Math.max(0, nextGrand - refunded);
+        const nextProfit =
+          rep.newProfitTotal !== undefined && Number.isFinite(rep.newProfitTotal)
+            ? Number(rep.newProfitTotal.toFixed(2))
+            : Number((netAmount - nextCost).toFixed(2));
+
+        // Keep line item unit costs consistent when updating an invoice's total cost
+        let nextItems = ord.items;
+        if (ord.items && ord.items.length === 1) {
+          const only = ord.items[0];
+          const soldQty = Math.max(0, (Number(only.quantity) || 0) - (Number(only.returnedQty) || 0));
+          if (soldQty > 0) {
+            nextItems = [
+              {
+                ...only,
+                costPrice: Number((nextCost / soldQty).toFixed(2))
+              }
+            ];
+          }
+        }
+
+        return {
+          ...ord,
+          grandTotal: nextGrand,
+          subtotal: rep.newGrandTotal !== undefined ? nextGrand : ord.subtotal,
+          costTotal: nextCost,
+          profitTotal: nextProfit,
+          items: nextItems,
+          updatedAt: nowMs
+        };
+      })
+    );
+
+    addActivityLog({
+      category: 'system',
+      title: `تدقيق وتصحيح ${updatedCount} فاتورة في السجل`,
+      description: `قام ${currentUser.name} بمراجعة وتصحيح تكلفة وأرباح ${updatedCount} فاتورة قديمة`,
+      actor: currentUser.name,
+      actorRole: currentUser.role,
+      severity: 'info'
+    });
+    if (settings.enableSoundEffects) playSound('success');
+    return updatedCount;
   };
 
   const bulkUpdateProducts = (
@@ -9263,6 +9342,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         createManualInvoice,
         recordMahaliUnitSale,
         updateProductPurchaseCostAndRecalculateProfit,
+        applyInvoiceAuditRepairs,
         refundOrder,
         processReturnAndExchange,
         lastCompletedOrder,
