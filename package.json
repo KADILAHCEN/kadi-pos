@@ -13,9 +13,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@capacitor/android": "^9.0.0",
-    "@capacitor/cli": "^9.0.0",
-    "@capacitor/core": "^9.0.0",
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
     "@google/genai": "^3.3.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
