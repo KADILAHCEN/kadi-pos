@@ -387,7 +387,10 @@ export const ShiftsView: React.FC = () => {
         const soldQty = Math.max(0, (item.quantity || 0) - (item.returnedQty || 0));
         if (soldQty <= 0) return;
         const lineSales = item.quantity > 0 ? ((item.total || 0) * soldQty) / item.quantity : item.total || 0;
-        const unitCost = productCostMap.get(item.productId) ?? (Number(item.costPrice) || 0);
+        const unitCost =
+          item.costPrice !== undefined && item.costPrice !== null
+            ? Number(item.costPrice) || 0
+            : productCostMap.get(item.productId) ?? 0;
         const catId = productCategoryLookup.get(item.productId) || 'uncategorized';
         const catName =
           categoryNameLookup.get(catId) || (isAr ? 'منتجات متنوعة' : 'Uncategorized');

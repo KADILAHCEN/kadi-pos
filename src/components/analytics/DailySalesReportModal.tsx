@@ -122,7 +122,10 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
         const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
         if (soldQty <= 0) return;
         const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-        const unitCost = productCostMap.get(it.productId) ?? (Number(it.costPrice) || 0);
+        const unitCost =
+          it.costPrice !== undefined && it.costPrice !== null
+            ? Number(it.costPrice) || 0
+            : productCostMap.get(it.productId) ?? 0;
         if (!productSalesMap[it.productId]) {
           productSalesMap[it.productId] = {
             name: it.productName,

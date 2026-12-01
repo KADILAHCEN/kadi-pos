@@ -153,7 +153,12 @@ export const SalesComparisonChartSection: React.FC = () => {
         const entry = bucket.get(catId) || { label: catLabel, primary: 0, secondary: 0 };
         const rawTotal = Number(it.total) || Number(it.price) * origQty;
         const lineSales = origQty > 0 ? (rawTotal * soldQty) / origQty : rawTotal;
-        const unitCost = prod ? Number(prod.costPrice) || 0 : Number(it.costPrice) || 0;
+        const unitCost =
+          it.costPrice !== undefined && it.costPrice !== null
+            ? Number(it.costPrice) || 0
+            : prod
+            ? Number(prod.costPrice) || 0
+            : 0;
         entry.primary += lineSales;
         entry.secondary += lineSales - unitCost * soldQty;
         bucket.set(catId, entry);

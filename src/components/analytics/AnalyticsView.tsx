@@ -159,7 +159,10 @@ export const AnalyticsView: React.FC = () => {
       const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
       if (soldQty <= 0) return;
       const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-      const unitCost = productCostMap.get(it.productId) ?? (Number(it.costPrice) || 0);
+      const unitCost =
+        it.costPrice !== undefined && it.costPrice !== null
+          ? Number(it.costPrice) || 0
+          : productCostMap.get(it.productId) ?? 0;
       if (!productPerformance[it.productId]) {
         productPerformance[it.productId] = {
           name: it.productName,
@@ -201,7 +204,10 @@ export const AnalyticsView: React.FC = () => {
         const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
         if (soldQty <= 0) return;
         const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-        const unitCost = productCostMap.get(it.productId) ?? (Number(it.costPrice) || 0);
+        const unitCost =
+          it.costPrice !== undefined && it.costPrice !== null
+            ? Number(it.costPrice) || 0
+            : productCostMap.get(it.productId) ?? 0;
         if (!map[it.productId]) {
           map[it.productId] = { name: it.productName, qty: 0, sales: 0, profit: 0 };
         }

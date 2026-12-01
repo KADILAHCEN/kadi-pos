@@ -221,16 +221,38 @@ export function buildWeeklyTrendSummary(params: {
   });
 
   const computeOrderCost = (o: Order): number => {
+    const rawStoredCost = (o as { costTotal?: number; totalCost?: number; cost?: number }).costTotal
+      ?? (o as { totalCost?: number }).totalCost
+      ?? (o as { cost?: number }).cost;
+    if (rawStoredCost !== undefined && rawStoredCost !== null) {
+      const baseCost = Number(rawStoredCost) || 0;
+      if (o.status === 'partially_refunded' && (Number(o.refundedAmount) || 0) > 0) {
+        const returnedCost = (o.items || []).reduce(
+          (s, it) => s + (Number(it.costPrice) || 0) * Math.max(0, Number(it.returnedQty) || 0),
+          0
+        );
+        if (returnedCost > 0) return Math.max(0, baseCost - returnedCost) * costShockFactor;
+        const rawTotal = Number(o.grandTotal) || 0;
+        const netTotal = Math.max(0, rawTotal - (Number(o.refundedAmount) || 0));
+        return rawTotal > 0 ? Math.max(0, baseCost * (netTotal / rawTotal)) * costShockFactor : baseCost * costShockFactor;
+      }
+      return baseCost * costShockFactor;
+    }
     if (o.items && o.items.length > 0) {
       return o.items.reduce((sum, it) => {
         const soldQty = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
         if (soldQty <= 0) return sum;
         const live = productMap.get(it.productId);
-        const unitCost = live ? Number(live.costPrice) || 0 : Number(it.costPrice) || 0;
+        const unitCost =
+          it.costPrice !== undefined && it.costPrice !== null
+            ? Number(it.costPrice) || 0
+            : live
+            ? Number(live.costPrice) || 0
+            : 0;
         return sum + unitCost * costShockFactor * soldQty;
       }, 0);
     }
-    return (Number(o.costTotal) || 0) * costShockFactor;
+    return 0;
   };
 
   // Linked overhead, subscriptions & zakat per day
@@ -451,7 +473,12 @@ export function buildWeeklyTrendSummary(params: {
         const live = productMap.get(it.productId);
         const rawLineSales = Number(it.total) || Number(it.price) * origQty;
         const lineSales = origQty > 0 ? (rawLineSales * qty) / origQty : rawLineSales;
-        const unitCost = live ? Number(live.costPrice) || 0 : Number(it.costPrice) || 0;
+        const unitCost =
+          it.costPrice !== undefined && it.costPrice !== null
+            ? Number(it.costPrice) || 0
+            : live
+            ? Number(live.costPrice) || 0
+            : 0;
         const lineProfit = lineSales - unitCost * costShockFactor * qty;
 
         const existing = prodStats.get(it.productId) || {

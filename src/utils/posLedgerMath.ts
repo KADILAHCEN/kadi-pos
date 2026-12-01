@@ -130,10 +130,11 @@ export function calculateCustomerCreditBalance(
 }
 
 export interface SalesReportItemInput {
-  productId: string;
+  productId?: string;
   quantity?: number;
   returnedQty?: number;
   costPrice?: number;
+  cost?: number;
   price?: number;
   total?: number;
 }
@@ -143,6 +144,13 @@ export interface SalesReportInvoiceInput {
   status?: 'completed' | 'refunded' | 'partially_refunded';
   totalAmount?: number;
   grandTotal?: number;
+  total?: number;
+  costTotal?: number;
+  totalCost?: number;
+  cost?: number;
+  profitTotal?: number;
+  totalProfit?: number;
+  profit?: number;
   refundedAmount?: number;
   items?: SalesReportItemInput[];
 }
@@ -172,7 +180,7 @@ export function buildProductCostMap(products: SalesReportProductInput[]): Map<st
 
 export function calculateOrderSalesMetrics(
   invoice: SalesReportInvoiceInput,
-  productCostMap: Map<string, number>
+  _productCostMap?: Map<string, number>
 ): {
   amount: number;
   cost: number;
@@ -183,46 +191,80 @@ export function calculateOrderSalesMetrics(
     return { amount: 0, cost: 0, profit: 0, itemsCount: 0 };
   }
 
-  const rawAmount = Number(invoice.totalAmount ?? invoice.grandTotal ?? 0) || 0;
+  // 1. Amount from the invoice itself
+  const rawAmount = Number(invoice.grandTotal ?? invoice.totalAmount ?? invoice.total ?? 0) || 0;
   const refunded =
     invoice.status === 'partially_refunded'
       ? Math.max(0, Number(invoice.refundedAmount) || 0)
       : 0;
   const amount = Math.max(0, rawAmount - refunded);
 
-  let cost = 0;
+  // 2. Cost from the invoice itself (never recalculated from products inventory table)
   let itemsCount = 0;
+  let returnedCostFromItems = 0;
+  let fallbackItemsCost = 0;
 
   for (const item of invoice.items || []) {
-    const qty = Math.max(0, (Number(item.quantity) || 0) - (Number(item.returnedQty) || 0));
-    const catalogCost = productCostMap.get(item.productId);
-    // Use per-sold-item purchase cost only (never total inventory stock value)
-    const unitCost = catalogCost !== undefined ? catalogCost : Number(item.costPrice) || 0;
-    cost += qty * unitCost;
-    itemsCount += qty;
+    const origQty = Number(item.quantity ?? 1) || 0;
+    const returnedQty = Math.min(origQty, Math.max(0, Number(item.returnedQty) || 0));
+    const soldQty = Math.max(0, origQty - returnedQty);
+    const itemCost = Number(item.costPrice ?? item.cost ?? 0) || 0;
+    fallbackItemsCost += itemCost * soldQty;
+    returnedCostFromItems += itemCost * returnedQty;
+    itemsCount += soldQty;
+  }
+
+  const storedCost = invoice.costTotal ?? invoice.totalCost ?? invoice.cost;
+  let cost = 0;
+  if (storedCost !== undefined && storedCost !== null) {
+    const baseCost = Number(storedCost) || 0;
+    if (invoice.status === 'partially_refunded' && refunded > 0) {
+      if (returnedCostFromItems > 0) {
+        cost = Math.max(0, baseCost - returnedCostFromItems);
+      } else if (rawAmount > 0) {
+        cost = Math.max(0, baseCost * (amount / rawAmount));
+      } else {
+        cost = baseCost;
+      }
+    } else {
+      cost = baseCost;
+    }
+  } else {
+    cost = fallbackItemsCost;
+  }
+
+  // 3. Profit from the invoice itself, or amount - cost
+  let profit = 0;
+  const storedProfit = invoice.profitTotal ?? invoice.totalProfit ?? invoice.profit;
+  if (
+    invoice.status !== 'partially_refunded' &&
+    storedProfit !== undefined &&
+    storedProfit !== null
+  ) {
+    profit = Number(storedProfit) || 0;
+  } else {
+    profit = amount - cost;
   }
 
   return {
     amount: Number(amount.toFixed(2)),
     cost: Number(cost.toFixed(2)),
-    profit: Number((amount - cost).toFixed(2)),
+    profit: Number(profit.toFixed(2)),
     itemsCount: Number(itemsCount.toFixed(3))
   };
 }
 
 /**
  * Canonical Sales Report Calculator:
- * Sums each invoice's revenue and computes COGS strictly per sold item
- * (qty * product.costPrice), completely isolated from stock capital.
+ * Aggregates revenue, cost, and profit directly from the invoices (never from the products inventory table).
  */
 export function calculateSalesReport(
   invoices: SalesReportInvoiceInput[],
-  products: SalesReportProductInput[]
+  _products?: SalesReportProductInput[]
 ): SalesReportResult {
-  const productCostMap = buildProductCostMap(products);
-
   let totalAmount = 0;
   let totalCost = 0;
+  let totalProfit = 0;
   let totalItems = 0;
   let activeInvoicesCount = 0;
 
@@ -230,24 +272,13 @@ export function calculateSalesReport(
     if (invoice.status === 'refunded') continue;
     activeInvoicesCount++;
 
-    const rawAmount = Number(invoice.totalAmount ?? invoice.grandTotal ?? 0) || 0;
-    const refunded =
-      invoice.status === 'partially_refunded'
-        ? Math.max(0, Number(invoice.refundedAmount) || 0)
-        : 0;
-    totalAmount += Math.max(0, rawAmount - refunded);
-
-    for (const item of invoice.items || []) {
-      const qty = Math.max(0, (Number(item.quantity) || 0) - (Number(item.returnedQty) || 0));
-      const liveCost = productCostMap.get(item.productId);
-      const costPrice = liveCost !== undefined ? liveCost : Number(item.costPrice) || 0;
-
-      totalCost += qty * costPrice;
-      totalItems += qty;
-    }
+    const metrics = calculateOrderSalesMetrics(invoice);
+    totalAmount += metrics.amount;
+    totalCost += metrics.cost;
+    totalProfit += metrics.profit;
+    totalItems += metrics.itemsCount;
   }
 
-  const totalProfit = totalAmount - totalCost;
   const profitRatio = totalAmount > 0 ? (totalProfit / totalAmount) * 100 : 0;
 
   return {

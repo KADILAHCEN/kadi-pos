@@ -245,55 +245,73 @@ describe('POS Financial Ledger Math', () => {
     expect(ledger.repaymentRatePct).toBe(30);
   });
 
-  it('calculates sales profit strictly from sold items COGS without mixing inventory capital', () => {
-    // High warehouse inventory capital (~24,500 DH) must NEVER make sales profit negative (-13700)
-    const products: Product[] = [
-      makeProduct({ id: 'p_tea', name: 'شاي', price: 15, costPrice: 12, stock: 1000, lowStockThreshold: 5 }),
-      makeProduct({ id: 'p_oil', name: 'زيت', price: 25, costPrice: 20, stock: 500, lowStockThreshold: 5 }),
-      makeProduct({ id: 'p_empty', name: 'زبدة', price: 30, costPrice: 22, stock: 0, lowStockThreshold: 5 }),
-      makeProduct({ id: 'p_low', name: 'قهوة', price: 20, costPrice: 15, stock: 3, lowStockThreshold: 5 })
+  it('aggregates sales revenue, cost, and profit directly from invoices without recalculating from inventory catalog', () => {
+    // Even if products catalog has huge/unrelated costPrice values, sales report NEVER reads products table
+    const distortedCatalog: Product[] = [
+      makeProduct({ id: 'p_tea', name: 'شاي', price: 15, costPrice: 9999, stock: 1000, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_oil', name: 'زيت', price: 25, costPrice: 8888, stock: 500, lowStockThreshold: 5 })
     ];
 
-    // Exact user scenario: sales = 5965, sold COGS = 4927 => profit = +1038, ratio = 17.4%
     const invoices = [
       {
         id: 'inv_1',
         status: 'completed' as const,
         totalAmount: 3000,
-        items: [
-          { productId: 'p_tea', quantity: 100 }, // 100 * 12 = 1200
-          { productId: 'p_oil', quantity: 60 }   // 60 * 20 = 1200
-        ]
+        totalCost: 2400,
+        totalProfit: 600,
+        items: [{ productId: 'p_tea', quantity: 100, costPrice: 12 }]
       },
       {
+        // Omits totalCost/totalProfit => falls back strictly to invoice.items[].costPrice * qty
         id: 'inv_2',
         status: 'completed' as const,
         totalAmount: 2965,
         items: [
-          { productId: 'p_tea', quantity: 100 }, // 100 * 12 = 1200
-          { productId: 'p_oil', quantity: 60 },  // 60 * 20 = 1200
-          { productId: 'p_empty', quantity: 5 }, // 5 * 22 = 110
-          { productId: 'p_low', quantity: 1.133333 } // ~17 -> sum = 4927
+          { productId: 'p_tea', quantity: 100, costPrice: 12 }, // 1200
+          { productId: 'p_oil', quantity: 60, costPrice: 20 },  // 1200
+          { productId: 'p_empty', quantity: 5, costPrice: 22 }, // 110
+          { productId: 'p_low', quantity: 1, costPrice: 17 }    // 17 => 2527
         ]
       },
-      // Refunded order must be excluded cleanly
       {
         id: 'inv_refunded',
         status: 'refunded' as const,
         totalAmount: 800,
-        items: [{ productId: 'p_tea', quantity: 50 }]
+        totalCost: 600,
+        totalProfit: 200,
+        items: [{ productId: 'p_tea', quantity: 50, costPrice: 12 }]
       }
     ];
 
-    const sales = calculateSalesReport(invoices, products);
+    const sales = calculateSalesReport(invoices, distortedCatalog);
     expect(sales.totalAmount).toBe(5965);
     expect(sales.totalCost).toBe(4927);
     expect(sales.totalProfit).toBe(1038);
     expect(sales.profitRatio).toBe(17.4);
     expect(sales.totalInvoices).toBe(2);
 
-    const inv = calculateInventoryReport(products);
-    // Stock: tea(1000*12=12000, 1000*15=15000) + oil(500*20=10000, 500*25=12500) + empty(0) + low(3*15=45, 3*20=60)
+    // 97 invoices scenario: totalAmount = 5975, totalCost = 5075, totalProfit = 900 (~15.1%)
+    const batch97 = Array.from({ length: 97 }, (_, idx) => ({
+      id: `b_${idx}`,
+      status: 'completed' as const,
+      grandTotal: idx === 0 ? 61.55 + 4.65 : 61.55, // sum = 5975.00
+      costTotal: idx === 0 ? 52.28 + 3.84 : 52.28,  // sum = 5075.00
+      items: [{ productId: 'p_tomato', quantity: 1, costPrice: 4.5 }]
+    }));
+    const report97 = calculateSalesReport(batch97);
+    expect(report97.totalInvoices).toBe(97);
+    expect(report97.totalAmount).toBe(5975);
+    expect(report97.totalCost).toBe(5075);
+    expect(report97.totalProfit).toBe(900);
+    expect(report97.profitRatio).toBe(15.1);
+
+    const inventoryProducts: Product[] = [
+      makeProduct({ id: 'p_tea', name: 'شاي', price: 15, costPrice: 12, stock: 1000, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_oil', name: 'زيت', price: 25, costPrice: 20, stock: 500, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_empty', name: 'زبدة', price: 30, costPrice: 22, stock: 0, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_low', name: 'قهوة', price: 20, costPrice: 15, stock: 3, lowStockThreshold: 5 })
+    ];
+    const inv = calculateInventoryReport(inventoryProducts);
     expect(inv.totalItems).toBe(1503);
     expect(inv.totalCostValue).toBe(22045);
     expect(inv.totalSaleValue).toBe(27560);

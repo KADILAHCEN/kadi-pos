@@ -379,20 +379,46 @@ export function buildBourseSnapshot(params: {
 
   completedOrders.forEach((o) => {
     const ymd = toLocalYMD(o.date);
-    const orderSales =
-      o.status === 'partially_refunded'
-        ? Math.max(0, (Number(o.grandTotal) || 0) - (Number(o.refundedAmount) || 0))
-        : Number(o.grandTotal) || 0;
-    const orderRealCost =
-      o.items && o.items.length > 0
-        ? o.items.reduce((sum, it) => {
-            const soldQty = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
-            if (soldQty <= 0) return sum;
-            const liveProd = productMap.get(it.productId);
-            const baseUnitCost = liveProd ? Number(liveProd.costPrice) || 0 : Number(it.costPrice) || 0;
-            return sum + baseUnitCost * costShockFactor * soldQty;
-          }, 0)
-        : (Number(o.costTotal) || 0) * costShockFactor;
+    const rawOrderSales = Number(o.grandTotal) || 0;
+    const orderRefunded =
+      o.status === 'partially_refunded' ? Math.max(0, Number(o.refundedAmount) || 0) : 0;
+    const orderSales = Math.max(0, rawOrderSales - orderRefunded);
+    const rawStoredOrderCost = (o as { costTotal?: number; totalCost?: number; cost?: number }).costTotal
+      ?? (o as { totalCost?: number }).totalCost
+      ?? (o as { cost?: number }).cost;
+
+    let orderRealCost = 0;
+    if (rawStoredOrderCost !== undefined && rawStoredOrderCost !== null) {
+      const baseCost = Number(rawStoredOrderCost) || 0;
+      if (o.status === 'partially_refunded' && orderRefunded > 0) {
+        const returnedCost = (o.items || []).reduce(
+          (s, it) => s + (Number(it.costPrice) || 0) * Math.max(0, Number(it.returnedQty) || 0),
+          0
+        );
+        if (returnedCost > 0) {
+          orderRealCost = Math.max(0, baseCost - returnedCost) * costShockFactor;
+        } else if (rawOrderSales > 0) {
+          orderRealCost = Math.max(0, baseCost * (orderSales / rawOrderSales)) * costShockFactor;
+        } else {
+          orderRealCost = baseCost * costShockFactor;
+        }
+      } else {
+        orderRealCost = baseCost * costShockFactor;
+      }
+    } else if (o.items && o.items.length > 0) {
+      orderRealCost = o.items.reduce((sum, it) => {
+        const soldQty = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
+        if (soldQty <= 0) return sum;
+        const liveProd = productMap.get(it.productId);
+        const baseUnitCost =
+          it.costPrice !== undefined && it.costPrice !== null
+            ? Number(it.costPrice) || 0
+            : liveProd
+            ? Number(liveProd.costPrice) || 0
+            : 0;
+        return sum + baseUnitCost * costShockFactor * soldQty;
+      }, 0);
+    }
 
     if (ymd === todayYMD) {
       todaySales += orderSales;
@@ -419,7 +445,12 @@ export function buildBourseSnapshot(params: {
       const liveProd = productMap.get(it.productId);
       const rawLineSales = Number(it.total) || Number(it.price) * origQty;
       const lineSales = origQty > 0 ? (rawLineSales * qty) / origQty : rawLineSales;
-      const baseUnitCost = liveProd ? Number(liveProd.costPrice) || 0 : Number(it.costPrice) || 0;
+      const baseUnitCost =
+        it.costPrice !== undefined && it.costPrice !== null
+          ? Number(it.costPrice) || 0
+          : liveProd
+          ? Number(liveProd.costPrice) || 0
+          : 0;
       const effectiveCost = baseUnitCost * costShockFactor;
       const lineProfit = lineSales - effectiveCost * qty;
 
