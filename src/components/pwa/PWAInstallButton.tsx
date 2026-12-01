@@ -43,7 +43,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
     return subscribePwaUpdateState(setPwaUpdateState);
   }, [variant]);
 
-  const shareUrl = settings.publicAppUrl?.trim() || OFFICIAL_APP_URL;
+  const rawPublicUrl = settings.publicAppUrl?.trim() || '';
+  const shareUrl =
+    rawPublicUrl && !rawPublicUrl.includes('kadi-pos-r433')
+      ? rawPublicUrl
+      : OFFICIAL_APP_URL;
   const qrImageUrl = buildQrImageUrl(shareUrl, 300);
 
   const handleCopyUrl = async () => {

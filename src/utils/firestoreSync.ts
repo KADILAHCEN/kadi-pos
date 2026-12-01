@@ -189,6 +189,14 @@ export function formatFriendlySyncError(rawError: string | null | undefined, isA
       ? 'حجم البيانات كبير جداً للمزامنة الفورية — تم ضغط النسخة السحابية وتحتاج لإعادة المحاولة.'
       : 'Sync payload exceeded document size limit; retry with compacted snapshot.';
   }
+  if (lower.includes('disallowed_useragent') || lower.includes('403') || lower.includes('webview')) {
+    return isAr
+      ? 'Google يمنع نافذة تسجيل الدخول داخل بعض تطبيقات APK المستقلة (WebView). لنقل بياناتك فوراً: صدّر/انسخ ملف JSON من kadi-pos.vercel.app في Chrome واستورده في الإعدادات داخل التطبيق.'
+      : 'Google OAuth blocked inside embedded WebView. Use Export/Copy JSON from kadi-pos.vercel.app in Chrome and Import/Paste JSON in Settings.';
+  }
+  if (lower.includes('redirect-initiated')) {
+    return isAr ? 'جاري التحويل لتسجيل الدخول بحساب Google...' : 'Redirecting to Google sign-in...';
+  }
   if (lower.includes('popup-closed-by-user') || lower.includes('cancelled-popup-request')) {
     return isAr ? 'تم إغلاق نافذة تسجيل الدخول بـ Google قبل إكمال الربط.' : 'Google sign-in popup was closed.';
   }

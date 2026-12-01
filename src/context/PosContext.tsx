@@ -113,7 +113,13 @@ import {
 } from '../utils/cpuTax';
 import { BUILT_IN_PALETTES, applyPaletteToDocument } from '../utils/palettes';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { auth, signInWithGoogleForFirestore, signOutFromFirestore } from '../firebase';
+import {
+  auth,
+  consumeGoogleRedirectResult,
+  isCapacitorNativeOrWebView,
+  signInWithGoogleForFirestore,
+  signOutFromFirestore
+} from '../firebase';
 import {
   DEVICE_ACTIVE_WINDOW_MS,
   FIRESTORE_STORE_DOC_ID,
@@ -7168,6 +7174,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     activityLogs,
     theftAlerts,
     stocktakeHistory,
+    stockMovements,
+    heldTickets,
     shiftsHistory: [currentShift, ...shiftsHistory],
     emergencySessions,
     dailyVisitorsByDate,
@@ -7178,11 +7186,37 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const exportDatabaseJson = () => {
     const nowIso = new Date().toISOString();
     const backup = buildFullBackupObject();
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const jsonString = JSON.stringify(backup, null, 2);
+    const fileName = `kadi_pos_backup_${nowIso.slice(0, 10)}.json`;
+    const blob = new Blob([jsonString], { type: 'application/json' });
+
+    // Inside Capacitor / Android WebView, try native Share sheet with file if supported
+    if (isCapacitorNativeOrWebView() && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        const file = new File([blob], fileName, { type: 'application/json' });
+        const navShare = navigator as Navigator & { canShare?: (data: ShareData) => boolean };
+        if (!navShare.canShare || navShare.canShare({ files: [file] })) {
+          void navigator.share({ files: [file], title: fileName }).catch(() => {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = fileName;
+            a.click();
+            URL.revokeObjectURL(url);
+          });
+          updateSettings({ lastBackupAt: nowIso });
+          if (settings.enableSoundEffects) playSound('success');
+          return;
+        }
+      } catch {
+        // Fall through to standard anchor download
+      }
+    }
+
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `kadi_pos_backup_${nowIso.slice(0, 10)}.json`;
+    a.download = fileName;
     a.click();
     URL.revokeObjectURL(url);
     updateSettings({ lastBackupAt: nowIso });
@@ -7289,6 +7323,21 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       if (data.shopEarRequests && Array.isArray(data.shopEarRequests)) {
         setShopEarRequests(data.shopEarRequests);
+      }
+      if (data.stockMovements && Array.isArray(data.stockMovements)) {
+        setStockMovements(data.stockMovements);
+      }
+      if (data.heldTickets && Array.isArray(data.heldTickets)) {
+        setHeldTickets(data.heldTickets);
+      }
+      if (data.shiftsHistory && Array.isArray(data.shiftsHistory) && data.shiftsHistory.length > 0) {
+        const [firstShift, ...restShifts] = data.shiftsHistory as Shift[];
+        if (firstShift && firstShift.status === 'open') {
+          setCurrentShift(firstShift);
+          setShiftsHistory(restShifts);
+        } else {
+          setShiftsHistory(data.shiftsHistory as Shift[]);
+        }
       }
       if (data.activeBranchId && typeof data.activeBranchId === 'string') {
         setActiveBranchIdState(data.activeBranchId);
@@ -7758,8 +7807,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, []);
 
-  // Listen to Firebase Auth session changes for Firestore sync
+  // Listen to Firebase Auth session changes & redirect sign-in results for Firestore sync
   useEffect(() => {
+    void consumeGoogleRedirectResult().then((redirectUser) => {
+      if (redirectUser) {
+        setFirebaseUser(redirectUser);
+      }
+    });
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       if (!user) {
