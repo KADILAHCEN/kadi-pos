@@ -2,6 +2,17 @@ import { AppPalette } from '../types';
 
 export const BUILT_IN_PALETTES: AppPalette[] = [
   {
+    id: 'epicerie_gold',
+    name: 'بقالة الملكي (زمردي وذهبي)',
+    nameEn: 'Epicerie Emerald & Gold',
+    isBuiltIn: true,
+    primaryColor: '#0B3D2E',
+    accentColor: '#D4AF37',
+    darkBgColor: '#04140e',
+    darkCardColor: '#09241b',
+    preferredMode: 'keep'
+  },
+  {
     id: 'emerald_oled',
     name: 'الزمردي الليلي (الافتراضي)',
     nameEn: 'Emerald OLED',
@@ -216,6 +227,7 @@ export function applyPaletteToDocument(palette: AppPalette, isDark: boolean): vo
     root.style.setProperty(`--palette-dark-${shade}`, val);
   });
 
+  root.dataset.palette = palette.id;
   root.style.setProperty('--palette-primary', normalizeHex(palette.primaryColor));
   root.style.setProperty('--palette-accent', normalizeHex(palette.accentColor));
 
@@ -223,7 +235,11 @@ export function applyPaletteToDocument(palette: AppPalette, isDark: boolean): vo
   if (themeColorMeta) {
     themeColorMeta.setAttribute(
       'content',
-      isDark ? darkSurfaces['950'] : brandScale['600']
+      isDark
+        ? darkSurfaces['950']
+        : palette.id === 'epicerie_gold'
+        ? '#0B3D2E'
+        : brandScale['600']
     );
   }
 }

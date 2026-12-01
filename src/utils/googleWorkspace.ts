@@ -1,12 +1,10 @@
-import { getApps, initializeApp, FirebaseApp } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithPopup,
+  signInWithRedirect,
   User
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { auth, consumeGoogleRedirectCredential } from '../firebase';
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
@@ -15,15 +13,6 @@ export const WORKSPACE_SCOPES = [
 
 export const BACKUP_FOLDER_NAME = 'Kadi POS Backups';
 export const INVOICES_FOLDER_NAME = 'Kadi POS Invoices';
-
-let appInstance: FirebaseApp | null = null;
-function getFirebaseApp(): FirebaseApp {
-  if (!appInstance) {
-    const existing = getApps();
-    appInstance = existing.length > 0 ? existing[0] : initializeApp(firebaseConfig);
-  }
-  return appInstance;
-}
 
 const provider = new GoogleAuthProvider();
 WORKSPACE_SCOPES.forEach((scope) => provider.addScope(scope));
@@ -58,8 +47,18 @@ export const initGoogleWorkspaceAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthCleared?: () => void
 ) => {
-  const auth = getAuth(getFirebaseApp());
-  return onAuthStateChanged(auth, (user) => {
+  let cancelled = false;
+  void consumeGoogleRedirectCredential().then((result) => {
+    if (cancelled || !result?.user) return;
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      cachedAccessToken = credential.accessToken;
+      notifyWorkspaceAuthChanged();
+      onAuthSuccess?.(result.user, cachedAccessToken);
+    }
+  });
+
+  const unsub = onAuthStateChanged(auth, (user) => {
     if (user && cachedAccessToken) {
       onAuthSuccess?.(user, cachedAccessToken);
     } else if (!user) {
@@ -70,23 +69,22 @@ export const initGoogleWorkspaceAuth = (
       onAuthCleared?.();
     }
   });
+
+  return () => {
+    cancelled = true;
+    unsub();
+  };
 };
 
 export const signInWithGoogleWorkspace = async (): Promise<{
-  user: User;
-  accessToken: string;
+  user: User | null;
+  accessToken: string | null;
+  redirected?: boolean;
 }> => {
-  const auth = getAuth(getFirebaseApp());
   isSigningIn = true;
   try {
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('لم يتم استلام رمز الوصول من Google Auth');
-    }
-    cachedAccessToken = credential.accessToken;
-    notifyWorkspaceAuthChanged();
-    return { user: result.user, accessToken: cachedAccessToken };
+    await signInWithRedirect(auth, provider);
+    return { user: null, accessToken: null, redirected: true };
   } finally {
     isSigningIn = false;
   }
@@ -96,14 +94,13 @@ export const getWorkspaceAccessToken = (): string | null => cachedAccessToken;
 
 export const getCurrentWorkspaceUser = (): User | null => {
   try {
-    return getAuth(getFirebaseApp()).currentUser;
+    return auth.currentUser;
   } catch {
     return null;
   }
 };
 
 export const signOutGoogleWorkspace = async (): Promise<void> => {
-  const auth = getAuth(getFirebaseApp());
   cachedAccessToken = null;
   notifyWorkspaceAuthChanged();
   await auth.signOut();

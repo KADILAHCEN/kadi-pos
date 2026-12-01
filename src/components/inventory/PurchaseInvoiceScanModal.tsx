@@ -607,7 +607,16 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     setIsLoggingInDrive(true);
     setDriveUploadStatus(null);
     try {
-      const { user } = await signInWithGoogleWorkspace();
+      const { user, redirected } = await signInWithGoogleWorkspace();
+      if (redirected || !user) {
+        setDriveUploadStatus({
+          type: 'success',
+          text: isAr
+            ? 'جاري التحويل لصفحة تسجيل الدخول بـ Google...'
+            : 'Redirecting to Google Sign-In...'
+        });
+        return;
+      }
       setWsUser(user);
       setNeedsDriveAuth(false);
       setDriveUploadStatus({

@@ -143,6 +143,18 @@ function aiRateLimiter(
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    const targetPath =
+      process.env.NODE_ENV === 'production'
+        ? path.resolve(__dirname, 'dist/.well-known/assetlinks.json')
+        : path.resolve(__dirname, 'public/.well-known/assetlinks.json');
+    res.sendFile(targetPath, (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).json({ error: 'assetlinks.json not found' });
+      }
+    });
+  });
   app.use('/api/ai', aiOriginGuard, aiRateLimiter);
 
   app.post('/api/ai/analyze', async (req, res) => {
@@ -893,7 +905,7 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, { dotfiles: 'allow' }));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
