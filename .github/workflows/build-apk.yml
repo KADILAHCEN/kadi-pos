@@ -25,6 +25,8 @@ jobs:
         run: npm ci || npm install --legacy-peer-deps
 
       - name: Build web app
+        env:
+          CAPACITOR_BUILD: 'true'
         run: npm run build
 
       - name: Sync Capacitor Android

@@ -1,11 +1,16 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import path from 'path';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const rootDir = path.dirname(fileURLToPath(import.meta.url));
+
 export default defineConfig(() => {
   const buildTimestamp = new Date().toISOString();
+  const isCapacitorBuild = process.env.CAPACITOR_BUILD === 'true';
+
   return {
     define: {
       __APP_BUILD_TIME__: JSON.stringify(buildTimestamp)
@@ -14,6 +19,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
+        disable: isCapacitorBuild,
         registerType: 'autoUpdate',
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
@@ -52,9 +58,11 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
+          sourcemap: false,
           maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
-          navigateFallback: '/index.html',
+          navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//],
+          ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^_v$/],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
           runtimeCaching: [
             {
@@ -98,21 +106,22 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.')
+        '@': rootDir
       }
     },
     build: {
-      rollupOptions: {
+      rolldownOptions: {
         output: {
-          manualChunks(id) {
-            if (!id.includes('node_modules')) return;
-            if (id.includes('firebase')) return 'vendor-firebase';
-            if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
-            if (id.includes('xlsx')) return 'vendor-xlsx';
-            if (id.includes('jspdf') || id.includes('html2canvas')) return 'vendor-pdf';
-            if (id.includes('tesseract')) return 'vendor-ocr';
-            if (id.includes('@zxing')) return 'vendor-barcode';
-            if (id.includes('lucide-react') || id.includes('motion')) return 'vendor-ui';
+          codeSplitting: {
+            groups: [
+              { name: 'vendor-firebase', test: /node_modules\/.*firebase/ },
+              { name: 'vendor-charts', test: /node_modules\/(?:recharts|d3-)/ },
+              { name: 'vendor-xlsx', test: /node_modules\/xlsx/ },
+              { name: 'vendor-pdf', test: /node_modules\/(?:jspdf|html2canvas)/ },
+              { name: 'vendor-ocr', test: /node_modules\/tesseract/ },
+              { name: 'vendor-barcode', test: /node_modules\/@zxing/ },
+              { name: 'vendor-ui', test: /node_modules\/(?:lucide-react|motion)/ }
+            ]
           }
         }
       }

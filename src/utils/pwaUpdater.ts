@@ -165,7 +165,8 @@ export function initPwaAutoUpdater() {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
 
-  if (!('serviceWorker' in navigator)) {
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.() || !('serviceWorker' in navigator)) {
     emitState({ status: 'unsupported' });
     return;
   }
