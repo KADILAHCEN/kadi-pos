@@ -44,6 +44,7 @@ import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
 import { ExportCatalogGmailModal } from './ExportCatalogGmailModal';
 import { ShelfLabelPrintModal } from './ShelfLabelPrintModal';
 import { StocktakePanel } from './StocktakePanel';
+import { SupplyOrderInitialPreset, SupplyOrderModal } from './SupplyOrderModal';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { playSound } from '../../utils/audio';
 import {
@@ -53,7 +54,7 @@ import {
   exportReplenishmentPoToPdf,
   ReplenishmentOrderLine
 } from '../../utils/exportReports';
-import { ScanLine, FileText, Brain, ShoppingCart, CheckCircle2, Mail, ClipboardCheck, Truck, Copy, Check } from 'lucide-react';
+import { ScanLine, FileText, Brain, ShoppingCart, CheckCircle2, Mail, ClipboardCheck, Truck, Copy, Check, MessageCircle } from 'lucide-react';
 import { SupplierInvoice } from '../../types';
 import {
   clearPriceLabelQueue,
@@ -228,6 +229,8 @@ export const InventoryView: React.FC = () => {
   const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
   const [showCatalogGmailModal, setShowCatalogGmailModal] = useState(false);
   const [showLabelPrintModal, setShowLabelPrintModal] = useState(false);
+  const [showSupplyOrderModal, setShowSupplyOrderModal] = useState(false);
+  const [supplyOrderPreset, setSupplyOrderPreset] = useState<SupplyOrderInitialPreset | null>(null);
   const [labelPrintInitialProducts, setLabelPrintInitialProducts] = useState<Product[] | undefined>(undefined);
   const [unpackModalProduct, setUnpackModalProduct] = useState<Product | null>(null);
   const [unpackBoxesCount, setUnpackBoxesCount] = useState<string>('1');
@@ -733,6 +736,18 @@ export const InventoryView: React.FC = () => {
           >
             <Layers className="w-3.5 h-3.5 shrink-0" />
             <span>{isAr ? '+ إضافة صنف' : '+ Add Category'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSupplyOrderPreset(null);
+              setShowSupplyOrderModal(true);
+            }}
+            className="flex-1 sm:flex-none min-h-[38px] px-2.5 py-1.5 text-xs leading-tight font-extrabold rounded-[10px] bg-blue-600 hover:bg-blue-700 text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap"
+          >
+            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>{isAr ? 'طلب توريد' : 'Supply Order'}</span>
           </button>
         </div>
       </div>
@@ -2567,6 +2582,25 @@ export const InventoryView: React.FC = () => {
                             <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
+                                onClick={() => {
+                                  setSupplyOrderPreset({
+                                    supplierName: group.supplierName,
+                                    supplierPhone: group.supplierPhone || '',
+                                    items: group.items.map((it) => ({
+                                      name: it.product.name,
+                                      qty: String(it.recommendedQty)
+                                    }))
+                                  });
+                                  setShowSupplyOrderModal(true);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-emerald-600/10 hover:bg-emerald-600/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 text-xs font-bold flex items-center gap-1"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                <span>{isAr ? 'واتساب' : 'WhatsApp'}</span>
+                              </button>
+
+                              <button
+                                type="button"
                                 onClick={() => copySupplierPo(group)}
                                 className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1"
                               >
@@ -3430,6 +3464,17 @@ export const InventoryView: React.FC = () => {
           </form>
         </div>
       )}
+
+      <SupplyOrderModal
+        isOpen={showSupplyOrderModal}
+        onClose={() => setShowSupplyOrderModal(false)}
+        products={products}
+        supplierInvoices={supplierInvoices}
+        lowStockProducts={lowStockProducts}
+        storeName={settings.storeName}
+        isAr={isAr}
+        initialPreset={supplyOrderPreset}
+      />
     </div>
   );
 };
