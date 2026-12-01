@@ -60,6 +60,7 @@ import {
   loadPriceLabelQueue,
   PRICE_LABEL_QUEUE_EVENT
 } from '../../utils/priceLabelQueue';
+import { calculateInventoryReport } from '../../utils/posLedgerMath';
 
 const resolveProductSupplier = (
   product: Product,
@@ -147,6 +148,7 @@ export const InventoryView: React.FC = () => {
     seedLargeCatalogDemo,
     stockMovements,
     expiringSoonProducts,
+    lowStockProducts,
     criticalLowStockProducts,
     orders,
     supplierInvoices,
@@ -335,43 +337,28 @@ export const InventoryView: React.FC = () => {
   const [adjustReason, setAdjustReason] = useState<string>('');
   const [adjustBatchExpiry, setAdjustBatchExpiry] = useState<string>('');
 
-  // Overall Inventory Value & Profit Margin Calculations
+  // Overall Inventory Value & Profit Margin Calculations (canonical clamped calculation)
   const inventoryMetrics = React.useMemo(() => {
-    let totalCostVal = 0;
-    let totalRetailVal = 0;
-    let lowStockCount = 0;
-    let outOfStockCount = 0;
-
-    products.forEach((p) => {
-      totalCostVal += p.costPrice * p.stock;
-      totalRetailVal += p.price * p.stock;
-      if (p.stock <= 0) {
-        outOfStockCount++;
-      }
-      if (p.stock <= p.lowStockThreshold) {
-        lowStockCount++;
-      }
-    });
-
-    const expectedGrossProfit = totalRetailVal - totalCostVal;
-    const avgMarginPercent = totalRetailVal > 0 ? (expectedGrossProfit / totalRetailVal) * 100 : 0;
+    const report = calculateInventoryReport(products);
+    const lowStockCount = lowStockProducts.filter((p) => p.stock > 0).length;
 
     return {
       totalProducts: products.length,
-      totalCostVal: Number(totalCostVal.toFixed(2)),
-      totalRetailVal: Number(totalRetailVal.toFixed(2)),
-      expectedGrossProfit: Number(expectedGrossProfit.toFixed(2)),
-      avgMarginPercent: Number(avgMarginPercent.toFixed(1)),
+      totalUnits: report.totalItems,
+      totalCostVal: report.totalCostValue,
+      totalRetailVal: report.totalSaleValue,
+      expectedGrossProfit: report.expectedProfit,
+      avgMarginPercent: report.inventoryMargin,
       lowStockCount,
-      outOfStockCount
+      outOfStockCount: report.outOfStock
     };
-  }, [products]);
+  }, [products, lowStockProducts]);
 
   // Smart Replenishment & AI Stock Planning (30-day velocity, Reorder Point, & Supplier Grouping)
   const aiPredictions = React.useMemo(() => {
-    const completedOrders = orders.filter((o) => o.status === 'completed');
+    const activeOrders = orders.filter((o) => o.status !== 'refunded');
     const thirtyDaysAgoMs = Date.now() - 30 * 86_400_000;
-    const recent30dOrders = completedOrders.filter((o) => {
+    const recent30dOrders = activeOrders.filter((o) => {
       const tMs = new Date(o.date).getTime();
       return !isNaN(tMs) && tMs >= thirtyDaysAgoMs;
     });
@@ -379,7 +366,9 @@ export const InventoryView: React.FC = () => {
     const sold30dByProduct = new Map<string, number>();
     recent30dOrders.forEach((o) => {
       o.items.forEach((it) => {
-        sold30dByProduct.set(it.productId, (sold30dByProduct.get(it.productId) || 0) + it.quantity);
+        const netSoldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
+        if (netSoldQty <= 0) return;
+        sold30dByProduct.set(it.productId, (sold30dByProduct.get(it.productId) || 0) + netSoldQty);
       });
     });
 
@@ -466,10 +455,14 @@ export const InventoryView: React.FC = () => {
     const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
     const recentSoldIds = new Set<string>();
     orders.forEach((o) => {
-      if (o.status !== 'completed') return;
+      if (o.status === 'refunded') return;
       const tMs = new Date(o.date).getTime();
       if (!isNaN(tMs) && tMs >= thirtyDaysAgo) {
-        o.items.forEach((it) => recentSoldIds.add(it.productId));
+        o.items.forEach((it) => {
+          if (Math.max(0, (it.quantity || 0) - (it.returnedQty || 0)) > 0) {
+            recentSoldIds.add(it.productId);
+          }
+        });
       }
     });
     const set = new Set<string>();
@@ -519,7 +512,9 @@ export const InventoryView: React.FC = () => {
     const list = products.filter((p) => {
       const matchesCat = selectedCat === 'all' || p.categoryId === selectedCat;
       const matchesUnit = selectedUnit === 'all' || p.unitType === selectedUnit;
-      const matchesLow = !onlyLowStock || p.stock <= p.lowStockThreshold;
+      const matchesLow =
+        !onlyLowStock ||
+        (p.stock > 0 && (p.stock < 5 || (p.lowStockThreshold > 0 && p.stock <= p.lowStockThreshold)));
       const matchesOutOfStock = !onlyOutOfStock || p.stock <= 0;
       const matchesStagnant = !onlyStagnant || stagnantProductIds.has(p.id);
 
@@ -751,8 +746,8 @@ export const InventoryView: React.FC = () => {
           <div className="text-[15px] sm:text-xl font-black text-indigo-950 dark:text-white mt-0.5 sm:mt-1 tabular-nums leading-tight">
             {inventoryMetrics.totalCostVal.toFixed(2)} {currencySymbol}
           </div>
-          <div className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5 sm:mt-1">
-            {inventoryMetrics.totalProducts} {isAr ? 'صنف مختلف' : 'distinct products'}
+          <div className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5 sm:mt-1 tabular-nums">
+            {inventoryMetrics.totalProducts} {isAr ? 'صنف' : 'products'} · {inventoryMetrics.totalUnits} {isAr ? 'وحدة' : 'units'}
           </div>
         </div>
 
@@ -776,20 +771,24 @@ export const InventoryView: React.FC = () => {
             {inventoryMetrics.avgMarginPercent}%
           </div>
           <div className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80 mt-0.5 sm:mt-1">
-            {isAr ? 'عائد الربح على المبيعات' : 'Return on sales'}
+            {isAr ? 'هامش ربح المخزون المتوقع' : 'Expected stock margin'}
           </div>
         </div>
 
         <div
           className={`p-2.5 sm:p-3 rounded-xl sm:rounded-2xl border shadow-2xs ${
-            inventoryMetrics.lowStockCount > 0
+            inventoryMetrics.outOfStockCount > 0
+              ? 'bg-rose-50/80 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/70'
+              : inventoryMetrics.lowStockCount > 0
               ? 'bg-amber-50/80 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70'
               : 'bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/70'
           }`}
         >
           <div
             className={`text-[11px] sm:text-xs font-bold leading-tight ${
-              inventoryMetrics.lowStockCount > 0
+              inventoryMetrics.outOfStockCount > 0
+                ? 'text-rose-800 dark:text-rose-300'
+                : inventoryMetrics.lowStockCount > 0
                 ? 'text-amber-800 dark:text-amber-300'
                 : 'text-emerald-700 dark:text-emerald-300'
             }`}
@@ -798,7 +797,9 @@ export const InventoryView: React.FC = () => {
           </div>
           <div
             className={`text-[15px] sm:text-xl font-black mt-0.5 sm:mt-1 tabular-nums leading-tight ${
-              inventoryMetrics.lowStockCount > 0
+              inventoryMetrics.outOfStockCount > 0
+                ? 'text-rose-600 dark:text-rose-400'
+                : inventoryMetrics.lowStockCount > 0
                 ? 'text-amber-600 dark:text-amber-400'
                 : 'text-emerald-600 dark:text-emerald-400'
             }`}
@@ -807,7 +808,11 @@ export const InventoryView: React.FC = () => {
           </div>
           <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 sm:mt-1 flex items-center justify-between gap-1.5">
             <span>
-              {inventoryMetrics.lowStockCount > 0 ? (isAr ? 'أصناف تحتاج إعادة طلب' : 'Reorder needed') : (isAr ? 'المخزون متوازن' : 'Stock healthy')}
+              {inventoryMetrics.lowStockCount > 0
+                ? (isAr ? 'أصناف تحتاج إعادة طلب' : 'Reorder needed')
+                : inventoryMetrics.outOfStockCount > 0
+                ? (isAr ? 'يوجد سلع نافدة (0)' : 'Out-of-stock items')
+                : (isAr ? 'المخزون متوازن' : 'Stock healthy')}
             </span>
             {inventoryMetrics.outOfStockCount > 0 && (
               <button

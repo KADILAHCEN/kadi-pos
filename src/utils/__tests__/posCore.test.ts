@@ -318,6 +318,21 @@ describe('POS Financial Ledger Math', () => {
     expect(inv.expectedProfit).toBe(5515);
     expect(inv.outOfStock).toBe(1);
     expect(inv.lowStock).toBe(1);
+
+    // Negative stock and NaN/undefined cost or price must be clamped cleanly instead of subtracting or producing NaN
+    const corruptedInventory = [
+      makeProduct({ id: 'p_neg', name: 'سالب', price: 20, costPrice: 15, stock: -3, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_nan', name: 'غير محدد', price: Number.NaN, costPrice: Number.NaN, stock: 4, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_ok', name: 'عادي', price: 10, costPrice: 6, stock: 10, lowStockThreshold: 5 })
+    ];
+    const safeInv = calculateInventoryReport(corruptedInventory);
+    expect(safeInv.totalItems).toBe(14);
+    expect(safeInv.totalCostValue).toBe(60);
+    expect(safeInv.totalSaleValue).toBe(100);
+    expect(safeInv.expectedProfit).toBe(40);
+    expect(safeInv.inventoryMargin).toBe(40);
+    expect(safeInv.outOfStock).toBe(1);
+    expect(safeInv.lowStock).toBe(1);
   });
 
   it('separates wholesale merchandise stock purchases from operating expenses', () => {

@@ -325,9 +325,10 @@ export function calculateInventoryReport(
 
   for (const product of products) {
     const qty = Math.max(0, Number(product.stock) || 0);
-    const costPrice = Number(product.costPrice) || 0;
-    const salePrice = Number(product.salePrice ?? product.price) || 0;
-    const minStock = product.minStock ?? product.lowStockThreshold ?? 5;
+    const costPrice = Math.max(0, Number(product.costPrice) || 0);
+    const salePrice = Math.max(0, Number(product.salePrice ?? product.price) || 0);
+    const rawMin = product.minStock ?? product.lowStockThreshold ?? 5;
+    const minStock = Math.max(0, Number(rawMin) || 0);
 
     totalItems += qty;
     totalCostValue += qty * costPrice;

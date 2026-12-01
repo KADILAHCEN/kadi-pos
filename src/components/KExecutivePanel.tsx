@@ -71,13 +71,30 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
     > = {};
 
     activeOrders.forEach((o) => {
+      const origItemsTotal = o.items.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
+      const origNetOrder = Math.max(0, (Number(o.grandTotal) || 0) - (Number(o.taxTotal) || 0));
+      const discountRatio =
+        origItemsTotal > 0 && (Number(o.discountTotal) || 0) > 0
+          ? Math.max(0, Math.min(1, origNetOrder / origItemsTotal))
+          : 1;
+
+      const origItemCostSum = o.items.reduce((sum, it) => {
+        if (it.costPrice === undefined || it.costPrice === null) return sum;
+        return sum + (Number(it.costPrice) || 0) * (Number(it.quantity) || 0);
+      }, 0);
+      const orderCostScale =
+        o.costTotal !== undefined && o.costTotal !== null && origItemCostSum > 0
+          ? Math.max(0, Number(o.costTotal) || 0) / origItemCostSum
+          : 1;
+
       o.items.forEach((it) => {
         const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
         if (soldQty <= 0) return;
-        const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
+        const baseLineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
+        const lineSales = baseLineSales * discountRatio;
         const unitCost =
           it.costPrice !== undefined && it.costPrice !== null
-            ? Number(it.costPrice) || 0
+            ? (Number(it.costPrice) || 0) * orderCostScale
             : productCostMap.get(it.productId) ?? 0;
         if (!productSalesMap[it.productId]) {
           productSalesMap[it.productId] = {
@@ -94,7 +111,18 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
       });
     });
 
-    const allSoldProducts = Object.values(productSalesMap);
+    const allSoldProducts = Object.values(productSalesMap).map((item) => {
+      const cleanProfit = Math.abs(item.profit) < 0.005 ? 0 : Number(item.profit.toFixed(2));
+      return {
+        ...item,
+        qty: Number(item.qty.toFixed(2)),
+        sales: Number(item.sales.toFixed(2)),
+        profit: cleanProfit
+      };
+    });
+
+    const lowOnlyCount = Math.max(0, lowStockProducts.length - inventoryReport.outOfStock);
+    const healthyCount = Math.max(0, products.length - lowStockProducts.length);
 
     return {
       completedCount: salesReport.totalInvoices,
@@ -108,10 +136,12 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
       inventoryRetailValue: inventoryReport.totalSaleValue,
       expectedInventoryProfit: inventoryReport.expectedProfit,
       inventoryMarginPct: inventoryReport.inventoryMargin,
+      lowOnlyCount,
+      healthyCount,
       outOfStockCount: inventoryReport.outOfStock,
       allSoldProducts
     };
-  }, [orders, products]);
+  }, [orders, products, lowStockProducts]);
 
   const topSellingProducts = useMemo(() => {
     const list = [...metrics.allSoldProducts];
@@ -168,7 +198,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
               <span>{activeBranch.name}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
-                {metrics.completedCount} {isAr ? 'فاتورة مكتملة' : 'completed orders'}
+                {metrics.completedCount} {isAr ? 'فاتورة' : 'invoices'}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
@@ -220,7 +250,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                   <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-300 ms-1">{currencySymbol}</span>
                 </div>
                 <div className="text-[10px] text-blue-700/80 dark:text-blue-300/80 mt-1 font-mono tabular-nums">
-                  {isAr ? 'التكلفة:' : 'Cost:'} {formatNum(metrics.totalCost)}
+                  {isAr ? 'تكلفة المبيعات:' : 'Sales Cost:'} {formatNum(metrics.totalCost)}
                 </div>
               </div>
 
@@ -296,7 +326,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                   {metrics.profitMarginPct.toFixed(1)}%
                 </div>
                 <div className="text-[10px] text-slate-600 dark:text-slate-300 mt-1 font-mono tabular-nums">
-                  {isAr ? 'هامش المخزون:' : 'Stock:'} {metrics.inventoryMarginPct.toFixed(1)}%
+                  {isAr ? 'هامش المخزون:' : 'Stock Margin:'} {metrics.inventoryMarginPct.toFixed(1)}%
                 </div>
               </div>
             </div>
@@ -431,7 +461,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
 
               <div className="p-3 rounded-xl bg-indigo-50/75 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70">
                 <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
-                  {isAr ? 'قيمة التكلفة' : 'Cost Value'}
+                  {isAr ? 'رأس مال المخزون' : 'Stock Capital'}
                 </div>
                 <div className="text-sm font-black text-indigo-950 dark:text-white mt-0.5 font-mono tabular-nums">
                   {formatNum(metrics.inventoryCostValue)}
@@ -451,7 +481,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                 className={`p-3 rounded-xl border ${
                   metrics.outOfStockCount > 0
                     ? 'bg-rose-50/80 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/70'
-                    : lowStockProducts.length > 0
+                    : metrics.lowOnlyCount > 0
                     ? 'bg-amber-50/80 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70'
                     : 'bg-emerald-50/75 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70'
                 }`}
@@ -460,23 +490,23 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                   className={`text-[11px] font-bold ${
                     metrics.outOfStockCount > 0
                       ? 'text-rose-700 dark:text-rose-300'
-                      : lowStockProducts.length > 0
+                      : metrics.lowOnlyCount > 0
                       ? 'text-amber-700 dark:text-amber-300'
                       : 'text-emerald-700 dark:text-emerald-300'
                   }`}
                 >
-                  {isAr ? 'نواقص / نافد' : 'Low / Out'}
+                  {isAr ? 'منخفض / نافد' : 'Low / Out'}
                 </div>
                 <div
                   className={`text-sm font-black mt-0.5 font-mono tabular-nums ${
                     metrics.outOfStockCount > 0
                       ? 'text-rose-700 dark:text-rose-300'
-                      : lowStockProducts.length > 0
+                      : metrics.lowOnlyCount > 0
                       ? 'text-amber-700 dark:text-amber-300'
                       : 'text-emerald-700 dark:text-emerald-400'
                   }`}
                 >
-                  {lowStockProducts.length} / {metrics.outOfStockCount}
+                  {metrics.lowOnlyCount} / {metrics.outOfStockCount}
                 </div>
               </div>
             </div>
@@ -485,11 +515,11 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 px-1">
               <div className="flex items-center gap-3">
                 <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                  {isAr ? 'متوفر' : 'Healthy'}: <span className="font-mono tabular-nums">{Math.max(0, metrics.totalProductsCount - lowStockProducts.length)}</span>
+                  {isAr ? 'متوفر' : 'Healthy'}: <span className="font-mono tabular-nums">{metrics.healthyCount}</span>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-semibold text-amber-700 dark:text-amber-400">
-                  {isAr ? 'منخفض' : 'Low'}: <span className="font-mono tabular-nums">{Math.max(0, lowStockProducts.length - metrics.outOfStockCount)}</span>
+                  {isAr ? 'منخفض' : 'Low'}: <span className="font-mono tabular-nums">{metrics.lowOnlyCount}</span>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-semibold text-rose-700 dark:text-rose-400">
