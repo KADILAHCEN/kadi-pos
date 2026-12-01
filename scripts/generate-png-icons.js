@@ -140,6 +140,8 @@ if (!fs.existsSync('public')) {
   fs.mkdirSync('public', { recursive: true });
 }
 
+fs.writeFileSync('public/icon-192.png', createPng(192, 192, false));
+fs.writeFileSync('public/icon-512.png', createPng(512, 512, false));
 fs.writeFileSync('public/pwa-192x192.png', createPng(192, 192, false));
 fs.writeFileSync('public/pwa-512x512.png', createPng(512, 512, false));
 fs.writeFileSync('public/pwa-maskable-512x512.png', createPng(512, 512, true));

@@ -21,27 +21,27 @@ export default defineConfig(() => {
       VitePWA({
         disable: isCapacitorBuild,
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
+        includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg', 'icon-192.png', 'icon-512.png'],
         manifest: {
           id: '/',
-          name: 'kadi pos - نظام نقاط البيع والمخزون',
-          short_name: 'kadi pos',
+          name: 'Kadi POS',
+          short_name: 'Kadi POS',
           description: 'نظام نقاط البيع وإدارة المبيعات والمخزون المستوحى من سلة و Loyverse مع دعم باركود البلوتوث والطباعة الحرارية',
-          theme_color: '#059669',
-          background_color: '#0F172A',
+          theme_color: '#111111',
+          background_color: '#ffffff',
           display: 'standalone',
           start_url: '/',
           scope: '/',
           orientation: 'any',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/icon-192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any'
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/icon-512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any'
@@ -100,7 +100,8 @@ export default defineConfig(() => {
           ]
         },
         devOptions: {
-          enabled: false
+          enabled: true,
+          type: 'module'
         }
       })
     ],

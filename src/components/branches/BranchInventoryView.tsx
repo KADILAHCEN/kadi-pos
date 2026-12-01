@@ -248,7 +248,11 @@ export const BranchInventoryView: React.FC = () => {
 
   const handleGoogleSignIn = async () => {
     try {
-      await signInWithGoogleForFirestore();
+      const user = await signInWithGoogleForFirestore();
+      if (!user) {
+        showToast('جاري التحويل لصفحة تسجيل الدخول بـ Google...');
+        return;
+      }
       setRtdbReconnectTick((v) => v + 1);
       showToast('✅ تم تسجيل الدخول بنجاح! جاري مزامنة الفروع...');
     } catch {
