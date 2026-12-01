@@ -147,7 +147,6 @@ import {
 } from 'lucide-react';
 
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
-import { PwaUpdateBanner } from './components/pwa/PwaUpdateBanner';
 import { PinGateModal } from './components/auth/PinGateModal';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 
@@ -1021,9 +1020,6 @@ const PosMainContent: React.FC = () => {
 
       {/* Global Real-Time Anti-Theft Visual Alert & Siren Banner */}
       <TheftAlertOverlay />
-
-      {/* Global PWA Auto-Update Activation Toast */}
-      <PwaUpdateBanner />
     </div>
   );
 };

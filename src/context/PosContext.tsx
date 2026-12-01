@@ -113,13 +113,7 @@ import {
 } from '../utils/cpuTax';
 import { BUILT_IN_PALETTES, applyPaletteToDocument } from '../utils/palettes';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import {
-  auth,
-  consumeGoogleRedirectResult,
-  isCapacitorNativeOrWebView,
-  signInWithGoogleForFirestore,
-  signOutFromFirestore
-} from '../firebase';
+import { auth, signInWithGoogleForFirestore, signOutFromFirestore } from '../firebase';
 import {
   DEVICE_ACTIVE_WINDOW_MS,
   FIRESTORE_STORE_DOC_ID,
@@ -351,14 +345,6 @@ interface PosContextType {
     unitProfit: number;
     marginPct: number;
   };
-  applyInvoiceAuditRepairs: (
-    repairs: Array<{
-      orderId: string;
-      newCostTotal: number;
-      newProfitTotal?: number;
-      newGrandTotal?: number;
-    }>
-  ) => number;
   refundOrder: (orderId: string, full: boolean, amount?: number) => void;
   processReturnAndExchange: (params: {
     orderId: string;
@@ -2397,77 +2383,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unitProfit,
       marginPct
     };
-  };
-
-  const applyInvoiceAuditRepairs = (
-    repairs: Array<{
-      orderId: string;
-      newCostTotal: number;
-      newProfitTotal?: number;
-      newGrandTotal?: number;
-    }>
-  ): number => {
-    if (!repairs || repairs.length === 0) return 0;
-    const repairMap = new Map(repairs.map((r) => [r.orderId, r]));
-    const nowMs = Date.now();
-    const updatedCount = orders.reduce((acc, o) => (repairMap.has(o.id) ? acc + 1 : acc), 0);
-    if (updatedCount === 0) return 0;
-
-    setOrders((prev) =>
-      prev.map((ord) => {
-        const rep = repairMap.get(ord.id);
-        if (!rep) return ord;
-
-        const nextGrand =
-          rep.newGrandTotal !== undefined && Number.isFinite(rep.newGrandTotal)
-            ? Number(Math.max(0, rep.newGrandTotal).toFixed(2))
-            : Number(ord.grandTotal) || 0;
-        const nextCost = Number(Math.max(0, Number(rep.newCostTotal) || 0).toFixed(2));
-        const refunded =
-          ord.status === 'partially_refunded' ? Math.max(0, Number(ord.refundedAmount) || 0) : 0;
-        const netAmount = Math.max(0, nextGrand - refunded);
-        const nextProfit =
-          rep.newProfitTotal !== undefined && Number.isFinite(rep.newProfitTotal)
-            ? Number(rep.newProfitTotal.toFixed(2))
-            : Number((netAmount - nextCost).toFixed(2));
-
-        // Keep line item unit costs consistent when updating an invoice's total cost
-        let nextItems = ord.items;
-        if (ord.items && ord.items.length === 1) {
-          const only = ord.items[0];
-          const soldQty = Math.max(0, (Number(only.quantity) || 0) - (Number(only.returnedQty) || 0));
-          if (soldQty > 0) {
-            nextItems = [
-              {
-                ...only,
-                costPrice: Number((nextCost / soldQty).toFixed(2))
-              }
-            ];
-          }
-        }
-
-        return {
-          ...ord,
-          grandTotal: nextGrand,
-          subtotal: rep.newGrandTotal !== undefined ? nextGrand : ord.subtotal,
-          costTotal: nextCost,
-          profitTotal: nextProfit,
-          items: nextItems,
-          updatedAt: nowMs
-        };
-      })
-    );
-
-    addActivityLog({
-      category: 'system',
-      title: `تدقيق وتصحيح ${updatedCount} فاتورة في السجل`,
-      description: `قام ${currentUser.name} بمراجعة وتصحيح تكلفة وأرباح ${updatedCount} فاتورة قديمة`,
-      actor: currentUser.name,
-      actorRole: currentUser.role,
-      severity: 'info'
-    });
-    if (settings.enableSoundEffects) playSound('success');
-    return updatedCount;
   };
 
   const bulkUpdateProducts = (
@@ -7174,8 +7089,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     activityLogs,
     theftAlerts,
     stocktakeHistory,
-    stockMovements,
-    heldTickets,
     shiftsHistory: [currentShift, ...shiftsHistory],
     emergencySessions,
     dailyVisitorsByDate,
@@ -7186,37 +7099,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const exportDatabaseJson = () => {
     const nowIso = new Date().toISOString();
     const backup = buildFullBackupObject();
-    const jsonString = JSON.stringify(backup, null, 2);
-    const fileName = `kadi_pos_backup_${nowIso.slice(0, 10)}.json`;
-    const blob = new Blob([jsonString], { type: 'application/json' });
-
-    // Inside Capacitor / Android WebView, try native Share sheet with file if supported
-    if (isCapacitorNativeOrWebView() && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        const file = new File([blob], fileName, { type: 'application/json' });
-        const navShare = navigator as Navigator & { canShare?: (data: ShareData) => boolean };
-        if (!navShare.canShare || navShare.canShare({ files: [file] })) {
-          void navigator.share({ files: [file], title: fileName }).catch(() => {
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = fileName;
-            a.click();
-            URL.revokeObjectURL(url);
-          });
-          updateSettings({ lastBackupAt: nowIso });
-          if (settings.enableSoundEffects) playSound('success');
-          return;
-        }
-      } catch {
-        // Fall through to standard anchor download
-      }
-    }
-
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = fileName;
+    a.download = `kadi_pos_backup_${nowIso.slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     updateSettings({ lastBackupAt: nowIso });
@@ -7323,21 +7210,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       if (data.shopEarRequests && Array.isArray(data.shopEarRequests)) {
         setShopEarRequests(data.shopEarRequests);
-      }
-      if (data.stockMovements && Array.isArray(data.stockMovements)) {
-        setStockMovements(data.stockMovements);
-      }
-      if (data.heldTickets && Array.isArray(data.heldTickets)) {
-        setHeldTickets(data.heldTickets);
-      }
-      if (data.shiftsHistory && Array.isArray(data.shiftsHistory) && data.shiftsHistory.length > 0) {
-        const [firstShift, ...restShifts] = data.shiftsHistory as Shift[];
-        if (firstShift && firstShift.status === 'open') {
-          setCurrentShift(firstShift);
-          setShiftsHistory(restShifts);
-        } else {
-          setShiftsHistory(data.shiftsHistory as Shift[]);
-        }
       }
       if (data.activeBranchId && typeof data.activeBranchId === 'string') {
         setActiveBranchIdState(data.activeBranchId);
@@ -7807,13 +7679,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, []);
 
-  // Listen to Firebase Auth session changes & redirect sign-in results for Firestore sync
+  // Listen to Firebase Auth session changes for Firestore sync
   useEffect(() => {
-    void consumeGoogleRedirectResult().then((redirectUser) => {
-      if (redirectUser) {
-        setFirebaseUser(redirectUser);
-      }
-    });
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       if (!user) {
@@ -9396,7 +9263,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         createManualInvoice,
         recordMahaliUnitSale,
         updateProductPurchaseCostAndRecalculateProfit,
-        applyInvoiceAuditRepairs,
         refundOrder,
         processReturnAndExchange,
         lastCompletedOrder,

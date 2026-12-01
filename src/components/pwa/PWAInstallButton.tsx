@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import {
   Download,
@@ -9,19 +9,10 @@ import {
   X,
   Copy,
   Check,
-  MoreVertical,
-  RefreshCw,
-  RotateCcw
+  MoreVertical
 } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
 import { OFFICIAL_APP_URL, buildQrImageUrl } from '../../utils/remoteCatalog';
-import {
-  checkForPwaUpdateNow,
-  forceRepairAndReloadPwa,
-  getAppBuildVersionLabel,
-  PwaUpdateState,
-  subscribePwaUpdateState
-} from '../../utils/pwaUpdater';
 
 interface PWAInstallButtonProps {
   variant?: 'navbar' | 'banner' | 'settings';
@@ -32,22 +23,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
   const { language, settings } = usePos();
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [pwaUpdateState, setPwaUpdateState] = useState<PwaUpdateState | null>(null);
-  const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
-  const [isForcingRepair, setIsForcingRepair] = useState(false);
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
-  useEffect(() => {
-    if (variant !== 'settings') return;
-    return subscribePwaUpdateState(setPwaUpdateState);
-  }, [variant]);
-
-  const rawPublicUrl = settings.publicAppUrl?.trim() || '';
-  const shareUrl =
-    rawPublicUrl && !rawPublicUrl.includes('kadi-pos-r433')
-      ? rawPublicUrl
-      : OFFICIAL_APP_URL;
+  const shareUrl = settings.publicAppUrl?.trim() || OFFICIAL_APP_URL;
   const qrImageUrl = buildQrImageUrl(shareUrl, 300);
 
   const handleCopyUrl = async () => {
@@ -58,32 +37,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
     } catch {
       // ignore clipboard errors in restricted frames
     }
-  };
-
-  const handleCheckUpdateNow = async () => {
-    setUpdateFeedback(null);
-    const res = await checkForPwaUpdateNow();
-    if (res.status === 'updated') {
-      setUpdateFeedback(
-        isAr ? 'تم العثور على نسخة جديدة، جاري التحديث...' : 'Update found, applying now...'
-      );
-    } else if (res.status === 'offline') {
-      setUpdateFeedback(
-        isAr ? 'لا يوجد اتصال بالإنترنت حالياً' : 'Offline — connect to check updates'
-      );
-    } else {
-      setUpdateFeedback(
-        isAr ? 'التطبيق يعمل على أحدث نسخة متوفرة ✓' : 'You are running the latest version ✓'
-      );
-    }
-  };
-
-  const handleForceCacheRefresh = async () => {
-    setIsForcingRepair(true);
-    setUpdateFeedback(
-      isAr ? 'جاري مسح كاش الواجهة وجلب أحدث نسخة...' : 'Refreshing app shell from server...'
-    );
-    await forceRepairAndReloadPwa();
   };
 
   // If already running inside standalone app, show active badge in navbar
@@ -108,8 +61,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
   };
 
   const buttonText = isAr ? 'تثبيت بالهاتف' : isFr ? 'Installer' : 'Install App';
-  const buildLabel = getAppBuildVersionLabel(isAr ? 'ar-MA' : isFr ? 'fr-FR' : 'en-US');
-  const isChecking = pwaUpdateState?.status === 'checking' || pwaUpdateState?.status === 'updating';
 
   return (
     <>
@@ -126,77 +77,31 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
       )}
 
       {variant === 'settings' && (
-        <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-md">
-                <Smartphone className="w-5 h-5" />
+        <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-md">
+              <Smartphone className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
+                {isAr ? 'نشر وتثبيت kadi pos على الهاتف (Android & iPhone)' : 'Install kadi pos as Native Mobile App'}
               </div>
-              <div>
-                <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
-                  {isAr ? 'نشر وتثبيت kadi pos على الهاتف (Android & iPhone)' : 'Install kadi pos as Native Mobile App'}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  {isAr
-                    ? 'يعمل بكامل الشاشة وبدون إنترنت ويتحدث تلقائياً عند نشر أي نسخة جديدة'
-                    : 'Works standalone, offline, and auto-updates seamlessly on new deployments'}
-                </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {isAr
+                  ? 'يعمل بكامل الشاشة وبدون إنترنت على الهواتف والأجهزة اللوحية (iPhone / Android) والكمبيوتر'
+                  : 'Works standalone and offline on iPhone, Android and desktop computers'}
               </div>
             </div>
-
-            <button
-              type="button"
-              onClick={handleInstallClick}
-              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md transition-all active:scale-95 shrink-0 flex items-center gap-1.5"
-            >
-              <Download className="w-4 h-4" />
-              <span>{isInstalled ? (isAr ? 'مشاركة / إعادة تثبيت' : 'Share / Reinstall') : buttonText}</span>
-            </button>
           </div>
 
-          {/* App Auto-Update & Safe Cache Refresh Bar */}
-          <div className="pt-3 border-t border-emerald-200/70 dark:border-emerald-800/50 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
-              <div>
-                <span className="font-bold">{isAr ? 'تاريخ النسخة المثبتة: ' : 'Build: '}</span>
-                <span dir="ltr" className="font-mono text-slate-700 dark:text-slate-200">
-                  {buildLabel}
-                </span>
-              </div>
-              {updateFeedback && (
-                <div className="text-emerald-700 dark:text-emerald-300 font-bold">
-                  {updateFeedback}
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={isChecking || isForcingRepair}
-                onClick={() => void handleCheckUpdateNow()}
-                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors flex items-center gap-1.5 disabled:opacity-60"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin' : ''}`} />
-                <span>{isAr ? 'تحقق من التحديث الآن' : 'Check for Update'}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isForcingRepair}
-                onClick={() => void handleForceCacheRefresh()}
-                title={
-                  isAr
-                    ? 'يمسح كاش الواجهة فقط دون المساس ببيانات المبيعات أو السلع أو الكريدي'
-                    : 'Clears app shell cache only without touching sales, products, or credit data'
-                }
-                className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-[11px] font-bold hover:bg-slate-800 dark:hover:bg-slate-700 transition-colors flex items-center gap-1.5 disabled:opacity-60"
-              >
-                <RotateCcw className={`w-3.5 h-3.5 ${isForcingRepair ? 'animate-spin' : ''}`} />
-                <span>{isAr ? 'تحديث إجباري (مسح كاش الواجهة)' : 'Force Refresh Shell'}</span>
-              </button>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={handleInstallClick}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md transition-all active:scale-95 shrink-0 flex items-center gap-1.5"
+          >
+            <Download className="w-4 h-4" />
+            <span>{isInstalled ? (isAr ? 'مشاركة / إعادة تثبيت' : 'Share / Reinstall') : buttonText}</span>
+          </button>
         </div>
       )}
 

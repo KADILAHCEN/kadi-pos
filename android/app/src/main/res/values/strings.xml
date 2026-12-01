@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">Kadi POS</string>
-    <string name="title_activity_main">Kadi POS</string>
-    <string name="package_name">com.kadipos.app</string>
-    <string name="custom_url_scheme">com.kadipos.app</string>
-</resources>

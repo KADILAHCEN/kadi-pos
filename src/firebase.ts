@@ -2,11 +2,9 @@ import { getApps, initializeApp, FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   getAuth,
-  getRedirectResult,
   GoogleAuthProvider,
   setPersistence,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   User
 } from 'firebase/auth';
@@ -54,42 +52,9 @@ export const activeFirebaseConfig = firebaseConfig;
 const syncGoogleProvider = new GoogleAuthProvider();
 syncGoogleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export function isCapacitorNativeOrWebView(): boolean {
-  if (typeof window === 'undefined') return false;
-  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
-  if (cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) {
-    return true;
-  }
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  return /; wv\)/i.test(ua);
-}
-
 export async function signInWithGoogleForFirestore(): Promise<User> {
-  try {
-    const result = await signInWithPopup(auth, syncGoogleProvider);
-    return result.user;
-  } catch (err) {
-    const code = (err as { code?: string })?.code || '';
-    const shouldTryRedirect =
-      isCapacitorNativeOrWebView() ||
-      code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment';
-    if (shouldTryRedirect) {
-      await signInWithRedirect(auth, syncGoogleProvider);
-      // Redirect navigates away; throw informative status if execution continues
-      throw new Error('auth/redirect-initiated');
-    }
-    throw err;
-  }
-}
-
-export async function consumeGoogleRedirectResult(): Promise<User | null> {
-  try {
-    const res = await getRedirectResult(auth);
-    return res?.user || null;
-  } catch {
-    return null;
-  }
+  const result = await signInWithPopup(auth, syncGoogleProvider);
+  return result.user;
 }
 
 export async function signOutFromFirestore(): Promise<void> {

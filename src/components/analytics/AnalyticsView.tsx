@@ -2,7 +2,6 @@ import React, { useState, useMemo } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { DailySalesReportModal } from './DailySalesReportModal';
-import { InvoiceAuditModal } from './InvoiceAuditModal';
 import { ZakatCalculatorSection } from './ZakatCalculatorSection';
 import { PeriodProfitTargetPanel } from './PeriodProfitTargetPanel';
 import { SmartDreamGoalBanner } from './SmartDreamGoalBanner';
@@ -18,7 +17,6 @@ import {
   getLocalTodayYMD
 } from '../../utils/expenses';
 import {
-  auditHistoricalInvoices,
   buildProductCostMap,
   calculateInventoryReport,
   calculateOrderSalesMetrics,
@@ -44,8 +42,7 @@ import {
   AlertTriangle,
   FileDown,
   Copy,
-  Check,
-  SearchCheck
+  Check
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -84,7 +81,6 @@ export const AnalyticsView: React.FC = () => {
   const isFr = language === 'fr';
 
   const [showReportModal, setShowReportModal] = useState(false);
-  const [showAuditModal, setShowAuditModal] = useState(false);
   const [pdfToast, setPdfToast] = useState<string | null>(null);
   const [copiedShopEarSheet, setCopiedShopEarSheet] = useState(false);
   const [chartGranularity, setChartGranularity] = useState<'daily' | 'weekly'>('daily');
@@ -94,11 +90,6 @@ export const AnalyticsView: React.FC = () => {
   const [expenseCatFilter, setExpenseCatFilter] = useState<'all' | ExpenseCategory>('all');
   const [topProdPeriod, setTopProdPeriod] = useState<'7d' | '30d' | '90d' | 'year' | 'all'>('all');
   const [topProdSortBy, setTopProdSortBy] = useState<'profit' | 'qty' | 'sales'>('profit');
-
-  const invoiceAuditSummary = useMemo(
-    () => auditHistoricalInvoices(orders, products),
-    [orders, products]
-  );
 
   const handleDownloadDailyPdf = () => {
     const result = generateAndDownloadDailySalesPdf({
@@ -668,25 +659,6 @@ export const AnalyticsView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowAuditModal(true)}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-2 active:scale-95 border ${
-              invoiceAuditSummary.flaggedCount > 0
-                ? 'bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700'
-                : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-            }`}
-            title={isAr ? 'تدقيق وفحص الفواتير القديمة لإصلاح أي تكلفة خاطئة' : 'Audit historical invoices'}
-          >
-            <SearchCheck className={`w-4 h-4 ${invoiceAuditSummary.flaggedCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600'}`} />
-            <span>{isAr ? 'تدقيق الفواتير' : 'Audit Invoices'}</span>
-            {invoiceAuditSummary.flaggedCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black font-mono tabular-nums">
-                {invoiceAuditSummary.flaggedCount}
-              </span>
-            )}
-          </button>
-
           <button
             type="button"
             onClick={handleDownloadDailyPdf}
@@ -2160,12 +2132,6 @@ export const AnalyticsView: React.FC = () => {
       <DailySalesReportModal
         isOpen={showReportModal}
         onClose={() => setShowReportModal(false)}
-      />
-
-      {/* Historical Invoice Audit & One-Click Repair Modal */}
-      <InvoiceAuditModal
-        isOpen={showAuditModal}
-        onClose={() => setShowAuditModal(false)}
       />
     </div>
   );
