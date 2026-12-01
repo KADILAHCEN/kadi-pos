@@ -5,10 +5,10 @@ import {
   getRedirectResult,
   GoogleAuthProvider,
   setPersistence,
+  signInWithPopup,
   signInWithRedirect,
   signOut,
-  User,
-  UserCredential
+  User
 } from 'firebase/auth';
 import {
   Firestore,
@@ -64,30 +64,32 @@ export function isCapacitorNativeOrWebView(): boolean {
   return /; wv\)/i.test(ua);
 }
 
-export async function signInWithGoogleForFirestore(): Promise<User | null> {
-  await signInWithRedirect(auth, syncGoogleProvider);
-  return null;
-}
-
-let pendingRedirectResultPromise: Promise<UserCredential | null> | null = null;
-
-export function consumeGoogleRedirectCredential(): Promise<UserCredential | null> {
-  if (!pendingRedirectResultPromise) {
-    pendingRedirectResultPromise = getRedirectResult(auth)
-      .then((result) => {
-        if (result?.user) {
-          console.log('متصل بنجاح', result.user);
-        }
-        return result ?? null;
-      })
-      .catch(() => null);
+export async function signInWithGoogleForFirestore(): Promise<User> {
+  try {
+    const result = await signInWithPopup(auth, syncGoogleProvider);
+    return result.user;
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const shouldTryRedirect =
+      isCapacitorNativeOrWebView() ||
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment';
+    if (shouldTryRedirect) {
+      await signInWithRedirect(auth, syncGoogleProvider);
+      // Redirect navigates away; throw informative status if execution continues
+      throw new Error('auth/redirect-initiated');
+    }
+    throw err;
   }
-  return pendingRedirectResultPromise;
 }
 
 export async function consumeGoogleRedirectResult(): Promise<User | null> {
-  const res = await consumeGoogleRedirectCredential();
-  return res?.user || null;
+  try {
+    const res = await getRedirectResult(auth);
+    return res?.user || null;
+  } catch {
+    return null;
+  }
 }
 
 export async function signOutFromFirestore(): Promise<void> {

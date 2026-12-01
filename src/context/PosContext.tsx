@@ -118,12 +118,7 @@ import {
 } from '../utils/cpuTax';
 import { BUILT_IN_PALETTES, applyPaletteToDocument } from '../utils/palettes';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import {
-  auth,
-  consumeGoogleRedirectResult,
-  signInWithGoogleForFirestore,
-  signOutFromFirestore
-} from '../firebase';
+import { auth, signInWithGoogleForFirestore, signOutFromFirestore } from '../firebase';
 import {
   DEVICE_ACTIVE_WINDOW_MS,
   FIRESTORE_STORE_DOC_ID,
@@ -555,7 +550,7 @@ interface PosContextType {
 
   // Real-time Multi-Device Firestore Sync (المزامنة الفورية عبر Firestore)
   cloudSyncState: FirestoreSyncState;
-  signInCloudSync: () => Promise<{ success: boolean; redirected?: boolean; error?: string }>;
+  signInCloudSync: () => Promise<{ success: boolean; error?: string }>;
   signOutCloudSync: () => Promise<void>;
   forceCloudSyncNow: (activityLabel?: string) => Promise<{ success: boolean; error?: string }>;
   renameCurrentDevice: (newName: string) => Promise<void>;
@@ -7791,32 +7786,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     [buildCurrentLocalPayload, isOnline, activeStoreDocId]
   );
 
-  const redirectHandledRef = useRef(false);
-  useEffect(() => {
-    if (redirectHandledRef.current) return;
-    let active = true;
-    void consumeGoogleRedirectResult()
-      .then((redirectedUser) => {
-        if (!active || !redirectedUser || redirectHandledRef.current) return;
-        redirectHandledRef.current = true;
-        setFirebaseUser(redirectedUser);
-        setCloudSyncError(null);
-        if (redirectedUser.emailVerified && navigator.onLine) {
-          window.setTimeout(() => {
-            void pushCurrentStoreToCloud('ربط حساب Google وبدء المزامنة', true);
-          }, 120);
-        }
-      })
-      .catch((err) => {
-        if (!active) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        setCloudSyncError(msg);
-      });
-    return () => {
-      active = false;
-    };
-  }, [pushCurrentStoreToCloud]);
-
   // Real-time onSnapshot listener across all devices (per-merchant kadi_pos/store_<uid> or joined store)
   useEffect(() => {
     const isCoreHydrated = productsHydrated && ordersHydrated;
@@ -8715,20 +8684,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [syncPendingOfflineSales, pushCurrentStoreToCloud]);
 
-  const signInCloudSync = useCallback(async (): Promise<{
-    success: boolean;
-    redirected?: boolean;
-    error?: string;
-  }> => {
+  const signInCloudSync = useCallback(async (): Promise<{ success: boolean; error?: string }> => {
     try {
       setCloudSyncError(null);
       cachedRemoteDocRef.current = null;
       const user = await signInWithGoogleForFirestore();
-      if (!user) {
-        return { success: true, redirected: true };
-      }
       setFirebaseUser(user);
-      if (user.emailVerified && navigator.onLine) {
+      if (user?.emailVerified && navigator.onLine) {
         window.setTimeout(() => {
           void pushCurrentStoreToCloud('ربط حساب Google وبدء المزامنة', true);
         }, 120);

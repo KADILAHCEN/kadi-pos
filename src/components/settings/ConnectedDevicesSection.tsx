@@ -185,13 +185,6 @@ export const ConnectedDevicesSection: React.FC = () => {
     setIsAuthBusy(false);
     if (!res.success && res.error) {
       setActionMsg({ type: 'err', text: formatFriendlySyncError(res.error, isAr) });
-    } else if (res.redirected) {
-      setActionMsg({
-        type: 'ok',
-        text: isAr
-          ? 'جاري التحويل لصفحة تسجيل الدخول بحساب Google...'
-          : 'Redirecting to Google Sign-In...'
-      });
     } else if (res.success) {
       setActionMsg({
         type: 'ok',

@@ -146,16 +146,7 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
     setIsLoggingIn(true);
     setStatusBanner(null);
     try {
-      const { user, redirected } = await signInWithGoogleWorkspace();
-      if (redirected || !user) {
-        setStatusBanner({
-          type: 'success',
-          text: isAr
-            ? 'جاري التحويل لصفحة تسجيل الدخول بـ Google...'
-            : 'Redirecting to Google Sign-In...'
-        });
-        return;
-      }
+      const { user } = await signInWithGoogleWorkspace();
       setWsUser(user);
       setNeedsAuth(false);
       if (!schedEmail && user.email) {

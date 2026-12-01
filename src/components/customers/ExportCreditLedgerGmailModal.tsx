@@ -216,16 +216,7 @@ export const ExportCreditLedgerGmailModal: React.FC<ExportCreditLedgerGmailModal
     setIsLoggingIn(true);
     setFeedback(null);
     try {
-      const { user, redirected } = await signInWithGoogleWorkspace();
-      if (redirected || !user) {
-        setFeedback({
-          type: 'success',
-          text: isAr
-            ? 'جاري التحويل لصفحة تسجيل الدخول بـ Google...'
-            : 'Redirecting to Google Sign-In...'
-        });
-        return;
-      }
+      const { user } = await signInWithGoogleWorkspace();
       setWsUser(user);
       setNeedsAuth(false);
       if (!recipientEmail && user.email) {

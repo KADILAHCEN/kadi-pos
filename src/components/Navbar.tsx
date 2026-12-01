@@ -140,16 +140,8 @@ export const Navbar: React.FC = () => {
       (!isFocusedCashierMode || FOCUSED_CASHIER_TAB_IDS.has(t.id) || t.id === currentTab)
   );
 
-  const isEpicerieGold = activePalette.id === 'epicerie_gold';
-
   return (
-    <header
-      className={`sticky top-0 z-30 flex flex-nowrap items-center justify-between gap-2 xl:gap-3 px-2.5 sm:px-4 py-1.5 transition-colors border-b ${
-        isEpicerieGold
-          ? 'bg-[#FDFBF7] dark:bg-slate-900 border-[#D4AF37]/45 dark:border-[#D4AF37]/30'
-          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-      }`}
-    >
+    <header className="sticky top-0 z-30 flex flex-nowrap items-center justify-between gap-2 xl:gap-3 px-2.5 sm:px-4 py-1.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 transition-colors">
       {/* Zone 1: K Quick Overview Button, Wordmark, Always-Visible Red EOD Close Button & Branch Switcher */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
         <button
@@ -164,16 +156,12 @@ export const Navbar: React.FC = () => {
           aria-label={isAr ? 'ملخص إدارة المخزون والمبلغ الإجمالي ونسبة الأرباح والأكثر مبيعاً' : 'Inventory, Total Sales, Profit & Best Sellers'}
           title={isAr ? 'إدارة المخزون، المبلغ الإجمالي، نسبة الأرباح والمنتوجات الأكثر مبيعاً' : 'Inventory, Total Sales, Profit % & Top Products'}
           className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center font-extrabold text-sm sm:text-base shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 shrink-0 ${
-            isEpicerieGold
-              ? showKPanel
-                ? 'bg-[#D4AF37] text-[#0B3D2E] ring-2 ring-[#0B3D2E]'
-                : 'bg-[#0B3D2E] hover:bg-[#093225] text-[#D4AF37] border border-[#D4AF37]'
-              : showKPanel
+            showKPanel
               ? 'bg-slate-900 dark:bg-emerald-500 text-white ring-2 ring-emerald-500/40'
               : 'bg-emerald-600 hover:bg-emerald-700 text-white'
           }`}
         >
-          {isEpicerieGold ? <span className="text-base leading-none">🧺</span> : 'K'}
+          K
         </button>
 
         <button
@@ -184,22 +172,11 @@ export const Navbar: React.FC = () => {
           }}
           className="flex items-center text-left rtl:text-right group focus:outline-none"
         >
-          {isEpicerieGold ? (
-            <div className="whitespace-nowrap px-2 py-0.5 rounded-lg bg-[#0B3D2E] border border-[#D4AF37]/80 shadow-2xs">
-              <div className="text-xs sm:text-sm font-black tracking-wider text-[#D4AF37] leading-tight">
-                KADI POS
-              </div>
-              <div className="text-[8px] sm:text-[9px] font-bold tracking-widest text-white/90 leading-none mt-0.5">
-                EPICERIE • البقالة
-              </div>
-            </div>
-          ) : (
-            <div className="whitespace-nowrap">
-              <span className="text-sm sm:text-base xl:text-lg font-bold tracking-tight text-slate-900 dark:text-white font-sans">
-                kadi <span className="text-emerald-600 dark:text-emerald-400">pos</span>
-              </span>
-            </div>
-          )}
+          <div className="whitespace-nowrap">
+            <span className="text-sm sm:text-base xl:text-lg font-bold tracking-tight text-slate-900 dark:text-white font-sans">
+              kadi <span className="text-emerald-600 dark:text-emerald-400">pos</span>
+            </span>
+          </div>
         </button>
 
         <KExecutivePanel
