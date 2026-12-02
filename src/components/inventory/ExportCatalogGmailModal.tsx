@@ -30,6 +30,7 @@ import {
   sendGmailMessageWithAttachment,
   signInWithGoogleWorkspace
 } from '../../utils/googleWorkspace';
+import { formatFriendlySyncError } from '../../utils/firestoreSync';
 
 interface ExportCatalogGmailModalProps {
   isOpen: boolean;
@@ -37,7 +38,7 @@ interface ExportCatalogGmailModalProps {
   selectedProducts?: Product[];
 }
 
-type CatalogFileFormat = 'both' | 'html' | 'json';
+type CatalogFileFormat = 'html' | 'both' | 'json';
 
 export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = ({
   isOpen,
@@ -49,7 +50,7 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
     categories,
     settings,
     currencySymbol,
-    importProductsBulk,
+    importUnifiedCatalogFile,
     language
   } = usePos();
 
@@ -58,7 +59,7 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
   const [scope, setScope] = useState<'all' | 'selected'>(
     selectedProducts.length > 0 ? 'selected' : 'all'
   );
-  const [format, setFormat] = useState<CatalogFileFormat>('both');
+  const [format, setFormat] = useState<CatalogFileFormat>('html');
   const [includeImages, setIncludeImages] = useState(true);
   const [recipientEmail, setRecipientEmail] = useState(
     settings.scheduledReportEmail || settings.email || ''
@@ -129,7 +130,7 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
         currencySymbol,
         note: customNote.trim() || undefined
       });
-      const htmlFilename = `KadiPOS_Catalog_Images_${stamp}.html`;
+      const htmlFilename = `KadiPOS_Unified_Catalog_${stamp}.html`;
       attachments.push({
         filename: htmlFilename,
         mimeType: 'text/html; charset=utf-8',
@@ -144,7 +145,7 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
         settings,
         currencySymbol
       });
-      const jsonFilename = `KadiPOS_Catalog_Data_${stamp}.json`;
+      const jsonFilename = `KadiPOS_Unified_Catalog_${stamp}.json`;
       attachments.push({
         filename: jsonFilename,
         mimeType: 'application/json; charset=utf-8',
@@ -179,7 +180,7 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
           currencySymbol,
           note: customNote.trim() || undefined
         });
-        const name = `KadiPOS_Catalog_Images_${stamp}.html`;
+        const name = `KadiPOS_Unified_Catalog_${stamp}.html`;
         triggerTextFileDownload(htmlContent, name, 'text/html;charset=utf-8');
         saved.push(name);
       }
@@ -190,7 +191,7 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
           settings,
           currencySymbol
         });
-        const name = `KadiPOS_Catalog_Data_${stamp}.json`;
+        const name = `KadiPOS_Unified_Catalog_${stamp}.json`;
         triggerTextFileDownload(jsonContent, name, 'application/json;charset=utf-8');
         saved.push(name);
       }
@@ -237,9 +238,10 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
           : `Connected to Google (${user.email || 'active'})`
       });
     } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Google Sign-In failed';
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Google Sign-In failed'
+        text: formatFriendlySyncError(rawMsg, isAr)
       });
     } finally {
       setIsLoggingIn(false);
@@ -290,52 +292,24 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result || '{}')) as {
-          products?: Array<{
-            name: string;
-            nameEn?: string;
-            sku?: string;
-            barcode?: string;
-            categoryId?: string;
-            price?: number;
-            costPrice?: number;
-            stock?: number;
-            lowStockThreshold?: number;
-            unitType?: 'piece' | 'kg' | 'liter' | 'box';
-            imageDataUrl?: string;
-            image?: string;
-          }>;
-        };
-        if (!Array.isArray(parsed.products) || parsed.products.length === 0) {
-          throw new Error(isAr ? 'ملف الكتالوج لا يحتوي على منتجات صالحة' : 'Invalid catalog JSON');
+        const rawText = String(reader.result || '');
+        const res = importUnifiedCatalogFile(rawText, 'merge');
+        if (!res.success) {
+          throw new Error(
+            res.message ||
+              (isAr ? 'ملف الكتالوج لا يحتوي على منتجات صالحة' : 'Invalid unified catalog file')
+          );
         }
-        const mapped: Omit<Product, 'id'>[] = parsed.products.map((item, idx) => ({
-          name: item.name || `منتج ${idx + 1}`,
-          nameEn: item.nameEn || item.name || `Item ${idx + 1}`,
-          sku: item.sku || `IMP-${Date.now().toString().slice(-4)}-${idx}`,
-          barcode: item.barcode || '',
-          categoryId:
-            categories.some((c) => c.id === item.categoryId) && item.categoryId
-              ? item.categoryId
-              : categories[0]?.id || 'cat-1',
-          price: Number(item.price || 0),
-          costPrice: Number(item.costPrice || 0),
-          stock: Number(item.stock || 0),
-          lowStockThreshold: Number(item.lowStockThreshold || 5),
-          unitType: item.unitType || 'piece',
-          image: item.imageDataUrl || item.image
-        }));
-        const res = importProductsBulk(mapped, 'merge');
         setFeedback({
           type: 'success',
           text: isAr
-            ? `✓ تم استيراد ${res.added} سلعة جديدة وتحديث ${res.updated} سلعة مع الصور والأثمان!`
-            : `✓ Imported ${res.added} new & updated ${res.updated} products with images!`
+            ? `✓ تم استيراد النسخة الموحدة: +${res.added} سلعة جديدة وتحديث ${res.updated} سلعة (${res.imagesRestored} صورة مستعادة)!`
+            : `✓ Imported ${res.added} new & updated ${res.updated} products (${res.imagesRestored} photos)!`
         });
       } catch (err) {
         setFeedback({
           type: 'error',
-          text: err instanceof Error ? err.message : 'Invalid JSON file'
+          text: err instanceof Error ? err.message : 'Invalid unified catalog file'
         });
       }
     };
@@ -410,31 +384,31 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
 
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
               <div className="text-[11px] font-black text-slate-700 dark:text-slate-300">
-                {isAr ? 'صيغة الملف المرفق:' : 'Export Format:'}
+                {isAr ? 'صيغة النسخة الموحدة:' : 'Export Format:'}
               </div>
               <div className="flex gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setFormat('both')}
-                  className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold border ${
-                    format === 'both'
-                      ? 'bg-slate-900 dark:bg-emerald-600 text-white border-slate-900'
-                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
-                  }`}
-                >
-                  HTML + JSON
-                </button>
-                <button
-                  type="button"
                   onClick={() => setFormat('html')}
-                  className={`py-1.5 px-2.5 rounded-xl text-[11px] font-bold border flex items-center gap-1 ${
+                  className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1 ${
                     format === 'html'
                       ? 'bg-slate-900 dark:bg-emerald-600 text-white border-slate-900'
                       : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
                   }`}
                 >
                   <FileCode2 className="w-3 h-3" />
-                  <span>HTML</span>
+                  <span>{isAr ? 'ملف واحد موحد (HTML)' : 'Unified HTML'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormat('both')}
+                  className={`py-1.5 px-2 rounded-xl text-[11px] font-bold border ${
+                    format === 'both'
+                      ? 'bg-slate-900 dark:bg-emerald-600 text-white border-slate-900'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  HTML + JSON
                 </button>
                 <button
                   type="button"
@@ -457,8 +431,8 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
               <ImageIcon className="w-4 h-4 text-emerald-600" />
               <span>
                 {isAr
-                  ? `تضمين صور السلع داخل الملف المصدّر (${withImageCount} صورة مدمجة تلقائياً)`
-                  : `Embed product photos inside exported file (${withImageCount} images)`}
+                  ? `تضمين صور السلع داخل الملف الموحد (${withImageCount} صورة مدمجة تلقائياً)`
+                  : `Embed product photos inside unified file (${withImageCount} images)`}
               </span>
             </span>
             <input
@@ -469,7 +443,7 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
             />
           </label>
 
-          {/* Local Download & JSON Import Row */}
+          {/* Local Download & Unified Catalog Import Row */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -478,13 +452,18 @@ export const ExportCatalogGmailModal: React.FC<ExportCatalogGmailModalProps> = (
               className="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-black flex items-center justify-center gap-2 disabled:opacity-50"
             >
               {isGenerating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4 text-emerald-400" />}
-              <span>{isAr ? 'حفظ الملف الآن على الجهاز' : 'Download Catalog File'}</span>
+              <span>{isAr ? 'حفظ النسخة الموحدة في الجهاز' : 'Save Unified File'}</span>
             </button>
 
             <label className="py-2.5 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
               <Upload className="w-3.5 h-3.5 text-blue-600" />
-              <span>{isAr ? 'استيراد JSON بالصور' : 'Import JSON'}</span>
-              <input type="file" accept=".json,application/json" onChange={handleImportCatalogJson} className="hidden" />
+              <span>{isAr ? 'استيراد ملف موحد (HTML/JSON)' : 'Import HTML/JSON'}</span>
+              <input
+                type="file"
+                accept=".html,.htm,.json,text/html,application/json"
+                onChange={handleImportCatalogJson}
+                className="hidden"
+              />
             </label>
           </div>
 

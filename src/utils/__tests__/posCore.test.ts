@@ -34,6 +34,10 @@ import {
   mergePosStoreData,
   LocalStoreSyncPayload
 } from '../firestoreSync';
+import {
+  buildPortableCatalogHtml,
+  parseUnifiedCatalogContent
+} from '../catalogGmailExport';
 import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings } from '../../types';
 
 const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
@@ -825,4 +829,197 @@ describe('APK Remote Update Version Comparison & URL Resolution', () => {
     );
   });
 });
+
+describe('Credit Sync Tombstones, Newest-First Compaction & Unified Catalog Round-Trip', () => {
+  it('merges credit transactions by updatedAt and respects customer & credit deletion tombstones', () => {
+    const local = makePayload({
+      customers: [
+        {
+          id: 'cust_keep',
+          name: 'محمد',
+          phone: '0611111111',
+          balance: 200,
+          points: 10,
+          tier: 'Silver',
+          totalSpent: 500,
+          ordersCount: 4,
+          createdAt: '2026-11-01',
+          updatedAt: 2000
+        }
+      ],
+      creditTransactions: [
+        {
+          id: 'ctx_1',
+          customerId: 'cust_keep',
+          customerName: 'محمد',
+          type: 'debt',
+          amount: 150,
+          notes: 'تعديل قديم',
+          date: '2026-12-01T10:00:00.000Z',
+          previousBalance: 0,
+          newBalance: 150,
+          updatedAt: 1500
+        }
+      ],
+      lastUpdated: 2500
+    });
+
+    const remote = makePayload({
+      customers: [
+        {
+          id: 'cust_keep',
+          name: 'محمد',
+          phone: '0611111111',
+          balance: 250,
+          points: 10,
+          tier: 'Silver',
+          totalSpent: 500,
+          ordersCount: 4,
+          createdAt: '2026-11-01',
+          updatedAt: 1800
+        },
+        {
+          id: 'cust_deleted',
+          name: 'زبون محذوف',
+          phone: '0622222222',
+          balance: 50,
+          points: 0,
+          tier: 'Silver',
+          totalSpent: 50,
+          ordersCount: 1,
+          createdAt: '2026-11-01',
+          updatedAt: 1400
+        }
+      ],
+      creditTransactions: [
+        {
+          id: 'ctx_1',
+          customerId: 'cust_keep',
+          customerName: 'محمد',
+          type: 'debt',
+          amount: 200,
+          notes: 'تعديل أحدث من الهاتف',
+          date: '2026-12-01T10:00:00.000Z',
+          previousBalance: 0,
+          newBalance: 200,
+          updatedAt: 3000
+        },
+        {
+          id: 'ctx_deleted',
+          customerId: 'cust_keep',
+          customerName: 'محمد',
+          type: 'payment',
+          amount: 50,
+          date: '2026-12-01T11:00:00.000Z',
+          previousBalance: 200,
+          newBalance: 150,
+          updatedAt: 1200
+        }
+      ],
+      lastUpdated: 3000
+    });
+
+    const merged = mergePosStoreData(local, remote, {
+      locallyDeletedCustomers: { cust_deleted: 2600 },
+      locallyDeletedCreditTxs: { ctx_deleted: 2600 }
+    });
+
+    expect(merged.customers?.map((c) => c.id)).toEqual(['cust_keep']);
+    expect(merged.creditTransactions?.map((t) => t.id)).toEqual(['ctx_1']);
+    expect(merged.creditTransactions?.[0].amount).toBe(200);
+    expect(merged.creditTransactions?.[0].notes).toBe('تعديل أحدث من الهاتف');
+  });
+
+  it('retains newest sales and credit transactions first when compacting for Firestore', () => {
+    const sales: Order[] = Array.from({ length: 520 }, (_, i) => ({
+      id: `ord_${i}`,
+      orderNumber: `#KD-${i}`,
+      date: new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString(),
+      items: [],
+      subtotal: 100,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: 100,
+      costTotal: 70,
+      profitTotal: 30,
+      paymentMethod: 'cash',
+      cashierName: 'أحمد',
+      status: 'completed'
+    }));
+
+    const creditTransactions: CreditTransaction[] = Array.from({ length: 970 }, (_, i) => ({
+      id: `ctx_${i}`,
+      customerId: 'c1',
+      customerName: 'سعيد',
+      type: 'debt',
+      amount: 10 + i,
+      date: new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString(),
+      previousBalance: 0,
+      newBalance: 10 + i
+    }));
+
+    const compacted = compactStoreForFirestore(
+      makePayload({ sales, creditTransactions })
+    );
+
+    expect(compacted.sales.length).toBeLessThanOrEqual(500);
+    expect(compacted.sales[0].id).toBe('ord_519');
+    expect(compacted.sales.some((o) => o.id === 'ord_0')).toBe(false);
+
+    expect((compacted.creditTransactions || []).length).toBeLessThanOrEqual(950);
+    expect(compacted.creditTransactions?.[0].id).toBe('ctx_969');
+    expect(compacted.creditTransactions?.some((t) => t.id === 'ctx_0')).toBe(false);
+  });
+
+  it('round-trips products, photos, and all price tiers in a single unified HTML file', () => {
+    const html = buildPortableCatalogHtml({
+      items: [
+        {
+          id: 'p_uni_1',
+          name: 'شاي ممتاز </script><script>alert(1)</script>',
+          nameEn: 'Green Tea',
+          sku: 'TEA-01',
+          barcode: '61110001',
+          categoryId: 'cat_drinks',
+          categoryName: 'مشروبات',
+          price: 18.5,
+          semiWholesalePrice: 17,
+          semiWholesaleMinQty: 6,
+          wholesalePrice: 15.5,
+          wholesaleMinQty: 24,
+          costPrice: 13,
+          stock: 42,
+          lowStockThreshold: 5,
+          unitType: 'piece',
+          imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+        }
+      ],
+      settings: {
+        storeName: 'متجر البركة',
+        currencySymbol: 'د.م'
+      } as StoreSettings,
+      currencySymbol: 'د.م',
+      note: 'ملاحظة </script>'
+    });
+
+    const parsed = parseUnifiedCatalogContent(html);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.format).toBe('KadiPOS_Unified_Catalog_v2');
+    expect(parsed?.products).toHaveLength(1);
+    expect(parsed?.products[0]).toMatchObject({
+      id: 'p_uni_1',
+      name: 'شاي ممتاز </script><script>alert(1)</script>',
+      categoryName: 'مشروبات',
+      price: 18.5,
+      semiWholesalePrice: 17,
+      semiWholesaleMinQty: 6,
+      wholesalePrice: 15.5,
+      wholesaleMinQty: 24,
+      costPrice: 13,
+      stock: 42,
+      imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+    });
+  });
+});
+
 

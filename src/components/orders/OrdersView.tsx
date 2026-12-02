@@ -33,6 +33,7 @@ import { ReturnExchangeModal } from './ReturnExchangeModal';
 import { AccountingTvaExportModal } from '../cpu/AccountingTvaExportModal';
 import { QuickManualInvoicePanel } from './QuickManualInvoicePanel';
 import { buildProductCostMap, calculateOrderSalesMetrics } from '../../utils/posLedgerMath';
+import { saveOrShareFileToDevice } from '../../utils/fileExport';
 
 export const OrdersView: React.FC = () => {
   const {
@@ -221,18 +222,13 @@ export const OrdersView: React.FC = () => {
     });
 
     const csvContent =
-      'data:text/csv;charset=utf-8,\uFEFF' +
-      [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute(
-      'download',
-      `kadi_pos_sales_${new Date().toISOString().slice(0, 10)}.csv`
-    );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+      '\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+    void saveOrShareFileToDevice({
+      content: csvContent,
+      filename: `kadi_pos_sales_${new Date().toISOString().slice(0, 10)}.csv`,
+      mimeType: 'text/csv;charset=utf-8',
+      title: 'Kadi POS Sales CSV'
+    });
   };
 
   return (

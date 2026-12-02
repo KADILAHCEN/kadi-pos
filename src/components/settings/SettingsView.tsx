@@ -49,9 +49,11 @@ import {
   WifiOff,
   SlidersHorizontal,
   Eye,
-  EyeOff
+  EyeOff,
+  PackageCheck
 } from 'lucide-react';
 import { OFFICIAL_APP_URL, buildQrImageUrl, openExternalLinkSafely } from '../../utils/remoteCatalog';
+import { saveOrShareFileToDevice } from '../../utils/fileExport';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { BluetoothScannerModal } from '../scanner/BluetoothScannerModal';
 import { BluetoothPrinterModal } from '../printer/BluetoothPrinterModal';
@@ -73,6 +75,8 @@ export const SettingsView: React.FC = () => {
     buildFullBackupObject,
     exportImagesBackupJson,
     importImagesBackupJson,
+    exportUnifiedCatalogHtmlFile,
+    importUnifiedCatalogFile,
     localSnapshotAt,
     saveLocalSnapshot,
     restoreLocalSnapshot,
@@ -533,6 +537,36 @@ export const SettingsView: React.FC = () => {
       } else {
         setImportSuccess(null);
         setImportError(isAr ? 'ملف نسخ الصور غير صالح أو تالف' : 'Invalid images backup JSON file');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleImportUnifiedCatalogFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const content = String(evt.target?.result || '');
+      const res = importUnifiedCatalogFile(content, 'merge');
+      if (res.success) {
+        setImportError(null);
+        setImportSuccess(
+          isAr
+            ? `✅ تم استيراد النسخة الموحدة: +${res.added} سلعة جديدة · تحديث ${res.updated} سلعة (${res.imagesRestored} صورة مستعادة)`
+            : `✅ Unified catalog imported: +${res.added} added, ${res.updated} updated (${res.imagesRestored} photos)`
+        );
+        setTimeout(() => setImportSuccess(null), 5500);
+      } else {
+        setImportSuccess(null);
+        setImportError(
+          res.message ||
+            (isAr
+              ? 'الملف لا يحتوي على نسخة موحدة صالحة للسلع (HTML/JSON)'
+              : 'Invalid unified catalog file (HTML/JSON)')
+        );
       }
     };
     reader.readAsText(file);
@@ -3273,13 +3307,13 @@ export const SettingsView: React.FC = () => {
             r.grandTotal,
             r.status
           ]);
-          const csv = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-          const link = document.createElement('a');
-          link.setAttribute('href', encodeURI(csv));
-          link.setAttribute('download', `kadi_remote_orders_${new Date().toISOString().slice(0, 10)}.csv`);
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
+          const csv = '\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+          void saveOrShareFileToDevice({
+            content: csv,
+            filename: `kadi_remote_orders_${new Date().toISOString().slice(0, 10)}.csv`,
+            mimeType: 'text/csv;charset=utf-8',
+            title: isAr ? 'طلبات التوصيل CSV' : 'Remote Orders CSV'
+          });
         };
 
         const handleExportProductsCsv = () => {
@@ -3293,13 +3327,13 @@ export const SettingsView: React.FC = () => {
             p.price,
             p.stock
           ]);
-          const csv = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-          const link = document.createElement('a');
-          link.setAttribute('href', encodeURI(csv));
-          link.setAttribute('download', `kadi_catalog_${new Date().toISOString().slice(0, 10)}.csv`);
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
+          const csv = '\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+          void saveOrShareFileToDevice({
+            content: csv,
+            filename: `kadi_catalog_${new Date().toISOString().slice(0, 10)}.csv`,
+            mimeType: 'text/csv;charset=utf-8',
+            title: isAr ? 'كتالوج السلع CSV' : 'Catalog CSV'
+          });
         };
 
         return (
@@ -3508,6 +3542,46 @@ export const SettingsView: React.FC = () => {
                   type="file"
                   accept=".json"
                   onChange={handleImportImagesFile}
+                  className="hidden"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await exportUnifiedCatalogHtmlFile();
+                    setImportError(null);
+                    setImportSuccess(
+                      isAr
+                        ? `✅ تم إنشاء النسخة الموحدة في ملف واحد (${res.count} سلعة · ${res.withImages} صورة): ${res.filename}`
+                        : `✅ Unified single-file catalog saved (${res.count} products, ${res.withImages} photos)`
+                    );
+                    setTimeout(() => setImportSuccess(null), 6000);
+                  } catch (err) {
+                    setImportSuccess(null);
+                    setImportError(err instanceof Error ? err.message : 'Unified export failed');
+                  }
+                }}
+                className="px-4 py-2.5 text-xs font-black rounded-xl bg-teal-600 hover:bg-teal-700 text-white transition-colors flex items-center gap-2 shadow-2xs whitespace-nowrap shrink-0"
+              >
+                <PackageCheck className="w-4 h-4" />
+                <span>
+                  {isAr
+                    ? 'نسخة موحدة: السلع + الصور + الأثمان (ملف واحد)'
+                    : 'Unified Catalog File (HTML + Photos + Prices)'}
+                </span>
+              </button>
+
+              <label className="px-4 py-2.5 text-xs font-black rounded-xl border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 text-teal-800 dark:text-teal-200 transition-colors flex items-center gap-2 shadow-2xs cursor-pointer whitespace-nowrap shrink-0">
+                <Upload className="w-4 h-4" />
+                <span>
+                  {isAr ? 'استيراد النسخة الموحدة (HTML / JSON)' : 'Import Unified Catalog (HTML / JSON)'}
+                </span>
+                <input
+                  type="file"
+                  accept=".html,.htm,.json,text/html,application/json"
+                  onChange={handleImportUnifiedCatalogFile}
                   className="hidden"
                 />
               </label>
@@ -3832,8 +3906,8 @@ export const SettingsView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      const ok = restoreLocalSnapshot();
+                    onClick={async () => {
+                      const ok = await restoreLocalSnapshot();
                       setRestorePinModalStep('closed');
                       setIsRestoreButtonUnlocked(false);
                       setSnapshotPinInput('');

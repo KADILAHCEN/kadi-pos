@@ -180,6 +180,7 @@ export interface CreditTransaction {
   previousBalance: number;
   newBalance: number;
   recordedBy?: string;
+  updatedAt?: number;
 }
 
 export type PaymentMethod = 'cash' | 'card' | 'apple_pay' | 'split' | 'credit';

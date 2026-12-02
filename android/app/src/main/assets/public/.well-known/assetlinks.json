@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.kadi_pos_r433.twa",
+      "sha256_cert_fingerprints": [
+        "5E:8B:EB:5A:03:88:DB:5C:DC:51:50:9C:5F:4A:02:73:4C:53:B3:1B:28:6D:83:19:A4:58:17:DE:E8:F7:D2:6C"
+      ]
+    }
+  }
+]

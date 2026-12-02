@@ -46,6 +46,8 @@ const DEVICE_NAME_STORAGE_KEY = 'kadi_pos_device_name';
 const LOCAL_CLOUD_BACKUP_KEY = 'kadi_pos_cloud_backup_v1';
 const PENDING_SYNC_ACTIVITY_KEY = 'kadi_pos_cloud_pending_activity';
 const DELETED_PRODUCTS_TOMBSTONE_KEY = 'kadi_pos_deleted_products_v1';
+const DELETED_CUSTOMERS_TOMBSTONE_KEY = 'kadi_pos_deleted_customers_v1';
+const DELETED_CREDIT_TX_TOMBSTONE_KEY = 'kadi_pos_deleted_credit_tx_v1';
 const KNOWN_CLOUD_PRODUCT_IDS_KEY = 'kadi_pos_known_cloud_product_ids_v1';
 
 export function isValidStoreDocIdString(id: string): boolean {
@@ -100,6 +102,8 @@ export interface DeletedProductTombstones {
 export interface MergeStoreOptions {
   previouslySyncedProductIds?: Set<string>;
   locallyDeleted?: DeletedProductTombstones;
+  locallyDeletedCustomers?: Record<string, number>;
+  locallyDeletedCreditTxs?: Record<string, number>;
 }
 
 export interface LocalStoreSyncPayload {
@@ -189,10 +193,21 @@ export function formatFriendlySyncError(rawError: string | null | undefined, isA
       ? 'حجم البيانات كبير جداً للمزامنة الفورية — تم ضغط النسخة السحابية وتحتاج لإعادة المحاولة.'
       : 'Sync payload exceeded document size limit; retry with compacted snapshot.';
   }
-  if (lower.includes('disallowed_useragent') || lower.includes('403') || lower.includes('webview')) {
+  if (
+    lower.includes('disallowed_webview_oauth') ||
+    lower.includes('disallowed_useragent') ||
+    lower.includes('webview')
+  ) {
     return isAr
-      ? 'Google يمنع نافذة تسجيل الدخول داخل بعض تطبيقات APK المستقلة (WebView). لنقل بياناتك فوراً: صدّر/انسخ ملف JSON من kadi-pos.vercel.app في Chrome واستورده في الإعدادات داخل التطبيق.'
-      : 'Google OAuth blocked inside embedded WebView. Use Export/Copy JSON from kadi-pos.vercel.app in Chrome and Import/Paste JSON in Settings.';
+      ? 'تسجيل الدخول بـ Google محظور داخل WebView الخاص ببعض نسخ APK المستقلة. للربط بـ Google استخدم متصفح Chrome على kadi-pos.vercel.app أو ثبّت التطبيق كـ TWA/PWA، أو استعمل النسخة الموحدة لنقل البيانات.'
+      : 'Google sign-in is blocked inside standalone APK WebView. Open kadi-pos.vercel.app in Chrome or install as TWA/PWA, or transfer data via Unified File.';
+  }
+  if (lower.includes('unauthorized_domain') || lower.includes('unauthorized-domain')) {
+    const parts = message.split(':');
+    const domainHint = parts.length > 1 && parts[1] ? ` (${parts[1]})` : '';
+    return isAr
+      ? `النطاق الحالي${domainHint} غير مضاف في Authorized domains داخل Firebase Authentication.`
+      : `Current domain${domainHint} is not listed in Firebase Authentication Authorized domains.`;
   }
   if (lower.includes('redirect-initiated')) {
     return isAr ? 'جاري التحويل لتسجيل الدخول بحساب Google...' : 'Redirecting to Google sign-in...';
@@ -477,6 +492,72 @@ export function clearDeletedProductTombstone(productId?: string, barcode?: strin
   }
 }
 
+function loadIdTombstoneMap(storageKey: string): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const cutoff = Date.now() - TOMBSTONE_TTL_MS;
+    const out: Record<string, number> = {};
+    Object.entries(parsed).forEach(([id, ts]) => {
+      if (typeof ts === 'number' && ts >= cutoff) {
+        out[id] = ts;
+      }
+    });
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function recordIdTombstone(storageKey: string, id: string): Record<string, number> {
+  const current = loadIdTombstoneMap(storageKey);
+  if (id) {
+    current[id] = Date.now();
+  }
+  const trimmed = Object.fromEntries(
+    Object.entries(current)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 600)
+  );
+  safeLocalStorageSet(storageKey, JSON.stringify(trimmed));
+  return trimmed;
+}
+
+function clearIdTombstone(storageKey: string, id?: string): void {
+  if (!id) return;
+  const current = loadIdTombstoneMap(storageKey);
+  if (id in current) {
+    delete current[id];
+    safeLocalStorageSet(storageKey, JSON.stringify(current));
+  }
+}
+
+export function loadDeletedCustomerTombstones(): Record<string, number> {
+  return loadIdTombstoneMap(DELETED_CUSTOMERS_TOMBSTONE_KEY);
+}
+
+export function recordDeletedCustomerTombstone(customerId: string): Record<string, number> {
+  return recordIdTombstone(DELETED_CUSTOMERS_TOMBSTONE_KEY, customerId);
+}
+
+export function clearDeletedCustomerTombstone(customerId?: string): void {
+  clearIdTombstone(DELETED_CUSTOMERS_TOMBSTONE_KEY, customerId);
+}
+
+export function loadDeletedCreditTxTombstones(): Record<string, number> {
+  return loadIdTombstoneMap(DELETED_CREDIT_TX_TOMBSTONE_KEY);
+}
+
+export function recordDeletedCreditTxTombstone(txId: string): Record<string, number> {
+  return recordIdTombstone(DELETED_CREDIT_TX_TOMBSTONE_KEY, txId);
+}
+
+export function clearDeletedCreditTxTombstone(txId?: string): void {
+  clearIdTombstone(DELETED_CREDIT_TX_TOMBSTONE_KEY, txId);
+}
+
 export function loadKnownCloudProductIds(): Set<string> {
   try {
     const raw = localStorage.getItem(KNOWN_CLOUD_PRODUCT_IDS_KEY);
@@ -546,7 +627,10 @@ export function compactStoreForFirestore(
     return stripUndefinedDeep(clean);
   });
 
-  let compactSales = payload.sales.slice(0, 500).map((o) => stripUndefinedDeep({ ...o }));
+  let compactSales = [...payload.sales]
+    .sort((a, b) => (Date.parse(b.date || '') || 0) - (Date.parse(a.date || '') || 0))
+    .slice(0, 500)
+    .map((o) => stripUndefinedDeep({ ...o }));
 
   let compactCash: FirestoreCashState = {
     currentShift: stripUndefinedDeep({
@@ -568,7 +652,10 @@ export function compactStoreForFirestore(
     : undefined;
 
   let compactCreditTx = Array.isArray(payload.creditTransactions)
-    ? payload.creditTransactions.slice(0, 950).map((tx) => stripUndefinedDeep({ ...tx }))
+    ? [...payload.creditTransactions]
+        .sort((a, b) => (Date.parse(b.date || '') || 0) - (Date.parse(a.date || '') || 0))
+        .slice(0, 950)
+        .map((tx) => stripUndefinedDeep({ ...tx }))
     : undefined;
 
   const compactCategories = Array.isArray(payload.categories)
@@ -582,26 +669,40 @@ export function compactStoreForFirestore(
     : undefined;
 
   let compactExpenses = Array.isArray(payload.expenses)
-    ? payload.expenses.slice(0, 380).map((e) => {
-        const clean = { ...e } as Expense & { receiptImage?: string };
-        if (typeof clean.receiptImage === 'string' && clean.receiptImage.length > 2500) {
-          delete clean.receiptImage;
-        }
-        return stripUndefinedDeep(clean);
-      })
+    ? [...payload.expenses]
+        .sort(
+          (a, b) =>
+            (Date.parse(b.createdAt || b.date || '') || 0) -
+            (Date.parse(a.createdAt || a.date || '') || 0)
+        )
+        .slice(0, 380)
+        .map((e) => {
+          const clean = { ...e } as Expense & { receiptImage?: string };
+          if (typeof clean.receiptImage === 'string' && clean.receiptImage.length > 2500) {
+            delete clean.receiptImage;
+          }
+          return stripUndefinedDeep(clean);
+        })
     : undefined;
 
   let compactSupplierInvoices = Array.isArray(payload.supplierInvoices)
-    ? payload.supplierInvoices.slice(0, 280).map((inv) => {
-        const clean = { ...inv };
-        if (Array.isArray(clean.itemsSummary) && clean.itemsSummary.length > 60) {
-          clean.itemsSummary = clean.itemsSummary.slice(0, 60);
-        }
-        if (typeof clean.notes === 'string' && clean.notes.length > 500) {
-          clean.notes = clean.notes.slice(0, 500);
-        }
-        return stripUndefinedDeep(clean);
-      })
+    ? [...payload.supplierInvoices]
+        .sort(
+          (a, b) =>
+            (Date.parse(b.createdAt || b.date || '') || 0) -
+            (Date.parse(a.createdAt || a.date || '') || 0)
+        )
+        .slice(0, 280)
+        .map((inv) => {
+          const clean = { ...inv };
+          if (Array.isArray(clean.itemsSummary) && clean.itemsSummary.length > 60) {
+            clean.itemsSummary = clean.itemsSummary.slice(0, 60);
+          }
+          if (typeof clean.notes === 'string' && clean.notes.length > 500) {
+            clean.notes = clean.notes.slice(0, 500);
+          }
+          return stripUndefinedDeep(clean);
+        })
     : undefined;
 
   let compactSuppliers = Array.isArray(payload.suppliers)
@@ -999,30 +1100,56 @@ export function mergePosStoreData(
   });
   const mergedVisitors = sanitizeDailyVisitorsMap(mergedVisitorsRaw);
 
-  // 4. Merge Credit Transactions by ID
+  // 4. Merge Credit Transactions by ID (respecting deletion tombstones & updatedAt)
+  const deletedCreditTxs = options?.locallyDeletedCreditTxs ?? loadDeletedCreditTxTombstones();
   let mergedCreditTx: CreditTransaction[] | undefined;
   if (Array.isArray(local.creditTransactions) || Array.isArray(remote.creditTransactions)) {
     const txMap = new Map<string, CreditTransaction>();
-    (local.creditTransactions || []).forEach((tx) => txMap.set(tx.id, tx));
-    (remote.creditTransactions || []).forEach((tx) => txMap.set(tx.id, tx));
+    (local.creditTransactions || []).forEach((tx) => {
+      const delTs = deletedCreditTxs[tx.id] || 0;
+      const itemTs = tx.updatedAt || Date.parse(tx.date || '') || local.lastUpdated || 0;
+      if (delTs > 0 && delTs >= itemTs) return;
+      txMap.set(tx.id, tx);
+    });
+    (remote.creditTransactions || []).forEach((rTx) => {
+      const delTs = deletedCreditTxs[rTx.id] || 0;
+      const rTs = rTx.updatedAt || Date.parse(rTx.date || '') || remote.lastUpdated || 0;
+      if (delTs > 0 && delTs >= rTs) return;
+      const lTx = txMap.get(rTx.id);
+      if (!lTx) {
+        txMap.set(rTx.id, rTx);
+        return;
+      }
+      const lTs = lTx.updatedAt || Date.parse(lTx.date || '') || local.lastUpdated || 0;
+      const winner = rTs > lTs ? rTx : rTs < lTs ? lTx : remoteIsNewerStore ? rTx : lTx;
+      txMap.set(rTx.id, winner);
+    });
     mergedCreditTx = Array.from(txMap.values()).sort(
-      (a, b) => Date.parse(b.date || '') - Date.parse(a.date || '')
+      (a, b) => (Date.parse(b.date || '') || 0) - (Date.parse(a.date || '') || 0)
     );
   }
 
-  // 5. Merge Customers by ID (using per-customer updatedAt / store recency)
+  // 5. Merge Customers by ID (respecting deletion tombstones & per-customer updatedAt)
+  const deletedCustomers = options?.locallyDeletedCustomers ?? loadDeletedCustomerTombstones();
   let mergedCustomers: Customer[] | undefined;
   if (Array.isArray(local.customers) || Array.isArray(remote.customers)) {
     const custMap = new Map<string, Customer>();
-    (local.customers || []).forEach((c) => custMap.set(c.id, c));
+    (local.customers || []).forEach((c) => {
+      const delTs = deletedCustomers[c.id] || 0;
+      const cTs = c.updatedAt || Date.parse(c.createdAt || '') || local.lastUpdated || 0;
+      if (delTs > 0 && delTs >= cTs) return;
+      custMap.set(c.id, c);
+    });
     (remote.customers || []).forEach((rc) => {
+      const delTs = deletedCustomers[rc.id] || 0;
+      const rTs = rc.updatedAt || Date.parse(rc.createdAt || '') || remote.lastUpdated || 0;
+      if (delTs > 0 && delTs >= rTs) return;
       const lc = custMap.get(rc.id);
       if (!lc) {
         custMap.set(rc.id, rc);
         return;
       }
-      const lTs = lc.updatedAt || local.lastUpdated || 0;
-      const rTs = rc.updatedAt || remote.lastUpdated || 0;
+      const lTs = lc.updatedAt || Date.parse(lc.createdAt || '') || local.lastUpdated || 0;
       const winner = rTs > lTs ? rc : rTs < lTs ? lc : remoteIsNewerStore ? rc : lc;
       custMap.set(rc.id, winner);
     });
@@ -1459,7 +1586,9 @@ export async function pushMergedStoreToFirestore(params: {
       const merged = baseRemote
         ? mergePosStoreData(localPayload, baseRemote, {
             previouslySyncedProductIds: knownCloudIds,
-            locallyDeleted: loadDeletedProductTombstones()
+            locallyDeleted: loadDeletedProductTombstones(),
+            locallyDeletedCustomers: loadDeletedCustomerTombstones(),
+            locallyDeletedCreditTxs: loadDeletedCreditTxTombstones()
           })
         : localPayload;
 

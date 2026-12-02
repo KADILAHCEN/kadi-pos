@@ -5,6 +5,7 @@ import {
   getRedirectResult,
   GoogleAuthProvider,
   setPersistence,
+  signInWithPopup,
   signInWithRedirect,
   signOut,
   User,
@@ -64,9 +65,49 @@ export function isCapacitorNativeOrWebView(): boolean {
   return /; wv\)/i.test(ua);
 }
 
+export function normalizeGoogleAuthError(err: unknown): Error {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message : String(err);
+  const combined = `${code} ${msg}`.toLowerCase();
+
+  if (combined.includes('disallowed_useragent')) {
+    return new Error('DISALLOWED_WEBVIEW_OAUTH');
+  }
+  if (code === 'auth/unauthorized-domain' || combined.includes('unauthorized-domain')) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    return new Error(`UNAUTHORIZED_DOMAIN:${host}`);
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return new Error('auth/popup-closed-by-user');
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
+
 export async function signInWithGoogleForFirestore(): Promise<User | null> {
-  await signInWithRedirect(auth, syncGoogleProvider);
-  return null;
+  try {
+    const cred = await signInWithPopup(auth, syncGoogleProvider);
+    return cred.user;
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    if (
+      !isCapacitorNativeOrWebView() &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, syncGoogleProvider);
+      return null;
+    }
+    if (
+      isCapacitorNativeOrWebView() &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        msg.includes('disallowed_useragent'))
+    ) {
+      throw new Error('DISALLOWED_WEBVIEW_OAUTH');
+    }
+    throw normalizeGoogleAuthError(err);
+  }
 }
 
 let pendingRedirectResultPromise: Promise<UserCredential | null> | null = null;

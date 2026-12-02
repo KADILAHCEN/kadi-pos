@@ -91,7 +91,12 @@ import {
   loadSuppliersFromIndexedDB,
   saveCategoriesToIndexedDB,
   loadCategoriesFromIndexedDB,
-  safeLocalStorageSet
+  safeLocalStorageSet,
+  requestPersistentStorage,
+  saveLocalSnapshotToIDB,
+  loadLocalSnapshotFromIDB,
+  saveCloudBackupToIDB,
+  loadCloudBackupFromIDB
 } from '../utils/storage';
 import { getExpenseCategoryLabel, getLocalTodayYMD } from '../utils/expenses';
 import { addBatchFefo, deductStockFefo } from '../utils/fefoBatches';
@@ -145,9 +150,15 @@ import {
   loadKnownCloudProductIds,
   loadLocalCloudBackup,
   loadMonthlyArchiveFromFirestore,
+  loadDeletedCustomerTombstones,
+  loadDeletedCreditTxTombstones,
   mergePosStoreData,
   pushMergedStoreToFirestore,
   recordDeletedProductTombstone,
+  recordDeletedCustomerTombstone,
+  recordDeletedCreditTxTombstone,
+  clearDeletedCustomerTombstone,
+  clearDeletedCreditTxTombstone,
   resolveActiveStoreDocId,
   saveKnownCloudProductIds,
   saveLocalCloudBackup,
@@ -160,6 +171,12 @@ import {
 import { hashPosPin, toCloudSyncedStaffUser, verifyPosPin } from '../utils/pinSecurity';
 import { getWorkspaceAccessToken, uploadJsonBackupToGoogleDrive } from '../utils/googleWorkspace';
 import { loadRemiseBoxData, RemiseBoxData, saveRemiseBoxData } from '../utils/remiseVault';
+import { saveOrShareFileToDevice } from '../utils/fileExport';
+import {
+  buildPortableCatalogHtml,
+  parseUnifiedCatalogContent,
+  prepareCatalogExportItems
+} from '../utils/catalogGmailExport';
 
 export type AppTabId =
   | 'store_map'
@@ -509,7 +526,7 @@ interface PosContextType {
   // Snapshot & Backup
   localSnapshotAt: string | null;
   saveLocalSnapshot: () => { success: boolean; timestamp: string };
-  restoreLocalSnapshot: () => boolean;
+  restoreLocalSnapshot: () => Promise<boolean>;
 
   // Anti-Theft & Loss Prevention Security Center (نظام تنبيه السرقة وحماية الصندوق والمخزون)
   theftAlerts: TheftAlertItem[];
@@ -606,6 +623,21 @@ interface PosContextType {
     restoredProducts: number;
     restoredCategories: number;
     restoredLogo: boolean;
+  };
+  exportUnifiedCatalogHtmlFile: () => Promise<{
+    count: number;
+    withImages: number;
+    filename: string;
+  }>;
+  importUnifiedCatalogFile: (
+    rawContent: string,
+    mode?: 'merge' | 'replace_catalog'
+  ) => {
+    success: boolean;
+    added: number;
+    updated: number;
+    imagesRestored: number;
+    message?: string;
   };
 }
 
@@ -1327,14 +1359,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const categoriesHydratedRef = useRef(false);
 
   useEffect(() => {
-    // Check IndexedDB on mount for high-capacity 2000+ catalog, falling back to local cloud backup if empty
-    loadProductsFromIndexedDB().then((dbProducts) => {
+    // Request OS persistent storage so phone/Android doesn't evict IndexedDB under pressure
+    void requestPersistentStorage();
+    // Check IndexedDB on mount for high-capacity 2000+ catalog, falling back to local/IDB cloud backup if empty
+    loadProductsFromIndexedDB().then(async (dbProducts) => {
       if (Array.isArray(dbProducts) && dbProducts.length > 0) {
         setProducts(dbProducts);
       } else {
-        const cloudBackup = loadLocalCloudBackup();
+        const cloudBackup =
+          loadLocalCloudBackup() || (await loadCloudBackupFromIDB<LocalStoreSyncPayload>());
         if (cloudBackup && cloudBackup.products.length > 0) {
           setProducts(cloudBackup.products);
+          void saveProductsToIndexedDB(cloudBackup.products);
         }
       }
       setProductsHydrated(true);
@@ -1344,6 +1380,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setCategories(dbCats);
       }
       categoriesHydratedRef.current = true;
+    });
+    loadLocalSnapshotFromIDB().then((snap) => {
+      if (snap.timestamp) {
+        setLocalSnapshotAt((prev) => prev || snap.timestamp);
+      }
     });
   }, []);
 
@@ -1593,7 +1634,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     });
 
-    setProducts(workingProducts);
+    const voiceNowMs = Date.now();
+    const stampedWorkingProducts = workingProducts.map((p) =>
+      resolvedItems.some((it) => it.product.id === p.id) ? { ...p, updatedAt: voiceNowMs } : p
+    );
+    setProducts(stampedWorkingProducts);
+    void saveProductsToIndexedDB(stampedWorkingProducts);
 
     const totalPrice = Number(
       resolvedItems.reduce((sum, item) => sum + item.lineTotal, 0).toFixed(2)
@@ -1631,9 +1677,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ordersCount: 1,
         createdAt: nowIso.split('T')[0],
         lastVisit: nowIso,
-        notes: 'تم إنشاؤه تلقائياً عبر التسجيل الصوتي'
+        notes: 'تم إنشاؤه تلقائياً عبر التسجيل الصوتي',
+        updatedAt: voiceNowMs
       };
-      setCustomers((prev) => [targetCust!, ...prev]);
+      clearDeletedCustomerTombstone(targetCust.id);
+      setCustomers((prev) => {
+        const next = [targetCust!, ...prev];
+        void saveCustomersToIndexedDB(next);
+        return next;
+      });
     } else {
       const nextTotalSpent = Number((targetCust.totalSpent + totalPrice).toFixed(2));
       const nextBal =
@@ -1651,9 +1703,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         lastVisit: nowIso,
         balance: nextBal,
         tier: nextTier,
-        updatedAt: Date.now()
+        updatedAt: voiceNowMs
       };
-      setCustomers((prev) => prev.map((c) => (c.id === targetCust!.id ? updatedCust : c)));
+      setCustomers((prev) => {
+        const next = prev.map((c) => (c.id === targetCust!.id ? updatedCust : c));
+        void saveCustomersToIndexedDB(next);
+        return next;
+      });
       targetCust = updatedCust;
     }
 
@@ -1713,10 +1769,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       zatcaQrString: zatcaQr,
       syncStatus: 'synced',
       isEmergencyOvertime: isEmergencyOvertimeSale || undefined,
-      emergencySessionId: isEmergencyOvertimeSale ? currentEmergencySession?.id : undefined
+      emergencySessionId: isEmergencyOvertimeSale ? currentEmergencySession?.id : undefined,
+      updatedAt: voiceNowMs
     };
 
-    setOrders((prev) => [newOrder, ...prev]);
+    setOrders((prev) => {
+      const next = [newOrder, ...prev];
+      void saveOrdersToIndexedDB(next);
+      return next;
+    });
 
     if (isEmergencyOvertimeSale && currentEmergencySession) {
       recordOvertimeOrderInSession(newOrder, targetCust.id || `walkin-${newOrder.id}`);
@@ -1757,9 +1818,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         receiptNumber: orderNum,
         previousBalance: prevBal,
         newBalance: targetCust.balance,
-        recordedBy: currentUser.name
+        recordedBy: currentUser.name,
+        updatedAt: voiceNowMs
       };
-      setCreditTransactions((prev) => [creditTx, ...prev]);
+      setCreditTransactions((prev) => {
+        const next = [creditTx, ...prev];
+        void saveCreditTransactionsToIndexedDB(next);
+        return next;
+      });
     }
 
     addActivityLog({
@@ -1870,8 +1936,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       };
     });
 
+    const manualNowMs = Date.now();
     if (newMovements.length > 0) {
       setProducts(workingProducts);
+      void saveProductsToIndexedDB(workingProducts);
       setStockMovements((prev) => [...newMovements, ...prev]);
     }
 
@@ -1922,9 +1990,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ordersCount: 1,
           createdAt: nowIso.split('T')[0],
           lastVisit: nowIso,
-          notes: 'تم إنشاؤه من الفاتورة السريعة'
+          notes: 'تم إنشاؤه من الفاتورة السريعة',
+          updatedAt: manualNowMs
         };
-        setCustomers((prev) => [targetCust!, ...prev]);
+        clearDeletedCustomerTombstone(targetCust.id);
+        setCustomers((prev) => {
+          const next = [targetCust!, ...prev];
+          void saveCustomersToIndexedDB(next);
+          return next;
+        });
       } else {
         const nextTotalSpent = Number((targetCust.totalSpent + grandTotal).toFixed(2));
         const nextBal =
@@ -1942,9 +2016,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           lastVisit: nowIso,
           balance: nextBal,
           tier: nextTier,
-          updatedAt: Date.now()
+          updatedAt: manualNowMs
         };
-        setCustomers((prev) => prev.map((c) => (c.id === targetCust!.id ? updatedCust : c)));
+        setCustomers((prev) => {
+          const next = prev.map((c) => (c.id === targetCust!.id ? updatedCust : c));
+          void saveCustomersToIndexedDB(next);
+          return next;
+        });
         targetCust = updatedCust;
       }
     }
@@ -1988,10 +2066,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       createdOffline: !onlineNow,
       syncedAt: onlineNow ? nowIso : undefined,
       isEmergencyOvertime: isEmergencyOvertimeSale || undefined,
-      emergencySessionId: isEmergencyOvertimeSale ? currentEmergencySession?.id : undefined
+      emergencySessionId: isEmergencyOvertimeSale ? currentEmergencySession?.id : undefined,
+      updatedAt: manualNowMs
     };
 
-    setOrders((prev) => [newOrder, ...prev]);
+    setOrders((prev) => {
+      const next = [newOrder, ...prev];
+      void saveOrdersToIndexedDB(next);
+      return next;
+    });
     setLastCompletedOrder(newOrder);
     adjustTodayVisitors(1);
 
@@ -2031,9 +2114,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         receiptNumber: orderNum,
         previousBalance: prevBal,
         newBalance: targetCust.balance,
-        recordedBy: currentUser.name
+        recordedBy: currentUser.name,
+        updatedAt: manualNowMs
       };
-      setCreditTransactions((prev) => [creditTx, ...prev]);
+      setCreditTransactions((prev) => {
+        const next = [creditTx, ...prev];
+        void saveCreditTransactionsToIndexedDB(next);
+        return next;
+      });
     }
 
     if (grandTotal >= 200 || payMethod === 'credit') {
@@ -2086,6 +2174,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       params.product ||
       (cleanNewName ? matchEntityByName(products, cleanNewName) : undefined);
 
+    const mahaliNowMs = Date.now();
     if (matchedExisting) {
       targetProduct = matchedExisting;
       prevStock = matchedExisting.stock;
@@ -2105,9 +2194,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...matchedExisting,
         stock: nextStock,
         branchStocks: currentBranchStocks,
-        updatedAt: Date.now()
+        updatedAt: mahaliNowMs
       };
-      setProducts((prev) => prev.map((p) => (p.id === matchedExisting.id ? updatedProd : p)));
+      setProducts((prev) => {
+        const next = prev.map((p) => (p.id === matchedExisting.id ? updatedProd : p));
+        void saveProductsToIndexedDB(next);
+        return next;
+      });
       targetProduct = updatedProd;
     } else {
       createdProduct = true;
@@ -2129,10 +2222,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         lowStockThreshold: defaultThreshold,
         unitType: params.unitType,
         needsPriceSetup: enteredPrice <= 0,
-        updatedAt: Date.now()
+        updatedAt: mahaliNowMs
       };
       clearDeletedProductTombstone(targetProduct.id, targetProduct.barcode);
-      setProducts((prev) => [targetProduct, ...prev]);
+      setProducts((prev) => {
+        const next = [targetProduct, ...prev];
+        void saveProductsToIndexedDB(next);
+        return next;
+      });
     }
 
     const effectiveUnitPrice =
@@ -2198,9 +2295,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ordersCount: 1,
           createdAt: nowIso.split('T')[0],
           lastVisit: nowIso,
-          notes: 'تم إنشاؤه من البيع السريع بالعبار'
+          notes: 'تم إنشاؤه من البيع السريع بالعبار',
+          updatedAt: mahaliNowMs
         };
-        setCustomers((prev) => [targetCust!, ...prev]);
+        clearDeletedCustomerTombstone(targetCust.id);
+        setCustomers((prev) => {
+          const next = [targetCust!, ...prev];
+          void saveCustomersToIndexedDB(next);
+          return next;
+        });
       } else {
         const nextTotalSpent = Number((targetCust.totalSpent + lineTotal).toFixed(2));
         const nextBal =
@@ -2218,9 +2321,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           lastVisit: nowIso,
           balance: nextBal,
           tier: nextTier,
-          updatedAt: Date.now()
+          updatedAt: mahaliNowMs
         };
-        setCustomers((prev) => prev.map((c) => (c.id === targetCust!.id ? updatedCust : c)));
+        setCustomers((prev) => {
+          const next = prev.map((c) => (c.id === targetCust!.id ? updatedCust : c));
+          void saveCustomersToIndexedDB(next);
+          return next;
+        });
         targetCust = updatedCust;
       }
     }
@@ -2271,10 +2378,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       zatcaQrString: zatcaQr,
       syncStatus: onlineNow ? 'synced' : 'pending_sync',
       createdOffline: !onlineNow,
-      syncedAt: onlineNow ? nowIso : undefined
+      syncedAt: onlineNow ? nowIso : undefined,
+      updatedAt: mahaliNowMs
     };
 
-    setOrders((prev) => [newOrder, ...prev]);
+    setOrders((prev) => {
+      const next = [newOrder, ...prev];
+      void saveOrdersToIndexedDB(next);
+      return next;
+    });
     setLastCompletedOrder(newOrder);
     adjustTodayVisitors(1);
 
@@ -2304,9 +2416,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         receiptNumber: orderNum,
         previousBalance: prevBal,
         newBalance: targetCust.balance,
-        recordedBy: currentUser.name
+        recordedBy: currentUser.name,
+        updatedAt: mahaliNowMs
       };
-      setCreditTransactions((prev) => [creditTx, ...prev]);
+      setCreditTransactions((prev) => {
+        const next = [creditTx, ...prev];
+        void saveCreditTransactionsToIndexedDB(next);
+        return next;
+      });
     }
 
     if (settings.enableSoundEffects) {
@@ -4128,20 +4245,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     safeReadStorageArray<Customer>('kadi_pos_customers', initialCustomers)
   );
   const customersHydratedRef = useRef(false);
+  const [customersHydrated, setCustomersHydrated] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    loadCustomersFromIndexedDB().then((dbCustomers) => {
+    loadCustomersFromIndexedDB().then(async (dbCustomers) => {
       if (cancelled) return;
       if (dbCustomers && dbCustomers.length > 0) {
         setCustomers(dbCustomers);
       } else {
-        const cloudBackup = loadLocalCloudBackup();
+        const cloudBackup =
+          loadLocalCloudBackup() || (await loadCloudBackupFromIDB<LocalStoreSyncPayload>());
         if (cloudBackup?.customers && cloudBackup.customers.length > 0) {
           setCustomers(cloudBackup.customers);
+          void saveCustomersToIndexedDB(cloudBackup.customers);
         }
       }
       customersHydratedRef.current = true;
+      setCustomersHydrated(true);
     });
     return () => {
       cancelled = true;
@@ -4168,20 +4289,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     )
   );
   const creditTxsHydratedRef = useRef(false);
+  const [creditTxsHydrated, setCreditTxsHydrated] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    loadCreditTransactionsFromIndexedDB().then((dbTxs) => {
+    loadCreditTransactionsFromIndexedDB().then(async (dbTxs) => {
       if (cancelled) return;
       if (dbTxs && dbTxs.length > 0) {
         setCreditTransactions(dbTxs);
       } else {
-        const cloudBackup = loadLocalCloudBackup();
+        const cloudBackup =
+          loadLocalCloudBackup() || (await loadCloudBackupFromIDB<LocalStoreSyncPayload>());
         if (cloudBackup?.creditTransactions && cloudBackup.creditTransactions.length > 0) {
           setCreditTransactions(cloudBackup.creditTransactions);
+          void saveCreditTransactionsToIndexedDB(cloudBackup.creditTransactions);
         }
       }
       creditTxsHydratedRef.current = true;
+      setCreditTxsHydrated(true);
     });
     return () => {
       cancelled = true;
@@ -4197,33 +4322,46 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const addCustomer = (customerData: Omit<Customer, 'id' | 'points' | 'balance' | 'tier' | 'totalSpent' | 'ordersCount' | 'createdAt'> & { balance?: number }) => {
     const initialBal = customerData.balance ? Math.max(0, Number(Number(customerData.balance).toFixed(2))) : 0;
+    const nowMs = Date.now();
     const newCust: Customer = {
       ...customerData,
-      id: `cust-${Date.now()}`,
+      id: `cust-${nowMs}`,
       points: 0,
       balance: initialBal,
       tier: 'Silver',
       totalSpent: 0,
       ordersCount: 0,
-      createdAt: new Date().toISOString().split('T')[0]
+      createdAt: new Date(nowMs).toISOString().split('T')[0],
+      updatedAt: nowMs
     };
-    setCustomers((prev) => [newCust, ...prev]);
+    clearDeletedCustomerTombstone(newCust.id);
+    setCustomers((prev) => {
+      const next = [newCust, ...prev];
+      void saveCustomersToIndexedDB(next);
+      return next;
+    });
     setSelectedCustomer(newCust);
 
     if (initialBal > 0) {
       const initTx: CreditTransaction = {
-        id: `cred-tx-${Date.now()}`,
+        id: `cred-tx-${nowMs}`,
         customerId: newCust.id,
         customerName: newCust.name,
         type: 'debt',
         amount: initialBal,
-        date: new Date().toISOString(),
+        date: new Date(nowMs).toISOString(),
         notes: customerData.notes || 'رصيد كريدي افتتاحي سابق',
         previousBalance: 0,
         newBalance: initialBal,
-        recordedBy: currentUser.name
+        recordedBy: currentUser.name,
+        updatedAt: nowMs
       };
-      setCreditTransactions((prev) => [initTx, ...prev]);
+      clearDeletedCreditTxTombstone(initTx.id);
+      setCreditTransactions((prev) => {
+        const next = [initTx, ...prev];
+        void saveCreditTransactionsToIndexedDB(next);
+        return next;
+      });
     }
 
     addActivityLog({
@@ -4240,31 +4378,39 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const updateCustomer = (id: string, updated: Partial<Customer>) => {
-    setCustomers((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, ...updated } : c))
-    );
+    const nowMs = Date.now();
+    setCustomers((prev) => {
+      const next = prev.map((c) => (c.id === id ? { ...c, ...updated, updatedAt: nowMs } : c));
+      void saveCustomersToIndexedDB(next);
+      return next;
+    });
   };
 
   const linkCustomerToOrder = (orderId: string, customer: Customer) => {
-    setOrders((prev) =>
-      prev.map((o) =>
+    const nowMs = Date.now();
+    setOrders((prev) => {
+      const next = prev.map((o) =>
         o.id === orderId
           ? {
               ...o,
               customerId: customer.id,
               customerName: customer.name,
-              customerPhone: customer.phone
+              customerPhone: customer.phone,
+              updatedAt: nowMs
             }
           : o
-      )
-    );
+      );
+      void saveOrdersToIndexedDB(next);
+      return next;
+    });
     setLastCompletedOrder((prev) =>
       prev && prev.id === orderId
         ? {
             ...prev,
             customerId: customer.id,
             customerName: customer.name,
-            customerPhone: customer.phone
+            customerPhone: customer.phone,
+            updatedAt: nowMs
           }
         : prev
     );
@@ -4272,7 +4418,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const deleteCustomer = (id: string) => {
     const target = customers.find((c) => c.id === id);
-    setCustomers((prev) => prev.filter((c) => c.id !== id));
+    recordDeletedCustomerTombstone(id);
+    setCustomers((prev) => {
+      const next = prev.filter((c) => c.id !== id);
+      void saveCustomersToIndexedDB(next);
+      return next;
+    });
     if (selectedCustomer?.id === id) {
       setSelectedCustomer(null);
     }
@@ -4294,28 +4445,39 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const target = customers.find((c) => c.id === customerId);
     if (!target) return { success: false, message: 'العميل غير موجود' };
 
+    const nowMs = Date.now();
     const prevBal = target.balance;
     const newBal = Number((prevBal + amount).toFixed(2));
 
-    setCustomers((prev) =>
-      prev.map((c) => (c.id === customerId ? { ...c, balance: newBal } : c))
-    );
+    setCustomers((prev) => {
+      const next = prev.map((c) =>
+        c.id === customerId ? { ...c, balance: newBal, updatedAt: nowMs } : c
+      );
+      void saveCustomersToIndexedDB(next);
+      return next;
+    });
 
     const newTx: CreditTransaction = {
-      id: `cred-tx-${Date.now()}`,
+      id: `cred-tx-${nowMs}`,
       customerId: target.id,
       customerName: target.name,
       type: 'debt',
       amount,
-      date: new Date().toISOString(),
+      date: new Date(nowMs).toISOString(),
       notes: notes || 'تقييد كريدي جديد على الحساب',
       receiptNumber,
       previousBalance: prevBal,
       newBalance: newBal,
-      recordedBy: currentUser.name
+      recordedBy: currentUser.name,
+      updatedAt: nowMs
     };
 
-    setCreditTransactions((prev) => [newTx, ...prev]);
+    clearDeletedCreditTxTombstone(newTx.id);
+    setCreditTransactions((prev) => {
+      const next = [newTx, ...prev];
+      void saveCreditTransactionsToIndexedDB(next);
+      return next;
+    });
 
     addActivityLog({
       category: 'credit_ledger',
@@ -4335,27 +4497,38 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const target = customers.find((c) => c.id === customerId);
     if (!target) return { success: false, message: 'العميل غير موجود' };
 
+    const nowMs = Date.now();
     const prevBal = target.balance;
     const newBal = Math.max(0, Number((prevBal - amount).toFixed(2)));
 
-    setCustomers((prev) =>
-      prev.map((c) => (c.id === customerId ? { ...c, balance: newBal } : c))
-    );
+    setCustomers((prev) => {
+      const next = prev.map((c) =>
+        c.id === customerId ? { ...c, balance: newBal, updatedAt: nowMs } : c
+      );
+      void saveCustomersToIndexedDB(next);
+      return next;
+    });
 
     const newTx: CreditTransaction = {
-      id: `cred-tx-${Date.now()}`,
+      id: `cred-tx-${nowMs}`,
       customerId: target.id,
       customerName: target.name,
       type: 'payment',
       amount,
-      date: new Date().toISOString(),
+      date: new Date(nowMs).toISOString(),
       notes: notes || (newBal === 0 ? 'خلاص وتسديد كامل للكريدي' : 'سداد دفعة جزئية من الكريدي'),
       previousBalance: prevBal,
       newBalance: newBal,
-      recordedBy: currentUser.name
+      recordedBy: currentUser.name,
+      updatedAt: nowMs
     };
 
-    setCreditTransactions((prev) => [newTx, ...prev]);
+    clearDeletedCreditTxTombstone(newTx.id);
+    setCreditTransactions((prev) => {
+      const next = [newTx, ...prev];
+      void saveCreditTransactionsToIndexedDB(next);
+      return next;
+    });
 
     addActivityLog({
       category: 'credit_ledger',
@@ -4373,7 +4546,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   // Chronological Credit Ledger Recalculation & Reconstruction Helper
   const recalculateLedgerForCustomer = (
     customerId: string,
-    allTxs: CreditTransaction[]
+    allTxs: CreditTransaction[],
+    stampNowMs?: number
   ): { updatedTxs: CreditTransaction[]; finalBalance: number } => {
     const custTxs = allTxs
       .filter((tx) => tx.customerId === customerId)
@@ -4391,7 +4565,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return {
         ...tx,
         previousBalance: prevBal,
-        newBalance: running
+        newBalance: running,
+        ...(stampNowMs ? { updatedAt: stampNowMs } : {})
       };
     });
 
@@ -4403,11 +4578,21 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const rebuildCustomerCreditLedger = (customerId: string) => {
-    const { updatedTxs, finalBalance } = recalculateLedgerForCustomer(customerId, creditTransactions);
-    setCreditTransactions(updatedTxs);
-    setCustomers((prev) =>
-      prev.map((c) => (c.id === customerId ? { ...c, balance: finalBalance } : c))
+    const nowMs = Date.now();
+    const { updatedTxs, finalBalance } = recalculateLedgerForCustomer(
+      customerId,
+      creditTransactions,
+      nowMs
     );
+    setCreditTransactions(updatedTxs);
+    void saveCreditTransactionsToIndexedDB(updatedTxs);
+    setCustomers((prev) => {
+      const next = prev.map((c) =>
+        c.id === customerId ? { ...c, balance: finalBalance, updatedAt: nowMs } : c
+      );
+      void saveCustomersToIndexedDB(next);
+      return next;
+    });
     if (settings.enableSoundEffects) playSound('success');
   };
 
@@ -4427,6 +4612,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       updates.amount !== undefined ? Math.max(0.01, Number(updates.amount) || 0) : targetTx.amount;
     if (cleanAmount <= 0) return { success: false, message: 'المبلغ يجب أن يكون أكبر من 0' };
 
+    const nowMs = Date.now();
     const modifiedList = creditTransactions.map((tx) =>
       tx.id === txId
         ? {
@@ -4435,16 +4621,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             amount: Number(cleanAmount.toFixed(2)),
             date: updates.date ? new Date(updates.date).toISOString() : tx.date,
             notes: updates.notes !== undefined ? updates.notes : tx.notes,
-            receiptNumber: updates.receiptNumber !== undefined ? updates.receiptNumber : tx.receiptNumber
+            receiptNumber: updates.receiptNumber !== undefined ? updates.receiptNumber : tx.receiptNumber,
+            updatedAt: nowMs
           }
         : tx
     );
 
-    const { updatedTxs, finalBalance } = recalculateLedgerForCustomer(targetTx.customerId, modifiedList);
-    setCreditTransactions(updatedTxs);
-    setCustomers((prev) =>
-      prev.map((c) => (c.id === targetTx.customerId ? { ...c, balance: finalBalance } : c))
+    const { updatedTxs, finalBalance } = recalculateLedgerForCustomer(
+      targetTx.customerId,
+      modifiedList,
+      nowMs
     );
+    setCreditTransactions(updatedTxs);
+    void saveCreditTransactionsToIndexedDB(updatedTxs);
+    setCustomers((prev) => {
+      const next = prev.map((c) =>
+        c.id === targetTx.customerId ? { ...c, balance: finalBalance, updatedAt: nowMs } : c
+      );
+      void saveCustomersToIndexedDB(next);
+      return next;
+    });
 
     addActivityLog({
       category: 'credit_ledger',
@@ -4463,12 +4659,23 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const targetTx = creditTransactions.find((tx) => tx.id === txId);
     if (!targetTx) return { success: false, message: 'الحركة غير موجودة' };
 
+    const nowMs = Date.now();
+    recordDeletedCreditTxTombstone(txId);
     const filtered = creditTransactions.filter((tx) => tx.id !== txId);
-    const { updatedTxs, finalBalance } = recalculateLedgerForCustomer(targetTx.customerId, filtered);
-    setCreditTransactions(updatedTxs);
-    setCustomers((prev) =>
-      prev.map((c) => (c.id === targetTx.customerId ? { ...c, balance: finalBalance } : c))
+    const { updatedTxs, finalBalance } = recalculateLedgerForCustomer(
+      targetTx.customerId,
+      filtered,
+      nowMs
     );
+    setCreditTransactions(updatedTxs);
+    void saveCreditTransactionsToIndexedDB(updatedTxs);
+    setCustomers((prev) => {
+      const next = prev.map((c) =>
+        c.id === targetTx.customerId ? { ...c, balance: finalBalance, updatedAt: nowMs } : c
+      );
+      void saveCustomersToIndexedDB(next);
+      return next;
+    });
 
     addActivityLog({
       category: 'credit_ledger',
@@ -4498,25 +4705,37 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const target = customers.find((c) => c.id === customerId);
     if (!target) return { success: false, message: 'العميل غير موجود' };
 
+    const nowMs = Date.now();
     const newTx: CreditTransaction = {
-      id: `cred-tx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      id: `cred-tx-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
       customerId: target.id,
       customerName: target.name,
       type: entry.type,
       amount: Number(cleanAmount.toFixed(2)),
-      date: entry.date ? new Date(entry.date).toISOString() : new Date().toISOString(),
+      date: entry.date ? new Date(entry.date).toISOString() : new Date(nowMs).toISOString(),
       notes: entry.notes?.trim() || (entry.type === 'debt' ? 'قيد مخصص في الكناش' : 'دفعة مخصصة في الكناش'),
       receiptNumber: entry.receiptNumber?.trim() || undefined,
       previousBalance: 0,
       newBalance: 0,
-      recordedBy: currentUser.name
+      recordedBy: currentUser.name,
+      updatedAt: nowMs
     };
 
-    const { updatedTxs, finalBalance } = recalculateLedgerForCustomer(customerId, [newTx, ...creditTransactions]);
-    setCreditTransactions(updatedTxs);
-    setCustomers((prev) =>
-      prev.map((c) => (c.id === customerId ? { ...c, balance: finalBalance } : c))
+    clearDeletedCreditTxTombstone(newTx.id);
+    const { updatedTxs, finalBalance } = recalculateLedgerForCustomer(
+      customerId,
+      [newTx, ...creditTransactions],
+      nowMs
     );
+    setCreditTransactions(updatedTxs);
+    void saveCreditTransactionsToIndexedDB(updatedTxs);
+    setCustomers((prev) => {
+      const next = prev.map((c) =>
+        c.id === customerId ? { ...c, balance: finalBalance, updatedAt: nowMs } : c
+      );
+      void saveCustomersToIndexedDB(next);
+      return next;
+    });
 
     addActivityLog({
       category: 'credit_ledger',
@@ -4771,13 +4990,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setOfflineSalesQueue((prev) => prev.filter((item) => !pendingIds.has(item.id)));
       offlineQueueRef.current = offlineQueueRef.current.filter((item) => !pendingIds.has(item.id));
 
-      setOrders((prev) =>
-        prev.map((o) =>
+      const syncedNowMs = Date.now();
+      setOrders((prev) => {
+        const next = prev.map((o) =>
           pendingIds.has(o.id)
-            ? { ...o, syncStatus: 'synced', syncedAt: syncedIso }
+            ? { ...o, syncStatus: 'synced' as const, syncedAt: syncedIso, updatedAt: syncedNowMs }
             : o
-        )
-      );
+        );
+        void saveOrdersToIndexedDB(next);
+        return next;
+      });
 
       setBranches((prev) =>
         prev.map((b) => ({ ...b, syncStatus: 'synced', lastSyncAt: syncedTimeLabel }))
@@ -4828,14 +5050,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     let cancelled = false;
 
     Promise.all([loadOrdersFromIndexedDB(), loadOfflineSalesQueue()]).then(
-      ([dbOrders, dbQueue]) => {
+      async ([dbOrders, dbQueue]) => {
         if (cancelled) return;
         if (dbOrders && dbOrders.length > 0) {
           setOrders(normalizeOrdersList(dbOrders, products));
         } else {
-          const cloudBackup = loadLocalCloudBackup();
+          const cloudBackup =
+            loadLocalCloudBackup() || (await loadCloudBackupFromIDB<LocalStoreSyncPayload>());
           if (cloudBackup && cloudBackup.sales.length > 0) {
-            setOrders(normalizeOrdersList(cloudBackup.sales, products));
+            const restoredOrders = normalizeOrdersList(cloudBackup.sales, products);
+            setOrders(restoredOrders);
+            void saveOrdersToIndexedDB(restoredOrders);
           }
         }
         ordersHydratedRef.current = true;
@@ -6460,8 +6685,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const isEmergencyOvertimeSale =
       currentShift.status === 'closed' && currentEmergencySession?.status === 'open';
 
+    const checkoutNowMs = Date.now();
     const newOrder: Order = {
-      id: `ord-${Date.now()}`,
+      id: `ord-${checkoutNowMs}`,
       orderNumber: orderNum,
       date: orderDate,
       branchId: activeBranch.id,
@@ -6490,11 +6716,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       createdOffline: !onlineNow,
       syncedAt: onlineNow ? orderDate : undefined,
       isEmergencyOvertime: isEmergencyOvertimeSale || undefined,
-      emergencySessionId: isEmergencyOvertimeSale ? currentEmergencySession?.id : undefined
+      emergencySessionId: isEmergencyOvertimeSale ? currentEmergencySession?.id : undefined,
+      updatedAt: checkoutNowMs
     };
 
     // 1. Save order (persisted to IndexedDB + offline sync queue when offline)
-    setOrders((prev) => [newOrder, ...prev]);
+    setOrders((prev) => {
+      const next = [newOrder, ...prev];
+      void saveOrdersToIndexedDB(next);
+      return next;
+    });
     setLastCompletedOrder(newOrder);
     adjustTodayVisitors(1);
 
@@ -6534,8 +6765,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     // 2. Deduct inventory stocks and record movements + detect critical <20% stock drops
     const newlyCriticalItems: { name: string; stock: number; threshold: number; unitType?: string }[] = [];
-    setProducts((prev) =>
-      prev.map((prod) => {
+    setProducts((prev) => {
+      const nextProducts = prev.map((prod) => {
         const cartItemForProd = cart.filter((ci) => ci.productId === prod.id);
         if (cartItemForProd.length === 0) return prod;
 
@@ -6600,7 +6831,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           stock: newStock,
           variants: updatedVariants,
           branchStocks: currentBranchStocks,
-          updatedAt: Date.now(),
+          updatedAt: checkoutNowMs,
           ...(fefo
             ? {
                 batches: fefo.nextBatches,
@@ -6608,8 +6839,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               }
             : {})
         };
-      })
-    );
+      });
+      void saveProductsToIndexedDB(nextProducts);
+      return nextProducts;
+    });
 
     if (newlyCriticalItems.length > 0) {
       addActivityLog({
@@ -6624,8 +6857,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     // 3. Update customer loyalty points & spend
     if (selectedCustomer) {
-      setCustomers((prev) =>
-        prev.map((c) => {
+      setCustomers((prev) => {
+        const nextCustomers = prev.map((c) => {
           if (c.id === selectedCustomer.id) {
             const newTotalSpent = c.totalSpent + finalGrandTotal;
             const newPoints = Math.max(0, c.points - pointsRedeemed) + pointsEarned;
@@ -6646,19 +6879,21 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               lastVisit: orderDate,
               tier,
               balance: Number(newBalance.toFixed(2)),
-              updatedAt: Date.now()
+              updatedAt: checkoutNowMs
             };
           }
           return c;
-        })
-      );
+        });
+        void saveCustomersToIndexedDB(nextCustomers);
+        return nextCustomers;
+      });
 
       // Record credit ledger transaction if on-account purchase
       if (paymentMethod === 'credit') {
         const prevBal = selectedCustomer.balance;
         const newBal = Number((prevBal + finalGrandTotal).toFixed(2));
         const creditTx: CreditTransaction = {
-          id: `cred-tx-${Date.now()}`,
+          id: `cred-tx-${checkoutNowMs}`,
           customerId: selectedCustomer.id,
           customerName: selectedCustomer.name,
           type: 'debt',
@@ -6671,9 +6906,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           receiptNumber: orderNum,
           previousBalance: prevBal,
           newBalance: newBal,
-          recordedBy: currentUser.name
+          recordedBy: currentUser.name,
+          updatedAt: checkoutNowMs
         };
-        setCreditTransactions((prev) => [creditTx, ...prev]);
+        clearDeletedCreditTxTombstone(creditTx.id);
+        setCreditTransactions((prev) => {
+          const next = [creditTx, ...prev];
+          void saveCreditTransactionsToIndexedDB(next);
+          return next;
+        });
       }
     }
 
@@ -6709,40 +6950,47 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const order = orders.find((o) => o.id === orderId);
     if (!order) return;
 
+    const refundNowMs = Date.now();
     const refundAmount = full ? order.grandTotal : amount || order.grandTotal;
 
     // 1. Update order status
     const productCostMap = buildProductCostMap(products);
-    setOrders((prev) =>
-      prev.map((o) => {
+    setOrders((prev) => {
+      const next = prev.map((o) => {
         if (o.id === orderId) {
           return normalizeOrderFinancials(
             {
               ...o,
               status: full ? 'refunded' : 'partially_refunded',
-              refundedAmount: (o.refundedAmount || 0) + refundAmount
+              refundedAmount: (o.refundedAmount || 0) + refundAmount,
+              updatedAt: refundNowMs
             },
             productCostMap
           );
         }
         return o;
-      })
-    );
+      });
+      void saveOrdersToIndexedDB(next);
+      return next;
+    });
 
     // 2. Restore stocks if full refund
     if (full) {
-      setProducts((prev) =>
-        prev.map((prod) => {
+      setProducts((prev) => {
+        const next = prev.map((prod) => {
           const item = order.items.find((i) => i.productId === prod.id);
           if (item) {
             return {
               ...prod,
-              stock: prod.stock + item.quantity
+              stock: prod.stock + item.quantity,
+              updatedAt: refundNowMs
             };
           }
           return prod;
-        })
-      );
+        });
+        void saveProductsToIndexedDB(next);
+        return next;
+      });
     }
 
     // 3. Document refund in Activity Log
@@ -6883,8 +7131,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       );
     });
 
-    setProducts((prev) =>
-      prev.map((p) => {
+    setProducts((prev) => {
+      const next = prev.map((p) => {
         const retQ = returnedByProdId.get(p.id) || 0;
         const repQ = repQtyByProdId.get(p.id) || 0;
         if (retQ === 0 && repQ === 0) return p;
@@ -6927,8 +7175,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           curStock = nextAfterRep;
         }
         return { ...p, stock: curStock, updatedAt: nowMs };
-      })
-    );
+      });
+      void saveProductsToIndexedDB(next);
+      return next;
+    });
 
     if (newMovements.length > 0) {
       setStockMovements((prev) => [...newMovements, ...prev]);
@@ -6956,8 +7206,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         : 'partially_refunded';
 
     const exchangeCostMap = buildProductCostMap(products);
-    setOrders((prev) =>
-      prev.map((o) => {
+    setOrders((prev) => {
+      const next = prev.map((o) => {
         if (o.id !== order.id) return o;
         const cashRefundDelta = netDifference < 0 ? Math.abs(netDifference) : 0;
         return normalizeOrderFinancials(
@@ -6971,8 +7221,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           },
           exchangeCostMap
         );
-      })
-    );
+      });
+      void saveOrdersToIndexedDB(next);
+      return next;
+    });
 
     // Adjust customer credit balance when settling against customer ledger
     if (order.customerId && settleMethod === 'credit' && Math.abs(netDifference) > 0.01) {
@@ -7112,13 +7364,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const exportDatabaseJson = () => {
     const nowIso = new Date().toISOString();
     const backup = buildFullBackupObject();
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `kadi_pos_backup_${nowIso.slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFileToDevice({
+      content: JSON.stringify(backup, null, 2),
+      filename: `kadi_pos_backup_${nowIso.slice(0, 10)}.json`,
+      mimeType: 'application/json;charset=utf-8',
+      title: `نسخة Kadi POS - ${settings.storeName}`
+    });
     updateSettings({ lastBackupAt: nowIso });
     if (settings.enableSoundEffects) playSound('success');
   };
@@ -7128,16 +7379,23 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const data = JSON.parse(jsonStr);
       if (data.products && Array.isArray(data.products)) {
         setProducts(data.products);
+        void saveProductsToIndexedDB(data.products);
       }
       if (data.categories && Array.isArray(data.categories)) {
         setCategories(data.categories);
         void saveCategoriesToIndexedDB(data.categories);
       }
       if (data.customers && Array.isArray(data.customers)) {
+        data.customers.forEach((c: Customer) => {
+          if (c && c.id) clearDeletedCustomerTombstone(c.id);
+        });
         setCustomers(data.customers);
         void saveCustomersToIndexedDB(data.customers);
       }
       if (data.creditTransactions && Array.isArray(data.creditTransactions)) {
+        data.creditTransactions.forEach((tx: CreditTransaction) => {
+          if (tx && tx.id) clearDeletedCreditTxTombstone(tx.id);
+        });
         setCreditTransactions(data.creditTransactions);
         void saveCreditTransactionsToIndexedDB(data.creditTransactions);
       }
@@ -7150,7 +7408,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       if (data.orders && Array.isArray(data.orders)) {
         const importProducts = Array.isArray(data.products) ? data.products : products;
-        setOrders(normalizeOrdersList(data.orders, importProducts));
+        const normOrders = normalizeOrdersList(data.orders, importProducts);
+        setOrders(normOrders);
+        void saveOrdersToIndexedDB(normOrders);
       }
       if (data.expenses && Array.isArray(data.expenses)) {
         setExpenses(data.expenses);
@@ -7271,13 +7531,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       categoryImages
     };
 
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `kadi_pos_images_backup_${nowIso.slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFileToDevice({
+      content: JSON.stringify(payload, null, 2),
+      filename: `kadi_pos_images_backup_${nowIso.slice(0, 10)}.json`,
+      mimeType: 'application/json;charset=utf-8',
+      title: `صور سلع Kadi POS - ${settings.storeName}`
+    });
     if (settings.enableSoundEffects) playSound('success');
 
     return {
@@ -7445,8 +7704,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const timestamp = new Date().toISOString();
     try {
       const snapshot = buildFullBackupObject();
-      safeLocalStorageSet('kadi_pos_local_snapshot_v1', JSON.stringify(snapshot));
+      const raw = JSON.stringify(snapshot);
+      safeLocalStorageSet('kadi_pos_local_snapshot_v1', raw);
       safeLocalStorageSet('kadi_pos_snapshot_at', timestamp);
+      void saveLocalSnapshotToIDB(raw, timestamp);
       setLocalSnapshotAt(timestamp);
       updateSettings({ lastBackupAt: timestamp });
       if (settings.enableSoundEffects) playSound('success');
@@ -7456,9 +7717,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  const restoreLocalSnapshot = (): boolean => {
+  const restoreLocalSnapshot = async (): Promise<boolean> => {
     try {
-      const raw = localStorage.getItem('kadi_pos_local_snapshot_v1');
+      let raw: string | null = null;
+      try {
+        raw = localStorage.getItem('kadi_pos_local_snapshot_v1');
+      } catch {
+        raw = null;
+      }
+      if (!raw) {
+        const idbSnap = await loadLocalSnapshotFromIDB();
+        raw = idbSnap.raw;
+      }
       if (!raw) return false;
       const ok = importDatabaseJson(raw);
       if (ok && settings.enableSoundEffects) playSound('success');
@@ -7466,6 +7736,192 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch {
       return false;
     }
+  };
+
+  const exportUnifiedCatalogHtmlFile = async (): Promise<{
+    count: number;
+    withImages: number;
+    filename: string;
+  }> => {
+    const items = await prepareCatalogExportItems(products, categories, true);
+    const html = buildPortableCatalogHtml({
+      items,
+      settings,
+      currencySymbol: settings.currencySymbol,
+      note: 'نسخة موحدة بالسلع والصور والأثمان في ملف واحد'
+    });
+    const filename = `KadiPOS_Unified_Catalog_${new Date().toISOString().slice(0, 10)}.html`;
+    await saveOrShareFileToDevice({
+      content: html,
+      filename,
+      mimeType: 'text/html;charset=utf-8',
+      title: `النسخة الموحدة للسلع - ${settings.storeName}`,
+      dispatchReadyEvent: true
+    });
+    if (settings.enableSoundEffects) playSound('success');
+    return {
+      count: items.length,
+      withImages: items.filter((it) => Boolean(it.imageDataUrl)).length,
+      filename
+    };
+  };
+
+  const importUnifiedCatalogFile = (
+    rawContent: string,
+    mode: 'merge' | 'replace_catalog' = 'merge'
+  ): {
+    success: boolean;
+    added: number;
+    updated: number;
+    imagesRestored: number;
+    message?: string;
+  } => {
+    const parsed = parseUnifiedCatalogContent(rawContent);
+    if (!parsed || parsed.products.length === 0) {
+      return {
+        success: false,
+        added: 0,
+        updated: 0,
+        imagesRestored: 0,
+        message: 'الملف لا يحتوي على نسخة موحدة صالحة للسلع.'
+      };
+    }
+
+    const nowMs = Date.now();
+    const workingCats = [...categories];
+    const catByName = new Map<string, Category>();
+    workingCats.forEach((c) => {
+      catByName.set(c.name.trim().toLowerCase(), c);
+    });
+
+    const resolveCategoryId = (catName: string, preferredId: string): string => {
+      if (preferredId && workingCats.some((c) => c.id === preferredId)) return preferredId;
+      const cleanName = (catName || '').trim() || 'عام';
+      const existing = catByName.get(cleanName.toLowerCase());
+      if (existing) return existing.id;
+      const newCat: Category = {
+        id: `cat-imp-${Date.now()}-${workingCats.length}`,
+        name: cleanName,
+        nameEn: cleanName
+      };
+      workingCats.push(newCat);
+      catByName.set(cleanName.toLowerCase(), newCat);
+      return newCat.id;
+    };
+
+    let added = 0;
+    let updated = 0;
+    let imagesRestored = 0;
+
+    if (mode === 'replace_catalog') {
+      const nextProducts: Product[] = parsed.products.map((it, idx) => {
+        const catId = resolveCategoryId(it.categoryName, it.categoryId);
+        if (it.imageDataUrl) imagesRestored++;
+        added++;
+        clearDeletedProductTombstone(it.id, it.barcode);
+        return {
+          id: it.id || `prod-uni-${nowMs}-${idx}`,
+          name: it.name,
+          nameEn: it.nameEn || it.name,
+          sku: it.sku || `UNI-${idx + 1}`,
+          barcode: it.barcode || '',
+          categoryId: catId,
+          price: it.price,
+          semiWholesalePrice: it.semiWholesalePrice,
+          semiWholesaleMinQty: it.semiWholesaleMinQty,
+          wholesalePrice: it.wholesalePrice,
+          wholesaleMinQty: it.wholesaleMinQty,
+          costPrice: it.costPrice,
+          stock: it.stock,
+          lowStockThreshold: it.lowStockThreshold || 5,
+          unitType: (it.unitType as UnitType) || 'piece',
+          image: it.imageDataUrl,
+          updatedAt: nowMs
+        };
+      });
+      setCategories(workingCats);
+      void saveCategoriesToIndexedDB(workingCats);
+      setProducts(nextProducts);
+      void saveProductsToIndexedDB(nextProducts);
+      if (settings.enableSoundEffects) playSound('success');
+      return { success: true, added, updated, imagesRestored };
+    }
+
+    const nextProducts = [...products];
+    parsed.products.forEach((it, idx) => {
+      const catId = resolveCategoryId(it.categoryName, it.categoryId);
+      const cleanBarcode = (it.barcode || '').trim();
+      const cleanSku = (it.sku || '').trim().toLowerCase();
+      const cleanName = it.name.trim().toLowerCase();
+
+      const matchIdx = nextProducts.findIndex(
+        (p) =>
+          p.id === it.id ||
+          (cleanBarcode && p.barcode && p.barcode.trim() === cleanBarcode) ||
+          (cleanSku && p.sku && p.sku.trim().toLowerCase() === cleanSku) ||
+          p.name.trim().toLowerCase() === cleanName
+      );
+
+      if (matchIdx >= 0) {
+        const prevProd = nextProducts[matchIdx];
+        const nextImg = it.imageDataUrl || prevProd.image;
+        if (it.imageDataUrl && it.imageDataUrl !== prevProd.image) {
+          imagesRestored++;
+        }
+        updated++;
+        clearDeletedProductTombstone(prevProd.id, cleanBarcode || prevProd.barcode);
+        nextProducts[matchIdx] = {
+          ...prevProd,
+          name: it.name || prevProd.name,
+          nameEn: it.nameEn || prevProd.nameEn,
+          sku: it.sku || prevProd.sku,
+          barcode: cleanBarcode || prevProd.barcode,
+          categoryId: catId || prevProd.categoryId,
+          price: it.price > 0 ? it.price : prevProd.price,
+          semiWholesalePrice: it.semiWholesalePrice ?? prevProd.semiWholesalePrice,
+          semiWholesaleMinQty: it.semiWholesaleMinQty ?? prevProd.semiWholesaleMinQty,
+          wholesalePrice: it.wholesalePrice ?? prevProd.wholesalePrice,
+          wholesaleMinQty: it.wholesaleMinQty ?? prevProd.wholesaleMinQty,
+          costPrice: it.costPrice > 0 ? it.costPrice : prevProd.costPrice,
+          stock: Number.isFinite(it.stock) ? it.stock : prevProd.stock,
+          lowStockThreshold: it.lowStockThreshold || prevProd.lowStockThreshold,
+          unitType: (it.unitType as UnitType) || prevProd.unitType,
+          image: nextImg,
+          updatedAt: nowMs
+        };
+      } else {
+        added++;
+        if (it.imageDataUrl) imagesRestored++;
+        const newProd: Product = {
+          id: it.id || `prod-uni-${nowMs}-${idx}`,
+          name: it.name,
+          nameEn: it.nameEn || it.name,
+          sku: it.sku || `UNI-${nowMs.toString().slice(-5)}-${idx + 1}`,
+          barcode: cleanBarcode,
+          categoryId: catId,
+          price: it.price,
+          semiWholesalePrice: it.semiWholesalePrice,
+          semiWholesaleMinQty: it.semiWholesaleMinQty,
+          wholesalePrice: it.wholesalePrice,
+          wholesaleMinQty: it.wholesaleMinQty,
+          costPrice: it.costPrice,
+          stock: it.stock,
+          lowStockThreshold: it.lowStockThreshold || 5,
+          unitType: (it.unitType as UnitType) || 'piece',
+          image: it.imageDataUrl,
+          updatedAt: nowMs
+        };
+        clearDeletedProductTombstone(newProd.id, newProd.barcode);
+        nextProducts.unshift(newProd);
+      }
+    });
+
+    setCategories(workingCats);
+    void saveCategoriesToIndexedDB(workingCats);
+    setProducts(nextProducts);
+    void saveProductsToIndexedDB(nextProducts);
+    if (settings.enableSoundEffects) playSound('success');
+    return { success: true, added, updated, imagesRestored };
   };
 
   // =====================================================================
@@ -7589,6 +8045,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     orderUpdatedAt: Map<string, number>;
     shiftUpdatedAt: Map<string, number>;
     customerUpdatedAt: Map<string, number>;
+    creditTxUpdatedAt: Map<string, number>;
     initialized: boolean;
   }>({
     products: new Map(),
@@ -7613,6 +8070,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     orderUpdatedAt: new Map(),
     shiftUpdatedAt: new Map(),
     customerUpdatedAt: new Map(),
+    creditTxUpdatedAt: new Map(),
     initialized: false
   });
 
@@ -7621,6 +8079,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const oTs = prevItemSigsRef.current.orderUpdatedAt;
     const sTs = prevItemSigsRef.current.shiftUpdatedAt;
     const cTs = prevItemSigsRef.current.customerUpdatedAt;
+    const txTs = prevItemSigsRef.current.creditTxUpdatedAt;
 
     const stampedProducts = latestProductsRef.current.map((p) => {
       const ts = p.updatedAt || pTs.get(p.id);
@@ -7646,6 +8105,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const stampedCustomers = latestCustomersRef.current.map((c) => {
       const ts = c.updatedAt || cTs.get(c.id);
       return ts ? { ...c, updatedAt: ts } : c;
+    });
+
+    const stampedCreditTx = latestCreditTxRef.current.map((tx) => {
+      const ts = tx.updatedAt || txTs.get(tx.id);
+      return ts ? { ...tx, updatedAt: ts } : tx;
     });
 
     const scopeId = activeStoreDocIdRef.current;
@@ -7676,7 +8140,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         dailyVisitorsByDate: latestDailyVisitorsRef.current
       },
       customers: stampedCustomers,
-      creditTransactions: latestCreditTxRef.current,
+      creditTransactions: stampedCreditTx,
       categories: latestCategoriesRef.current,
       expenses: latestExpensesRef.current,
       supplierInvoices: latestSupplierInvoicesRef.current,
@@ -7742,6 +8206,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       try {
         const localPayload = buildCurrentLocalPayload();
         saveLocalCloudBackup(localPayload);
+        void saveCloudBackupToIDB(localPayload);
 
         const writtenDoc = await pushMergedStoreToFirestore({
           user,
@@ -7819,7 +8284,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Real-time onSnapshot listener across all devices (per-merchant kadi_pos/store_<uid> or joined store)
   useEffect(() => {
-    const isCoreHydrated = productsHydrated && ordersHydrated;
+    const isCoreHydrated =
+      productsHydrated && ordersHydrated && customersHydrated && creditTxsHydrated;
     if (!isCoreHydrated || !isOnline || !firebaseUser || !firebaseUser.emailVerified) {
       return;
     }
@@ -7867,10 +8333,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const localPayload = buildCurrentLocalPayload();
         const merged = mergePosStoreData(localPayload, remoteDoc, {
           previouslySyncedProductIds: prevKnownIds,
-          locallyDeleted: loadDeletedProductTombstones()
+          locallyDeleted: loadDeletedProductTombstones(),
+          locallyDeletedCustomers: loadDeletedCustomerTombstones(),
+          locallyDeletedCreditTxs: loadDeletedCreditTxTombstones()
         });
 
         saveLocalCloudBackup(merged);
+        void saveCloudBackupToIDB(merged);
         if (!meta.fromCache) {
           saveKnownCloudProductIds(merged.products.map((p) => p.id));
         }
@@ -7923,8 +8392,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const creditChanged =
           Array.isArray(merged.creditTransactions) &&
           (merged.creditTransactions.length !== latestCreditTxRef.current.length ||
-            JSON.stringify(merged.creditTransactions.slice(0, 80).map((tx) => `${tx.id}:${tx.amount}:${tx.type}`)) !==
-              JSON.stringify(latestCreditTxRef.current.slice(0, 80).map((tx) => `${tx.id}:${tx.amount}:${tx.type}`)));
+            JSON.stringify(
+              merged.creditTransactions
+                .slice(0, 80)
+                .map(
+                  (tx) =>
+                    `${tx.id}:${tx.customerId}:${tx.type}:${tx.amount}:${tx.date}:${tx.notes || ''}:${tx.newBalance}:${tx.updatedAt || 0}`
+                )
+            ) !==
+              JSON.stringify(
+                latestCreditTxRef.current
+                  .slice(0, 80)
+                  .map(
+                    (tx) =>
+                      `${tx.id}:${tx.customerId}:${tx.type}:${tx.amount}:${tx.date}:${tx.notes || ''}:${tx.newBalance}:${tx.updatedAt || 0}`
+                  )
+              ));
 
         const catChanged =
           Array.isArray(merged.categories) &&
@@ -8078,7 +8561,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           if (merged.creditTransactions) {
             const nextCreditSigs = new Map<string, string>();
             merged.creditTransactions.forEach((tx) => {
-              nextCreditSigs.set(tx.id, `${tx.amount}|${tx.type}|${tx.customerId}`);
+              nextCreditSigs.set(
+                tx.id,
+                `${tx.customerId}|${tx.type}|${tx.amount}|${tx.date}|${tx.notes || ''}|${tx.newBalance}`
+              );
+              if (tx.updatedAt) prevItemSigsRef.current.creditTxUpdatedAt.set(tx.id, tx.updatedAt);
             });
             prevItemSigsRef.current.creditTx = nextCreditSigs;
           }
@@ -8137,9 +8624,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             );
           }
 
-          if (prodChanged) setProducts(merged.products);
+          if (prodChanged) {
+            setProducts(merged.products);
+            void saveProductsToIndexedDB(merged.products);
+          }
           if (salesChanged) {
-            setOrders(normalizeOrdersList(merged.sales, merged.products || products));
+            const normOrders = normalizeOrdersList(merged.sales, merged.products || products);
+            setOrders(normOrders);
+            void saveOrdersToIndexedDB(normOrders);
           }
           if (cashChanged) {
             setCurrentShift(merged.cash.currentShift);
@@ -8149,9 +8641,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               setDailyVisitorsByDate(merged.cash.dailyVisitorsByDate);
             }
           }
-          if (custChanged && merged.customers) setCustomers(merged.customers);
+          if (custChanged && merged.customers) {
+            setCustomers(merged.customers);
+            void saveCustomersToIndexedDB(merged.customers);
+          }
           if (creditChanged && merged.creditTransactions) {
             setCreditTransactions(merged.creditTransactions);
+            void saveCreditTransactionsToIndexedDB(merged.creditTransactions);
           }
           if (catChanged && merged.categories) {
             setCategories(merged.categories);
@@ -8239,7 +8735,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
 
         const mergedProdIds = new Set(merged.products.map((p) => p.id));
-        const localDeletionNeedsPush = remoteDoc.products.some((rp) => !mergedProdIds.has(rp.id));
+        const mergedCustIds = new Set((merged.customers || []).map((c) => c.id));
+        const mergedCreditIds = new Set((merged.creditTransactions || []).map((tx) => tx.id));
+        const localDeletionNeedsPush =
+          remoteDoc.products.some((rp) => !mergedProdIds.has(rp.id)) ||
+          (remoteDoc.customers || []).some((rc) => !mergedCustIds.has(rc.id)) ||
+          (remoteDoc.creditTransactions || []).some((rtx) => !mergedCreditIds.has(rtx.id));
         const myHeartbeatStale = !myDevice || Date.now() - (myDevice.lastUpdatedMs || 0) > 45_000;
 
         // If this device isn't registered yet, marked offline, heartbeat is stale, has offline mutations, or has new merged records -> push back merged doc
@@ -8264,7 +8765,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               Object.keys(remoteDoc.remiseBox?.wallets || {}).length)
         ) {
           void pushCurrentStoreToCloud(
-            pendingOfflineActivity || (localDeletionNeedsPush ? 'مزامنة حذف سلعة' : 'انضمام ومزامنة تلقائية للجهاز'),
+            pendingOfflineActivity || (localDeletionNeedsPush ? 'مزامنة حذف سجل محلي' : 'انضمام ومزامنة تلقائية للجهاز'),
             true
           );
         }
@@ -8282,6 +8783,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, [
     productsHydrated,
     ordersHydrated,
+    customersHydrated,
+    creditTxsHydrated,
     isOnline,
     firebaseUser,
     activeStoreDocId,
@@ -8291,7 +8794,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Watch local store mutations (products, sales, cash, customers, credit, categories) -> backup to localStorage + debounced Firestore push
   useEffect(() => {
-    const isCoreHydrated = productsHydrated && ordersHydrated;
+    const isCoreHydrated =
+      productsHydrated && ordersHydrated && customersHydrated && creditTxsHydrated;
     if (!isCoreHydrated) return;
 
     const nowMs = Date.now();
@@ -8374,12 +8878,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nextCreditSigs = new Map<string, string>();
     let creditModifiedCount = 0;
     creditTransactions.forEach((tx) => {
-      const sig = `${tx.amount}|${tx.type}|${tx.customerId}`;
+      const sig = `${tx.customerId}|${tx.type}|${tx.amount}|${tx.date}|${tx.notes || ''}|${tx.newBalance}`;
       nextCreditSigs.set(tx.id, sig);
       if (sigs.initialized && sigs.creditTx.get(tx.id) !== sig) {
         creditModifiedCount++;
+        if (!isApplyingRemoteRef.current) {
+          sigs.creditTxUpdatedAt.set(tx.id, nowMs);
+        }
       }
     });
+    if (
+      sigs.initialized &&
+      creditTransactions.length < sigs.creditTx.size &&
+      creditModifiedCount === 0
+    ) {
+      creditModifiedCount = Math.max(1, sigs.creditTx.size - creditTransactions.length);
+    }
     sigs.creditTx = nextCreditSigs;
 
     const nextCatSigs = new Map<string, string>();
@@ -8491,13 +9005,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (!sigs.initialized) {
       sigs.initialized = true;
-      saveLocalCloudBackup(buildCurrentLocalPayload());
+      const initPayload = buildCurrentLocalPayload();
+      saveLocalCloudBackup(initPayload);
+      void saveCloudBackupToIDB(initPayload);
       return;
     }
 
     if (isApplyingRemoteRef.current || skipNextLocalPushRef.current) {
       skipNextLocalPushRef.current = false;
-      saveLocalCloudBackup(buildCurrentLocalPayload());
+      const cleanPayload = buildCurrentLocalPayload();
+      saveLocalCloudBackup(cleanPayload);
+      void saveCloudBackupToIDB(cleanPayload);
       return;
     }
 
@@ -8543,7 +9061,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     lastLocalActivityRef.current = activity;
     lastLocalUpdatedAtRef.current = nowMs;
-    saveLocalCloudBackup(buildCurrentLocalPayload());
+    const latestPayload = buildCurrentLocalPayload();
+    saveLocalCloudBackup(latestPayload);
+    void saveCloudBackupToIDB(latestPayload);
 
     const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
     const authed = !!firebaseUser && firebaseUser.emailVerified;
@@ -8589,6 +9109,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     remiseBoxSyncTick,
     productsHydrated,
     ordersHydrated,
+    customersHydrated,
+    creditTxsHydrated,
     isOnline,
     firebaseUser,
     buildCurrentLocalPayload,
@@ -8673,7 +9195,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     const flushLocalSnapshot = () => {
       try {
-        saveLocalCloudBackup(buildCurrentLocalPayload());
+        const p = buildCurrentLocalPayload();
+        saveLocalCloudBackup(p);
+        void saveCloudBackupToIDB(p);
+        void saveProductsToIndexedDB(latestProductsRef.current);
+        void saveOrdersToIndexedDB(latestOrdersRef.current);
+        void saveCustomersToIndexedDB(latestCustomersRef.current);
+        void saveCreditTransactionsToIndexedDB(latestCreditTxRef.current);
       } catch {
         // ignore
       }
@@ -9449,7 +9977,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         exportDatabaseJson,
         importDatabaseJson,
         exportImagesBackupJson,
-        importImagesBackupJson
+        importImagesBackupJson,
+        exportUnifiedCatalogHtmlFile,
+        importUnifiedCatalogFile
       }}
     >
       {children}

@@ -1,10 +1,16 @@
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithPopup,
   signInWithRedirect,
   User
 } from 'firebase/auth';
-import { auth, consumeGoogleRedirectCredential } from '../firebase';
+import {
+  auth,
+  consumeGoogleRedirectCredential,
+  isCapacitorNativeOrWebView,
+  normalizeGoogleAuthError
+} from '../firebase';
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
@@ -16,19 +22,28 @@ export const INVOICES_FOLDER_NAME = 'Kadi POS Invoices';
 
 const provider = new GoogleAuthProvider();
 WORKSPACE_SCOPES.forEach((scope) => provider.addScope(scope));
-provider.setCustomParameters({ prompt: 'consent' });
+provider.setCustomParameters({ prompt: 'consent', include_granted_scopes: 'true' });
 
 export const WORKSPACE_AUTH_CHANGED_EVENT = 'kadi:workspace-auth-changed';
 
 // Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
+let cachedTokenExpiresAt = 0;
 let isSigningIn = false;
+
+const TOKEN_DEFAULT_TTL_MS = 50 * 60 * 1000;
+
+function setCachedToken(token: string | null) {
+  cachedAccessToken = token;
+  cachedTokenExpiresAt = token ? Date.now() + TOKEN_DEFAULT_TTL_MS : 0;
+  notifyWorkspaceAuthChanged();
+}
 
 function notifyWorkspaceAuthChanged() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent(WORKSPACE_AUTH_CHANGED_EVENT, {
-        detail: { hasToken: Boolean(cachedAccessToken) }
+        detail: { hasToken: Boolean(getWorkspaceAccessToken()) }
       })
     );
   }
@@ -52,20 +67,19 @@ export const initGoogleWorkspaceAuth = (
     if (cancelled || !result?.user) return;
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (credential?.accessToken) {
-      cachedAccessToken = credential.accessToken;
-      notifyWorkspaceAuthChanged();
-      onAuthSuccess?.(result.user, cachedAccessToken);
+      setCachedToken(credential.accessToken);
+      onAuthSuccess?.(result.user, credential.accessToken);
     }
   });
 
   const unsub = onAuthStateChanged(auth, (user) => {
-    if (user && cachedAccessToken) {
-      onAuthSuccess?.(user, cachedAccessToken);
+    const token = getWorkspaceAccessToken();
+    if (user && token) {
+      onAuthSuccess?.(user, token);
     } else if (!user) {
-      cachedAccessToken = null;
-      notifyWorkspaceAuthChanged();
+      setCachedToken(null);
       onAuthCleared?.();
-    } else if (!isSigningIn && !cachedAccessToken) {
+    } else if (!isSigningIn && !token) {
       onAuthCleared?.();
     }
   });
@@ -83,14 +97,51 @@ export const signInWithGoogleWorkspace = async (): Promise<{
 }> => {
   isSigningIn = true;
   try {
-    await signInWithRedirect(auth, provider);
-    return { user: null, accessToken: null, redirected: true };
+    const res = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(res);
+    const token = credential?.accessToken || null;
+    if (token) {
+      setCachedToken(token);
+    }
+    return {
+      user: res.user,
+      accessToken: token,
+      redirected: false
+    };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    if (
+      !isCapacitorNativeOrWebView() &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, provider);
+      return { user: null, accessToken: null, redirected: true };
+    }
+    if (
+      isCapacitorNativeOrWebView() &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        msg.includes('disallowed_useragent'))
+    ) {
+      throw new Error('DISALLOWED_WEBVIEW_OAUTH');
+    }
+    throw normalizeGoogleAuthError(err);
   } finally {
     isSigningIn = false;
   }
 };
 
-export const getWorkspaceAccessToken = (): string | null => cachedAccessToken;
+export const getWorkspaceAccessToken = (): string | null => {
+  if (!cachedAccessToken) return null;
+  if (cachedTokenExpiresAt > 0 && Date.now() >= cachedTokenExpiresAt) {
+    cachedAccessToken = null;
+    cachedTokenExpiresAt = 0;
+    return null;
+  }
+  return cachedAccessToken;
+};
 
 export const getCurrentWorkspaceUser = (): User | null => {
   try {
@@ -101,16 +152,16 @@ export const getCurrentWorkspaceUser = (): User | null => {
 };
 
 export const signOutGoogleWorkspace = async (): Promise<void> => {
-  cachedAccessToken = null;
-  notifyWorkspaceAuthChanged();
+  setCachedToken(null);
   await auth.signOut();
 };
 
 async function requireToken(): Promise<string> {
-  if (!cachedAccessToken) {
+  const token = getWorkspaceAccessToken();
+  if (!token) {
     throw new Error('AUTH_REQUIRED');
   }
-  return cachedAccessToken;
+  return token;
 }
 
 async function driveFetchJson<T>(url: string, init?: RequestInit): Promise<T> {

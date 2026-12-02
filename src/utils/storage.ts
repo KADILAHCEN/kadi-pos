@@ -620,3 +620,73 @@ export async function loadCategoriesFromIndexedDB(): Promise<Category[] | null> 
   return Array.isArray(fallback) && fallback.length > 0 ? fallback : null;
 }
 
+const LOCAL_SNAPSHOT_IDB_KEY = 'kadi_pos_local_snapshot_idb_v1';
+const LOCAL_SNAPSHOT_AT_IDB_KEY = 'kadi_pos_local_snapshot_at_idb_v1';
+const CLOUD_BACKUP_IDB_KEY = 'kadi_pos_cloud_backup_idb_v1';
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) {
+      const persisted = await navigator.storage.persisted?.();
+      if (persisted) return true;
+      return await navigator.storage.persist();
+    }
+  } catch {
+    // ignore unsupported environments
+  }
+  return false;
+}
+
+export async function saveLocalSnapshotToIDB(
+  snapshotObj: unknown,
+  timestampIso: string
+): Promise<boolean> {
+  try {
+    const raw = typeof snapshotObj === 'string' ? snapshotObj : JSON.stringify(snapshotObj);
+    const okData = await setKeyVal(LOCAL_SNAPSHOT_IDB_KEY, raw);
+    const okAt = await setKeyVal(LOCAL_SNAPSHOT_AT_IDB_KEY, timestampIso);
+    return okData && okAt;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadLocalSnapshotFromIDB(): Promise<{
+  raw: string | null;
+  timestamp: string | null;
+}> {
+  try {
+    const rawVal = await getKeyVal<unknown>(LOCAL_SNAPSHOT_IDB_KEY);
+    const tsVal = await getKeyVal<string>(LOCAL_SNAPSHOT_AT_IDB_KEY);
+    const raw =
+      typeof rawVal === 'string'
+        ? rawVal
+        : rawVal && typeof rawVal === 'object'
+        ? JSON.stringify(rawVal)
+        : null;
+    return {
+      raw,
+      timestamp: typeof tsVal === 'string' ? tsVal : null
+    };
+  } catch {
+    return { raw: null, timestamp: null };
+  }
+}
+
+export async function saveCloudBackupToIDB(payload: unknown): Promise<boolean> {
+  try {
+    return await setKeyVal(CLOUD_BACKUP_IDB_KEY, payload);
+  } catch {
+    return false;
+  }
+}
+
+export async function loadCloudBackupFromIDB<T>(): Promise<T | null> {
+  try {
+    return await getKeyVal<T>(CLOUD_BACKUP_IDB_KEY);
+  } catch {
+    return null;
+  }
+}
+
+

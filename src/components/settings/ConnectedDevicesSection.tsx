@@ -36,6 +36,7 @@ import {
   pruneOldCompressedOcrScans
 } from '../../utils/storage';
 import { formatCompactBytes } from '../../utils/imageUtils';
+import { isCapacitorNativeOrWebView } from '../../firebase';
 
 function formatRelativeTime(ms: number, nowMs: number, isAr: boolean): string {
   if (!ms || ms <= 0) return isAr ? 'غير متوفر' : 'N/A';
@@ -1003,6 +1004,13 @@ export const ConnectedDevicesSection: React.FC = () => {
                 ? 'قم بربط حساب Google على هذا الجهاز وعلى باقي الأجهزة (بنفس البريد أو عبر قائمة المصرح لهم) لعرض ومزامنة جميع الأجهزة فوراً.'
                 : 'Sign in with Google on this terminal and other POS devices to view & sync all connected devices in real time.'}
             </p>
+            {isCapacitorNativeOrWebView() && (
+              <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                {isAr
+                  ? 'ملاحظة APK: جميع المبيعات والكريدي تُحفظ تلقائياً في ذاكرة الهاتف الدائمة (IndexedDB). إذا رفضت Google تسجيل الدخول داخل WebView، افتح التطبيق عبر متصفح Chrome أو TWA للمزامنة السحابية.'
+                  : 'APK Note: All sales and credit records are persisted locally on your phone (IndexedDB). If Google blocks WebView OAuth, use Chrome PWA / TWA for cloud sync.'}
+              </p>
+            )}
           </div>
         ) : cloudSyncState.devices.length === 0 ? (
           <div className="p-6 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/30 text-center text-xs text-slate-500">

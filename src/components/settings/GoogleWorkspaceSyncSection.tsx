@@ -13,6 +13,7 @@ import {
   LogOut,
   FileJson,
   FileText,
+  FileCode2,
   X,
   Send,
   CalendarClock
@@ -37,7 +38,6 @@ import { buildScheduledFinancialEmailHtml } from '../../utils/exportReports';
 import {
   buildCatalogEmailSummaryHtml,
   buildPortableCatalogHtml,
-  buildPortableCatalogJson,
   prepareCatalogExportItems,
   utf8StringToBase64
 } from '../../utils/catalogGmailExport';
@@ -46,11 +46,15 @@ import {
   buildPortableCreditLedgerHtml,
   buildPortableCreditLedgerJson
 } from '../../utils/creditLedgerGmailExport';
+import { formatFriendlySyncError } from '../../utils/firestoreSync';
+import { isCapacitorNativeOrWebView } from '../../firebase';
 
 type PendingWorkspaceAction =
   | { type: 'upload_backup' }
   | { type: 'upload_report' }
+  | { type: 'upload_unified_catalog' }
   | { type: 'restore_file'; file: GoogleDriveFileItem }
+  | { type: 'restore_unified_catalog'; file: GoogleDriveFileItem }
   | { type: 'delete_file'; file: GoogleDriveFileItem }
   | { type: 'send_gmail'; to: string }
   | { type: 'send_catalog_gmail'; to: string }
@@ -62,6 +66,7 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
     updateSettings,
     buildFullBackupObject,
     importDatabaseJson,
+    importUnifiedCatalogFile,
     orders,
     expenses,
     products,
@@ -170,7 +175,7 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
-      setStatusBanner({ type: 'error', text: msg });
+      setStatusBanner({ type: 'error', text: formatFriendlySyncError(msg, isAr) });
     } finally {
       setIsLoggingIn(false);
     }
@@ -255,6 +260,30 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
             ? `تم حفظ التقرير المالي (${filename}) في Google Drive`
             : `Saved financial report (${filename}) to Google Drive`
         });
+      } else if (action.type === 'upload_unified_catalog') {
+        const ensuredId = await ensureKadiDriveFolder(folderId);
+        const exportItems = await prepareCatalogExportItems(products, categories, true);
+        const stamp = new Date().toISOString().slice(0, 10);
+        const filename = `KadiPOS_Unified_Catalog_${stamp}.html`;
+        const htmlContent = buildPortableCatalogHtml({
+          items: exportItems,
+          settings,
+          currencySymbol,
+          note: isAr ? 'نسخة موحدة بالسلع والصور والأثمان في ملف واحد' : 'Unified catalog with photos and prices'
+        });
+        await uploadFileToDriveFolder({
+          folderId: ensuredId,
+          filename,
+          content: htmlContent,
+          mimeType: 'text/html'
+        });
+        await loadDriveFiles(ensuredId);
+        setStatusBanner({
+          type: 'success',
+          text: isAr
+            ? `تم حفظ النسخة الموحدة للسلع (${exportItems.length} سلعة في ملف واحد ${filename}) على Google Drive`
+            : `Uploaded unified catalog (${exportItems.length} items) to Google Drive`
+        });
       } else if (action.type === 'restore_file') {
         const rawJson = await downloadDriveFileText(action.file.id);
         const ok = importDatabaseJson(rawJson);
@@ -266,6 +295,18 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
           text: isAr
             ? `تمت استعادة قاعدة البيانات من "${action.file.name}" بنجاح`
             : `Database restored cleanly from "${action.file.name}"`
+        });
+      } else if (action.type === 'restore_unified_catalog') {
+        const rawContent = await downloadDriveFileText(action.file.id);
+        const res = importUnifiedCatalogFile(rawContent, 'merge');
+        if (!res.success) {
+          throw new Error(res.message || (isAr ? 'ملف الكتالوج الموحد غير صالح' : 'Invalid unified catalog file'));
+        }
+        setStatusBanner({
+          type: 'success',
+          text: isAr
+            ? `تم استيراد النسخة الموحدة من Drive (+${res.added} جديدة · تحديث ${res.updated} · ${res.imagesRestored} صورة)`
+            : `Unified catalog restored (+${res.added} added, ${res.updated} updated, ${res.imagesRestored} photos)`
         });
       } else if (action.type === 'delete_file') {
         await deleteDriveFile(action.file.id);
@@ -306,12 +347,8 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
         const htmlFile = buildPortableCatalogHtml({
           items: exportItems,
           settings,
-          currencySymbol
-        });
-        const jsonFile = buildPortableCatalogJson({
-          items: exportItems,
-          settings,
-          currencySymbol
+          currencySymbol,
+          note: isAr ? 'نسخة موحدة بالسلع والصور والأثمان في ملف واحد' : 'Unified catalog with photos and prices'
         });
         const emailBody = buildCatalogEmailSummaryHtml({
           items: exportItems,
@@ -321,27 +358,22 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
         await sendGmailMessageWithAttachment({
           to: action.to,
           subject: isAr
-            ? `كتالوج السلع والصور والأثمان - ${settings.storeName || 'Kadi POS'} (${stamp})`
-            : `Catalog with Photos & Prices - ${settings.storeName || 'Kadi POS'} (${stamp})`,
+            ? `النسخة الموحدة للسلع والصور والأثمان - ${settings.storeName || 'Kadi POS'} (${stamp})`
+            : `Unified Catalog with Photos & Prices - ${settings.storeName || 'Kadi POS'} (${stamp})`,
           htmlBody: emailBody,
           attachments: [
             {
-              filename: `KadiPOS_Catalog_Images_${stamp}.html`,
+              filename: `KadiPOS_Unified_Catalog_${stamp}.html`,
               mimeType: 'text/html; charset=utf-8',
               contentBase64: utf8StringToBase64(htmlFile)
-            },
-            {
-              filename: `KadiPOS_Catalog_Data_${stamp}.json`,
-              mimeType: 'application/json; charset=utf-8',
-              contentBase64: utf8StringToBase64(jsonFile)
             }
           ]
         });
         setStatusBanner({
           type: 'success',
           text: isAr
-            ? `تم إرسال ملف السلع والصور والأثمان (${exportItems.length} سلعة) إلى ${action.to} عبر Gmail`
-            : `Catalog (${exportItems.length} items with photos) sent via Gmail to ${action.to}`
+            ? `تم إرسال النسخة الموحدة للسلع والصور والأثمان (${exportItems.length} سلعة في ملف واحد) إلى ${action.to} عبر Gmail`
+            : `Unified catalog (${exportItems.length} items in one file) sent via Gmail to ${action.to}`
         });
       } else if (action.type === 'send_credit_gmail') {
         const stamp = new Date().toISOString().slice(0, 10);
@@ -431,6 +463,16 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
         danger: false
       };
     }
+    if (action.type === 'upload_unified_catalog') {
+      return {
+        title: isAr ? 'تأكيد رفع النسخة الموحدة للسلع إلى Drive' : 'Confirm Unified Catalog Upload',
+        body: isAr
+          ? `سيتم إنشاء ملف HTML واحد موحّد يحتوي على ${products.length} سلعة بأسمائها وصورها وأثمانها (وقابل للاستيراد المباشر) ورفعه إلى "${BACKUP_FOLDER_NAME}" في Google Drive.`
+          : `A single unified HTML file containing ${products.length} products, photos, and prices will be uploaded to "${BACKUP_FOLDER_NAME}".`,
+        confirmLabel: isAr ? 'رفع النسخة الموحدة الآن' : 'Upload Unified File',
+        danger: false
+      };
+    }
     if (action.type === 'restore_file') {
       return {
         title: isAr ? 'تأكيد استعادة النسخة الاحتياطية من Drive' : 'Confirm Backup Restore from Drive',
@@ -439,6 +481,16 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
           : `Current local store data will be replaced with "${action.file.name}". Make sure you want to overwrite local data.`,
         confirmLabel: isAr ? 'استعادة البيانات الآن' : 'Restore Database',
         danger: true
+      };
+    }
+    if (action.type === 'restore_unified_catalog') {
+      return {
+        title: isAr ? 'تأكيد استيراد النسخة الموحدة للسلع من Drive' : 'Confirm Unified Catalog Import',
+        body: isAr
+          ? `سيتم استخراج السلع والصور والأثمان من الملف الموحد "${action.file.name}" ودمجها داخل المخزون المحلي.`
+          : `Products, photos, and prices from "${action.file.name}" will be merged into your inventory.`,
+        confirmLabel: isAr ? 'استيراد السلع والصور الآن' : 'Import Unified Catalog',
+        danger: false
       };
     }
     if (action.type === 'delete_file') {
@@ -453,11 +505,11 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
     }
     if (action.type === 'send_catalog_gmail') {
       return {
-        title: isAr ? 'تأكيد إرسال ملف السلع والصور عبر Gmail' : 'Confirm Send Catalog with Photos via Gmail',
+        title: isAr ? 'تأكيد إرسال النسخة الموحدة للسلع عبر Gmail' : 'Confirm Send Unified Catalog via Gmail',
         body: isAr
-          ? `سيتم إرسال ملف يحتوي على ${products.length} سلعة مع صورها وأثمانها (HTML + JSON) عبر حسابك في Gmail إلى "${action.to}".`
-          : `Files containing ${products.length} products, prices, and embedded photos (HTML + JSON) will be sent via Gmail to "${action.to}".`,
-        confirmLabel: isAr ? 'إرسال ملف السلع عبر Gmail' : 'Send Catalog via Gmail',
+          ? `سيتم إرسال ملف واحد موحّد (${products.length} سلعة بأسمائها وصورها وأثمانها بصيغة HTML قابلة للعرض والاستيراد) عبر حسابك في Gmail إلى "${action.to}".`
+          : `A single unified HTML file (${products.length} products with photos and prices) will be sent via Gmail to "${action.to}".`,
+        confirmLabel: isAr ? 'إرسال الملف الموحد عبر Gmail' : 'Send Unified File via Gmail',
         danger: false
       };
     }
@@ -592,6 +644,14 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
         </div>
       )}
 
+      {needsAuth && isCapacitorNativeOrWebView() && (
+        <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-900 dark:text-amber-200">
+          {isAr
+            ? 'تنبيه APK: إذا منع متصفح WebView الداخلي دخول Google بحظر disallowed_useragent، استخدم نسخة PWA من متصفح Chrome أو TWA، أو صدّر ملف النسخة الموحدة/JSON محلياً على الهاتف.'
+            : 'APK Note: If Google blocks sign-in inside Android WebView, open the PWA in Chrome/TWA or export Unified Catalog/JSON directly to your phone.'}
+        </div>
+      )}
+
       {/* Drive Actions & File Browser */}
       {!needsAuth && (
         <div className="space-y-4">
@@ -604,6 +664,18 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
             >
               <CloudUpload className="w-4 h-4" />
               <span>{isAr ? 'رفع نسخة احتياطية JSON إلى Drive' : 'Upload JSON Backup to Drive'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setPendingAction({ type: 'upload_unified_catalog' })}
+              className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black flex items-center gap-2 shadow-2xs disabled:opacity-60 transition-colors"
+            >
+              <FileCode2 className="w-4 h-4" />
+              <span>
+                {isAr ? 'رفع النسخة الموحدة للسلع (HTML بالصور) إلى Drive' : 'Upload Unified Catalog to Drive'}
+              </span>
             </button>
 
             <button
@@ -654,7 +726,10 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
             ) : (
               <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-64 overflow-y-auto">
                 {driveFiles.map((file) => {
-                  const isJson = file.name.endsWith('.json') || file.mimeType.includes('json');
+                  const lowerName = file.name.toLowerCase();
+                  const isJson = lowerName.endsWith('.json') || file.mimeType.includes('json');
+                  const isUnifiedCatalogHtml =
+                    lowerName.includes('catalog') && (lowerName.endsWith('.html') || lowerName.endsWith('.htm'));
                   return (
                     <div
                       key={file.id}
@@ -663,6 +738,8 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
                       <div className="flex items-center gap-2.5 min-w-0">
                         {isJson ? (
                           <FileJson className="w-4 h-4 text-emerald-600 shrink-0" />
+                        ) : isUnifiedCatalogHtml ? (
+                          <FileCode2 className="w-4 h-4 text-teal-600 shrink-0" />
                         ) : (
                           <FileText className="w-4 h-4 text-blue-600 shrink-0" />
                         )}
@@ -687,6 +764,17 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
                           >
                             <Download className="w-3 h-3" />
                             <span>{isAr ? 'استعادة' : 'Restore'}</span>
+                          </button>
+                        )}
+                        {isUnifiedCatalogHtml && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setPendingAction({ type: 'restore_unified_catalog', file })}
+                            className="px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 text-[11px] font-bold hover:bg-teal-100 flex items-center gap-1"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>{isAr ? 'استيراد السلع' : 'Import Catalog'}</span>
                           </button>
                         )}
                         <button
