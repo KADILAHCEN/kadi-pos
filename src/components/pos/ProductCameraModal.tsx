@@ -29,9 +29,18 @@ export const ProductCameraModal: React.FC<ProductCameraModalProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  // Check available video devices
+  // Reset transient capture/error state cleanly whenever modal closes
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setCapturedImage(null);
+      setCameraError(null);
+      setIsLoading(true);
+      setStream((prev) => {
+        if (prev) prev.getTracks().forEach((t) => t.stop());
+        return null;
+      });
+      return;
+    }
 
     if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
       navigator.mediaDevices.enumerateDevices().then((devices) => {

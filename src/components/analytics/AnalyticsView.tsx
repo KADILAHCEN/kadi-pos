@@ -14,14 +14,15 @@ import {
   computeExpenseMetrics,
   getExpenseCategoryLabel,
   getExpenseCategoryMeta,
-  getLocalTodayYMD
+  getLocalTodayYMD,
+  toLocalDateYMD
 } from '../../utils/expenses';
 import {
   buildProductCostMap,
   calculateInventoryReport,
+  calculateOrderItemBreakdowns,
   calculateOrderSalesMetrics,
-  calculateSalesReport,
-  resolveOrderItemUnitCost
+  calculateSalesReport
 } from '../../utils/posLedgerMath';
 import { ExpenseCategory } from '../../types';
 import {
@@ -147,39 +148,26 @@ export const AnalyticsView: React.FC = () => {
   const productPerformance: Record<string, { name: string; qty: number; sales: number; profit: number }> = {};
 
   completedOrders.forEach((o) => {
-    const netOrderAmount =
-      o.status === 'partially_refunded'
-        ? Math.max(0, (o.grandTotal || 0) - (o.refundedAmount || 0))
-        : o.grandTotal || 0;
+    const orderMetrics = calculateOrderSalesMetrics(o, productCostMap);
     totalTaxes += o.taxTotal || 0;
     totalDiscounts += o.discountTotal || 0;
 
-    paymentTotals[o.paymentMethod] = (paymentTotals[o.paymentMethod] || 0) + netOrderAmount;
+    paymentTotals[o.paymentMethod] = (paymentTotals[o.paymentMethod] || 0) + orderMetrics.amount;
 
-    const origItemsTotal = o.items.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
-    const origNetOrder = Math.max(0, Number(o.grandTotal) || 0);
-    const discountRatio =
-      origItemsTotal > 0 && (Number(o.discountTotal) || 0) > 0
-        ? Math.max(0, Math.min(1, origNetOrder / origItemsTotal))
-        : 1;
-
-    o.items.forEach((it) => {
-      const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
-      if (soldQty <= 0) return;
-      const baseLineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-      const lineSales = baseLineSales * discountRatio;
-      const unitCost = resolveOrderItemUnitCost(it, productCostMap);
-      if (!productPerformance[it.productId]) {
-        productPerformance[it.productId] = {
-          name: it.productName,
+    const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
+    breakdowns.forEach((b) => {
+      if (!b.productId || b.qty <= 0) return;
+      if (!productPerformance[b.productId]) {
+        productPerformance[b.productId] = {
+          name: b.productName,
           qty: 0,
           sales: 0,
           profit: 0
         };
       }
-      productPerformance[it.productId].qty += soldQty;
-      productPerformance[it.productId].sales += lineSales;
-      productPerformance[it.productId].profit += lineSales - unitCost * soldQty;
+      productPerformance[b.productId].qty += b.qty;
+      productPerformance[b.productId].sales += b.sales;
+      productPerformance[b.productId].profit += b.profit;
     });
   });
 
@@ -206,24 +194,15 @@ export const AnalyticsView: React.FC = () => {
     const map: Record<string, { name: string; qty: number; sales: number; profit: number }> = {};
     completedOrders.forEach((o) => {
       if (days !== null && new Date(o.date).getTime() < cutoffMs) return;
-      const origItemsTotal = o.items.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
-      const origNetOrder = Math.max(0, Number(o.grandTotal) || 0);
-      const discountRatio =
-        origItemsTotal > 0 && (Number(o.discountTotal) || 0) > 0
-          ? Math.max(0, Math.min(1, origNetOrder / origItemsTotal))
-          : 1;
-      o.items.forEach((it) => {
-        const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
-        if (soldQty <= 0) return;
-        const baseLineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-        const lineSales = baseLineSales * discountRatio;
-        const unitCost = resolveOrderItemUnitCost(it, productCostMap);
-        if (!map[it.productId]) {
-          map[it.productId] = { name: it.productName, qty: 0, sales: 0, profit: 0 };
+      const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
+      breakdowns.forEach((b) => {
+        if (!b.productId || b.qty <= 0) return;
+        if (!map[b.productId]) {
+          map[b.productId] = { name: b.productName, qty: 0, sales: 0, profit: 0 };
         }
-        map[it.productId].qty += soldQty;
-        map[it.productId].sales += lineSales;
-        map[it.productId].profit += lineSales - unitCost * soldQty;
+        map[b.productId].qty += b.qty;
+        map[b.productId].sales += b.sales;
+        map[b.productId].profit += b.profit;
       });
     });
 
@@ -256,17 +235,18 @@ export const AnalyticsView: React.FC = () => {
     completedOrders.forEach((o) => {
       const d = new Date(o.date);
       if (isNaN(d.getTime())) return;
+      const netSales = calculateOrderSalesMetrics(o, productCostMap).amount;
       const y = d.getFullYear();
       const m = d.getMonth();
       if (y === curYear) {
-        curYearSales += o.grandTotal;
-        monthlyBuckets[m].currentYear += o.grandTotal;
+        curYearSales += netSales;
+        monthlyBuckets[m].currentYear += netSales;
       } else if (y === prevYear) {
-        prevYearSales += o.grandTotal;
-        monthlyBuckets[m].previousYear += o.grandTotal;
+        prevYearSales += netSales;
+        monthlyBuckets[m].previousYear += netSales;
       }
-      if (y === curYear && m === curMonth) curMonthSales += o.grandTotal;
-      if (y === prevMonthYear && m === prevMonthIdx) prevMonthSales += o.grandTotal;
+      if (y === curYear && m === curMonth) curMonthSales += netSales;
+      if (y === prevMonthYear && m === prevMonthIdx) prevMonthSales += netSales;
     });
 
     const momPct =
@@ -314,7 +294,7 @@ export const AnalyticsView: React.FC = () => {
     for (let i = 29; i >= 0; i--) {
       const d = new Date(now);
       d.setDate(d.getDate() - i);
-      const isoDate = d.toISOString().slice(0, 10);
+      const isoDate = toLocalDateYMD(d);
       const displayDate = d.toLocaleDateString(isAr ? 'ar-MA' : 'fr-FR', {
         month: 'numeric',
         day: 'numeric'
@@ -323,8 +303,8 @@ export const AnalyticsView: React.FC = () => {
         weekday: 'short'
       });
 
-      // Filter real completed orders for this day using per-sold-item COGS
-      const dayMatches = completedOrders.filter((o) => o.date && o.date.startsWith(isoDate));
+      // Filter real completed orders for this local calendar day using per-sold-item COGS
+      const dayMatches = completedOrders.filter((o) => toLocalDateYMD(o.date) === isoDate);
       let daySales = 0;
       let dayProfit = 0;
       dayMatches.forEach((o) => {
@@ -379,9 +359,9 @@ export const AnalyticsView: React.FC = () => {
         const cur = new Date(start);
         cur.setDate(start.getDate() + dIdx);
         if (cur.getTime() > now.getTime()) continue;
-        const isoDate = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
+        const isoDate = toLocalDateYMD(cur);
 
-        const realMatches = completedOrders.filter((o) => o.date && o.date.startsWith(isoDate));
+        const realMatches = completedOrders.filter((o) => toLocalDateYMD(o.date) === isoDate);
         if (realMatches.length > 0) {
           realMatches.forEach((o) => {
             const m = calculateOrderSalesMetrics(o, productCostMap);
@@ -562,7 +542,8 @@ export const AnalyticsView: React.FC = () => {
       if (Number.isNaN(d.getTime())) return;
       const h = d.getHours();
       const prev = hourSalesMap.get(h) || { count: 0, sales: 0 };
-      hourSalesMap.set(h, { count: prev.count + 1, sales: prev.sales + o.grandTotal });
+      const netSales = calculateOrderSalesMetrics(o, productCostMap).amount;
+      hourSalesMap.set(h, { count: prev.count + 1, sales: prev.sales + netSales });
     });
 
     const bestHourEntry = Array.from(hourSalesMap.entries()).sort(

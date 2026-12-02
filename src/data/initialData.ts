@@ -1,5 +1,6 @@
 import { Category, Customer, Product, Shift, StoreSettings, Branch, BranchTransfer, AppUser, ActivityLogItem, CreditTransaction, TheftAlertSettings } from '../types';
 import { DEFAULT_CPU_SETTINGS } from '../utils/cpuTax';
+import { BUNDLED_GROCERY_IMAGES } from '../utils/productImages';
 
 export const initialCategories: Category[] = [
   { id: 'cat-all', name: 'جميع المواد الغذائية', nameEn: 'Tous les produits', iconName: 'Grid' },
@@ -9,7 +10,7 @@ export const initialCategories: Category[] = [
     nameEn: 'Huiles & Matières Grasses',
     iconName: 'Droplet',
     color: '#059669',
-    image: '/src/assets/images/grocery_olive_oil_1794130799863.jpg'
+    image: BUNDLED_GROCERY_IMAGES.oliveOil
   },
   {
     id: 'cat-tea-sugar',
@@ -17,7 +18,7 @@ export const initialCategories: Category[] = [
     nameEn: 'Thé, Sucre & Boissons',
     iconName: 'Coffee',
     color: '#0284C7',
-    image: '/src/assets/images/grocery_moroccan_tea_1794130814562.jpg'
+    image: BUNDLED_GROCERY_IMAGES.moroccanTea
   },
   {
     id: 'cat-flour-couscous',
@@ -25,7 +26,7 @@ export const initialCategories: Category[] = [
     nameEn: 'Farines, Couscous & Légumes Secs',
     iconName: 'Wheat',
     color: '#D97706',
-    image: '/src/assets/images/grocery_couscous_grains_1794130827700.jpg'
+    image: BUNDLED_GROCERY_IMAGES.couscousGrains
   },
   {
     id: 'cat-dairy',
@@ -33,7 +34,7 @@ export const initialCategories: Category[] = [
     nameEn: 'Produits Laitiers & Fromages',
     iconName: 'Milk',
     color: '#3B82F6',
-    image: '/src/assets/images/grocery_dairy_cheese_1794130841045.jpg'
+    image: BUNDLED_GROCERY_IMAGES.dairyCheese
   },
   {
     id: 'cat-canned',
@@ -41,7 +42,7 @@ export const initialCategories: Category[] = [
     nameEn: 'Conserves, Sauces & Épices',
     iconName: 'Package',
     color: '#DC2626',
-    image: '/src/assets/images/grocery_canned_sardines_1794130855776.jpg'
+    image: BUNDLED_GROCERY_IMAGES.cannedSardines
   }
 ];
 
@@ -66,7 +67,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 10,
     unitType: 'liter',
     color: '#059669',
-    image: '/src/assets/images/grocery_olive_oil_1794130799863.jpg',
+    image: BUNDLED_GROCERY_IMAGES.oliveOil,
     hasVariants: false,
     expiryDate: getFutureDateStr(360)
   },
@@ -83,7 +84,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 8,
     unitType: 'piece',
     color: '#047857',
-    image: '/src/assets/images/grocery_olive_oil_1794130799863.jpg',
+    image: BUNDLED_GROCERY_IMAGES.oliveOil,
     hasVariants: false
   },
 
@@ -101,7 +102,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 20,
     unitType: 'piece',
     color: '#0284C7',
-    image: '/src/assets/images/grocery_moroccan_tea_1794130814562.jpg',
+    image: BUNDLED_GROCERY_IMAGES.moroccanTea,
     hasVariants: false
   },
   {
@@ -117,7 +118,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 15,
     unitType: 'piece',
     color: '#0369A1',
-    image: '/src/assets/images/grocery_moroccan_tea_1794130814562.jpg',
+    image: BUNDLED_GROCERY_IMAGES.moroccanTea,
     hasVariants: false
   },
   {
@@ -133,7 +134,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 25,
     unitType: 'piece',
     color: '#F59E0B',
-    image: '/src/assets/images/grocery_moroccan_tea_1794130814562.jpg',
+    image: BUNDLED_GROCERY_IMAGES.moroccanTea,
     hasVariants: true,
     variants: [
       { id: 'var-can-33', name: 'قنينة كانيط (33cl)', sku: 'HAW-33', price: 6.0, costPrice: 4.2, stock: 55 },
@@ -156,7 +157,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 15,
     unitType: 'piece',
     color: '#D97706',
-    image: '/src/assets/images/grocery_couscous_grains_1794130827700.jpg',
+    image: BUNDLED_GROCERY_IMAGES.couscousGrains,
     hasVariants: false
   },
   {
@@ -172,7 +173,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 25,
     unitType: 'kg',
     color: '#B45309',
-    image: '/src/assets/images/grocery_couscous_grains_1794130827700.jpg',
+    image: BUNDLED_GROCERY_IMAGES.couscousGrains,
     hasVariants: false
   },
   {
@@ -188,7 +189,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 10,
     unitType: 'kg',
     color: '#78350F',
-    image: '/src/assets/images/grocery_couscous_grains_1794130827700.jpg',
+    image: BUNDLED_GROCERY_IMAGES.couscousGrains,
     hasVariants: false
   },
   {
@@ -204,7 +205,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 8,
     unitType: 'kg',
     color: '#92400E',
-    image: '/src/assets/images/grocery_couscous_grains_1794130827700.jpg',
+    image: BUNDLED_GROCERY_IMAGES.couscousGrains,
     hasVariants: false
   },
 
@@ -222,7 +223,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 20,
     unitType: 'liter',
     color: '#2563EB',
-    image: '/src/assets/images/grocery_dairy_cheese_1794130841045.jpg',
+    image: BUNDLED_GROCERY_IMAGES.dairyCheese,
     hasVariants: false,
     expiryDate: getFutureDateStr(6)
   },
@@ -239,7 +240,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 12,
     unitType: 'liter',
     color: '#1D4ED8',
-    image: '/src/assets/images/grocery_dairy_cheese_1794130841045.jpg',
+    image: BUNDLED_GROCERY_IMAGES.dairyCheese,
     hasVariants: false,
     expiryDate: getFutureDateStr(4)
   },
@@ -256,7 +257,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 4,
     unitType: 'kg',
     color: '#DC2626',
-    image: '/src/assets/images/grocery_dairy_cheese_1794130841045.jpg',
+    image: BUNDLED_GROCERY_IMAGES.dairyCheese,
     hasVariants: false,
     expiryDate: getFutureDateStr(20)
   },
@@ -273,7 +274,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 5,
     unitType: 'box',
     color: '#1E40AF',
-    image: '/src/assets/images/grocery_dairy_cheese_1794130841045.jpg',
+    image: BUNDLED_GROCERY_IMAGES.dairyCheese,
     hasVariants: false,
     expiryDate: getFutureDateStr(28)
   },
@@ -292,7 +293,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 30,
     unitType: 'piece',
     color: '#EA580C',
-    image: '/src/assets/images/grocery_canned_sardines_1794130855776.jpg',
+    image: BUNDLED_GROCERY_IMAGES.cannedSardines,
     hasVariants: false
   },
   {
@@ -308,7 +309,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 20,
     unitType: 'piece',
     color: '#DC2626',
-    image: '/src/assets/images/grocery_canned_sardines_1794130855776.jpg',
+    image: BUNDLED_GROCERY_IMAGES.cannedSardines,
     hasVariants: false
   },
   {
@@ -324,7 +325,7 @@ export const initialProducts: Product[] = [
     lowStockThreshold: 12,
     unitType: 'piece',
     color: '#B91C1C',
-    image: '/src/assets/images/grocery_canned_sardines_1794130855776.jpg',
+    image: BUNDLED_GROCERY_IMAGES.cannedSardines,
     hasVariants: false
   }
 ];

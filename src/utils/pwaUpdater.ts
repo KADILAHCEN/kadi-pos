@@ -49,8 +49,13 @@ export const DEFAULT_VERSION_MANIFEST_URL = 'https://kadi-pos.vercel.app/app-ver
 export const DEFAULT_OFFICIAL_WEB_URL = 'https://kadi-pos.vercel.app';
 export const APK_UPDATE_CONFIG_STORAGE_KEY = 'kadi_pos_apk_update_config_v1';
 const DISMISSED_VERSION_STORAGE_KEY = 'kadi_pos_dismissed_apk_update_v1';
+const AUTO_RELOAD_GUARD_STORAGE_KEY = 'kadi_pwa_last_auto_reload_at';
+const AUTO_RELOAD_COOLDOWN_MS = 15 * 1000;
 const AUTO_CHECK_MIN_INTERVAL_MS = 10 * 60 * 1000;
+const WEB_AUTO_CHECK_MIN_INTERVAL_MS = 2 * 60 * 1000;
+const WEB_BACKGROUND_POLL_INTERVAL_MS = 5 * 60 * 1000;
 const BUILD_TIME_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
+const SAME_ORIGIN_BUILD_TIME_TOLERANCE_MS = 10 * 1000;
 
 const APP_BUILD_TIME =
   typeof __APP_BUILD_TIME__ !== 'undefined' && __APP_BUILD_TIME__
@@ -208,6 +213,25 @@ export function isRemoteBuildNewer(
   return false;
 }
 
+export function isSameOriginBuildNewer(
+  local: { version?: string; versionCode?: number; buildTime?: string },
+  remote: { version?: string; versionCode?: number; buildTime?: string }
+): boolean {
+  if (isRemoteBuildNewer(local, remote)) {
+    return true;
+  }
+  const localMs = local.buildTime ? Date.parse(local.buildTime) : Number.NaN;
+  const remoteMs = remote.buildTime ? Date.parse(remote.buildTime) : Number.NaN;
+  if (
+    Number.isFinite(localMs) &&
+    Number.isFinite(remoteMs) &&
+    remoteMs - localMs > SAME_ORIGIN_BUILD_TIME_TOLERANCE_MS
+  ) {
+    return true;
+  }
+  return false;
+}
+
 let currentState: PwaUpdateState = {
   status: 'idle',
   buildTime: APP_BUILD_TIME,
@@ -223,8 +247,14 @@ const listeners = new Set<(state: PwaUpdateState) => void>();
 let initialized = false;
 let pendingWaitingWorker: ServiceWorker | null = null;
 let reloadScheduled = false;
+let hadInitialController = false;
 let lastNativeCheckAt = 0;
+let lastWebCheckAt = 0;
+let webPollIntervalId: number | null = null;
 let activeNativeCheckPromise: Promise<'updated' | 'up_to_date' | 'offline' | 'error'> | null = null;
+let activeWebCheckPromise: Promise<'updated' | 'up_to_date' | 'offline' | 'error'> | null = null;
+const trackedRegistrations = new WeakSet<ServiceWorkerRegistration>();
+const trackedWorkers = new WeakSet<ServiceWorker>();
 
 function emitState(patch: Partial<PwaUpdateState>) {
   currentState = { ...currentState, ...patch };
@@ -253,6 +283,131 @@ function setDismissedVersionKey(key: string): void {
   } catch {
     // ignore storage errors
   }
+}
+
+function canPerformAutoReload(nowMs = Date.now()): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.sessionStorage.getItem(AUTO_RELOAD_GUARD_STORAGE_KEY);
+    if (!raw) return true;
+    const lastReloadAt = Number.parseInt(raw, 10);
+    if (!Number.isFinite(lastReloadAt)) return true;
+    return nowMs - lastReloadAt >= AUTO_RELOAD_COOLDOWN_MS;
+  } catch {
+    return true;
+  }
+}
+
+function markAutoReloadPerformed(nowMs = Date.now()): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(AUTO_RELOAD_GUARD_STORAGE_KEY, String(nowMs));
+  } catch {
+    // ignore sessionStorage restrictions
+  }
+}
+
+function isViteDevRuntime(): boolean {
+  try {
+    const env = (import.meta as unknown as { env?: { DEV?: boolean } }).env;
+    return Boolean(env?.DEV);
+  } catch {
+    return false;
+  }
+}
+
+function activateWaitingServiceWorker(worker: ServiceWorker | null): boolean {
+  if (!worker) return false;
+  pendingWaitingWorker = worker;
+  try {
+    emitState({ status: 'updating', dismissed: false, updateSource: 'sw' });
+    worker.postMessage({ type: 'SKIP_WAITING' });
+    return true;
+  } catch {
+    emitState({ status: 'available', dismissed: false, updateSource: 'sw' });
+    return false;
+  }
+}
+
+function trackInstallingWorker(reg: ServiceWorkerRegistration, worker: ServiceWorker | null): void {
+  if (!worker || trackedWorkers.has(worker)) return;
+  trackedWorkers.add(worker);
+
+  worker.addEventListener('statechange', () => {
+    if (worker.state !== 'installed') return;
+    const hasController =
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.serviceWorker?.controller || hadInitialController);
+    if (!hasController) return;
+
+    const waitingOrInstalled = reg.waiting || worker;
+    pendingWaitingWorker = waitingOrInstalled;
+    emitState({ status: 'available', dismissed: false, updateSource: 'sw' });
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      activateWaitingServiceWorker(waitingOrInstalled);
+    }
+  });
+}
+
+function attachRegistrationListeners(reg: ServiceWorkerRegistration | null | undefined): void {
+  if (!reg) return;
+
+  if (reg.waiting) {
+    pendingWaitingWorker = reg.waiting;
+    emitState({ status: 'available', dismissed: false, updateSource: 'sw' });
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      activateWaitingServiceWorker(reg.waiting);
+    }
+  }
+
+  if (reg.installing) {
+    trackInstallingWorker(reg, reg.installing);
+  }
+
+  if (trackedRegistrations.has(reg)) return;
+  trackedRegistrations.add(reg);
+
+  reg.addEventListener('updatefound', () => {
+    trackInstallingWorker(reg, reg.installing);
+  });
+}
+
+async function ensureWebServiceWorkerRegistered(): Promise<readonly ServiceWorkerRegistration[]> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return [];
+  }
+
+  let registrations: readonly ServiceWorkerRegistration[] = await navigator.serviceWorker
+    .getRegistrations()
+    .catch(() => [] as readonly ServiceWorkerRegistration[]);
+  const hasDevSw = registrations.some(
+    (r) =>
+      r.active?.scriptURL.includes('dev-sw.js') ||
+      r.installing?.scriptURL.includes('dev-sw.js') ||
+      r.waiting?.scriptURL.includes('dev-sw.js')
+  );
+
+  if (!isViteDevRuntime() && !hasDevSw && typeof window !== 'undefined') {
+    const isSecure =
+      window.location.protocol === 'https:' ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
+    if (isSecure) {
+      try {
+        const reg = await navigator.serviceWorker.register('/sw.js', {
+          scope: '/',
+          updateViaCache: 'none'
+        });
+        attachRegistrationListeners(reg);
+        registrations = await navigator.serviceWorker.getRegistrations().catch(() => [reg] as const);
+      } catch {
+        // fallback cleanly to existing registrations if registration fails
+      }
+    }
+  }
+
+  registrations.forEach((reg) => attachRegistrationListeners(reg));
+  return registrations;
 }
 
 async function fetchJsonBypassingWebView<T>(url: string, timeoutMs = 7000): Promise<T | null> {
@@ -444,6 +599,122 @@ async function checkNativeApkUpdatesInternal(
   return activeNativeCheckPromise;
 }
 
+async function checkWebSiteUpdatesInternal(options: {
+  manual?: boolean;
+  bypassThrottle?: boolean;
+} = {}): Promise<'updated' | 'up_to_date' | 'offline' | 'error'> {
+  const manualTrigger = Boolean(options.manual);
+  const bypassThrottle = Boolean(options.bypassThrottle);
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (manualTrigger) {
+      emitState({ status: 'offline' });
+    }
+    return 'offline';
+  }
+
+  const now = Date.now();
+  if (!manualTrigger && !bypassThrottle && lastWebCheckAt > 0 && now - lastWebCheckAt < WEB_AUTO_CHECK_MIN_INTERVAL_MS) {
+    return currentState.status === 'available' || currentState.status === 'updating' ? 'updated' : 'up_to_date';
+  }
+
+  if (activeWebCheckPromise) {
+    return activeWebCheckPromise;
+  }
+
+  activeWebCheckPromise = (async () => {
+    lastWebCheckAt = Date.now();
+    if (manualTrigger) {
+      emitState({ status: 'checking' });
+    }
+
+    try {
+      // 1) Probe same-origin NetworkOnly version manifest on the website
+      if (typeof window !== 'undefined' && window.location?.origin?.startsWith('http')) {
+        const versionUrl = `${window.location.origin}/app-version.json?t=${Date.now()}`;
+        const remoteManifest = await fetchJsonBypassingWebView<RemoteAppVersionManifest>(versionUrl, 6000);
+        if (remoteManifest) {
+          const localMeta = {
+            version: APP_VERSION,
+            versionCode: APP_VERSION_CODE,
+            buildTime: APP_BUILD_TIME
+          };
+          if (isSameOriginBuildNewer(localMeta, remoteManifest)) {
+            emitState({
+              remoteVersion: remoteManifest.version || currentState.remoteVersion,
+              remoteVersionCode: remoteManifest.versionCode ?? currentState.remoteVersionCode,
+              remoteBuildTime: remoteManifest.buildTime || currentState.remoteBuildTime
+            });
+          }
+        }
+      }
+
+      // 2) Ensure Service Worker is registered (with updateViaCache: 'none' in prod) and ask browser to fetch latest sw.js
+      if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+        if (manualTrigger) {
+          emitState({ status: 'idle' });
+        }
+        return 'up_to_date';
+      }
+
+      const registrations = await ensureWebServiceWorkerRegistered();
+      let foundUpdate = false;
+
+      for (const reg of registrations) {
+        attachRegistrationListeners(reg);
+
+        if (reg.waiting) {
+          pendingWaitingWorker = reg.waiting;
+          foundUpdate = true;
+          activateWaitingServiceWorker(reg.waiting);
+          continue;
+        }
+
+        await reg.update();
+
+        if (reg.waiting) {
+          pendingWaitingWorker = reg.waiting;
+          foundUpdate = true;
+          activateWaitingServiceWorker(reg.waiting);
+        } else if (reg.installing) {
+          trackInstallingWorker(reg, reg.installing);
+          pendingWaitingWorker = reg.installing;
+          foundUpdate = true;
+        }
+      }
+
+      if (foundUpdate) {
+        if (currentState.status !== 'updating' && currentState.status !== 'updated') {
+          emitState({ status: 'available', dismissed: false, updateSource: 'sw' });
+        }
+        return 'updated';
+      }
+
+      if (manualTrigger || currentState.status === 'checking' || currentState.status === 'offline' || currentState.status === 'error') {
+        emitState({ status: 'idle' });
+      }
+      return 'up_to_date';
+    } catch {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (manualTrigger) {
+          emitState({ status: 'offline' });
+        }
+        return 'offline';
+      }
+      if (manualTrigger) {
+        emitState({ status: 'error' });
+        return 'error';
+      }
+      // Silent background checks must never interrupt offline/normal POS work on transient network glitches
+      return 'up_to_date';
+    }
+  })().finally(() => {
+    activeWebCheckPromise = null;
+  });
+
+  return activeWebCheckPromise;
+}
+
 export function subscribePwaUpdateState(
   listener: (state: PwaUpdateState) => void
 ): () => void {
@@ -481,8 +752,7 @@ export function dismissPwaUpdateBanner(): void {
 
 export async function applyPendingPwaUpdate(): Promise<void> {
   if (pendingWaitingWorker) {
-    emitState({ status: 'updating', dismissed: false });
-    pendingWaitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    activateWaitingServiceWorker(pendingWaitingWorker);
     return;
   }
   if (typeof window !== 'undefined' && !isNativeCapacitorRuntime()) {
@@ -522,38 +792,85 @@ export function initPwaAutoUpdater(): void {
     return;
   }
 
+  hadInitialController = Boolean(navigator.serviceWorker.controller);
+
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloadScheduled) return;
+    if (!hadInitialController) {
+      // First-time Service Worker activation claiming the initial client must not force a reload
+      hadInitialController = true;
+      return;
+    }
+    if (reloadScheduled || !canPerformAutoReload()) return;
     reloadScheduled = true;
-    emitState({ status: 'updated', dismissed: false });
+    markAutoReloadPerformed();
+    emitState({ status: 'updated', dismissed: false, updateSource: 'sw' });
     window.setTimeout(() => {
       window.location.reload();
-    }, 350);
+    }, 450);
   });
 
-  navigator.serviceWorker
+  // Attach listeners both immediately and once the Service Worker finishes registering after load
+  void navigator.serviceWorker
     .getRegistrations()
     .then((registrations) => {
-      for (const reg of registrations) {
-        if (reg.waiting) {
-          pendingWaitingWorker = reg.waiting;
-          emitState({ status: 'available', dismissed: false, updateSource: 'sw' });
-        }
-        reg.addEventListener('updatefound', () => {
-          const installing = reg.installing;
-          if (!installing) return;
-          installing.addEventListener('statechange', () => {
-            if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-              pendingWaitingWorker = reg.waiting || installing;
-              emitState({ status: 'available', dismissed: false, updateSource: 'sw' });
-            }
-          });
-        });
-      }
+      registrations.forEach((reg) => attachRegistrationListeners(reg));
     })
     .catch(() => {
       // ignore SW inspection errors in unsupported contexts
     });
+
+  void navigator.serviceWorker.ready
+    .then((reg) => {
+      attachRegistrationListeners(reg);
+    })
+    .catch(() => {
+      // ignore SW ready errors in unsupported contexts
+    });
+
+  const bindOnLoad = () => {
+    window.setTimeout(() => {
+      void ensureWebServiceWorkerRegistered();
+    }, 400);
+  };
+  if (document.readyState === 'complete') {
+    bindOnLoad();
+  } else {
+    window.addEventListener('load', bindOnLoad, { once: true });
+  }
+
+  // Automatic update checks from website: startup, reconnect, app resume, focus, and periodic poll
+  window.setTimeout(() => {
+    void checkWebSiteUpdatesInternal({ bypassThrottle: true });
+  }, 2500);
+
+  window.addEventListener('online', () => {
+    window.setTimeout(() => {
+      void checkWebSiteUpdatesInternal({ bypassThrottle: true });
+    }, 800);
+  });
+
+  window.addEventListener('focus', () => {
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void checkWebSiteUpdatesInternal({});
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void checkWebSiteUpdatesInternal({});
+    }
+  });
+
+  if (webPollIntervalId === null) {
+    webPollIntervalId = window.setInterval(() => {
+      if (
+        document.visibilityState === 'visible' &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        void checkWebSiteUpdatesInternal({});
+      }
+    }, WEB_BACKGROUND_POLL_INTERVAL_MS);
+  }
 }
 
 export async function checkForPwaUpdateNow(): Promise<{
@@ -569,41 +886,8 @@ export async function checkForPwaUpdateNow(): Promise<{
     return { status: result };
   }
 
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
-    emitState({ status: 'idle' });
-    return { status: 'up_to_date' };
-  }
-
-  emitState({ status: 'checking' });
-
-  try {
-    const registrations = await navigator.serviceWorker.getRegistrations();
-    let foundUpdate = false;
-
-    for (const reg of registrations) {
-      if (reg.waiting) {
-        pendingWaitingWorker = reg.waiting;
-        foundUpdate = true;
-        continue;
-      }
-      await reg.update();
-      if (reg.waiting || reg.installing) {
-        pendingWaitingWorker = reg.waiting || reg.installing;
-        foundUpdate = true;
-      }
-    }
-
-    if (foundUpdate) {
-      emitState({ status: 'available', dismissed: false, updateSource: 'sw' });
-      return { status: 'updated' };
-    }
-
-    emitState({ status: 'idle' });
-    return { status: 'up_to_date' };
-  } catch {
-    emitState({ status: 'error' });
-    return { status: 'error' };
-  }
+  const result = await checkWebSiteUpdatesInternal({ manual: true, bypassThrottle: true });
+  return { status: result };
 }
 
 export async function forceRepairAndReloadPwa(): Promise<void> {

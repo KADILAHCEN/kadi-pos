@@ -39,6 +39,8 @@ import {
   sortBatchesFefo
 } from '../../utils/fefoBatches';
 import { RetailProductSearchSelect } from './RetailProductSearchSelect';
+import { PRESET_GROCERY_IMAGES, resolveProductImageUrl } from '../../utils/productImages';
+import { ProductImageThumb } from './ProductImageThumb';
 
 interface EditProductModalProps {
   product: Product | null;
@@ -56,13 +58,10 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
-  const sampleImages = [
-    { label: isAr ? 'زيت زيتون ومائدة' : 'Huile d’Olive & Table', url: '/src/assets/images/grocery_olive_oil_1794130799863.jpg' },
-    { label: isAr ? 'شاي وسكر ومشروبات' : 'Thé, Sucre & Boissons', url: '/src/assets/images/grocery_moroccan_tea_1794130814562.jpg' },
-    { label: isAr ? 'كسكس ودقيق وبقوليات' : 'Couscous & Farine', url: '/src/assets/images/grocery_couscous_grains_1794130827700.jpg' },
-    { label: isAr ? 'حليب وجبن أحمر' : 'Lait & Fromage Rouge', url: '/src/assets/images/grocery_dairy_cheese_1794130841045.jpg' },
-    { label: isAr ? 'سردين معلب وهريسة' : 'Sardines & Harissa', url: '/src/assets/images/grocery_canned_sardines_1794130855776.jpg' }
-  ];
+  const sampleImages = PRESET_GROCERY_IMAGES.map((item) => ({
+    label: isAr ? item.labelAr : item.labelFr,
+    url: item.url
+  }));
 
   const paletteColors = ['#059669', '#2563EB', '#D97706', '#DC2626', '#7C3AED', '#DB2777', '#0D9488', '#475569'];
 
@@ -107,39 +106,46 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   } | null>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement>(null);
+  const lastInitKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (product) {
-      setName(product.name || '');
-      setNameEn(product.nameEn || '');
-      setPriceInput(product.price !== undefined && product.price !== null ? String(product.price) : '');
-      setCostPriceInput(product.costPrice !== undefined && product.costPrice !== null ? String(product.costPrice) : '');
-      setCategoryId(product.categoryId || categories[0]?.id || 'cat-all');
-      setUnitType(product.unitType || 'piece');
-      setStockInput(String(product.stock ?? 0));
-      setBarcode(product.barcode || '');
-      setSku(product.sku || '');
-      const sortedExistingBatches = product.batches ? sortBatchesFefo(product.batches) : [];
-      setBatches(sortedExistingBatches);
-      setExpiryDate(getEarliestExpiryFromBatches(sortedExistingBatches) || product.expiryDate || '');
-      setNewBatchQty('');
-      setNewBatchExpiry('');
-      setNewBatchLot('');
-      setImage(product.image || '');
-      setColor(product.color || '#059669');
-      setRepType(product.image ? 'image' : 'color');
-      setScalePlu(product.scalePlu || '');
-      setBoxChildProductId(product.boxChildProductId || '');
-      setUnitsPerBox(product.unitsPerBox ? String(product.unitsPerBox) : '');
-      setSemiWholesaleMinQty(product.semiWholesaleMinQty ? String(product.semiWholesaleMinQty) : '');
-      setSemiWholesalePrice(product.semiWholesalePrice ? String(product.semiWholesalePrice) : '');
-      setWholesaleMinQty(product.wholesaleMinQty ? String(product.wholesaleMinQty) : '');
-      setWholesalePrice(product.wholesalePrice ? String(product.wholesalePrice) : '');
-      setIsProcessingImage(false);
-      setIsLookingUpBarcode(false);
-      setBarcodeLookupNote(null);
+    if (!isOpen || !product) {
+      lastInitKeyRef.current = null;
+      return;
     }
-  }, [product, categories]);
+    if (lastInitKeyRef.current === product.id) return;
+    lastInitKeyRef.current = product.id;
+
+    setName(product.name || '');
+    setNameEn(product.nameEn || '');
+    setPriceInput(product.price !== undefined && product.price !== null ? String(product.price) : '');
+    setCostPriceInput(product.costPrice !== undefined && product.costPrice !== null ? String(product.costPrice) : '');
+    setCategoryId(product.categoryId || categories[0]?.id || 'cat-all');
+    setUnitType(product.unitType || 'piece');
+    setStockInput(String(product.stock ?? 0));
+    setBarcode(product.barcode || '');
+    setSku(product.sku || '');
+    const sortedExistingBatches = product.batches ? sortBatchesFefo(product.batches) : [];
+    setBatches(sortedExistingBatches);
+    setExpiryDate(getEarliestExpiryFromBatches(sortedExistingBatches) || product.expiryDate || '');
+    setNewBatchQty('');
+    setNewBatchExpiry('');
+    setNewBatchLot('');
+    const resolvedImg = resolveProductImageUrl(product.image);
+    setImage(resolvedImg);
+    setColor(product.color || '#059669');
+    setRepType(resolvedImg ? 'image' : 'color');
+    setScalePlu(product.scalePlu || '');
+    setBoxChildProductId(product.boxChildProductId || '');
+    setUnitsPerBox(product.unitsPerBox ? String(product.unitsPerBox) : '');
+    setSemiWholesaleMinQty(product.semiWholesaleMinQty ? String(product.semiWholesaleMinQty) : '');
+    setSemiWholesalePrice(product.semiWholesalePrice ? String(product.semiWholesalePrice) : '');
+    setWholesaleMinQty(product.wholesaleMinQty ? String(product.wholesaleMinQty) : '');
+    setWholesalePrice(product.wholesalePrice ? String(product.wholesalePrice) : '');
+    setIsProcessingImage(false);
+    setIsLookingUpBarcode(false);
+    setBarcodeLookupNote(null);
+  }, [isOpen, product, categories]);
 
   const handleLookupBarcode = async (targetCode?: string, forceFillName = false) => {
     if (isLookingUpBarcode) return;
@@ -298,7 +304,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       stock: safeStock,
       barcode: barcode.trim(),
       sku: sku.trim(),
-      image: repType === 'image' ? image : undefined,
+      image: repType === 'image' && image ? resolveProductImageUrl(image) : undefined,
       color: color,
       batches: sortedBatches.length > 0 ? sortedBatches : undefined,
       expiryDate: earliestBatchExpiry || (expiryDate ? expiryDate : undefined),
@@ -975,13 +981,23 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
               <div className="space-y-3">
                 {/* Active Photo Preview & Camera Buttons */}
                 <div className="flex items-center gap-3">
-                  <div className="w-20 h-20 rounded-2xl overflow-hidden bg-slate-200 dark:bg-slate-700 shrink-0 border border-slate-300 dark:border-slate-700">
-                    {image ? (
-                      <img src={image} alt="Preview" className="w-full h-full object-cover" />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-slate-400">
-                        <Tag className="w-8 h-8" />
-                      </div>
+                  <div className="relative w-20 h-20 rounded-2xl overflow-hidden bg-slate-200 dark:bg-slate-700 shrink-0 border border-slate-300 dark:border-slate-700">
+                    <ProductImageThumb
+                      src={image}
+                      alt={name || 'Preview'}
+                      color={color}
+                      fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
+                      className="w-full h-full object-cover"
+                    />
+                    {image && (
+                      <button
+                        type="button"
+                        onClick={() => setImage('')}
+                        title={isAr ? 'حذف الصورة' : 'Remove photo'}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
                     )}
                   </div>
 

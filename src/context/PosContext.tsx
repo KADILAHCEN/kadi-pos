@@ -96,8 +96,19 @@ import {
   saveLocalSnapshotToIDB,
   loadLocalSnapshotFromIDB,
   saveCloudBackupToIDB,
-  loadCloudBackupFromIDB
+  loadCloudBackupFromIDB,
+  loadCompressedOcrScansFromIndexedDB,
+  saveAllCompressedOcrScansToIndexedDB,
+  saveShiftsHistoryToIndexedDB,
+  loadProductImagesVault,
+  saveProductImagesVault,
+  applyVaultUpsertInMemory,
+  applyVaultRemovalInMemory,
+  purgeProductImageFromVault,
+  hydrateProductsWithImageVault,
+  ProductImagesVault
 } from '../utils/storage';
+import { getProductImageFingerprint, normalizeProductImageSrc } from '../utils/productImages';
 import { getExpenseCategoryLabel, getLocalTodayYMD } from '../utils/expenses';
 import { addBatchFefo, deductStockFefo } from '../utils/fefoBatches';
 import { matchEntityByName } from '../utils/darijaVoiceParser';
@@ -106,6 +117,7 @@ import { calculateTradeZakatSummary, ZakatSummary } from '../utils/zakat';
 import {
   buildProductCostMap,
   calculateSalesReport,
+  classifyProductStock,
   normalizeOrderFinancials,
   normalizeOrdersList
 } from '../utils/posLedgerMath';
@@ -177,6 +189,17 @@ import {
   parseUnifiedCatalogContent,
   prepareCatalogExportItems
 } from '../utils/catalogGmailExport';
+import {
+  CompleteAppBackupPayload,
+  CompleteBackupExtras,
+  CompleteBackupSummaryStats,
+  buildCompleteBackupHtml,
+  collectLocalBackupExtras,
+  computeCompleteBackupStats,
+  embedAllImagesInBackupPayload,
+  extractCompleteBackupPayload,
+  restoreLocalBackupExtras
+} from '../utils/completeBackup';
 
 export type AppTabId =
   | 'store_map'
@@ -609,9 +632,14 @@ interface PosContextType {
   }>;
 
   // Utilities
-  buildFullBackupObject: () => Record<string, unknown>;
+  buildFullBackupObject: () => CompleteAppBackupPayload;
+  buildCompleteUnifiedBackupObject: () => Promise<CompleteAppBackupPayload>;
   resetToDemoData: () => void;
   exportDatabaseJson: () => void;
+  exportCompleteAllInOneBackupFile: () => Promise<{
+    filename: string;
+    stats: CompleteBackupSummaryStats;
+  }>;
   importDatabaseJson: (jsonStr: string) => boolean;
   exportImagesBackupJson: () => {
     productImagesCount: number;
@@ -1356,25 +1384,73 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   );
 
   const [productsHydrated, setProductsHydrated] = useState(false);
+  const productsHydratedRef = useRef(false);
+  const productImagesVaultRef = useRef<ProductImagesVault>({});
   const categoriesHydratedRef = useRef(false);
+
+  const syncProductsIntoVault = (items: Product[]) => {
+    const entries = items
+      .filter((p) => Boolean(p && p.id && p.image))
+      .map((p) => ({
+        productId: p.id,
+        image: p.image,
+        updatedAt: p.updatedAt || Date.now()
+      }));
+    if (entries.length === 0) return;
+    const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, entries);
+    if (changed) {
+      productImagesVaultRef.current = nextVault;
+      void saveProductImagesVault(nextVault);
+    }
+  };
 
   useEffect(() => {
     // Request OS persistent storage so phone/Android doesn't evict IndexedDB under pressure
     void requestPersistentStorage();
-    // Check IndexedDB on mount for high-capacity 2000+ catalog, falling back to local/IDB cloud backup if empty
-    loadProductsFromIndexedDB().then(async (dbProducts) => {
-      if (Array.isArray(dbProducts) && dbProducts.length > 0) {
-        setProducts(dbProducts);
-      } else {
-        const cloudBackup =
-          loadLocalCloudBackup() || (await loadCloudBackupFromIDB<LocalStoreSyncPayload>());
-        if (cloudBackup && cloudBackup.products.length > 0) {
-          setProducts(cloudBackup.products);
-          void saveProductsToIndexedDB(cloudBackup.products);
+    // Load dedicated Image Vault + Products from IndexedDB BEFORE enabling product persistence
+    Promise.all([loadProductsFromIndexedDB(), loadProductImagesVault()]).then(
+      async ([dbProducts, loadedVault]) => {
+        productImagesVaultRef.current = loadedVault;
+
+        let resolvedProducts: Product[] | null = null;
+        if (Array.isArray(dbProducts) && dbProducts.length > 0) {
+          resolvedProducts = dbProducts;
+        } else {
+          const cloudBackup =
+            loadLocalCloudBackup() || (await loadCloudBackupFromIDB<LocalStoreSyncPayload>());
+          if (cloudBackup && cloudBackup.products.length > 0) {
+            resolvedProducts = cloudBackup.products;
+          }
         }
+
+        const baseProducts = resolvedProducts ?? latestProductsRef.current;
+        const hydrated = hydrateProductsWithImageVault(baseProducts, loadedVault);
+        const { nextVault, changed } = applyVaultUpsertInMemory(
+          loadedVault,
+          hydrated
+            .filter((p) => Boolean(p.id && p.image))
+            .map((p) => ({
+              productId: p.id,
+              image: p.image,
+              updatedAt: p.updatedAt || Date.now()
+            }))
+        );
+        if (changed) {
+          productImagesVaultRef.current = nextVault;
+          void saveProductImagesVault(nextVault);
+        }
+
+        productsHydratedRef.current = true;
+        if (resolvedProducts || hydrated !== baseProducts) {
+          setProducts(hydrated);
+          void saveProductsToIndexedDB(hydrated);
+        } else {
+          // Ensure IDB has the hydrated initial catalog when completely empty
+          void saveProductsToIndexedDB(hydrated);
+        }
+        setProductsHydrated(true);
       }
-      setProductsHydrated(true);
-    });
+    );
     loadCategoriesFromIndexedDB().then((dbCats) => {
       if (Array.isArray(dbCats) && dbCats.length > 0) {
         setCategories(dbCats);
@@ -1389,6 +1465,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, []);
 
   useEffect(() => {
+    // Guard against mount overwrite race before IndexedDB + Image Vault finish loading
+    if (!productsHydratedRef.current) return;
     // Persist to IndexedDB (supports 2000+ to 50000+ items without quota limit)
     saveProductsToIndexedDB(products);
     if (products.length <= 500) {
@@ -1408,7 +1486,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const timestamp = Date.now();
     const newItems: Product[] = generated.map((it, idx) => ({
       ...it,
-      id: `prod-bulk-${timestamp}-${idx}`
+      id: `prod-bulk-${timestamp}-${idx}`,
+      image: normalizeProductImageSrc(it.image)
     }));
 
     const extendedCats: Category[] = [
@@ -1425,6 +1504,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     setCategories(extendedCats);
     setProducts(newItems);
+    syncProductsIntoVault(newItems);
     saveProductsToIndexedDB(newItems);
     playSound('success');
   };
@@ -1477,12 +1557,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         };
       }
     }
+    const nowTs = Date.now();
+    const normalizedImage = normalizeProductImageSrc(productData.image);
     const newProduct: Product = {
       ...productData,
-      id: `prod-${Date.now()}`,
-      updatedAt: Date.now()
+      image: normalizedImage,
+      id: `prod-${nowTs}`,
+      updatedAt: nowTs
     };
     clearDeletedProductTombstone(newProduct.id, newProduct.barcode);
+    if (normalizedImage) {
+      const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
+        { productId: newProduct.id, image: normalizedImage, updatedAt: nowTs }
+      ]);
+      if (changed) {
+        productImagesVaultRef.current = nextVault;
+        void saveProductImagesVault(nextVault);
+      }
+    }
     setProducts((prev) => [newProduct, ...prev]);
     if (newProduct.stock > 0) {
       markMatchingShopEarArrivedInternal(newProduct);
@@ -1494,6 +1586,27 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateProduct = (id: string, updated: Partial<Product>) => {
     const prevProd = products.find((p) => p.id === id);
     const nowTs = Date.now();
+    const hasExplicitImageField = Object.prototype.hasOwnProperty.call(updated, 'image');
+    const normalizedUpdatedImage = hasExplicitImageField
+      ? normalizeProductImageSrc(updated.image)
+      : undefined;
+
+    if (hasExplicitImageField) {
+      if (normalizedUpdatedImage) {
+        const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
+          { productId: id, image: normalizedUpdatedImage, updatedAt: nowTs }
+        ]);
+        if (changed) {
+          productImagesVaultRef.current = nextVault;
+          void saveProductImagesVault(nextVault);
+        }
+      } else {
+        const nextVault = applyVaultRemovalInMemory(productImagesVaultRef.current, id, nowTs);
+        productImagesVaultRef.current = nextVault;
+        void saveProductImagesVault(nextVault);
+      }
+    }
+
     const resolvedNeedsPrice =
       updated.needsPriceSetup !== undefined
         ? updated.needsPriceSetup
@@ -1503,7 +1616,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setProducts((prev) =>
       prev.map((p) =>
         p.id === id
-          ? { ...p, ...updated, needsPriceSetup: resolvedNeedsPrice, updatedAt: nowTs }
+          ? {
+              ...p,
+              ...updated,
+              ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
+              needsPriceSetup: resolvedNeedsPrice,
+              updatedAt: nowTs
+            }
           : p
       )
     );
@@ -2563,6 +2682,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const deleteProduct = (id: string) => {
     const target = latestProductsRef.current.find((p) => p.id === id);
     recordDeletedProductTombstone(id, target?.barcode);
+    if (id in productImagesVaultRef.current) {
+      const nextVault = { ...productImagesVaultRef.current };
+      delete nextVault[id];
+      productImagesVaultRef.current = nextVault;
+    }
+    void purgeProductImageFromVault(id, productImagesVaultRef.current);
     setProducts((prev) => prev.filter((p) => p.id !== id));
   };
 
@@ -2609,6 +2734,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         id: `prod-import-${timestamp}-${idx}`
       }));
       setProducts(formatted);
+      syncProductsIntoVault(formatted);
       addedCount = formatted.length;
 
       formatted.forEach((p, idx) => {
@@ -2696,6 +2822,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
 
       setProducts(updatedList);
+      syncProductsIntoVault(updatedList);
     } else {
       // Append mode
       const appendedList: Product[] = items.map((it, idx) => ({
@@ -2703,6 +2830,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         id: `prod-app-${timestamp}-${idx}`
       }));
       setProducts((prev) => [...appendedList, ...prev]);
+      syncProductsIntoVault(appendedList);
       addedCount = appendedList.length;
 
       appendedList.forEach((p, idx) => {
@@ -3675,7 +3803,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const lowStockProducts = useMemo(() => {
     return products
-      .filter((p) => p.stock < 5 || (p.lowStockThreshold > 0 && p.stock <= p.lowStockThreshold))
+      .filter((p) => classifyProductStock(p) !== 'healthy')
       .sort((a, b) => {
         if (a.stock <= 0 && b.stock > 0) return -1;
         if (b.stock <= 0 && a.stock > 0) return 1;
@@ -7332,8 +7460,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   });
 
-  const buildFullBackupObject = () => ({
-    version: '1.1',
+  const buildFullBackupObject = (): CompleteAppBackupPayload => ({
+    format: 'KadiPOS_Complete_Backup_v2',
+    version: '2.0',
     exportedAt: new Date().toISOString(),
     settings,
     products,
@@ -7354,50 +7483,108 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     activityLogs,
     theftAlerts,
     stocktakeHistory,
-    shiftsHistory: [currentShift, ...shiftsHistory],
+    stockMovements,
+    currentShift,
+    shiftsHistory,
+    currentEmergencySession,
     emergencySessions,
     dailyVisitorsByDate,
-    shopEarRequests
+    shopEarRequests,
+    heldTickets,
+    cart,
+    offlineSalesQueue,
+    users,
+    currentUserId,
+    cloudSecurityConfig,
+    compressedOcrScans: [],
+    extras: collectLocalBackupExtras()
   });
 
-  // Export & Import Database JSON
+  const buildCompleteUnifiedBackupObject = async (): Promise<CompleteAppBackupPayload> => {
+    const base = buildFullBackupObject();
+    const compressedOcrScans = await loadCompressedOcrScansFromIndexedDB().catch(() => []);
+    return embedAllImagesInBackupPayload({
+      ...base,
+      compressedOcrScans
+    });
+  };
+
+  // Export & Import Full Unified Database (JSON or All-in-One HTML+JSON)
   const exportDatabaseJson = () => {
     const nowIso = new Date().toISOString();
-    const backup = buildFullBackupObject();
-    void saveOrShareFileToDevice({
-      content: JSON.stringify(backup, null, 2),
-      filename: `kadi_pos_backup_${nowIso.slice(0, 10)}.json`,
-      mimeType: 'application/json;charset=utf-8',
-      title: `نسخة Kadi POS - ${settings.storeName}`
+    void (async () => {
+      const backup = await buildCompleteUnifiedBackupObject();
+      await saveOrShareFileToDevice({
+        content: JSON.stringify(backup, null, 2),
+        filename: `kadi_pos_backup_${nowIso.slice(0, 10)}.json`,
+        mimeType: 'application/json;charset=utf-8',
+        title: `نسخة Kadi POS الشاملة - ${settings.storeName}`
+      });
+      updateSettings({ lastBackupAt: nowIso });
+      if (settings.enableSoundEffects) playSound('success');
+    })();
+  };
+
+  const exportCompleteAllInOneBackupFile = async (): Promise<{
+    filename: string;
+    stats: CompleteBackupSummaryStats;
+  }> => {
+    const nowIso = new Date().toISOString();
+    const backup = await buildCompleteUnifiedBackupObject();
+    const stats = computeCompleteBackupStats(backup);
+    const html = buildCompleteBackupHtml(backup);
+    const filename = `KadiPOS_Complete_Backup_${nowIso.slice(0, 10)}.html`;
+    await saveOrShareFileToDevice({
+      content: html,
+      filename,
+      mimeType: 'text/html;charset=utf-8',
+      title: `النسخة الاحتياطية الشاملة - ${settings.storeName}`,
+      dispatchReadyEvent: true
     });
     updateSettings({ lastBackupAt: nowIso });
     if (settings.enableSoundEffects) playSound('success');
+    return { filename, stats };
   };
 
   const importDatabaseJson = (jsonStr: string): boolean => {
     try {
-      const data = JSON.parse(jsonStr);
+      const data = extractCompleteBackupPayload(jsonStr);
+      if (!data) return false;
+
       if (data.products && Array.isArray(data.products)) {
-        setProducts(data.products);
-        void saveProductsToIndexedDB(data.products);
+        const nextProducts = hydrateProductsWithImageVault(
+          (data.products as Product[]).map((p) =>
+            p && p.image ? { ...p, image: normalizeProductImageSrc(p.image) } : p
+          ),
+          productImagesVaultRef.current
+        );
+        nextProducts.forEach((p) => {
+          if (p && p.id) clearDeletedProductTombstone(p.id, p.barcode);
+        });
+        setProducts(nextProducts);
+        syncProductsIntoVault(nextProducts);
+        void saveProductsToIndexedDB(nextProducts);
       }
       if (data.categories && Array.isArray(data.categories)) {
-        setCategories(data.categories);
-        void saveCategoriesToIndexedDB(data.categories);
+        const nextCategories = data.categories as Category[];
+        setCategories(nextCategories);
+        void saveCategoriesToIndexedDB(nextCategories);
       }
       if (data.customers && Array.isArray(data.customers)) {
-        data.customers.forEach((c: Customer) => {
+        const nextCustomers = data.customers as Customer[];
+        nextCustomers.forEach((c) => {
           if (c && c.id) clearDeletedCustomerTombstone(c.id);
         });
-        setCustomers(data.customers);
-        void saveCustomersToIndexedDB(data.customers);
+        setCustomers(nextCustomers);
+        void saveCustomersToIndexedDB(nextCustomers);
       }
       if (data.creditTransactions && Array.isArray(data.creditTransactions)) {
-        data.creditTransactions.forEach((tx: CreditTransaction) => {
+        const nextTxs = data.creditTransactions as CreditTransaction[];
+        nextTxs.forEach((tx) => {
           if (tx && tx.id) clearDeletedCreditTxTombstone(tx.id);
         });
-        setCreditTransactions(data.creditTransactions);
-        void saveCreditTransactionsToIndexedDB(data.creditTransactions);
+        setCreditTransactions(nextTxs);
+        void saveCreditTransactionsToIndexedDB(nextTxs);
       }
       const importedNormalizedSettings =
         data.settings && isPlainRecord(data.settings)
@@ -7407,22 +7594,25 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setSettings(importedNormalizedSettings);
       }
       if (data.orders && Array.isArray(data.orders)) {
-        const importProducts = Array.isArray(data.products) ? data.products : products;
-        const normOrders = normalizeOrdersList(data.orders, importProducts);
+        const importProducts = Array.isArray(data.products) ? (data.products as Product[]) : products;
+        const normOrders = normalizeOrdersList(data.orders as Order[], importProducts);
         setOrders(normOrders);
         void saveOrdersToIndexedDB(normOrders);
       }
       if (data.expenses && Array.isArray(data.expenses)) {
-        setExpenses(data.expenses);
-        void saveExpensesToIndexedDB(data.expenses);
+        const nextExpenses = data.expenses as Expense[];
+        setExpenses(nextExpenses);
+        void saveExpensesToIndexedDB(nextExpenses);
       }
       if (data.supplierInvoices && Array.isArray(data.supplierInvoices)) {
-        setSupplierInvoices(data.supplierInvoices);
-        void saveSupplierInvoicesToIndexedDB(data.supplierInvoices);
+        const nextInvoices = data.supplierInvoices as SupplierInvoice[];
+        setSupplierInvoices(nextInvoices);
+        void saveSupplierInvoicesToIndexedDB(nextInvoices);
       }
       if (data.suppliers && Array.isArray(data.suppliers)) {
-        setSuppliers(data.suppliers);
-        void saveSuppliersToIndexedDB(data.suppliers);
+        const nextSuppliers = data.suppliers as SupplierProfile[];
+        setSuppliers(nextSuppliers);
+        void saveSuppliersToIndexedDB(nextSuppliers);
       }
       if (data.remiseBox && isPlainRecord(data.remiseBox)) {
         const rb = data.remiseBox as Partial<RemiseBoxData>;
@@ -7433,12 +7623,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         window.dispatchEvent(new CustomEvent('kadi:remise-box-updated'));
       }
       if (data.deliveryZones && Array.isArray(data.deliveryZones)) {
-        setDeliveryZones(data.deliveryZones);
-        void saveDeliveryZonesToIndexedDB(data.deliveryZones);
+        const nextZones = data.deliveryZones as DeliveryZone[];
+        setDeliveryZones(nextZones);
+        void saveDeliveryZonesToIndexedDB(nextZones);
       }
       if (data.remoteOrders && Array.isArray(data.remoteOrders)) {
-        setRemoteOrders(data.remoteOrders);
-        void saveRemoteOrdersToIndexedDB(data.remoteOrders);
+        const nextRemoteOrders = data.remoteOrders as RemoteOrder[];
+        setRemoteOrders(nextRemoteOrders);
+        void saveRemoteOrdersToIndexedDB(nextRemoteOrders);
       }
       if (data.cpuRecords && Array.isArray(data.cpuRecords)) {
         const hadLegacyBrackets =
@@ -7448,30 +7640,97 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           isLegacyDefaultCnssBrackets(
             (data.settings.cpuSettings as Partial<CpuTaxSettings>).cnssBrackets
           );
+        const rawCpu = data.cpuRecords as CpuQuarterRecord[];
         const importedCpuRecs =
           hadLegacyBrackets && importedNormalizedSettings?.cpuSettings
-            ? reconcileCpuRecordsList(data.cpuRecords, importedNormalizedSettings.cpuSettings)
-            : data.cpuRecords;
+            ? reconcileCpuRecordsList(rawCpu, importedNormalizedSettings.cpuSettings)
+            : rawCpu;
         setCpuRecords(importedCpuRecs);
         void saveCpuRecordsToIndexedDB(importedCpuRecs);
       }
-      if (data.branches && Array.isArray(data.branches)) {
-        setBranches(data.branches);
+      if (data.stockMovements && Array.isArray(data.stockMovements)) {
+        const nextMoves = data.stockMovements as StockMovement[];
+        setStockMovements(nextMoves);
+        void saveStockMovementsToIndexedDB(nextMoves);
       }
-      if (data.branchTransfers && Array.isArray(data.branchTransfers)) {
-        setBranchTransfers(data.branchTransfers);
+      if (data.currentShift && isPlainRecord(data.currentShift)) {
+        setCurrentShift(data.currentShift as unknown as Shift);
       }
-      if (data.activityLogs && Array.isArray(data.activityLogs)) {
-        setActivityLogs(data.activityLogs);
+      if (data.shiftsHistory && Array.isArray(data.shiftsHistory)) {
+        const curShiftId =
+          data.currentShift && isPlainRecord(data.currentShift) && typeof data.currentShift.id === 'string'
+            ? data.currentShift.id
+            : null;
+        const rawShifts = (data.shiftsHistory as Shift[]).filter(
+          (s) => s && typeof s === 'object' && (!curShiftId || s.id !== curShiftId)
+        );
+        // Handle legacy v1.1 backups that packed currentShift at index 0 of shiftsHistory without a separate currentShift field
+        if (!data.currentShift && rawShifts.length > 0 && rawShifts[0].status === 'open') {
+          setCurrentShift(rawShifts[0]);
+          const restShifts = rawShifts.slice(1);
+          setShiftsHistory(restShifts);
+          void saveShiftsHistoryToIndexedDB(restShifts);
+        } else {
+          setShiftsHistory(rawShifts);
+          void saveShiftsHistoryToIndexedDB(rawShifts);
+        }
       }
-      if (data.theftAlerts && Array.isArray(data.theftAlerts)) {
-        setTheftAlerts(data.theftAlerts);
-      }
-      if (data.stocktakeHistory && Array.isArray(data.stocktakeHistory)) {
-        setStocktakeHistory(data.stocktakeHistory);
+      if (data.currentEmergencySession && isPlainRecord(data.currentEmergencySession)) {
+        setCurrentEmergencySession(data.currentEmergencySession as unknown as EmergencyOpeningSession);
+      } else if (data.currentEmergencySession === null) {
+        setCurrentEmergencySession(null);
       }
       if (data.emergencySessions && Array.isArray(data.emergencySessions)) {
-        setEmergencySessions(data.emergencySessions);
+        setEmergencySessions(data.emergencySessions as EmergencyOpeningSession[]);
+      }
+      if (data.heldTickets && Array.isArray(data.heldTickets)) {
+        setHeldTickets(data.heldTickets as HeldTicket[]);
+      }
+      if (data.cart && Array.isArray(data.cart)) {
+        setCart(data.cart as CartItem[]);
+      }
+      if (data.offlineSalesQueue && Array.isArray(data.offlineSalesQueue)) {
+        const nextQueue = data.offlineSalesQueue as OfflineSaleQueueItem[];
+        setOfflineSalesQueue(nextQueue);
+        offlineQueueRef.current = nextQueue;
+        void saveOfflineSalesQueue(nextQueue);
+      }
+      if (data.users && Array.isArray(data.users) && data.users.length > 0) {
+        const nextUsers = data.users as AppUser[];
+        setUsers(nextUsers);
+        if (
+          typeof data.currentUserId === 'string' &&
+          nextUsers.some((u) => u.id === data.currentUserId)
+        ) {
+          setCurrentUserIdState(data.currentUserId);
+        }
+      }
+      if (data.cloudSecurityConfig && isPlainRecord(data.cloudSecurityConfig)) {
+        setCloudSecurityConfig(
+          data.cloudSecurityConfig as {
+            mahalPinHash?: string;
+            managerPinHash?: string;
+            updatedAt?: number;
+          }
+        );
+      }
+      if (data.compressedOcrScans && Array.isArray(data.compressedOcrScans)) {
+        void saveAllCompressedOcrScansToIndexedDB(data.compressedOcrScans);
+      }
+      if (data.branches && Array.isArray(data.branches)) {
+        setBranches(data.branches as Branch[]);
+      }
+      if (data.branchTransfers && Array.isArray(data.branchTransfers)) {
+        setBranchTransfers(data.branchTransfers as BranchTransfer[]);
+      }
+      if (data.activityLogs && Array.isArray(data.activityLogs)) {
+        setActivityLogs(data.activityLogs as ActivityLogItem[]);
+      }
+      if (data.theftAlerts && Array.isArray(data.theftAlerts)) {
+        setTheftAlerts(data.theftAlerts as TheftAlertItem[]);
+      }
+      if (data.stocktakeHistory && Array.isArray(data.stocktakeHistory)) {
+        setStocktakeHistory(data.stocktakeHistory as StocktakeSessionRecord[]);
       }
       if (data.dailyVisitorsByDate && isPlainRecord(data.dailyVisitorsByDate)) {
         const cleanVisitors: Record<string, number> = {};
@@ -7483,11 +7742,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setDailyVisitorsByDate(cleanVisitors);
       }
       if (data.shopEarRequests && Array.isArray(data.shopEarRequests)) {
-        setShopEarRequests(data.shopEarRequests);
+        setShopEarRequests(data.shopEarRequests as ShopEarRequest[]);
       }
       if (data.activeBranchId && typeof data.activeBranchId === 'string') {
         setActiveBranchIdState(data.activeBranchId);
       }
+      if (data.extras && isPlainRecord(data.extras)) {
+        restoreLocalBackupExtras(data.extras as CompleteBackupExtras);
+      }
+      if (settings.enableSoundEffects) playSound('success');
       return true;
     } catch {
       return false;
@@ -7598,44 +7861,60 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         return { success: false, restoredProducts: 0, restoredCategories: 0, restoredLogo: false };
       }
 
-      const byId = new Map<string, { image: string; color?: string }>();
-      const byBarcode = new Map<string, { image: string; color?: string }>();
-      const bySku = new Map<string, { image: string; color?: string }>();
-      const byName = new Map<string, { image: string; color?: string }>();
+      type ImageBackupMatch = { image: string; color?: string };
+      const byId = new Map<string, ImageBackupMatch>();
+      const byBarcode = new Map<string, ImageBackupMatch | null>();
+      const bySku = new Map<string, ImageBackupMatch | null>();
+      const byName = new Map<string, ImageBackupMatch | null>();
+
+      const setUniqueImageLookup = (
+        map: Map<string, ImageBackupMatch | null>,
+        rawKey: unknown,
+        val: ImageBackupMatch,
+        lowercase = false
+      ) => {
+        if (typeof rawKey !== 'string') return;
+        const clean = lowercase ? rawKey.trim().toLowerCase() : rawKey.trim();
+        if (!clean) return;
+        if (!map.has(clean)) map.set(clean, val);
+        else map.set(clean, null); // ambiguous key -> never cross-contaminate
+      };
 
       rawProductEntries.forEach((entry) => {
         if (!entry || typeof entry !== 'object') return;
-        const img = typeof entry.image === 'string' ? entry.image.trim() : '';
+        const img = typeof entry.image === 'string' ? normalizeProductImageSrc(entry.image) || '' : '';
         if (!img) return;
-        const val = {
+        const val: ImageBackupMatch = {
           image: img,
           color: typeof entry.color === 'string' && entry.color.trim() ? entry.color.trim() : undefined
         };
         if (typeof entry.id === 'string' && entry.id.trim()) byId.set(entry.id.trim(), val);
-        if (typeof entry.barcode === 'string' && entry.barcode.trim()) {
-          byBarcode.set(entry.barcode.trim(), val);
-        }
-        if (typeof entry.sku === 'string' && entry.sku.trim()) {
-          bySku.set(entry.sku.trim().toLowerCase(), val);
-        }
-        if (typeof entry.name === 'string' && entry.name.trim()) {
-          byName.set(entry.name.trim().toLowerCase(), val);
-        }
-        if (typeof entry.nameEn === 'string' && entry.nameEn.trim()) {
-          byName.set(entry.nameEn.trim().toLowerCase(), val);
-        }
+        setUniqueImageLookup(byBarcode, entry.barcode, val, false);
+        setUniqueImageLookup(bySku, entry.sku, val, true);
+        setUniqueImageLookup(byName, entry.name, val, true);
+        setUniqueImageLookup(byName, entry.nameEn, val, true);
+      });
+
+      const localNameCount = new Map<string, number>();
+      products.forEach((p) => {
+        const k = p.name.trim().toLowerCase();
+        if (k) localNameCount.set(k, (localNameCount.get(k) || 0) + 1);
       });
 
       let restoredProducts = 0;
       if (byId.size > 0 || byBarcode.size > 0 || bySku.size > 0 || byName.size > 0) {
         const nowMs = Date.now();
         const nextProducts = products.map((p) => {
-          const match =
-            byId.get(p.id) ||
-            (p.barcode ? byBarcode.get(p.barcode.trim()) : undefined) ||
-            (p.sku ? bySku.get(p.sku.trim().toLowerCase()) : undefined) ||
-            byName.get(p.name.trim().toLowerCase()) ||
-            (p.nameEn ? byName.get(p.nameEn.trim().toLowerCase()) : undefined);
+          const idMatch = byId.get(p.id);
+          const bcMatch = p.barcode ? byBarcode.get(p.barcode.trim()) ?? undefined : undefined;
+          const skuMatch = p.sku ? bySku.get(p.sku.trim().toLowerCase()) ?? undefined : undefined;
+          const cleanName = p.name.trim().toLowerCase();
+          const isUniqueLocalName = (localNameCount.get(cleanName) || 0) === 1;
+          const nameMatch = isUniqueLocalName
+            ? byName.get(cleanName) ||
+              (p.nameEn ? byName.get(p.nameEn.trim().toLowerCase()) : undefined)
+            : undefined;
+          const match = idMatch || bcMatch || skuMatch || nameMatch;
           if (!match) return p;
           if (p.image === match.image) return p;
           restoredProducts++;
@@ -7648,6 +7927,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         });
         if (restoredProducts > 0) {
           setProducts(nextProducts);
+          syncProductsIntoVault(nextProducts);
+          void saveProductsToIndexedDB(nextProducts);
         }
       }
 
@@ -7816,7 +8097,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (mode === 'replace_catalog') {
       const nextProducts: Product[] = parsed.products.map((it, idx) => {
         const catId = resolveCategoryId(it.categoryName, it.categoryId);
-        if (it.imageDataUrl) imagesRestored++;
+        const normImg = normalizeProductImageSrc(it.imageDataUrl);
+        if (normImg) imagesRestored++;
         added++;
         clearDeletedProductTombstone(it.id, it.barcode);
         return {
@@ -7835,37 +8117,58 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           stock: it.stock,
           lowStockThreshold: it.lowStockThreshold || 5,
           unitType: (it.unitType as UnitType) || 'piece',
-          image: it.imageDataUrl,
+          image: normImg,
           updatedAt: nowMs
         };
       });
       setCategories(workingCats);
       void saveCategoriesToIndexedDB(workingCats);
       setProducts(nextProducts);
+      syncProductsIntoVault(nextProducts);
       void saveProductsToIndexedDB(nextProducts);
       if (settings.enableSoundEffects) playSound('success');
       return { success: true, added, updated, imagesRestored };
     }
 
     const nextProducts = [...products];
+    const idxById = new Map<string, number>();
+    const idxByBarcode = new Map<string, number | null>();
+    const idxBySku = new Map<string, number | null>();
+    const idxByName = new Map<string, number | null>();
+    nextProducts.forEach((p, i) => {
+      idxById.set(p.id, i);
+      const bc = (p.barcode || '').trim();
+      if (bc) idxByBarcode.set(bc, idxByBarcode.has(bc) ? null : i);
+      const sk = (p.sku || '').trim().toLowerCase();
+      if (sk) idxBySku.set(sk, idxBySku.has(sk) ? null : i);
+      const nm = (p.name || '').trim().toLowerCase();
+      if (nm) idxByName.set(nm, idxByName.has(nm) ? null : i);
+    });
+
+    const addedProducts: Product[] = [];
     parsed.products.forEach((it, idx) => {
       const catId = resolveCategoryId(it.categoryName, it.categoryId);
       const cleanBarcode = (it.barcode || '').trim();
       const cleanSku = (it.sku || '').trim().toLowerCase();
       const cleanName = it.name.trim().toLowerCase();
+      const normImg = normalizeProductImageSrc(it.imageDataUrl);
 
-      const matchIdx = nextProducts.findIndex(
-        (p) =>
-          p.id === it.id ||
-          (cleanBarcode && p.barcode && p.barcode.trim() === cleanBarcode) ||
-          (cleanSku && p.sku && p.sku.trim().toLowerCase() === cleanSku) ||
-          p.name.trim().toLowerCase() === cleanName
-      );
+      // Strict tiered lookup: id -> unique barcode -> unique sku -> unique name
+      let matchIdx = -1;
+      if (it.id && idxById.has(it.id)) {
+        matchIdx = idxById.get(it.id)!;
+      } else if (cleanBarcode && idxByBarcode.get(cleanBarcode) != null) {
+        matchIdx = idxByBarcode.get(cleanBarcode)!;
+      } else if (cleanSku && idxBySku.get(cleanSku) != null) {
+        matchIdx = idxBySku.get(cleanSku)!;
+      } else if (cleanName && idxByName.get(cleanName) != null) {
+        matchIdx = idxByName.get(cleanName)!;
+      }
 
       if (matchIdx >= 0) {
         const prevProd = nextProducts[matchIdx];
-        const nextImg = it.imageDataUrl || prevProd.image;
-        if (it.imageDataUrl && it.imageDataUrl !== prevProd.image) {
+        const nextImg = normImg || prevProd.image;
+        if (normImg && normImg !== prevProd.image) {
           imagesRestored++;
         }
         updated++;
@@ -7891,7 +8194,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         };
       } else {
         added++;
-        if (it.imageDataUrl) imagesRestored++;
+        if (normImg) imagesRestored++;
         const newProd: Product = {
           id: it.id || `prod-uni-${nowMs}-${idx}`,
           name: it.name,
@@ -7908,18 +8211,20 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           stock: it.stock,
           lowStockThreshold: it.lowStockThreshold || 5,
           unitType: (it.unitType as UnitType) || 'piece',
-          image: it.imageDataUrl,
+          image: normImg,
           updatedAt: nowMs
         };
         clearDeletedProductTombstone(newProd.id, newProd.barcode);
-        nextProducts.unshift(newProd);
+        addedProducts.push(newProd);
       }
     });
 
+    const finalProducts = addedProducts.length > 0 ? [...addedProducts, ...nextProducts] : nextProducts;
     setCategories(workingCats);
     void saveCategoriesToIndexedDB(workingCats);
-    setProducts(nextProducts);
-    void saveProductsToIndexedDB(nextProducts);
+    setProducts(finalProducts);
+    syncProductsIntoVault(finalProducts);
+    void saveProductsToIndexedDB(finalProducts);
     if (settings.enableSoundEffects) playSound('success');
     return { success: true, added, updated, imagesRestored };
   };
@@ -8338,25 +8643,35 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           locallyDeletedCreditTxs: loadDeletedCreditTxTombstones()
         });
 
-        saveLocalCloudBackup(merged);
-        void saveCloudBackupToIDB(merged);
+        const hydratedMergedProducts = hydrateProductsWithImageVault(
+          merged.products,
+          productImagesVaultRef.current
+        );
+        syncProductsIntoVault(hydratedMergedProducts);
+        const mergedWithVault =
+          hydratedMergedProducts !== merged.products
+            ? { ...merged, products: hydratedMergedProducts }
+            : merged;
+
+        saveLocalCloudBackup(mergedWithVault);
+        void saveCloudBackupToIDB(mergedWithVault);
         if (!meta.fromCache) {
-          saveKnownCloudProductIds(merged.products.map((p) => p.id));
+          saveKnownCloudProductIds(hydratedMergedProducts.map((p) => p.id));
         }
 
         // Compare if merged data introduces updates not yet reflected in local React state
         const prodChanged =
-          merged.products.length !== latestProductsRef.current.length ||
+          hydratedMergedProducts.length !== latestProductsRef.current.length ||
           JSON.stringify(
-            merged.products.map(
+            hydratedMergedProducts.map(
               (p) =>
-                `${p.id}:${p.stock}:${p.price}:${p.costPrice}:${p.name}:${p.barcode || ''}:${p.categoryId || ''}:${p.lowStockThreshold}:${p.expiryDate || ''}:${p.unitType || ''}:${p.updatedAt || 0}`
+                `${p.id}:${p.stock}:${p.price}:${p.costPrice}:${p.name}:${p.barcode || ''}:${p.categoryId || ''}:${p.lowStockThreshold}:${p.expiryDate || ''}:${p.unitType || ''}:${p.color || ''}:${getProductImageFingerprint(p.image)}:${p.updatedAt || 0}`
             )
           ) !==
             JSON.stringify(
               latestProductsRef.current.map(
                 (p) =>
-                  `${p.id}:${p.stock}:${p.price}:${p.costPrice}:${p.name}:${p.barcode || ''}:${p.categoryId || ''}:${p.lowStockThreshold}:${p.expiryDate || ''}:${p.unitType || ''}:${p.updatedAt || 0}`
+                  `${p.id}:${p.stock}:${p.price}:${p.costPrice}:${p.name}:${p.barcode || ''}:${p.categoryId || ''}:${p.lowStockThreshold}:${p.expiryDate || ''}:${p.unitType || ''}:${p.color || ''}:${getProductImageFingerprint(p.image)}:${p.updatedAt || 0}`
               )
             );
 
@@ -8526,10 +8841,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
           // Update signature cache before React renders so local mutation detector stays clean
           const nextProdSigs = new Map<string, string>();
-          merged.products.forEach((p) => {
+          hydratedMergedProducts.forEach((p) => {
             nextProdSigs.set(
               p.id,
-              `${p.name}|${p.price}|${p.costPrice}|${p.stock}|${p.lowStockThreshold}|${p.barcode || ''}|${p.categoryId || ''}|${p.expiryDate || ''}|${p.unitType || ''}|${p.batches?.length || 0}`
+              `${p.name}|${p.price}|${p.costPrice}|${p.stock}|${p.lowStockThreshold}|${p.barcode || ''}|${p.categoryId || ''}|${p.expiryDate || ''}|${p.unitType || ''}|${p.batches?.length || 0}|${p.color || ''}|${getProductImageFingerprint(p.image)}`
             );
             if (p.updatedAt) prevItemSigsRef.current.productUpdatedAt.set(p.id, p.updatedAt);
           });
@@ -8625,11 +8940,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           }
 
           if (prodChanged) {
-            setProducts(merged.products);
-            void saveProductsToIndexedDB(merged.products);
+            setProducts(hydratedMergedProducts);
+            void saveProductsToIndexedDB(hydratedMergedProducts);
           }
           if (salesChanged) {
-            const normOrders = normalizeOrdersList(merged.sales, merged.products || products);
+            const normOrders = normalizeOrdersList(merged.sales, hydratedMergedProducts || products);
             setOrders(normOrders);
             void saveOrdersToIndexedDB(normOrders);
           }
@@ -8806,7 +9121,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     let productsModifiedCount = 0;
     let firstChangedProductName = '';
     products.forEach((p) => {
-      const sig = `${p.name}|${p.price}|${p.costPrice}|${p.stock}|${p.lowStockThreshold}|${p.barcode || ''}|${p.categoryId || ''}|${p.expiryDate || ''}|${p.unitType || ''}|${p.batches?.length || 0}`;
+      const sig = `${p.name}|${p.price}|${p.costPrice}|${p.stock}|${p.lowStockThreshold}|${p.barcode || ''}|${p.categoryId || ''}|${p.expiryDate || ''}|${p.unitType || ''}|${p.batches?.length || 0}|${p.color || ''}|${getProductImageFingerprint(p.image)}`;
       nextProdSigs.set(p.id, sig);
       if (sigs.initialized && sigs.products.get(p.id) !== sig) {
         productsModifiedCount++;
@@ -9973,8 +10288,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         fetchCloudMonthlyArchivesList,
         restoreMonthFromCloudArchive,
         buildFullBackupObject,
+        buildCompleteUnifiedBackupObject,
         resetToDemoData,
         exportDatabaseJson,
+        exportCompleteAllInOneBackupFile,
         importDatabaseJson,
         exportImagesBackupJson,
         importImagesBackupJson,

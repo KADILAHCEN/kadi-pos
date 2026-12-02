@@ -22,11 +22,24 @@ import {
   allocateSupplierFifoPayment,
   calculateCustomerCreditBalance,
   calculateOrderSalesMetrics,
+  calculateOrderItemBreakdowns,
   calculateSalesReport,
   calculateInventoryReport,
+  classifyProductStock,
   normalizeOrderFinancials
 } from '../posLedgerMath';
-import { computeExpenseMetrics, getLocalTodayYMD } from '../expenses';
+import { computeExpenseMetrics, getLocalTodayYMD, toLocalDateYMD } from '../expenses';
+import {
+  BUNDLED_GROCERY_IMAGES,
+  resolveProductImageUrl,
+  normalizeProductImageSrc
+} from '../productImages';
+import {
+  applyVaultRemovalInMemory,
+  applyVaultUpsertInMemory,
+  hydrateProductsWithImageVault,
+  ProductImagesVault
+} from '../storage';
 import { buildBourseSnapshot } from '../bourseEngine';
 import { parseScaleBarcode } from '../scaleBarcode';
 import {
@@ -1021,5 +1034,508 @@ describe('Credit Sync Tombstones, Newest-First Compaction & Unified Catalog Roun
     });
   });
 });
+
+import {
+  buildCompleteBackupHtml,
+  computeCompleteBackupStats,
+  extractCompleteBackupPayload,
+  CompleteAppBackupPayload
+} from '../completeBackup';
+
+describe('Complete All-in-One App Backup (Invoices, Prices, Credit, Images, OCR & Extras)', () => {
+  it('round-trips 100% of app state in a single self-contained HTML file with XSS escaping', () => {
+    const samplePayload: CompleteAppBackupPayload = {
+      format: 'KadiPOS_Complete_Backup_v2',
+      version: '2.0',
+      exportedAt: '2026-12-02T14:00:00.000Z',
+      settings: {
+        storeName: 'متجر كادي </script><script>alert(1)</script>',
+        storeLogo: 'data:image/png;base64,LOGOBASE64DATA==',
+        taxRate: 0,
+        currency: 'MAD',
+        currencySymbol: 'د.م',
+        language: 'ar'
+      } as StoreSettings,
+      products: [
+        makeProduct({
+          id: 'p_all_1',
+          name: 'زيت أركان </script><img src=x onerror=alert(1)>',
+          price: 120,
+          semiWholesalePrice: 110,
+          semiWholesaleMinQty: 5,
+          wholesalePrice: 95,
+          wholesaleMinQty: 20,
+          costPrice: 80,
+          stock: 30,
+          image: 'data:image/jpeg;base64,PRODIMG1=='
+        }),
+        makeProduct({
+          id: 'p_all_2',
+          name: 'قهوة',
+          price: 25,
+          costPrice: 18,
+          stock: 10
+        })
+      ],
+      categories: [
+        {
+          id: 'cat_1',
+          name: 'مواد غذائية',
+          nameEn: 'Groceries',
+          color: '#059669',
+          image: 'data:image/png;base64,CATIMG1=='
+        }
+      ],
+      customers: [
+        {
+          id: 'c_all_1',
+          name: 'رشيد </script>',
+          phone: '0612345678',
+          balance: 450,
+          points: 20,
+          tier: 'Silver',
+          totalSpent: 1500,
+          ordersCount: 6,
+          createdAt: '2026-10-01'
+        }
+      ],
+      creditTransactions: [
+        {
+          id: 'ctx_all_1',
+          customerId: 'c_all_1',
+          customerName: 'رشيد',
+          type: 'debt',
+          amount: 450,
+          date: '2026-12-01T12:00:00.000Z',
+          previousBalance: 0,
+          newBalance: 450,
+          notes: 'فاتورة مؤجلة'
+        }
+      ],
+      orders: [
+        {
+          id: 'ord_all_1',
+          orderNumber: '#KD-700',
+          date: '2026-12-02T10:00:00.000Z',
+          items: [
+            {
+              productId: 'p_all_1',
+              productName: 'زيت أركان',
+              price: 120,
+              costPrice: 80,
+              quantity: 2,
+              total: 240,
+              discount: 0
+            }
+          ],
+          subtotal: 240,
+          discountTotal: 0,
+          taxTotal: 0,
+          grandTotal: 240,
+          costTotal: 160,
+          profitTotal: 80,
+          paymentMethod: 'cash',
+          cashierName: 'أحمد',
+          status: 'completed'
+        },
+        {
+          id: 'ord_all_ref',
+          orderNumber: '#KD-701',
+          date: '2026-12-02T11:00:00.000Z',
+          items: [],
+          subtotal: 100,
+          discountTotal: 0,
+          taxTotal: 0,
+          grandTotal: 100,
+          costTotal: 70,
+          profitTotal: 30,
+          paymentMethod: 'cash',
+          cashierName: 'أحمد',
+          status: 'refunded'
+        }
+      ],
+      expenses: [
+        {
+          id: 'exp_all_1',
+          name: 'فاتورة ماء',
+          category: 'electricity',
+          amount: 95,
+          date: '2026-12-02',
+          createdAt: '2026-12-02T09:00:00.000Z'
+        }
+      ],
+      supplierInvoices: [
+        {
+          id: 'sinv_1',
+          supplierName: 'شركة الأطلس',
+          invoiceNumber: 'INV-909',
+          date: '2026-12-01',
+          totalAmount: 1200,
+          paidAmount: 600,
+          status: 'partial',
+          createdAt: '2026-12-01T08:00:00.000Z'
+        }
+      ],
+      suppliers: [
+        {
+          id: 'sup_1',
+          name: 'شركة الأطلس',
+          phone: '0522000000',
+          createdAt: '2026-01-01'
+        }
+      ],
+      remiseBox: {
+        wallets: {
+          'شركة الأطلس': {
+            company: 'شركة الأطلس',
+            collected: 125.5,
+            used: 0,
+            manual: 0,
+            fromInvoice: 125.5,
+            vendors: {},
+            vendorCodes: {},
+            offersProfit: 0,
+            updatedAt: '2026-12-01T08:00:00.000Z'
+          }
+        },
+        history: []
+      },
+      deliveryZones: [],
+      remoteOrders: [],
+      cpuRecords: [],
+      branches: [],
+      activeBranchId: 'main',
+      branchTransfers: [],
+      activityLogs: [],
+      theftAlerts: [],
+      stocktakeHistory: [],
+      stockMovements: [
+        {
+          id: 'sm_1',
+          productId: 'p_all_1',
+          productName: 'زيت أركان',
+          type: 'restock',
+          quantityChange: 30,
+          previousStock: 0,
+          newStock: 30,
+          unit: 'piece',
+          costPerUnit: 80,
+          reason: 'توريد',
+          date: '2026-12-01'
+        }
+      ],
+      currentShift: makeBaseShift({ id: 'shift_open_now', shiftNumber: 12 }),
+      shiftsHistory: [makeBaseShift({ id: 'shift_closed_11', shiftNumber: 11, status: 'closed' })],
+      currentEmergencySession: null,
+      emergencySessions: [],
+      dailyVisitorsByDate: { '2026-12-02': 44 },
+      shopEarRequests: [],
+      heldTickets: [
+        {
+          id: 'ht_all_1',
+          title: 'سلة معلقة',
+          items: [],
+          date: '2026-12-02T12:00:00.000Z'
+        }
+      ],
+      cart: [],
+      offlineSalesQueue: [],
+      users: [
+        {
+          id: 'u_admin',
+          name: 'المدير العام',
+          role: 'manager',
+          pin: '1234',
+          active: true,
+          createdAt: '2026-01-01'
+        }
+      ],
+      currentUserId: 'u_admin',
+      cloudSecurityConfig: {
+        mahalPinHash: hashPosPin('1234', 'store_main'),
+        updatedAt: 5000
+      },
+      compressedOcrScans: [
+        {
+          id: 'ocr_1',
+          supplierName: 'شركة الأطلس',
+          date: '2026-12-01',
+          totalAmount: 1200,
+          itemsCount: 8,
+          originalBytes: 420000,
+          compressedBytes: 64000,
+          width: 900,
+          height: 1200,
+          imageDataUrl: 'data:image/jpeg;base64,OCRSCAN1==',
+          thumbnailDataUrl: 'data:image/jpeg;base64,OCRTHUMB1==',
+          createdAt: '2026-12-01T08:15:00.000Z'
+        }
+      ],
+      extras: {
+        dailyShopNotebook: [{ id: 'n1', text: 'طلب حليب غداً' }],
+        mahalPin: '4321'
+      }
+    };
+
+    const stats = computeCompleteBackupStats(samplePayload);
+    expect(stats).toEqual({
+      productsCount: 2,
+      productImagesCount: 1,
+      categoryImagesCount: 1,
+      ordersCount: 2,
+      supplierInvoicesCount: 1,
+      ocrScansCount: 1,
+      customersCount: 1,
+      creditTransactionsCount: 1,
+      expensesCount: 1,
+      shiftsCount: 2,
+      totalSalesAmount: 240,
+      totalCreditBalance: 450,
+      hasStoreLogo: true
+    });
+
+    const html = buildCompleteBackupHtml(samplePayload);
+    const [visibleHtml] = html.split('<script id="kadi-complete-backup-json"');
+    // Ensure raw </script><script>alert(1)</script> was NOT emitted anywhere unescaped, and visible HTML escaped tags
+    expect(html).not.toContain('</script><script>alert(1)</script>');
+    expect(visibleHtml).not.toContain('<img src=x onerror=alert(1)>');
+    expect(html).toContain('data:image/jpeg;base64,PRODIMG1==');
+    expect(html).toContain('data:image/jpeg;base64,OCRSCAN1==');
+
+    const extractedFromHtml = extractCompleteBackupPayload(html);
+    expect(extractedFromHtml).not.toBeNull();
+    expect(extractedFromHtml?.format).toBe('KadiPOS_Complete_Backup_v2');
+    expect((extractedFromHtml?.products as Product[])[0].semiWholesalePrice).toBe(110);
+    expect((extractedFromHtml?.products as Product[])[0].wholesalePrice).toBe(95);
+    expect((extractedFromHtml?.products as Product[])[0].image).toBe('data:image/jpeg;base64,PRODIMG1==');
+    expect((extractedFromHtml?.orders as Order[])).toHaveLength(2);
+    expect((extractedFromHtml?.creditTransactions as CreditTransaction[])[0].amount).toBe(450);
+    expect((extractedFromHtml?.stockMovements as unknown[])).toHaveLength(1);
+    expect((extractedFromHtml?.shiftsHistory as Shift[])[0].id).toBe('shift_closed_11');
+    expect((extractedFromHtml?.compressedOcrScans as Array<{ imageDataUrl: string }>)[0].imageDataUrl).toBe(
+      'data:image/jpeg;base64,OCRSCAN1=='
+    );
+    expect((extractedFromHtml?.extras as { mahalPin?: string })?.mahalPin).toBe('4321');
+
+    // Direct JSON extraction also works cleanly, and garbage returns null
+    const extractedFromJson = extractCompleteBackupPayload(JSON.stringify(samplePayload));
+    expect(extractedFromJson?.format).toBe('KadiPOS_Complete_Backup_v2');
+    expect(extractCompleteBackupPayload('<html><body>no backup</body></html>')).toBeNull();
+    expect(extractCompleteBackupPayload('not valid json')).toBeNull();
+  });
+});
+
+describe('Stock classification, per-item breakdown reconciliation & date localization', () => {
+  it('classifies out-of-stock, low-stock (< 5 or <= minStock), and healthy products consistently', () => {
+    const items = [
+      makeProduct({ id: 'p0', name: 'نفذ', stock: 0, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_neg', name: 'سالب', stock: -2, lowStockThreshold: 5 }),
+      makeProduct({ id: 'p_low_lt5', name: 'أقل من 5', stock: 3, lowStockThreshold: 2 }),
+      makeProduct({ id: 'p_low_thresh', name: 'عند الحد الأدنى', stock: 8, lowStockThreshold: 10 }),
+      makeProduct({ id: 'p_ok', name: 'كافي', stock: 12, lowStockThreshold: 5 })
+    ];
+
+    expect(classifyProductStock(items[0])).toBe('out_of_stock');
+    expect(classifyProductStock(items[1])).toBe('out_of_stock');
+    expect(classifyProductStock(items[2])).toBe('low_stock');
+    expect(classifyProductStock(items[3])).toBe('low_stock');
+    expect(classifyProductStock(items[4])).toBe('healthy');
+
+    const report = calculateInventoryReport(items);
+    expect(report.outOfStock).toBe(2);
+    expect(report.lowStock).toBe(2);
+    expect(report.healthyCount).toBe(1);
+    expect(report.outOfStock + report.lowStock + report.healthyCount).toBe(items.length);
+  });
+
+  it('reconciles calculateOrderItemBreakdowns strictly to calculateOrderSalesMetrics across discounts, returnedQty, and money-only partial refunds', () => {
+    const costMap = new Map<string, number>([
+      ['p1', 10],
+      ['p2', 20]
+    ]);
+
+    // Case 1: Order-level discount + item with returnedQty
+    const discountedAndReturned: Order = {
+      id: 'ord_rec_1',
+      orderNumber: '200',
+      date: '2026-12-01T10:00:00.000Z',
+      cashierName: 'أحمد',
+      status: 'partially_refunded',
+      paymentMethod: 'cash',
+      subtotal: 120,
+      discountTotal: 20,
+      taxTotal: 0,
+      grandTotal: 100,
+      costTotal: 70,
+      profitTotal: 30,
+      refundedAmount: 25,
+      items: [
+        {
+          productId: 'p1',
+          productName: 'منتج 1',
+          quantity: 4,
+          returnedQty: 1, // 3 sold * 15 = 45 raw
+          price: 15,
+          costPrice: 10,
+          discount: 0,
+          total: 60
+        },
+        {
+          productId: 'p2',
+          productName: 'منتج 2',
+          quantity: 2,
+          returnedQty: 0, // 2 sold * 30 = 60 raw
+          price: 30,
+          costPrice: 20,
+          discount: 0,
+          total: 60
+        }
+      ]
+    };
+
+    const m1 = calculateOrderSalesMetrics(discountedAndReturned, costMap);
+    const b1 = calculateOrderItemBreakdowns(discountedAndReturned, costMap);
+    expect(b1).toHaveLength(2);
+    expect(b1.reduce((s, x) => s + x.sales, 0)).toBeCloseTo(m1.amount, 2);
+    expect(b1.reduce((s, x) => s + x.cost, 0)).toBeCloseTo(m1.cost, 2);
+    expect(b1.reduce((s, x) => s + x.profit, 0)).toBeCloseTo(m1.profit, 2);
+
+    // Case 2: Money-only partial refund (no returnedQty specified) scales both sales and COGS proportionally
+    const moneyOnlyPartial: Order = {
+      id: 'ord_rec_2',
+      orderNumber: '201',
+      date: '2026-12-01T11:00:00.000Z',
+      cashierName: 'أحمد',
+      status: 'partially_refunded',
+      paymentMethod: 'cash',
+      subtotal: 100,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: 100,
+      costTotal: 60,
+      profitTotal: 40,
+      refundedAmount: 40,
+      items: [
+        {
+          productId: 'p1',
+          productName: 'منتج 1',
+          quantity: 2,
+          price: 20,
+          costPrice: 10,
+          discount: 0,
+          total: 40
+        },
+        {
+          productId: 'p2',
+          productName: 'منتج 2',
+          quantity: 2,
+          price: 30,
+          costPrice: 20,
+          discount: 0,
+          total: 60
+        }
+      ]
+    };
+
+    const m2 = calculateOrderSalesMetrics(moneyOnlyPartial, costMap);
+    const b2 = calculateOrderItemBreakdowns(moneyOnlyPartial, costMap);
+    expect(m2.amount).toBe(60);
+    expect(m2.cost).toBe(36); // (20 + 40) * 0.6
+    expect(m2.profit).toBe(24);
+    expect(b2.reduce((s, x) => s + x.sales, 0)).toBeCloseTo(m2.amount, 2);
+    expect(b2.reduce((s, x) => s + x.cost, 0)).toBeCloseTo(m2.cost, 2);
+    expect(b2.reduce((s, x) => s + x.profit, 0)).toBeCloseTo(m2.profit, 2);
+
+    // Case 3: Fully refunded invoice yields empty breakdowns
+    expect(
+      calculateOrderItemBreakdowns({ ...moneyOnlyPartial, status: 'refunded' }, costMap)
+    ).toHaveLength(0);
+  });
+
+  it('normalizes dates to local YYYY-MM-DD cleanly without UTC drift on bare date strings', () => {
+    expect(toLocalDateYMD('2026-12-02')).toBe('2026-12-02');
+    expect(toLocalDateYMD('invalid-date')).toBe('');
+    expect(toLocalDateYMD(null)).toBe('');
+    const d = new Date(2026, 11, 2, 23, 45, 0);
+    expect(toLocalDateYMD(d)).toBe('2026-12-02');
+  });
+});
+
+describe('Product Image resolver & per-ID Image Vault protection', () => {
+  it('resolves legacy /src/assets/images/... paths to Vite-bundled URLs while preserving data URLs', () => {
+    expect(
+      resolveProductImageUrl('/src/assets/images/grocery_olive_oil_1794130799863.jpg')
+    ).toBe(BUNDLED_GROCERY_IMAGES.oliveOil);
+    expect(
+      resolveProductImageUrl('grocery_moroccan_tea_1794130814562.jpg')
+    ).toBe(BUNDLED_GROCERY_IMAGES.moroccanTea);
+    expect(resolveProductImageUrl('  data:image/jpeg;base64,ABC==  ')).toBe(
+      'data:image/jpeg;base64,ABC=='
+    );
+    expect(normalizeProductImageSrc('   ')).toBeUndefined();
+  });
+
+  it('restores stripped images strictly by product.id, resolves legacy paths, and honors intentional removal timestamps', () => {
+    let vault: ProductImagesVault = {};
+    const upsertRes = applyVaultUpsertInMemory(vault, [
+      { productId: 'p_cam', image: 'data:image/jpeg;base64,CAM_PHOTO_1', updatedAt: 1000 },
+      { productId: 'p_other', image: 'data:image/jpeg;base64,OTHER_PHOTO_2', updatedAt: 1000 }
+    ]);
+    vault = upsertRes.nextVault;
+    expect(upsertRes.changed).toBe(true);
+
+    // Compacted/stripped remote products (image missing) regain their exact own photo without cross-mixing
+    const compactedProducts: Product[] = [
+      makeProduct({
+        id: 'p_cam',
+        name: 'منتج 1',
+        updatedAt: 1000,
+        image: undefined
+      }),
+      makeProduct({
+        id: 'p_other',
+        name: 'منتج 2',
+        updatedAt: 1000,
+        image: undefined
+      }),
+      makeProduct({
+        id: 'p_legacy',
+        name: 'زيت',
+        image: '/src/assets/images/grocery_olive_oil_1794130799863.jpg'
+      }),
+      makeProduct({
+        id: 'p_blank',
+        name: 'منتج بدون صورة',
+        image: undefined
+      })
+    ];
+
+    const hydrated = hydrateProductsWithImageVault(compactedProducts, vault);
+    expect(hydrated.find((p) => p.id === 'p_cam')?.image).toBe('data:image/jpeg;base64,CAM_PHOTO_1');
+    expect(hydrated.find((p) => p.id === 'p_other')?.image).toBe('data:image/jpeg;base64,OTHER_PHOTO_2');
+    expect(hydrated.find((p) => p.id === 'p_legacy')?.image).toBe(BUNDLED_GROCERY_IMAGES.oliveOil);
+    expect(hydrated.find((p) => p.id === 'p_blank')?.image).toBeUndefined();
+
+    // Intentional removal at t=2000 must suppress stale image from t=1500
+    vault = applyVaultRemovalInMemory(vault, 'p_cam', 2000);
+    const afterRemoval = hydrateProductsWithImageVault(
+      [makeProduct({ id: 'p_cam', name: 'منتج 1', updatedAt: 1500, image: 'data:image/jpeg;base64,STALE' })],
+      vault
+    );
+    expect(afterRemoval[0].image).toBeUndefined();
+
+    // A genuinely newer upload at t=3000 (> deletedAt 2000) is accepted
+    const newerUpsert = applyVaultUpsertInMemory(vault, [
+      { productId: 'p_cam', image: 'data:image/jpeg;base64,NEW_PHOTO_3000', updatedAt: 3000 }
+    ]);
+    expect(newerUpsert.changed).toBe(true);
+    const afterNewPhoto = hydrateProductsWithImageVault(
+      [makeProduct({ id: 'p_cam', name: 'منتج 1', updatedAt: 3000, image: undefined })],
+      newerUpsert.nextVault
+    );
+    expect(afterNewPhoto[0].image).toBe('data:image/jpeg;base64,NEW_PHOTO_3000');
+  });
+});
+
 
 

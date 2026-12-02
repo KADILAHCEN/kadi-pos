@@ -3,9 +3,10 @@ import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { Order } from '../../types';
 import { generateAndDownloadDailySalesPdf } from '../../utils/pdfReport';
-import { getExpenseCategoryLabel, getExpenseCategoryMeta } from '../../utils/expenses';
+import { getExpenseCategoryLabel, getExpenseCategoryMeta, toLocalDateYMD } from '../../utils/expenses';
 import {
   buildProductCostMap,
+  calculateOrderItemBreakdowns,
   calculateOrderSalesMetrics,
   calculateSalesReport
 } from '../../utils/posLedgerMath';
@@ -59,23 +60,20 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayStr = useMemo(() => toLocalDateYMD(new Date()), []);
   const [selectedDate, setSelectedDate] = useState<string>(defaultDate || todayStr);
   const [chartMode, setChartMode] = useState<'periods' | 'categories'>('periods');
 
-  // Filter orders for the selected day
+  // Filter orders for the selected local calendar day
   const dayOrders = useMemo(() => {
     return orders.filter((o) => {
       if (o.status === 'refunded') return false;
-      const orderDay = o.date ? o.date.slice(0, 10) : '';
-      return orderDay === selectedDate;
+      return toLocalDateYMD(o.date) === selectedDate;
     });
   }, [orders, selectedDate]);
 
   const dayExpenses = useMemo(() => {
-    return expenses.filter((exp) =>
-      exp.date ? exp.date.slice(0, 10) === selectedDate : false
-    );
+    return expenses.filter((exp) => toLocalDateYMD(exp.date) === selectedDate);
   }, [expenses, selectedDate]);
 
   const dayExpensesTotal = useMemo(
@@ -118,25 +116,20 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
       paymentMethods[pm].count += 1;
       paymentMethods[pm].total += orderMetrics.amount;
 
-      o.items.forEach((it) => {
-        const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
-        if (soldQty <= 0) return;
-        const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-        const unitCost =
-          it.costPrice !== undefined && it.costPrice !== null
-            ? Number(it.costPrice) || 0
-            : productCostMap.get(it.productId) ?? 0;
-        if (!productSalesMap[it.productId]) {
-          productSalesMap[it.productId] = {
-            name: it.productName,
+      const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
+      breakdowns.forEach((b) => {
+        if (!b.productId || b.qty <= 0) return;
+        if (!productSalesMap[b.productId]) {
+          productSalesMap[b.productId] = {
+            name: b.productName,
             qty: 0,
             revenue: 0,
             profit: 0
           };
         }
-        productSalesMap[it.productId].qty += soldQty;
-        productSalesMap[it.productId].revenue += lineSales;
-        productSalesMap[it.productId].profit += lineSales - unitCost * soldQty;
+        productSalesMap[b.productId].qty += b.qty;
+        productSalesMap[b.productId].revenue += b.sales;
+        productSalesMap[b.productId].profit += b.profit;
       });
     });
 
@@ -167,15 +160,14 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
       periods[idx].profit += orderMetrics.profit;
       periods[idx].count += 1;
 
-      o.items.forEach((it) => {
-        const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
-        if (soldQty <= 0) return;
-        const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-        const catId = productCatMap.get(it.productId) || 'other';
+      const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
+      breakdowns.forEach((b) => {
+        if (b.qty <= 0) return;
+        const catId = productCatMap.get(b.productId) || 'other';
         const catName = catNameMap.get(catId) || (isAr ? 'منتجات متنوعة' : 'Other');
         const cur = categoryTotals.get(catId) || { name: catName, sales: 0, qty: 0 };
-        cur.sales += lineSales;
-        cur.qty += soldQty;
+        cur.sales += b.sales;
+        cur.qty += b.qty;
         categoryTotals.set(catId, cur);
       });
     });
@@ -320,7 +312,7 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
               onClick={() => {
                 const y = new Date();
                 y.setDate(y.getDate() - 1);
-                setSelectedDate(y.toISOString().slice(0, 10));
+                setSelectedDate(toLocalDateYMD(y));
               }}
               className="px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50"
             >

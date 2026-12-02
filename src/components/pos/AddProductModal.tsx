@@ -36,6 +36,7 @@ import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
 import { parseMoroccanNumber, recordPriceAlert, sanitizeDecimalInput } from '../../utils/priceAlerts';
 import { RetailProductSearchSelect } from './RetailProductSearchSelect';
+import { PRESET_GROCERY_IMAGES, resolveProductImageUrl } from '../../utils/productImages';
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -77,14 +78,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     { name: 'Dark Slate', hex: '#334155' }
   ];
 
-  // Commercial Real Images
-  const sampleImages = [
-    { label: isAr ? 'زيت زيتون ومائدة' : 'Huile d’Olive & Table', url: '/src/assets/images/grocery_olive_oil_1794130799863.jpg' },
-    { label: isAr ? 'شاي وسكر ومشروبات' : 'Thé, Sucre & Boissons', url: '/src/assets/images/grocery_moroccan_tea_1794130814562.jpg' },
-    { label: isAr ? 'كسكس ودقيق وبقوليات' : 'Couscous & Farine', url: '/src/assets/images/grocery_couscous_grains_1794130827700.jpg' },
-    { label: isAr ? 'حليب وجبن أحمر' : 'Lait & Fromage Rouge', url: '/src/assets/images/grocery_dairy_cheese_1794130841045.jpg' },
-    { label: isAr ? 'سردين معلب وهريسة' : 'Sardines & Harissa', url: '/src/assets/images/grocery_canned_sardines_1794130855776.jpg' }
-  ];
+  // Commercial Real Images (bundled via Vite)
+  const sampleImages = PRESET_GROCERY_IMAGES.map((item) => ({
+    label: isAr ? item.labelAr : item.labelFr,
+    url: item.url
+  }));
 
   // Loyverse Form State
   const [name, setName] = useState('');
@@ -118,9 +116,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [lowStockThreshold, setLowStockThreshold] = useState<number>(5);
   const [expiryDate, setExpiryDate] = useState<string>('');
 
-  // Representation on POS (صورة أو لون Loyverse)
+  // Representation on POS (صورة أو لون Loyverse — بدون إلصاق صورة افتراضية خاطئة)
   const [repType, setRepType] = useState<'image' | 'color'>('image');
-  const [selectedImage, setSelectedImage] = useState<string>(sampleImages[0].url);
+  const [selectedImage, setSelectedImage] = useState<string>('');
   const [selectedColor, setSelectedColor] = useState<string>(loyverseColors[0].hex);
   const [showCameraModal, setShowCameraModal] = useState<boolean>(false);
   const [showBarcodeScanner, setShowBarcodeScanner] = useState<boolean>(false);
@@ -161,7 +159,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       setIsLookingUpBarcode(false);
       setBarcodeLookupNote(null);
       setCustomCapturedImage(null);
-      setSelectedImage(sampleImages[0].url);
+      setSelectedImage('');
       setRepType('image');
     }
   }, [isOpen, defaultCategoryId]);
@@ -349,8 +347,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     const createdCat = addCategory({
       name: catName,
       nameEn: catEn,
-      color: selectedColor,
-      image: sampleImages[0].url
+      color: selectedColor
     });
     if (createdCat?.id) {
       setCategoryId(createdCat.id);
@@ -409,7 +406,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     }
 
     const finalSku = sku.trim() || 'SKU-' + finalBarcode.slice(-4);
-    const finalImage = repType === 'image' ? selectedImage : undefined;
+    const finalImage =
+      repType === 'image' && selectedImage
+        ? resolveProductImageUrl(selectedImage) || undefined
+        : undefined;
     const finalColor = selectedColor;
 
     // Build ProductVariant array if hasVariants is true
@@ -683,6 +683,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                         <img
                           src={barcodeLookupNote.imageUrl}
                           alt={name || barcode}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
                           className="w-7 h-7 rounded-lg object-cover border border-emerald-300 shrink-0 bg-white"
                         />
                       ) : barcodeLookupNote.type === 'searching' ? (
@@ -1364,11 +1368,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                           type="button"
                           onClick={() => {
                             setCustomCapturedImage(null);
-                            setSelectedImage(sampleImages[0].url);
+                            setSelectedImage('');
                           }}
                           className="px-2 py-1 text-[11px] text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors"
                         >
-                          {isAr ? 'حذف واسترجاع النماذج' : 'Remove'}
+                          {isAr ? 'حذف الصورة' : 'Remove'}
                         </button>
                       </div>
                     </div>

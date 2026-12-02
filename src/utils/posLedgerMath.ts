@@ -380,6 +380,86 @@ export function calculateSalesReport(
   };
 }
 
+export interface OrderItemBreakdown {
+  productId: string;
+  productName: string;
+  qty: number;
+  sales: number;
+  cost: number;
+  profit: number;
+}
+
+/**
+ * Canonical Per-Line Sales/COGS/Profit Breakdown:
+ * Distributes order-level discounts and money-only partial refunds proportionally across sold items
+ * so that summing all item breakdowns strictly equals `calculateOrderSalesMetrics(invoice)`.
+ */
+export function calculateOrderItemBreakdowns(
+  invoice: SalesReportInvoiceInput,
+  productCostMap?: Map<string, number>
+): OrderItemBreakdown[] {
+  if (invoice.status === 'refunded') return [];
+  const items = Array.isArray(invoice.items) ? invoice.items : [];
+  if (items.length === 0) return [];
+
+  const orderMetrics = calculateOrderSalesMetrics(invoice, productCostMap);
+  const rawLines: Array<{
+    productId: string;
+    productName: string;
+    qty: number;
+    rawRevenue: number;
+    rawCost: number;
+  }> = [];
+
+  for (const item of items) {
+    const origQty = Math.max(0, Number(item.quantity ?? 1) || 0);
+    const returnedQty = Math.min(origQty, Math.max(0, Number(item.returnedQty) || 0));
+    const soldQty = Math.max(0, origQty - returnedQty);
+    if (soldQty <= 0) continue;
+
+    const unitPrice = Math.max(0, Number(item.price) || 0);
+    const hasExplicitTotal = item.total !== undefined && item.total !== null && Number.isFinite(Number(item.total));
+    const origLineTotal = hasExplicitTotal ? Math.max(0, Number(item.total) || 0) : unitPrice * origQty;
+    const rawRevenue = origQty > 0 ? (origLineTotal * soldQty) / origQty : origLineTotal;
+    const unitCost = resolveOrderItemUnitCost(item, productCostMap);
+    const rawCost = unitCost * soldQty;
+
+    rawLines.push({
+      productId: item.productId || '',
+      productName: (item as SalesReportItemInput & { productName?: string }).productName || '',
+      qty: soldQty,
+      rawRevenue,
+      rawCost
+    });
+  }
+
+  if (rawLines.length === 0) return [];
+
+  const totalRawRevenue = rawLines.reduce((sum, l) => sum + l.rawRevenue, 0);
+  const totalRawCost = rawLines.reduce((sum, l) => sum + l.rawCost, 0);
+  const salesScale =
+    totalRawRevenue > 0 ? orderMetrics.amount / totalRawRevenue : 0;
+  const costScale =
+    totalRawCost > 0 ? orderMetrics.cost / totalRawCost : 0;
+
+  return rawLines.map((line) => {
+    const sales =
+      totalRawRevenue > 0
+        ? line.rawRevenue * salesScale
+        : orderMetrics.amount / rawLines.length;
+    const cost = totalRawCost > 0 ? line.rawCost * costScale : 0;
+    const profit = sales - cost;
+    return {
+      productId: line.productId,
+      productName: line.productName,
+      qty: Number(line.qty.toFixed(3)),
+      sales: Number(sales.toFixed(4)),
+      cost: Number(cost.toFixed(4)),
+      profit: Number(profit.toFixed(4))
+    };
+  });
+}
+
 export interface InventoryReportProductInput {
   stock?: number;
   costPrice?: number;
@@ -387,6 +467,25 @@ export interface InventoryReportProductInput {
   salePrice?: number;
   lowStockThreshold?: number;
   minStock?: number;
+}
+
+export type ProductStockStatus = 'out_of_stock' | 'low_stock' | 'healthy';
+
+/**
+ * Canonical Stock Alert Classifier shared across POS, Inventory, K-Menu, Analytics & Home Summary:
+ * - out_of_stock: stock <= 0
+ * - low_stock: 0 < stock < 5 OR (minStock > 0 && stock <= minStock)
+ * - healthy: everything else
+ */
+export function classifyProductStock(
+  product: InventoryReportProductInput
+): ProductStockStatus {
+  const qty = Math.max(0, Number(product.stock) || 0);
+  if (qty <= 0) return 'out_of_stock';
+  const rawMin = product.minStock ?? product.lowStockThreshold ?? 5;
+  const minStock = Math.max(0, Number(rawMin) || 0);
+  if (qty < 5 || (minStock > 0 && qty <= minStock)) return 'low_stock';
+  return 'healthy';
 }
 
 export interface InventoryReportResult {
@@ -397,6 +496,7 @@ export interface InventoryReportResult {
   inventoryMargin: number;
   lowStock: number;
   outOfStock: number;
+  healthyCount: number;
 }
 
 /**
@@ -411,20 +511,21 @@ export function calculateInventoryReport(
   let totalSaleValue = 0;
   let lowStock = 0;
   let outOfStock = 0;
+  let healthyCount = 0;
 
   for (const product of products) {
     const qty = Math.max(0, Number(product.stock) || 0);
     const costPrice = Math.max(0, Number(product.costPrice) || 0);
     const salePrice = Math.max(0, Number(product.salePrice ?? product.price) || 0);
-    const rawMin = product.minStock ?? product.lowStockThreshold ?? 5;
-    const minStock = Math.max(0, Number(rawMin) || 0);
 
     totalItems += qty;
     totalCostValue += qty * costPrice;
     totalSaleValue += qty * salePrice;
 
-    if (qty === 0) outOfStock++;
-    else if (qty <= minStock) lowStock++;
+    const status = classifyProductStock(product);
+    if (status === 'out_of_stock') outOfStock++;
+    else if (status === 'low_stock') lowStock++;
+    else healthyCount++;
   }
 
   const expectedProfit = totalSaleValue - totalCostValue;
@@ -437,7 +538,8 @@ export function calculateInventoryReport(
     expectedProfit: Number(expectedProfit.toFixed(2)),
     inventoryMargin: Number(inventoryMargin.toFixed(1)),
     lowStock,
-    outOfStock
+    outOfStock,
+    healthyCount
   };
 }
 

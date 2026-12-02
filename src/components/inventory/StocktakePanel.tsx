@@ -19,6 +19,7 @@ import { usePos } from '../../context/PosContext';
 import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
 import { StocktakeSessionRecord } from '../../types';
 import { safeLocalStorageSet } from '../../utils/storage';
+import { ProductImageThumb } from '../pos/ProductImageThumb';
 
 const DRAFT_STORAGE_KEY = 'kadi_pos_stocktake_draft_v1';
 
@@ -716,17 +717,16 @@ export const StocktakePanel: React.FC = () => {
                     >
                       <td className="py-2.5 px-4">
                         <div className="flex items-center gap-2.5">
-                          {p.image ? (
-                            <img
+                          <div className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0">
+                            <ProductImageThumb
                               src={p.image}
                               alt={p.name}
-                              className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                              color={p.color || '#64748b'}
+                              fallbackText={p.name.slice(0, 2)}
+                              className="w-full h-full object-cover"
+                              fallbackClassName="w-full h-full flex items-center justify-center text-white text-[10px] font-bold"
                             />
-                          ) : (
-                            <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 text-[10px] font-bold shrink-0">
-                              {p.name.slice(0, 2)}
-                            </div>
-                          )}
+                          </div>
                           <div className="min-w-0">
                             <div className="font-bold text-slate-900 dark:text-white truncate max-w-[200px]">
                               {p.name}

@@ -15,6 +15,7 @@ import { playSound } from '../../utils/audio';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
 import { buildProductCostMap, calculateOrderSalesMetrics } from '../../utils/posLedgerMath';
+import { ProductImageThumb } from './ProductImageThumb';
 import {
   TberkikaButton,
   TberkikaEntry,
@@ -1136,21 +1137,15 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
                   )}
                   {/* Top Image & Badges */}
                   <div className="relative aspect-4/3 w-full rounded-xl overflow-hidden mb-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-100 dark:border-slate-800">
-                    {prod.image ? (
-                      <img
-                        src={prod.image}
-                        alt={prod.name}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                    ) : (
-                      <div
-                        className="w-full h-full flex items-center justify-center text-white"
-                        style={{ backgroundColor: prod.color || '#059669' }}
-                      >
-                        <Tag className="w-6 h-6 opacity-75" />
-                      </div>
-                    )}
+                    <ProductImageThumb
+                      src={prod.image}
+                      alt={prod.name}
+                      color={prod.color || '#059669'}
+                      fallbackIcon={<Tag className="w-6 h-6 opacity-75" />}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      fallbackClassName="w-full h-full flex items-center justify-center text-white"
+                      lazy
+                    />
 
                     {/* Unit tag top-left */}
                     <div className="absolute top-2 left-2 rtl:left-auto rtl:right-2 px-1.5 py-0.5 text-[10px] font-bold bg-slate-900/80 backdrop-blur-xs text-white rounded-md flex items-center gap-1 shadow-xs">

@@ -12,6 +12,7 @@ import { FloatingAiChatButton } from './components/ai/FloatingAiChatButton';
 import { StockAlertOverlay } from './components/alerts/StockAlertOverlay';
 import { TheftAlertOverlay } from './components/alerts/TheftAlertOverlay';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { classifyProductStock } from './utils/posLedgerMath';
 
 // Lazy-loaded global modals so camera/OCR/PDF/voice engines don't bloat startup bundle
 const CheckoutModal = lazy(() =>
@@ -581,7 +582,7 @@ const PosMainContent: React.FC = () => {
     // Check if any item in the order is now low in stock
     const newlyLowItems = order.items
       .map((it) => products.find((p) => p.id === it.productId))
-      .filter((p): p is typeof products[0] => !!p && p.stock <= p.lowStockThreshold);
+      .filter((p): p is typeof products[0] => !!p && classifyProductStock(p) !== 'healthy');
 
     if (newlyLowItems.length > 0) {
       const names = newlyLowItems.map((p) => `${p.name} (${isAr ? 'المتبقي' : 'left'}: ${p.stock})`).join('، ');

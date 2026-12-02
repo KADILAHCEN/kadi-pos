@@ -1,14 +1,14 @@
 import { jsPDF } from 'jspdf';
 import { Order, Product, StoreSettings, Branch, Expense, CpuQuarterRecord, CpuTaxSettings, DeliveryZone } from '../types';
 import { CustomerDebtInvoiceData } from './debtInvoice';
-import { getExpenseCategoryLabel } from './expenses';
+import { getExpenseCategoryLabel, toLocalDateYMD } from './expenses';
 import { getQuarterLabel, RetirementProgressSummary } from './cpuTax';
 import { cleanPhoneForWhatsApp, openExternalLinkSafely } from './remoteCatalog';
 import {
   buildProductCostMap,
+  calculateOrderItemBreakdowns,
   calculateOrderSalesMetrics,
-  calculateSalesReport,
-  resolveOrderItemUnitCost
+  calculateSalesReport
 } from './posLedgerMath';
 
 const preloadedLogoCache = new Map<string, HTMLImageElement>();
@@ -213,11 +213,9 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
   } = input;
 
   const isAr = language === 'ar';
-  const targetDate = reportDate || new Date().toISOString().slice(0, 10);
+  const targetDate = reportDate || toLocalDateYMD(new Date());
 
-  const dayExpenses = expenses.filter((exp) =>
-    exp.date ? exp.date.slice(0, 10) === targetDate : false
-  );
+  const dayExpenses = expenses.filter((exp) => toLocalDateYMD(exp.date) === targetDate);
   // Deduct operating expenses only (exclude wholesale merchandise purchases so stock capital is never double-counted)
   const dayExpensesTotal = dayExpenses
     .filter((e) => e.category !== 'merchandise')
@@ -225,8 +223,7 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
 
   const dayOrders = orders.filter((o) => {
     if (o.status === 'refunded') return false;
-    const d = o.date ? o.date.slice(0, 10) : '';
-    return d === targetDate;
+    return toLocalDateYMD(o.date) === targetDate;
   });
 
   const productCostMap = buildProductCostMap(products);
@@ -262,22 +259,20 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
     paymentMethods[pm].count += 1;
     paymentMethods[pm].total += orderMetrics.amount;
 
-    o.items.forEach((it) => {
-      const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
-      if (soldQty <= 0) return;
-      const lineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-      const unitCost = resolveOrderItemUnitCost(it, productCostMap);
-      if (!productSalesMap[it.productId]) {
-        productSalesMap[it.productId] = {
-          name: it.productName,
+    const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
+    breakdowns.forEach((b) => {
+      if (!b.productId || b.qty <= 0) return;
+      if (!productSalesMap[b.productId]) {
+        productSalesMap[b.productId] = {
+          name: b.productName,
           qty: 0,
           revenue: 0,
           profit: 0
         };
       }
-      productSalesMap[it.productId].qty += soldQty;
-      productSalesMap[it.productId].revenue += lineSales;
-      productSalesMap[it.productId].profit += lineSales - unitCost * soldQty;
+      productSalesMap[b.productId].qty += b.qty;
+      productSalesMap[b.productId].revenue += b.sales;
+      productSalesMap[b.productId].profit += b.profit;
     });
   });
 

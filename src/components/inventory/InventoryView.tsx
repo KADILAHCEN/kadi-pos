@@ -63,6 +63,7 @@ import {
   PRICE_LABEL_QUEUE_EVENT
 } from '../../utils/priceLabelQueue';
 import { calculateInventoryReport } from '../../utils/posLedgerMath';
+import { ProductImageThumb } from '../pos/ProductImageThumb';
 
 const resolveProductSupplier = (
   product: Product,
@@ -344,7 +345,6 @@ export const InventoryView: React.FC = () => {
   // Overall Inventory Value & Profit Margin Calculations (canonical clamped calculation)
   const inventoryMetrics = React.useMemo(() => {
     const report = calculateInventoryReport(products);
-    const lowStockCount = lowStockProducts.filter((p) => p.stock > 0).length;
 
     return {
       totalProducts: products.length,
@@ -353,10 +353,10 @@ export const InventoryView: React.FC = () => {
       totalRetailVal: report.totalSaleValue,
       expectedGrossProfit: report.expectedProfit,
       avgMarginPercent: report.inventoryMargin,
-      lowStockCount,
+      lowStockCount: report.lowStock,
       outOfStockCount: report.outOfStock
     };
-  }, [products, lowStockProducts]);
+  }, [products]);
 
   // Smart Replenishment & AI Stock Planning (30-day velocity, Reorder Point, & Supplier Grouping)
   const aiPredictions = React.useMemo(() => {
@@ -1505,18 +1505,17 @@ export const InventoryView: React.FC = () => {
                             onChange={() => toggleSelectProduct(p.id)}
                             className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-slate-700 shrink-0"
                           />
-                          {p.image ? (
-                            <img
+                          <div className="w-9 h-9 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0">
+                            <ProductImageThumb
                               src={p.image}
                               alt={p.name}
-                              referrerPolicy="no-referrer"
-                              className="w-9 h-9 object-cover rounded-xl border border-slate-200 dark:border-slate-700 shrink-0"
+                              color={p.color || '#059669'}
+                              fallbackText={p.name.slice(0, 2)}
+                              className="w-full h-full object-cover"
+                              fallbackClassName="w-full h-full flex items-center justify-center text-white font-bold text-xs"
+                              lazy
                             />
-                          ) : (
-                            <div className="w-9 h-9 rounded-xl bg-emerald-600 flex items-center justify-center text-white font-bold shrink-0 text-xs">
-                              {p.name.slice(0, 2)}
-                            </div>
-                          )}
+                          </div>
                           <div
                             onClick={() => setEditingProduct(p)}
                             className="min-w-0 cursor-pointer"
@@ -1798,21 +1797,17 @@ export const InventoryView: React.FC = () => {
                             className="flex items-center gap-3 cursor-pointer group/item"
                             title={isAr ? 'انقر لتعديل بيانات المنتج' : 'Click to edit product'}
                           >
-                            {p.image ? (
-                              <img
+                            <div className="w-10 h-10 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0 group-hover/item:border-emerald-500 transition-colors">
+                              <ProductImageThumb
                                 src={p.image}
                                 alt={p.name}
-                                referrerPolicy="no-referrer"
-                                className="w-10 h-10 object-cover rounded-xl border border-slate-200 dark:border-slate-700 shrink-0 group-hover/item:border-emerald-500 transition-colors"
+                                color={p.color || '#059669'}
+                                fallbackText={p.name.slice(0, 2)}
+                                className="w-full h-full object-cover"
+                                fallbackClassName="w-full h-full flex items-center justify-center text-white font-bold text-xs"
+                                lazy
                               />
-                            ) : (
-                              <div
-                                className="w-10 h-10 rounded-xl flex items-center justify-center text-white font-bold shrink-0 text-xs group-hover/item:ring-2 ring-emerald-500 transition-all"
-                                style={{ backgroundColor: p.color || '#059669' }}
-                              >
-                                {p.name.slice(0, 2)}
-                              </div>
-                            )}
+                            </div>
                             <div>
                               <div className="font-bold text-slate-900 dark:text-white group-hover/item:text-emerald-600 dark:group-hover/item:text-emerald-400 transition-colors flex flex-wrap items-center gap-1.5">
                                 <span>{isAr ? p.name : p.nameEn}</span>

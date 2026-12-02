@@ -11,7 +11,11 @@ import {
 import { getLocalTodayYMD } from './expenses';
 import { DEFAULT_DAILY_FIXED_EXPENSES, getMarketModeMeta } from './bourseEngine';
 import { ZakatSummary } from './zakat';
-import { buildProductCostMap, calculateOrderSalesMetrics } from './posLedgerMath';
+import {
+  buildProductCostMap,
+  calculateOrderItemBreakdowns,
+  calculateOrderSalesMetrics
+} from './posLedgerMath';
 
 export type WeeklyWindowSize = 4 | 8 | 12;
 
@@ -438,23 +442,15 @@ export function buildWeeklyTrendSummary(params: {
         paymentPrior.set(o.paymentMethod, (paymentPrior.get(o.paymentMethod) || 0) + orderSales);
       }
 
-      (o.items || []).forEach((it) => {
-        const origQty = Number(it.quantity) || 0;
-        const qty = Math.max(0, origQty - (Number(it.returnedQty) || 0));
-        if (qty <= 0) return;
-        const live = productMap.get(it.productId);
-        const rawLineSales = Number(it.total) || Number(it.price) * origQty;
-        const lineSales = origQty > 0 ? (rawLineSales * qty) / origQty : rawLineSales;
-        const unitCost =
-          it.costPrice !== undefined && it.costPrice !== null
-            ? Number(it.costPrice) || 0
-            : live
-            ? Number(live.costPrice) || 0
-            : 0;
-        const lineProfit = lineSales - unitCost * costShockFactor * qty;
+      const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
+      breakdowns.forEach((b) => {
+        if (b.qty <= 0) return;
+        const live = productMap.get(b.productId);
+        const lineSales = b.sales;
+        const lineProfit = b.sales - b.cost * costShockFactor;
 
-        const existing = prodStats.get(it.productId) || {
-          name: live?.name || it.productName,
+        const existing = prodStats.get(b.productId) || {
+          name: live?.name || b.productName,
           sku: live?.sku || '',
           current7dSales: 0,
           prior7dSales: 0,
@@ -464,13 +460,13 @@ export function buildWeeklyTrendSummary(params: {
         };
         if (isLast7) {
           existing.current7dSales += lineSales;
-          existing.current7dQty += qty;
+          existing.current7dQty += b.qty;
           existing.current7dProfit += lineProfit;
         } else {
           existing.prior7dSales += lineSales;
-          existing.prior7dQty += qty;
+          existing.prior7dQty += b.qty;
         }
-        prodStats.set(it.productId, existing);
+        prodStats.set(b.productId, existing);
 
         const catId = live?.categoryId || 'uncategorized';
         const cEntry = catStats.get(catId) || { current7dSales: 0, prior7dSales: 0 };

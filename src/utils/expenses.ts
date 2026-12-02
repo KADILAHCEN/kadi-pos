@@ -71,12 +71,31 @@ export function getExpenseCategoryMeta(cat: ExpenseCategory): ExpenseCategoryMet
   return EXPENSE_CATEGORIES.find((c) => c.id === cat) || EXPENSE_CATEGORIES[4];
 }
 
-export function getLocalTodayYMD(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+export function toLocalDateYMD(dateInput?: string | Date | null): string {
+  if (!dateInput) return '';
+  if (typeof dateInput === 'string') {
+    const trimmed = dateInput.trim();
+    if (!trimmed) return '';
+    // Keep bare YYYY-MM-DD calendar strings intact without UTC timezone drift
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) {
+      return /^\d{4}-\d{2}-\d{2}/.test(trimmed) ? trimmed.slice(0, 10) : '';
+    }
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  if (Number.isNaN(dateInput.getTime())) return '';
+  const y = dateInput.getFullYear();
+  const m = String(dateInput.getMonth() + 1).padStart(2, '0');
+  const d = String(dateInput.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function getLocalTodayYMD(): string {
+  return toLocalDateYMD(new Date());
 }
 
 export interface ExpenseMetrics {

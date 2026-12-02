@@ -1,7 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { AppTabId, usePos } from '../../context/PosContext';
 import { computeExpenseMetrics, getLocalTodayYMD } from '../../utils/expenses';
-import { calculateSalesReport } from '../../utils/posLedgerMath';
+import {
+  calculateInventoryReport,
+  calculateOrderSalesMetrics,
+  calculateSalesReport
+} from '../../utils/posLedgerMath';
 import { buildBourseSnapshot, DEFAULT_DAILY_FIXED_EXPENSES } from '../../utils/bourseEngine';
 import {
   exportFinMchaElMhalPdf,
@@ -143,12 +147,15 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
     let shiftCashSales = 0;
 
     orders.forEach((o) => {
-      if (o.status !== 'completed' || o.isEmergencyOvertime) return;
+      if (o.status === 'refunded' || o.isEmergencyOvertime) return;
       if (new Date(o.date).getTime() < shiftStartTime) return;
+      const rawTotal = Number(o.grandTotal) || 0;
+      const netAmount = calculateOrderSalesMetrics(o).amount;
+      const ratio = rawTotal > 0 ? Math.max(0, Math.min(1, netAmount / rawTotal)) : 0;
       if (o.paymentMethod === 'cash') {
-        shiftCashSales += Number(o.grandTotal) || 0;
+        shiftCashSales += netAmount;
       } else if (o.paymentMethod === 'split' && o.splitDetails) {
-        shiftCashSales += Number(o.splitDetails.cash) || 0;
+        shiftCashSales += (Number(o.splitDetails.cash) || 0) * ratio;
       }
     });
 
@@ -210,13 +217,15 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
     }));
   }, [products, orders, expenses, cpuRecords, zakatSummary, settings]);
 
-  // 5. المخزون — Top 5 best sellers + Low stock count
+  // 5. المخزون — Top 5 best sellers + Low/Out stock alert count
   const inventorySummary = useMemo(() => {
     const qtyByProduct = new Map<string, number>();
     orders.forEach((o) => {
-      if (o.status !== 'completed') return;
+      if (o.status === 'refunded') return;
       (o.items || []).forEach((it) => {
-        qtyByProduct.set(it.productId, (qtyByProduct.get(it.productId) || 0) + (Number(it.quantity) || 0));
+        const netSoldQty = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
+        if (netSoldQty <= 0) return;
+        qtyByProduct.set(it.productId, (qtyByProduct.get(it.productId) || 0) + netSoldQty);
       });
     });
 
@@ -233,9 +242,8 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
       })
       .slice(0, 5);
 
-    const lowStockCount = products.filter(
-      (p) => (Number(p.stock) || 0) <= (Number(p.lowStockThreshold) || 0)
-    ).length;
+    const invReport = calculateInventoryReport(products);
+    const lowStockCount = invReport.lowStock + invReport.outOfStock;
 
     return {
       top5BestSellers: sortedBestSellers,
@@ -266,8 +274,8 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
       toPayThisMonth = unpaidQuarterlyTotal / (3 * unpaidRecords.length) + monthlyPatente;
     } else {
       const monthTurnover = orders
-        .filter((o) => o.status === 'completed' && toLocalYMD(o.date).startsWith(monthPrefix))
-        .reduce((sum, o) => sum + (Number(o.grandTotal) || 0), 0);
+        .filter((o) => o.status !== 'refunded' && toLocalYMD(o.date).startsWith(monthPrefix))
+        .reduce((sum, o) => sum + calculateOrderSalesMetrics(o).amount, 0);
       const coeff = (Number(cpuSettings?.professionCoeffPct) || 6) / 100;
       const taxRate = (Number(cpuSettings?.taxRatePct) || 10) / 100;
       toPayThisMonth = monthTurnover * coeff * taxRate + monthlyPatente;

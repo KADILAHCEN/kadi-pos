@@ -21,6 +21,8 @@ import {
 import { playSound } from '../../utils/audio';
 import { compressImageFile } from '../../utils/imageUtils';
 import { ProductCameraModal } from '../pos/ProductCameraModal';
+import { PRESET_GROCERY_IMAGES, resolveProductImageUrl } from '../../utils/productImages';
+import { ProductImageThumb } from '../pos/ProductImageThumb';
 
 interface AddCategoryModalProps {
   isOpen: boolean;
@@ -46,7 +48,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
   const [name, setName] = useState('');
   const [nameEn, setNameEn] = useState('');
   const [selectedColor, setSelectedColor] = useState('#059669');
-  const [selectedImage, setSelectedImage] = useState<string>('/src/assets/images/grocery_olive_oil_1794130799863.jpg');
+  const [selectedImage, setSelectedImage] = useState<string>('');
 
   // Camera & Image state
   const [showCameraModal, setShowCameraModal] = useState(false);
@@ -66,19 +68,16 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
       setName('');
       setNameEn('');
       setSelectedColor('#059669');
-      setSelectedImage('/src/assets/images/grocery_olive_oil_1794130799863.jpg');
+      setSelectedImage('');
       setIsProcessingImage(false);
       setImageToast(null);
     }
   }, [isOpen, initialTab]);
 
-  const sampleCategoryImages = [
-    { label: isAr ? 'زيوت ومواد دهنية' : 'Huiles & Cuisine', url: '/src/assets/images/grocery_olive_oil_1794130799863.jpg' },
-    { label: isAr ? 'شاي وسكر ومشروبات' : 'Thé & Boissons', url: '/src/assets/images/grocery_moroccan_tea_1794130814562.jpg' },
-    { label: isAr ? 'كسكس ودقيق وحبوب' : 'Couscous & Farines', url: '/src/assets/images/grocery_couscous_grains_1794130827700.jpg' },
-    { label: isAr ? 'حليب وأجبان طازجة' : 'Produits Laitiers', url: '/src/assets/images/grocery_dairy_cheese_1794130841045.jpg' },
-    { label: isAr ? 'معلبات ومصبرات' : 'Conserves & Poissons', url: '/src/assets/images/grocery_canned_sardines_1794130855776.jpg' }
-  ];
+  const sampleCategoryImages = PRESET_GROCERY_IMAGES.map((item) => ({
+    label: isAr ? item.labelAr : item.labelFr,
+    url: item.url
+  }));
 
   const categoryColors = [
     '#059669', // Emerald
@@ -139,7 +138,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
     setName(cat.name);
     setNameEn(cat.nameEn || cat.name);
     setSelectedColor(cat.color || '#059669');
-    setSelectedImage(cat.image || '/src/assets/images/grocery_olive_oil_1794130799863.jpg');
+    setSelectedImage(resolveProductImageUrl(cat.image));
     setActiveTab('create');
   };
 
@@ -148,7 +147,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
     setName('');
     setNameEn('');
     setSelectedColor('#059669');
-    setSelectedImage('/src/assets/images/grocery_olive_oil_1794130799863.jpg');
+    setSelectedImage('');
   };
 
   // Form submit for new category or update
@@ -156,13 +155,15 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
     e.preventDefault();
     if (!name.trim()) return;
 
+    const finalCatImage = selectedImage ? resolveProductImageUrl(selectedImage) || undefined : undefined;
+
     if (editingCategoryId) {
       // Update existing category
       updateCategory(editingCategoryId, {
         name: name.trim(),
         nameEn: nameEn.trim() || name.trim(),
         color: selectedColor,
-        image: selectedImage
+        image: finalCatImage
       });
 
       if (settings.enableSoundEffects) playSound('success');
@@ -176,7 +177,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
       name: name.trim(),
       nameEn: nameEn.trim() || name.trim(),
       color: selectedColor,
-      image: selectedImage
+      image: finalCatImage
     };
 
     const created = addCategory(newCatData);
@@ -291,9 +292,11 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="relative w-14 h-14 rounded-2xl overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 bg-white shadow-2xs group">
-                  <img
+                  <ProductImageThumb
                     src={selectedImage}
-                    alt="Category preview"
+                    alt={name || 'Category preview'}
+                    color={selectedColor}
+                    fallbackIcon={<Layers className="w-6 h-6 opacity-90" />}
                     className="w-full h-full object-cover"
                   />
                   <span
@@ -322,9 +325,9 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
               {selectedImage && (
                 <button
                   type="button"
-                  onClick={() => setSelectedImage('/src/assets/images/grocery_olive_oil_1794130799863.jpg')}
+                  onClick={() => setSelectedImage('')}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-xs"
-                  title={isAr ? 'استعادة الصورة الافتراضية' : 'Reset photo'}
+                  title={isAr ? 'حذف الصورة' : 'Remove photo'}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
@@ -587,20 +590,15 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                       className="p-3.5 flex items-center justify-between gap-3 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        {cat.image ? (
-                          <img
+                        <div className="w-11 h-11 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0">
+                          <ProductImageThumb
                             src={cat.image}
                             alt={cat.name}
-                            className="w-11 h-11 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                            color={cat.color || '#059669'}
+                            fallbackIcon={<Layers className="w-5 h-5" />}
+                            className="w-full h-full object-cover"
                           />
-                        ) : (
-                          <div
-                            className="w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0 font-bold"
-                            style={{ backgroundColor: cat.color || '#059669' }}
-                          >
-                            <Layers className="w-5 h-5" />
-                          </div>
-                        )}
+                        </div>
                         <div className="min-w-0">
                           <div className="font-bold text-xs text-slate-900 dark:text-white truncate">
                             {cat.name}

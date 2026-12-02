@@ -2,6 +2,12 @@ import React, { useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { BarChart3, ArrowUpRight, ArrowDownRight, GitCompareArrows } from 'lucide-react';
 import {
+  buildProductCostMap,
+  calculateOrderItemBreakdowns,
+  calculateOrderSalesMetrics
+} from '../../utils/posLedgerMath';
+import { toLocalDateYMD } from '../../utils/expenses';
+import {
   ResponsiveContainer,
   BarChart,
   Bar,
@@ -17,10 +23,7 @@ import {
 type ComparisonScope = 'today_vs_yesterday' | 'week_vs_last_week' | 'by_category';
 
 function getLocalDateYMD(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return toLocalDateYMD(d);
 }
 
 export const SalesComparisonChartSection: React.FC = () => {
@@ -34,6 +37,8 @@ export const SalesComparisonChartSection: React.FC = () => {
     () => orders.filter((o) => o.status !== 'refunded'),
     [orders]
   );
+
+  const productCostMap = useMemo(() => buildProductCostMap(products), [products]);
 
   // 1. Today vs Yesterday Time-Block Sales Comparison
   const todayVsYesterdayData = useMemo(() => {
@@ -62,8 +67,9 @@ export const SalesComparisonChartSection: React.FC = () => {
       if (ymd !== todayStr && ymd !== yestStr) return;
       const hr = d.getHours();
       const targetBlock = blocks.find((b) => hr >= b.minH && hr <= b.maxH) || blocks[0];
-      if (ymd === todayStr) targetBlock.primary += Number(o.grandTotal) || 0;
-      else targetBlock.secondary += Number(o.grandTotal) || 0;
+      const netAmount = calculateOrderSalesMetrics(o, productCostMap).amount;
+      if (ymd === todayStr) targetBlock.primary += netAmount;
+      else targetBlock.secondary += netAmount;
     });
 
     const primaryTotal = blocks.reduce((s, b) => s + b.primary, 0);
@@ -80,7 +86,7 @@ export const SalesComparisonChartSection: React.FC = () => {
       primaryLabel: isAr ? 'مبيعات اليوم' : 'Today Sales',
       secondaryLabel: isAr ? 'مبيعات البارح' : 'Yesterday Sales'
     };
-  }, [completedOrders, isAr]);
+  }, [completedOrders, productCostMap, isAr]);
 
   // 2. This Week vs Last Week (Mon–Sun)
   const weekVsLastWeekData = useMemo(() => {
@@ -110,14 +116,14 @@ export const SalesComparisonChartSection: React.FC = () => {
           const d = new Date(o.date);
           return !Number.isNaN(d.getTime()) && getLocalDateYMD(d) === ymdThis;
         })
-        .reduce((s, o) => s + (Number(o.grandTotal) || 0), 0);
+        .reduce((s, o) => s + calculateOrderSalesMetrics(o, productCostMap).amount, 0);
 
       const lastTotal = completedOrders
         .filter((o) => {
           const d = new Date(o.date);
           return !Number.isNaN(d.getTime()) && getLocalDateYMD(d) === ymdLast;
         })
-        .reduce((s, o) => s + (Number(o.grandTotal) || 0), 0);
+        .reduce((s, o) => s + calculateOrderSalesMetrics(o, productCostMap).amount, 0);
 
       return {
         label: isAr ? dayLabelsAr[i] : dayLabelsEn[i],
@@ -133,7 +139,7 @@ export const SalesComparisonChartSection: React.FC = () => {
       primaryLabel: isAr ? 'هاد السيمانة' : 'This Week',
       secondaryLabel: isAr ? 'السيمانة الفايتة' : 'Last Week'
     };
-  }, [completedOrders, isAr]);
+  }, [completedOrders, productCostMap, isAr]);
 
   // 3. Category Sales vs Gross Profit Comparison
   const categoryComparisonData = useMemo(() => {
@@ -142,46 +148,35 @@ export const SalesComparisonChartSection: React.FC = () => {
     const bucket = new Map<string, { label: string; primary: number; secondary: number }>();
 
     completedOrders.forEach((o) => {
-      o.items.forEach((it) => {
-        const origQty = Number(it.quantity) || 0;
-        const soldQty = Math.max(0, origQty - (Number(it.returnedQty) || 0));
-        if (soldQty <= 0) return;
-        const prod = productById.get(it.productId);
+      const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
+      breakdowns.forEach((b) => {
+        if (b.qty <= 0) return;
+        const prod = productById.get(b.productId);
         const cat = prod ? catById.get(prod.categoryId) : undefined;
         const catId = cat?.id || 'other';
         const catLabel = cat ? (isAr ? cat.name : cat.nameEn || cat.name) : isAr ? 'أخرى' : 'Other';
         const entry = bucket.get(catId) || { label: catLabel, primary: 0, secondary: 0 };
-        const rawTotal = Number(it.total) || Number(it.price) * origQty;
-        const lineSales = origQty > 0 ? (rawTotal * soldQty) / origQty : rawTotal;
-        const unitCost =
-          it.costPrice !== undefined && it.costPrice !== null
-            ? Number(it.costPrice) || 0
-            : prod
-            ? Number(prod.costPrice) || 0
-            : 0;
-        entry.primary += lineSales;
-        entry.secondary += lineSales - unitCost * soldQty;
+        entry.primary += b.sales;
+        entry.secondary += b.profit;
         bucket.set(catId, entry);
       });
     });
 
-    const rows = Array.from(bucket.values())
-      .sort((a, b) => b.primary - a.primary)
-      .slice(0, 7)
-      .map((r) => ({
-        label: r.label,
-        primary: Number(r.primary.toFixed(2)),
-        secondary: Number(r.secondary.toFixed(2))
-      }));
+    const allCategoriesSorted = Array.from(bucket.values()).sort((a, b) => b.primary - a.primary);
+    const rows = allCategoriesSorted.slice(0, 7).map((r) => ({
+      label: r.label,
+      primary: Number(r.primary.toFixed(2)),
+      secondary: Number(r.secondary.toFixed(2))
+    }));
 
     return {
       rows,
-      primaryTotal: Number(rows.reduce((s, r) => s + r.primary, 0).toFixed(2)),
-      secondaryTotal: Number(rows.reduce((s, r) => s + r.secondary, 0).toFixed(2)),
+      primaryTotal: Number(allCategoriesSorted.reduce((s, r) => s + r.primary, 0).toFixed(2)),
+      secondaryTotal: Number(allCategoriesSorted.reduce((s, r) => s + r.secondary, 0).toFixed(2)),
       primaryLabel: isAr ? 'إجمالي المبيعات' : 'Sales Revenue',
       secondaryLabel: isAr ? 'إجمالي الربح' : 'Gross Profit'
     };
-  }, [completedOrders, products, categories, isAr]);
+  }, [completedOrders, products, categories, productCostMap, isAr]);
 
   const active =
     scope === 'today_vs_yesterday'

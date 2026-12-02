@@ -16,7 +16,8 @@ import {
   FileCode2,
   X,
   Send,
-  CalendarClock
+  CalendarClock,
+  ShieldCheck
 } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
 import {
@@ -46,11 +47,16 @@ import {
   buildPortableCreditLedgerHtml,
   buildPortableCreditLedgerJson
 } from '../../utils/creditLedgerGmailExport';
+import {
+  buildCompleteBackupHtml,
+  computeCompleteBackupStats
+} from '../../utils/completeBackup';
 import { formatFriendlySyncError } from '../../utils/firestoreSync';
 import { isCapacitorNativeOrWebView } from '../../firebase';
 
 type PendingWorkspaceAction =
   | { type: 'upload_backup' }
+  | { type: 'upload_complete_all_in_one' }
   | { type: 'upload_report' }
   | { type: 'upload_unified_catalog' }
   | { type: 'restore_file'; file: GoogleDriveFileItem }
@@ -64,7 +70,7 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
   const {
     settings,
     updateSettings,
-    buildFullBackupObject,
+    buildCompleteUnifiedBackupObject,
     importDatabaseJson,
     importUnifiedCatalogFile,
     orders,
@@ -216,7 +222,8 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
     try {
       if (action.type === 'upload_backup') {
         const ensuredId = await ensureKadiDriveFolder(folderId);
-        const backupObj = buildFullBackupObject();
+        const backupObj = await buildCompleteUnifiedBackupObject();
+        const stats = computeCompleteBackupStats(backupObj);
         const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
         const filename = `KadiPOS_Backup_${stamp}.json`;
         await uploadFileToDriveFolder({
@@ -233,8 +240,32 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
         setStatusBanner({
           type: 'success',
           text: isAr
-            ? `تم رفع النسخة الاحتياطية (${filename}) إلى مجلد "${BACKUP_FOLDER_NAME}"`
-            : `Uploaded backup (${filename}) to "${BACKUP_FOLDER_NAME}"`
+            ? `تم رفع النسخة الاحتياطية الكاملة (${filename}: ${stats.ordersCount} فاتورة · ${stats.productsCount} سلعة · ${stats.creditTransactionsCount} عملية كريدي · ${stats.ocrScansCount} صورة فاتورة) إلى "${BACKUP_FOLDER_NAME}"`
+            : `Uploaded complete JSON backup (${filename}) to "${BACKUP_FOLDER_NAME}"`
+        });
+      } else if (action.type === 'upload_complete_all_in_one') {
+        const ensuredId = await ensureKadiDriveFolder(folderId);
+        const backupObj = await buildCompleteUnifiedBackupObject();
+        const stats = computeCompleteBackupStats(backupObj);
+        const htmlContent = buildCompleteBackupHtml(backupObj);
+        const stamp = new Date().toISOString().slice(0, 10);
+        const filename = `KadiPOS_Complete_Backup_${stamp}.html`;
+        await uploadFileToDriveFolder({
+          folderId: ensuredId,
+          filename,
+          content: htmlContent,
+          mimeType: 'text/html'
+        });
+        updateSettings({
+          driveBackupFolderId: ensuredId,
+          lastBackupAt: new Date().toISOString()
+        });
+        await loadDriveFiles(ensuredId);
+        setStatusBanner({
+          type: 'success',
+          text: isAr
+            ? `تم رفع النسخة الشاملة في ملف واحد (${filename}: ${stats.ordersCount} فاتورة · ${stats.productsCount} سلعة · ${stats.productImagesCount} صورة · ${stats.creditTransactionsCount} عملية كريدي) إلى Google Drive`
+            : `Uploaded all-in-one backup (${filename}) to Google Drive`
         });
       } else if (action.type === 'upload_report') {
         const ensuredId = await ensureKadiDriveFolder(folderId);
@@ -447,9 +478,19 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
       return {
         title: isAr ? 'تأكيد رفع النسخة الاحتياطية إلى Google Drive' : 'Confirm Google Drive Backup Upload',
         body: isAr
-          ? `سيتم إنشاء ورفع ملف نسخة احتياطية JSON كامل للمبيعات والمنتجات ودفتر الكريدي وضرائب CPU إلى مجلد "${BACKUP_FOLDER_NAME}" في حسابك على Google Drive.`
-          : `A full JSON backup of your store data will be uploaded to "${BACKUP_FOLDER_NAME}" in your Google Drive.`,
+          ? `سيتم إنشاء ورفع ملف نسخة احتياطية JSON كامل للمبيعات والفواتير والمنتجات بصورها ودفتر الكريدي وصور فواتير الموردين إلى مجلد "${BACKUP_FOLDER_NAME}" في حسابك على Google Drive.`
+          : `A complete JSON backup of your store data, credit ledger, and images will be uploaded to "${BACKUP_FOLDER_NAME}" in your Google Drive.`,
         confirmLabel: isAr ? 'رفع إلى Drive الآن' : 'Upload to Drive',
+        danger: false
+      };
+    }
+    if (action.type === 'upload_complete_all_in_one') {
+      return {
+        title: isAr ? 'تأكيد رفع النسخة الشاملة في ملف واحد إلى Drive' : 'Confirm Complete All-in-One Backup Upload',
+        body: isAr
+          ? `سيتم تجميع ورفع ملف HTML واحد شامل يحتوي على كافة الفواتير والأثمان والكريدي وصور المنتجات وصور الفواتير الممسوحة إلى مجلد "${BACKUP_FOLDER_NAME}" في Google Drive.`
+          : `A single all-in-one HTML backup containing invoices, prices, credit ledger, and product/OCR photos will be uploaded to "${BACKUP_FOLDER_NAME}".`,
+        confirmLabel: isAr ? 'رفع النسخة الشاملة الآن' : 'Upload All-in-One Backup',
         danger: false
       };
     }
@@ -659,6 +700,20 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
             <button
               type="button"
               disabled={isBusy}
+              onClick={() => setPendingAction({ type: 'upload_complete_all_in_one' })}
+              className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black flex items-center gap-2 shadow-2xs disabled:opacity-60 transition-colors"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>
+                {isAr
+                  ? 'رفع النسخة الشاملة في ملف واحد (الفواتير + الكريدي + الصور)'
+                  : 'Upload Complete All-in-One Backup'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isBusy}
               onClick={() => setPendingAction({ type: 'upload_backup' })}
               className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center gap-2 shadow-2xs disabled:opacity-60 transition-colors"
             >
@@ -728,6 +783,10 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
                 {driveFiles.map((file) => {
                   const lowerName = file.name.toLowerCase();
                   const isJson = lowerName.endsWith('.json') || file.mimeType.includes('json');
+                  const isCompleteHtmlBackup =
+                    lowerName.includes('complete_backup') &&
+                    (lowerName.endsWith('.html') || lowerName.endsWith('.htm'));
+                  const isRestorableBackup = isJson || isCompleteHtmlBackup;
                   const isUnifiedCatalogHtml =
                     lowerName.includes('catalog') && (lowerName.endsWith('.html') || lowerName.endsWith('.htm'));
                   return (
@@ -738,6 +797,8 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
                       <div className="flex items-center gap-2.5 min-w-0">
                         {isJson ? (
                           <FileJson className="w-4 h-4 text-emerald-600 shrink-0" />
+                        ) : isCompleteHtmlBackup ? (
+                          <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
                         ) : isUnifiedCatalogHtml ? (
                           <FileCode2 className="w-4 h-4 text-teal-600 shrink-0" />
                         ) : (
@@ -755,7 +816,7 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        {isJson && (
+                        {isRestorableBackup && (
                           <button
                             type="button"
                             disabled={isBusy}

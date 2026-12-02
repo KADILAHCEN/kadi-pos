@@ -79,7 +79,16 @@ export default defineConfig(() => {
       VitePWA({
         disable: isCapacitorBuild,
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg', 'icon-192.png', 'icon-512.png'],
+        includeAssets: [
+          'favicon.ico',
+          'apple-touch-icon.png',
+          'icon.svg',
+          'icon-192.png',
+          'icon-512.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png'
+        ],
         manifest: {
           id: '/',
           name: 'Kadi POS',
@@ -119,16 +128,17 @@ export default defineConfig(() => {
           sourcemap: false,
           maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /^\/\.well-known\//],
           ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^_v$/],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2,jpg}'],
+          globIgnores: ['**/app-version.json'],
           runtimeCaching: [
             {
-              urlPattern: /^\/api\/.*/i,
+              urlPattern: /\/api\/.*/i,
               handler: 'NetworkOnly'
             },
             {
-              urlPattern: /\/app-version\.json$/i,
+              urlPattern: /\/app-version\.json(?:\?.*)?$/i,
               handler: 'NetworkOnly'
             },
             {

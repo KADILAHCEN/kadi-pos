@@ -77,6 +77,7 @@ export const SettingsView: React.FC = () => {
     importImagesBackupJson,
     exportUnifiedCatalogHtmlFile,
     importUnifiedCatalogFile,
+    exportCompleteAllInOneBackupFile,
     localSnapshotAt,
     saveLocalSnapshot,
     restoreLocalSnapshot,
@@ -142,6 +143,7 @@ export const SettingsView: React.FC = () => {
   const [savedToast, setSavedToast] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
+  const [isExportingAllInOne, setIsExportingAllInOne] = useState(false);
   const [mahalPin, setMahalPin] = useState<string>(() => {
     try {
       return localStorage.getItem('pin_mahal') || '1234';
@@ -502,11 +504,19 @@ export const SettingsView: React.FC = () => {
       const success = importDatabaseJson(content);
       if (success) {
         setImportError(null);
-        setImportSuccess(isAr ? 'تم استيراد قاعدة البيانات بنجاح!' : 'Database restored successfully!');
-        setTimeout(() => setImportSuccess(null), 4000);
+        setImportSuccess(
+          isAr
+            ? '✅ تم استيراد واسترجاع النسخة الشاملة وكافة البيانات بنجاح!'
+            : '✅ Complete backup & database restored successfully!'
+        );
+        setTimeout(() => setImportSuccess(null), 5000);
       } else {
         setImportSuccess(null);
-        setImportError(isAr ? 'ملف غير صالح أو تالف' : 'Invalid backup JSON file');
+        setImportError(
+          isAr
+            ? 'ملف النسخة الاحتياطية غير صالح أو تالف (يدعم HTML و JSON)'
+            : 'Invalid backup file (supports HTML & JSON)'
+        );
       }
     };
     reader.readAsText(file);
@@ -3481,10 +3491,52 @@ export const SettingsView: React.FC = () => {
 
               <button
                 type="button"
+                disabled={isExportingAllInOne}
+                onClick={async () => {
+                  if (isExportingAllInOne) return;
+                  setIsExportingAllInOne(true);
+                  setImportError(null);
+                  try {
+                    const res = await exportCompleteAllInOneBackupFile();
+                    setImportSuccess(
+                      isAr
+                        ? `✅ تم جمع وتصدير النسخة الاحتياطية الشاملة في ملف واحد (${res.stats.ordersCount} فاتورة · ${res.stats.productsCount} سلعة · ${res.stats.productImagesCount} صورة منتج · ${res.stats.creditTransactionsCount} عملية كريدي · ${res.stats.ocrScansCount} صورة فاتورة): ${res.filename}`
+                        : `✅ Complete all-in-one backup saved (${res.stats.ordersCount} invoices, ${res.stats.productsCount} products, ${res.stats.productImagesCount} photos, ${res.stats.creditTransactionsCount} credit entries)`
+                    );
+                    setTimeout(() => setImportSuccess(null), 7000);
+                  } catch (err) {
+                    setImportSuccess(null);
+                    setImportError(
+                      err instanceof Error
+                        ? err.message
+                        : isAr
+                        ? 'تعذر إنشاء النسخة الاحتياطية الشاملة'
+                        : 'Complete backup export failed'
+                    );
+                  } finally {
+                    setIsExportingAllInOne(false);
+                  }
+                }}
+                className="px-4 py-2.5 text-xs font-black rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white transition-colors flex items-center gap-2 shadow-2xs whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>
+                  {isExportingAllInOne
+                    ? isAr
+                      ? 'جاري تجميع كل البيانات والصور...'
+                      : 'Building complete backup...'
+                    : isAr
+                    ? 'نسخة احتياطية شاملة في ملف واحد (الفواتير + الأثمان + الكريدي + الصور)'
+                    : 'Complete All-in-One Backup (Invoices + Prices + Credit + Photos)'}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   exportDatabaseJson();
                   setImportError(null);
-                  setImportSuccess(isAr ? '✅ تم تحميل ملف النسخة الاحتياطية JSON بنجاح' : '✅ JSON backup downloaded');
+                  setImportSuccess(isAr ? '✅ تم تحميل ملف النسخة الاحتياطية JSON الشامل بنجاح' : '✅ Complete JSON backup downloaded');
                 }}
                 className="px-4 py-2.5 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 transition-colors flex items-center gap-2 shadow-2xs"
               >
@@ -3494,10 +3546,10 @@ export const SettingsView: React.FC = () => {
 
               <label className="px-4 py-2.5 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 transition-colors flex items-center gap-2 shadow-2xs cursor-pointer whitespace-nowrap shrink-0">
                 <Upload className="w-4 h-4 text-blue-600" />
-                <span>{t.import_db}</span>
+                <span>{isAr ? `${t.import_db} (HTML / JSON)` : `${t.import_db} (HTML / JSON)`}</span>
                 <input
                   type="file"
-                  accept=".json,application/json"
+                  accept=".json,.html,.htm,application/json,text/html"
                   onChange={handleImportFile}
                   className="hidden"
                 />

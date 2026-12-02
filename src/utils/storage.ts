@@ -4,6 +4,7 @@
  * high-res camera photos, stock movements, and receipts.
  */
 
+import { resolveProductImageUrl } from './productImages';
 import {
   Product,
   Category,
@@ -597,6 +598,26 @@ export async function pruneOldCompressedOcrScans(
   return next;
 }
 
+export async function saveAllCompressedOcrScansToIndexedDB(
+  scans: SavedCompressedOcrScan[]
+): Promise<boolean> {
+  if (!Array.isArray(scans)) return false;
+  const cleaned = scans
+    .filter(
+      (item): item is SavedCompressedOcrScan =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        typeof item.imageDataUrl === 'string'
+    )
+    .slice(0, MAX_SAVED_OCR_SCANS);
+  return setKeyVal(OCR_SCANS_KEYVAL_KEY, cleaned);
+}
+
+export async function saveShiftsHistoryToIndexedDB(shifts: Shift[]): Promise<boolean> {
+  return saveList(STORES.SHIFTS_HISTORY, shifts);
+}
+
 const SUPPLIERS_KEYVAL_KEY = 'kadi_pos_suppliers_v1';
 const CATEGORIES_KEYVAL_KEY = 'kadi_pos_categories_v3';
 
@@ -688,5 +709,176 @@ export async function loadCloudBackupFromIDB<T>(): Promise<T | null> {
     return null;
   }
 }
+
+// ======================================================
+// Dedicated Per-Product Image Vault (IndexedDB KEYVAL)
+// Keeps every product's image strictly bound to its unique product.id,
+// protects local/camera photos from being stripped by Firestore compaction
+// or initial mount races, and honors intentional removal timestamps.
+// ======================================================
+
+export interface ProductImageVaultEntry {
+  image?: string;
+  updatedAt: number;
+  deletedAt?: number;
+}
+
+export type ProductImagesVault = Record<string, ProductImageVaultEntry>;
+
+const PRODUCT_IMAGES_VAULT_KEY = 'kadi_pos_product_images_vault_v1';
+
+export async function loadProductImagesVault(): Promise<ProductImagesVault> {
+  try {
+    const raw = await getKeyVal<ProductImagesVault>(PRODUCT_IMAGES_VAULT_KEY);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const sanitized: ProductImagesVault = {};
+    for (const [productId, entry] of Object.entries(raw)) {
+      if (!productId || !entry || typeof entry !== 'object') continue;
+      const img = typeof entry.image === 'string' ? resolveProductImageUrl(entry.image) : undefined;
+      sanitized[productId] = {
+        image: img || undefined,
+        updatedAt: Number(entry.updatedAt) || 0,
+        deletedAt: entry.deletedAt ? Number(entry.deletedAt) : undefined
+      };
+    }
+    return sanitized;
+  } catch {
+    return {};
+  }
+}
+
+export async function saveProductImagesVault(vault: ProductImagesVault): Promise<boolean> {
+  try {
+    return await setKeyVal(PRODUCT_IMAGES_VAULT_KEY, vault);
+  } catch {
+    return false;
+  }
+}
+
+export function applyVaultUpsertInMemory(
+  vault: ProductImagesVault,
+  entries: Array<{ productId: string; image?: string; updatedAt?: number }>
+): { nextVault: ProductImagesVault; changed: boolean } {
+  let changed = false;
+  const nextVault: ProductImagesVault = { ...vault };
+  for (const item of entries) {
+    if (!item.productId) continue;
+    const resolved = item.image ? resolveProductImageUrl(item.image) : '';
+    if (!resolved) continue;
+    const ts = Number(item.updatedAt) || Date.now();
+    const prev = nextVault[item.productId];
+    if (prev && prev.deletedAt && prev.deletedAt >= ts) {
+      // Honor a newer intentional deletion
+      continue;
+    }
+    if (!prev || prev.image !== resolved || prev.deletedAt) {
+      nextVault[item.productId] = {
+        image: resolved,
+        updatedAt: ts
+      };
+      changed = true;
+    }
+  }
+  return { nextVault, changed };
+}
+
+export async function upsertProductImagesInVault(
+  entries: Array<{ productId: string; image?: string; updatedAt?: number }>,
+  existingVault?: ProductImagesVault
+): Promise<ProductImagesVault> {
+  const base = existingVault ?? (await loadProductImagesVault());
+  const { nextVault, changed } = applyVaultUpsertInMemory(base, entries);
+  if (changed) {
+    await saveProductImagesVault(nextVault);
+  }
+  return nextVault;
+}
+
+export function applyVaultRemovalInMemory(
+  vault: ProductImagesVault,
+  productId: string,
+  removedAt: number = Date.now()
+): ProductImagesVault {
+  if (!productId) return vault;
+  return {
+    ...vault,
+    [productId]: {
+      updatedAt: removedAt,
+      deletedAt: removedAt
+    }
+  };
+}
+
+export async function markProductImageRemovedInVault(
+  productId: string,
+  removedAt: number = Date.now(),
+  existingVault?: ProductImagesVault
+): Promise<ProductImagesVault> {
+  if (!productId) return existingVault ?? {};
+  const base = existingVault ?? (await loadProductImagesVault());
+  const nextVault = applyVaultRemovalInMemory(base, productId, removedAt);
+  await saveProductImagesVault(nextVault);
+  return nextVault;
+}
+
+export async function purgeProductImageFromVault(
+  productId: string,
+  existingVault?: ProductImagesVault
+): Promise<ProductImagesVault> {
+  if (!productId) return existingVault ?? {};
+  const base = existingVault ?? (await loadProductImagesVault());
+  if (!(productId in base)) return base;
+  const nextVault = { ...base };
+  delete nextVault[productId];
+  await saveProductImagesVault(nextVault);
+  return nextVault;
+}
+
+/**
+ * Hydrates products from the dedicated vault strictly by product.id and resolves
+ * any legacy persisted asset paths into bundled Vite URLs.
+ */
+export function hydrateProductsWithImageVault(
+  products: Product[],
+  vault: ProductImagesVault
+): Product[] {
+  let anyChanged = false;
+  const next = products.map((p) => {
+    const resolvedOwn = resolveProductImageUrl(p.image);
+    const entry = vault[p.id];
+    const prodTs = Number(p.updatedAt) || 0;
+
+    // Respect intentional local removal if newer than the product's image update
+    if (entry?.deletedAt && entry.deletedAt >= prodTs) {
+      if (p.image) {
+        anyChanged = true;
+        const { image: _dropped, ...rest } = p;
+        return rest as Product;
+      }
+      return p;
+    }
+
+    if (resolvedOwn) {
+      if (resolvedOwn !== p.image) {
+        anyChanged = true;
+        return { ...p, image: resolvedOwn };
+      }
+      return p;
+    }
+
+    if (entry?.image && (!entry.deletedAt || entry.updatedAt > entry.deletedAt)) {
+      const resolvedVaultImg = resolveProductImageUrl(entry.image);
+      if (resolvedVaultImg) {
+        anyChanged = true;
+        return { ...p, image: resolvedVaultImg };
+      }
+    }
+
+    return p;
+  });
+
+  return anyChanged ? next : products;
+}
+
 
 

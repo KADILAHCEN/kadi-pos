@@ -17,8 +17,8 @@ import { computeExpenseMetrics } from '../utils/expenses';
 import {
   buildProductCostMap,
   calculateInventoryReport,
-  calculateSalesReport,
-  resolveOrderItemUnitCost
+  calculateOrderItemBreakdowns,
+  calculateSalesReport
 } from '../utils/posLedgerMath';
 
 interface KExecutivePanelProps {
@@ -72,31 +72,21 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
     > = {};
 
     activeOrders.forEach((o) => {
-      const origItemsTotal = o.items.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
-      const origNetOrder = Math.max(0, (Number(o.grandTotal) || 0) - (Number(o.taxTotal) || 0));
-      const discountRatio =
-        origItemsTotal > 0 && (Number(o.discountTotal) || 0) > 0
-          ? Math.max(0, Math.min(1, origNetOrder / origItemsTotal))
-          : 1;
-
-      o.items.forEach((it) => {
-        const soldQty = Math.max(0, (it.quantity || 0) - (it.returnedQty || 0));
-        if (soldQty <= 0) return;
-        const baseLineSales = it.quantity > 0 ? (it.total * soldQty) / it.quantity : it.total;
-        const lineSales = baseLineSales * discountRatio;
-        const unitCost = resolveOrderItemUnitCost(it, productCostMap);
-        if (!productSalesMap[it.productId]) {
-          productSalesMap[it.productId] = {
-            id: it.productId,
-            name: it.productName,
+      const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
+      breakdowns.forEach((b) => {
+        if (!b.productId || b.qty <= 0) return;
+        if (!productSalesMap[b.productId]) {
+          productSalesMap[b.productId] = {
+            id: b.productId,
+            name: b.productName,
             qty: 0,
             sales: 0,
             profit: 0
           };
         }
-        productSalesMap[it.productId].qty += soldQty;
-        productSalesMap[it.productId].sales += lineSales;
-        productSalesMap[it.productId].profit += lineSales - unitCost * soldQty;
+        productSalesMap[b.productId].qty += b.qty;
+        productSalesMap[b.productId].sales += b.sales;
+        productSalesMap[b.productId].profit += b.profit;
       });
     });
 
@@ -110,8 +100,8 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
       };
     });
 
-    const lowOnlyCount = Math.max(0, lowStockProducts.length - inventoryReport.outOfStock);
-    const healthyCount = Math.max(0, products.length - lowStockProducts.length);
+    const lowOnlyCount = inventoryReport.lowStock;
+    const healthyCount = inventoryReport.healthyCount;
 
     return {
       completedCount: salesReport.totalInvoices,
@@ -130,7 +120,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
       outOfStockCount: inventoryReport.outOfStock,
       allSoldProducts
     };
-  }, [orders, products, lowStockProducts]);
+  }, [orders, products]);
 
   const topSellingProducts = useMemo(() => {
     const list = [...metrics.allSoldProducts];
