@@ -4966,9 +4966,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     );
 
     try {
-      // Confirm connectivity with lightweight same-origin reachability check + brief sync window
+      // Confirm connectivity with lightweight same-origin NetworkOnly reachability check
       try {
-        await fetch(`/?_sync_ping=${Date.now()}`, { method: 'HEAD', cache: 'no-store' });
+        const pingRes = await fetch(`/app-version.json?_sync_ping=${Date.now()}`, {
+          method: 'HEAD',
+          cache: 'no-store'
+        });
+        if (!pingRes.ok && typeof navigator !== 'undefined' && !navigator.onLine) {
+          throw new Error('Offline');
+        }
       } catch {
         if (typeof navigator !== 'undefined' && !navigator.onLine) {
           throw new Error('Offline');
