@@ -917,36 +917,9 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(
-      express.static(distPath, {
-        dotfiles: 'allow',
-        setHeaders: (res, filePath) => {
-          const normalizedPath = filePath.replace(/\\/g, '/');
-          const fileName = path.basename(normalizedPath);
-
-          if (fileName === 'sw.js') {
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-            res.setHeader('Service-Worker-Allowed', '/');
-          } else if (
-            fileName === 'registerSW.js' ||
-            fileName === 'manifest.webmanifest' ||
-            fileName === 'app-version.json' ||
-            fileName === 'index.html' ||
-            /^workbox-.*\.js$/i.test(fileName)
-          ) {
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-          } else if (normalizedPath.includes('/assets/')) {
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          }
-        }
-      })
-    );
-    app.get('*', (req, res) => {
-      if (req.path.startsWith('/assets/')) {
-        return res.status(404).end();
-      }
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      return res.sendFile(path.join(distPath, 'index.html'));
+    app.use(express.static(distPath, { dotfiles: 'allow' }));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 

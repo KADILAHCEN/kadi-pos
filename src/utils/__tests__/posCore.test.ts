@@ -760,12 +760,11 @@ describe('Firestore Sync Merge & Payload Compaction', () => {
 import {
   compareVersionStrings,
   isRemoteBuildNewer,
-  isSameOriginBuildNewer,
   normalizeGithubRepoSlug,
   resolveApkDownloadUrl
 } from '../pwaUpdater';
 
-describe('APK & Web PWA Remote Update Version Comparison & URL Resolution', () => {
+describe('APK Remote Update Version Comparison & URL Resolution', () => {
   it('compares semantic and release tag versions cleanly', () => {
     expect(compareVersionStrings('v1.0.12', '1.0.9')).toBe(1);
     expect(compareVersionStrings('1.0.10', '1.0.10')).toBe(0);
@@ -803,22 +802,6 @@ describe('APK & Web PWA Remote Update Version Comparison & URL Resolution', () =
       isRemoteBuildNewer(
         { version: '1.0.5', versionCode: 105, buildTime: baseTime },
         { version: '1.0.0', versionCode: 1, buildTime: '2026-12-01T12:10:00.000Z' }
-      )
-    ).toBe(true);
-  });
-
-  it('detects rapid same-origin website updates via isSameOriginBuildNewer', () => {
-    const baseTime = '2026-12-02T10:00:00.000Z';
-    expect(
-      isSameOriginBuildNewer(
-        { version: '1.0.0', versionCode: 1, buildTime: baseTime },
-        { version: '1.0.0', versionCode: 1, buildTime: baseTime }
-      )
-    ).toBe(false);
-    expect(
-      isSameOriginBuildNewer(
-        { version: '1.0.0', versionCode: 1, buildTime: baseTime },
-        { version: '1.0.0', versionCode: 1, buildTime: '2026-12-02T10:00:30.000Z' }
       )
     ).toBe(true);
   });
