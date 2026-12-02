@@ -28,8 +28,14 @@ import {
   WifiOff,
   Camera,
   Tag,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Calculator,
+  ClipboardList
 } from 'lucide-react';
+import {
+  NOTEBOOK_UPDATED_EVENT,
+  readShopNotebookItems
+} from './pos/DailyShopNotebookModal';
 import { PinGateModal } from './auth/PinGateModal';
 import { KExecutivePanel } from './KExecutivePanel';
 import { PWAInstallButton } from './pwa/PWAInstallButton';
@@ -107,6 +113,9 @@ export const Navbar: React.FC = () => {
   const [hasDriveToken, setHasDriveToken] = useState(() => Boolean(getWorkspaceAccessToken()));
   const [isReconnectingDrive, setIsReconnectingDrive] = useState(false);
   const [loggedPriceAlertsCount, setLoggedPriceAlertsCount] = useState(() => loadPriceAlerts().length);
+  const [pendingNotebookCount, setPendingNotebookCount] = useState(
+    () => readShopNotebookItems().filter((i) => !i.done).length
+  );
 
   useEffect(() => {
     const syncDriveToken = () => setHasDriveToken(Boolean(getWorkspaceAccessToken()));
@@ -116,11 +125,17 @@ export const Navbar: React.FC = () => {
 
   useEffect(() => {
     const syncPriceAlerts = () => setLoggedPriceAlertsCount(loadPriceAlerts().length);
+    const syncNotebook = () =>
+      setPendingNotebookCount(readShopNotebookItems().filter((i) => !i.done).length);
     window.addEventListener(PRICE_ALERTS_CHANGED_EVENT, syncPriceAlerts);
+    window.addEventListener(NOTEBOOK_UPDATED_EVENT, syncNotebook);
     window.addEventListener('storage', syncPriceAlerts);
+    window.addEventListener('storage', syncNotebook);
     return () => {
       window.removeEventListener(PRICE_ALERTS_CHANGED_EVENT, syncPriceAlerts);
+      window.removeEventListener(NOTEBOOK_UPDATED_EVENT, syncNotebook);
       window.removeEventListener('storage', syncPriceAlerts);
+      window.removeEventListener('storage', syncNotebook);
     };
   }, []);
 
@@ -1005,6 +1020,45 @@ export const Navbar: React.FC = () => {
         >
           <Tag className="w-3.5 h-3.5 shrink-0" />
           <span>{isAr ? 'شحال الثمن' : 'Price Check'}</span>
+        </button>
+
+        {/* Quick 1-Tap Moroccan Change & Riyal Calculator */}
+        <button
+          type="button"
+          onClick={() => {
+            setShowPaletteDropdown(false);
+            setShowBranchDropdown(false);
+            setShowUserDropdown(false);
+            setShowKPanel(false);
+            window.dispatchEvent(new CustomEvent('kadi:open-quick-calculator'));
+          }}
+          aria-label={isAr ? 'حاسبة الصرف والدرهم والريال' : 'Change & Riyal Calculator'}
+          title={isAr ? 'حاسبة الصرف وتقطيع الفكة والريال' : 'Change & Riyal Calculator'}
+          className="p-2 rounded-lg text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800/70 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors shrink-0"
+        >
+          <Calculator className="w-4 h-4" />
+        </button>
+
+        {/* Daily Shop Notebook & Reminders Trigger */}
+        <button
+          type="button"
+          onClick={() => {
+            setShowPaletteDropdown(false);
+            setShowBranchDropdown(false);
+            setShowUserDropdown(false);
+            setShowKPanel(false);
+            window.dispatchEvent(new CustomEvent('kadi:open-daily-notebook'));
+          }}
+          aria-label={isAr ? 'مفكرة البقال اليومية' : 'Daily Shop Notebook'}
+          title={isAr ? 'مفكرة البقال والمهام اليومية' : 'Daily Shop Notebook & Tasks'}
+          className="relative p-2 rounded-lg text-amber-600 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors shrink-0"
+        >
+          <ClipboardList className="w-4 h-4" />
+          {pendingNotebookCount > 0 && (
+            <span className="absolute -top-1 -end-1 px-1 py-0.2 text-[9px] font-black rounded-full bg-amber-500 text-slate-950 tabular-nums">
+              {pendingNotebookCount}
+            </span>
+          )}
         </button>
 
         {/* Compact Top Voice Assistant Trigger */}

@@ -155,6 +155,18 @@ async function startServer() {
       }
     });
   });
+  if (process.env.NODE_ENV === 'production') {
+    app.get('/app-version.json', (_req, res) => {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.sendFile(path.resolve(__dirname, 'dist/app-version.json'), (err) => {
+        if (err && !res.headersSent) {
+          res.status(404).json({ error: 'app-version.json not found' });
+        }
+      });
+    });
+  }
   app.use('/api/ai', aiOriginGuard, aiRateLimiter);
 
   app.post('/api/ai/analyze', async (req, res) => {

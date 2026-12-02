@@ -18,8 +18,11 @@ import { OFFICIAL_APP_URL, buildQrImageUrl } from '../../utils/remoteCatalog';
 import {
   checkForPwaUpdateNow,
   forceRepairAndReloadPwa,
+  getApkUpdateConfig,
   getAppBuildVersionLabel,
+  normalizeGithubRepoSlug,
   PwaUpdateState,
+  saveApkUpdateConfig,
   subscribePwaUpdateState
 } from '../../utils/pwaUpdater';
 
@@ -35,6 +38,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
   const [pwaUpdateState, setPwaUpdateState] = useState<PwaUpdateState | null>(null);
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
   const [isForcingRepair, setIsForcingRepair] = useState(false);
+  const [showApkConfig, setShowApkConfig] = useState(false);
+  const [githubRepoInput, setGithubRepoInput] = useState(() => getApkUpdateConfig().githubRepo || '');
+  const [directApkUrlInput, setDirectApkUrlInput] = useState(() => getApkUpdateConfig().apkDownloadUrl || '');
+  const [apkConfigSaved, setApkConfigSaved] = useState(false);
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
@@ -65,17 +72,38 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
     const res = await checkForPwaUpdateNow();
     if (res.status === 'updated') {
       setUpdateFeedback(
-        isAr ? 'تم العثور على نسخة جديدة، جاري التحديث...' : 'Update found, applying now...'
+        pwaUpdateState?.isNativeApk
+          ? isAr
+            ? 'تم العثور على تحديث جديد لتطبيق APK! اضغط تحميل بالأسفل.'
+            : 'New APK update found! Tap Download below.'
+          : isAr
+          ? 'تم العثور على نسخة جديدة، جاري التحديث...'
+          : 'Update found, applying now...'
       );
     } else if (res.status === 'offline') {
       setUpdateFeedback(
         isAr ? 'لا يوجد اتصال بالإنترنت حالياً' : 'Offline — connect to check updates'
+      );
+    } else if (res.status === 'error') {
+      setUpdateFeedback(
+        isAr ? 'تعذر الاتصال بسيرفر التحديثات حالياً' : 'Could not reach update server'
       );
     } else {
       setUpdateFeedback(
         isAr ? 'التطبيق يعمل على أحدث نسخة متوفرة ✓' : 'You are running the latest version ✓'
       );
     }
+  };
+
+  const handleSaveApkConfig = () => {
+    const normalizedRepo = normalizeGithubRepoSlug(githubRepoInput);
+    saveApkUpdateConfig({
+      githubRepo: normalizedRepo,
+      apkDownloadUrl: directApkUrlInput.trim()
+    });
+    setGithubRepoInput(normalizedRepo);
+    setApkConfigSaved(true);
+    setTimeout(() => setApkConfigSaved(false), 2500);
   };
 
   const handleForceCacheRefresh = async () => {
@@ -110,6 +138,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
   const buttonText = isAr ? 'تثبيت بالهاتف' : isFr ? 'Installer' : 'Install App';
   const buildLabel = getAppBuildVersionLabel(isAr ? 'ar-MA' : isFr ? 'fr-FR' : 'en-US');
   const isChecking = pwaUpdateState?.status === 'checking' || pwaUpdateState?.status === 'updating';
+  const hasNativeApkUpdate =
+    Boolean(pwaUpdateState?.isNativeApk) && pwaUpdateState?.status === 'available';
+  const resolvedApkLink = pwaUpdateState?.apkDownloadUrl || '';
 
   return (
     <>
@@ -138,8 +169,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   {isAr
-                    ? 'يعمل بكامل الشاشة وبدون إنترنت ويتحدث تلقائياً عند نشر أي نسخة جديدة'
-                    : 'Works standalone, offline, and auto-updates seamlessly on new deployments'}
+                    ? 'يعمل بكامل الشاشة وبدون إنترنت ويتحقق تلقائياً من التحديثات الجديدة'
+                    : 'Works standalone, offline, and checks for updates automatically'}
                 </div>
               </div>
             </div>
@@ -154,11 +185,51 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
             </button>
           </div>
 
+          {/* Native APK Update Available Card */}
+          {hasNativeApkUpdate && (
+            <div className="p-3 rounded-xl bg-emerald-600 text-white flex flex-wrap items-center justify-between gap-3 shadow-sm">
+              <div className="text-xs space-y-0.5">
+                <div className="font-black">
+                  {isAr
+                    ? `يتوفر تحديث جديد لتطبيق APK ${pwaUpdateState?.remoteVersion ? `(v${pwaUpdateState.remoteVersion})` : ''}`
+                    : `New APK Update Available ${pwaUpdateState?.remoteVersion ? `(v${pwaUpdateState.remoteVersion})` : ''}`}
+                </div>
+                <div className="text-[11px] text-emerald-100">
+                  {isAr
+                    ? 'ثبّت التحديث فوق النسخة الحالية للاحتفاظ بجميع السلع والفواتير والكريدي.'
+                    : 'Install over current app to keep all store products, sales, and credit.'}
+                </div>
+              </div>
+
+              {resolvedApkLink ? (
+                <a
+                  href={resolvedApkLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-white text-emerald-700 text-xs font-black hover:bg-emerald-50 transition-colors flex items-center gap-1.5 shrink-0"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{isAr ? 'تنزيل التحديث APK' : 'Download APK'}</span>
+                </a>
+              ) : (
+                <a
+                  href={pwaUpdateState?.webUpdateUrl || OFFICIAL_APP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-white text-emerald-700 text-xs font-black hover:bg-emerald-50 transition-colors flex items-center gap-1.5 shrink-0"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{isAr ? 'فتح النسخة المحدثة' : 'Open Updated Web'}</span>
+                </a>
+              )}
+            </div>
+          )}
+
           {/* App Auto-Update & Safe Cache Refresh Bar */}
           <div className="pt-3 border-t border-emerald-200/70 dark:border-emerald-800/50 flex flex-wrap items-center justify-between gap-2">
             <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
               <div>
-                <span className="font-bold">{isAr ? 'تاريخ النسخة المثبتة: ' : 'Build: '}</span>
+                <span className="font-bold">{isAr ? 'النسخة المثبتة: ' : 'Build: '}</span>
                 <span dir="ltr" className="font-mono text-slate-700 dark:text-slate-200">
                   {buildLabel}
                 </span>
@@ -181,6 +252,26 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
                 <span>{isAr ? 'تحقق من التحديث الآن' : 'Check for Update'}</span>
               </button>
 
+              {resolvedApkLink && (
+                <a
+                  href={resolvedApkLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'تحميل آخر APK' : 'Latest APK'}</span>
+                </a>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowApkConfig((v) => !v)}
+                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                {isAr ? 'مصدر تحديث APK' : 'APK Update Source'}
+              </button>
+
               <button
                 type="button"
                 disabled={isForcingRepair}
@@ -197,6 +288,59 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
               </button>
             </div>
           </div>
+
+          {showApkConfig && (
+            <div className="p-3 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-emerald-200 dark:border-emerald-800/60 space-y-2.5 text-[11px]">
+              <div className="font-black text-slate-800 dark:text-slate-100">
+                {isAr
+                  ? 'ربط تحديثات تطبيق Android APK التلقائية (GitHub Releases أو رابط مباشر)'
+                  : 'Connect Android APK Auto-Updates (GitHub Releases or Direct URL)'}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                    {isAr ? 'مستودع GitHub (مثال: username/kadi-pos)' : 'GitHub Repo (e.g. username/kadi-pos)'}
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={githubRepoInput}
+                    onChange={(e) => setGithubRepoInput(e.target.value)}
+                    placeholder="username/kadi-pos"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                    {isAr ? 'أو رابط تحميل APK مباشر (اختياري)' : 'Or Direct APK URL (optional)'}
+                  </label>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={directApkUrlInput}
+                    onChange={(e) => setDirectApkUrlInput(e.target.value)}
+                    placeholder="https://.../kadi-pos.apk"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {isAr
+                    ? 'يتم التحقق عبر kadi-pos.vercel.app/app-version.json وإصدارات GitHub بدون التأثير على العمل بدون إنترنت.'
+                    : 'Checks kadi-pos.vercel.app/app-version.json & GitHub Releases while staying 100% offline-safe.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSaveApkConfig}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] flex items-center gap-1"
+                >
+                  {apkConfigSaved ? <Check className="w-3.5 h-3.5" /> : null}
+                  <span>{apkConfigSaved ? (isAr ? 'تم الحفظ!' : 'Saved!') : isAr ? 'حفظ الإعداد' : 'Save'}</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

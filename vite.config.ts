@@ -1,23 +1,81 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
+function readPackageVersion(): string {
+  try {
+    const raw = fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { version?: string };
+    return parsed.version && parsed.version !== '0.0.0' ? parsed.version : '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+}
+
 export default defineConfig(() => {
   const buildTimestamp = new Date().toISOString();
   const isCapacitorBuild = process.env.CAPACITOR_BUILD === 'true';
+  const appVersion = (process.env.APP_VERSION || readPackageVersion()).trim();
+  const parsedVersionCode = Number.parseInt(process.env.APP_VERSION_CODE || '', 10);
+  const appVersionCode =
+    Number.isFinite(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 1;
+  const repoSlug = (process.env.GITHUB_REPOSITORY || '').trim();
+  const apkDownloadUrl = (
+    process.env.VITE_APK_DOWNLOAD_URL ||
+    process.env.APK_DOWNLOAD_URL ||
+    (repoSlug ? `https://github.com/${repoSlug}/releases/latest/download/kadi-pos.apk` : '')
+  ).trim();
+
+  const versionManifestPayload = JSON.stringify(
+    {
+      appId: 'com.kadipos.app',
+      appName: 'Kadi POS',
+      version: appVersion,
+      versionCode: appVersionCode,
+      buildTime: buildTimestamp,
+      webUrl: 'https://kadi-pos.vercel.app',
+      apkDownloadUrl
+    },
+    null,
+    2
+  );
+
+  const appVersionManifestPlugin: Plugin = {
+    name: 'kadi-app-version-manifest',
+    configureServer(server) {
+      server.middlewares.use('/app-version.json', (_req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.end(versionManifestPayload);
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'app-version.json',
+        source: versionManifestPayload
+      });
+    }
+  };
 
   return {
     define: {
-      __APP_BUILD_TIME__: JSON.stringify(buildTimestamp)
+      __APP_BUILD_TIME__: JSON.stringify(buildTimestamp),
+      __APP_VERSION__: JSON.stringify(appVersion),
+      __APP_VERSION_CODE__: JSON.stringify(appVersionCode),
+      __APP_DEFAULT_APK_URL__: JSON.stringify(apkDownloadUrl)
     },
     plugins: [
       react(),
       tailwindcss(),
+      appVersionManifestPlugin,
       VitePWA({
         disable: isCapacitorBuild,
         registerType: 'autoUpdate',
@@ -67,6 +125,10 @@ export default defineConfig(() => {
           runtimeCaching: [
             {
               urlPattern: /^\/api\/.*/i,
+              handler: 'NetworkOnly'
+            },
+            {
+              urlPattern: /\/app-version\.json$/i,
               handler: 'NetworkOnly'
             },
             {

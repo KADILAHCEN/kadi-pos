@@ -35,6 +35,16 @@ const PurchaseInvoiceScanModal = lazy(() =>
 const PriceCheckerModal = lazy(() =>
   import('./components/pos/PriceCheckerModal').then((m) => ({ default: m.PriceCheckerModal }))
 );
+const QuickChangeCalculatorModal = lazy(() =>
+  import('./components/pos/QuickChangeCalculatorModal').then((m) => ({
+    default: m.QuickChangeCalculatorModal
+  }))
+);
+const DailyShopNotebookModal = lazy(() =>
+  import('./components/pos/DailyShopNotebookModal').then((m) => ({
+    default: m.DailyShopNotebookModal
+  }))
+);
 const VoiceAssistantModal = lazy(() =>
   import('./components/voice/VoiceAssistantModal').then((m) => ({ default: m.VoiceAssistantModal }))
 );
@@ -921,6 +931,8 @@ const PosMainContent: React.FC = () => {
         <ShopEarQuickModal />
         <PurchaseInvoiceScanModal />
         <PriceCheckerModal />
+        <QuickChangeCalculatorModal />
+        <DailyShopNotebookModal />
 
         {quickNewBarcodeReq && (
           <QuickNewBarcodeProductModal

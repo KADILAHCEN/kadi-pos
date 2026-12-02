@@ -24,7 +24,8 @@ import {
   MessageCircle,
   AlertTriangle,
   Search,
-  PackagePlus
+  PackagePlus,
+  RotateCcw
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
 import { computeCustomerVisitInsight } from '../../utils/customerInsights';
@@ -305,6 +306,58 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
     () => computeCustomerVisitInsight(selectedCustomer, orders, settings.storeName),
     [selectedCustomer, orders, settings.storeName]
   );
+
+  const lastCustomerOrder = useMemo(() => {
+    if (!selectedCustomer) return null;
+    const custNameLower = selectedCustomer.name.trim().toLowerCase();
+    for (let i = orders.length - 1; i >= 0; i--) {
+      const ord = orders[i];
+      if (ord.status === 'refunded' || !ord.items || ord.items.length === 0) continue;
+      if (
+        ord.customerId === selectedCustomer.id ||
+        (ord.customerName && ord.customerName.trim().toLowerCase() === custNameLower)
+      ) {
+        return ord;
+      }
+    }
+    return null;
+  }, [selectedCustomer, orders]);
+
+  const handleRepeatLastOrder = () => {
+    if (!lastCustomerOrder) return;
+    let addedCount = 0;
+    for (const item of lastCustomerOrder.items) {
+      const qty = Math.max(0.01, Number(item.quantity) || 1);
+      const catalogProduct = products.find((p) => p.id === item.productId);
+      if (catalogProduct) {
+        if (catalogProduct.stock > 0) {
+          const matchedVariant = item.variantName
+            ? catalogProduct.variants?.find((v) => v.name === item.variantName)
+            : undefined;
+          addToCart(
+            catalogProduct,
+            matchedVariant?.id,
+            undefined,
+            Math.min(qty, catalogProduct.stock)
+          );
+          addedCount++;
+        }
+      } else {
+        addCustomItemToCart(
+          item.productName,
+          item.price,
+          qty,
+          item.unitType === 'kg' || item.unitType === 'liter' || item.unitType === 'gram' || item.unitType === 'box'
+            ? item.unitType
+            : 'piece'
+        );
+        addedCount++;
+      }
+    }
+    if (addedCount > 0 && settings.enableSoundEffects !== false) {
+      playSound('beep');
+    }
+  };
 
   const filteredDropdownCustomers = useMemo(() => {
     const q = custDropdownSearch.trim().toLowerCase();
@@ -629,6 +682,25 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                   <span>{isAr ? 'واتساب' : 'WhatsApp'}</span>
                 </a>
               )}
+            </div>
+          )}
+
+          {/* 1-Tap Repeat Customer Last Order */}
+          {selectedCustomer && lastCustomerOrder && (
+            <div className="mb-2 px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/35 flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-indigo-900 dark:text-indigo-200 truncate">
+                {isAr
+                  ? `آخر طلبية: ${lastCustomerOrder.items.length} سلع · ${lastCustomerOrder.grandTotal.toFixed(2)} ${currencySymbol}`
+                  : `Last order: ${lastCustomerOrder.items.length} items · ${lastCustomerOrder.grandTotal.toFixed(2)} ${currencySymbol}`}
+              </span>
+              <button
+                type="button"
+                onClick={handleRepeatLastOrder}
+                className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{isAr ? 'تكرار آخر طلبية' : 'Repeat Order'}</span>
+              </button>
             </div>
           )}
 
