@@ -508,6 +508,8 @@ export interface StoreSettings {
   tabCustomizations?: Record<string, { icon?: string; color?: string }>;
   // Focused Cashier Mode (إخفاء الأقسام الإدارية المتقدمة أثناء البيع السريع)
   simpleCashierMode?: boolean;
+  // Optional Cloud Backup / Sync Mode (OFF by default — Offline-First 100%)
+  cloudSyncEnabled?: boolean;
   updatedAt?: number;
 }
 
@@ -804,6 +806,7 @@ export interface FirestoreCashState {
 export type FirestoreSyncStatus = 'synced' | 'syncing' | 'offline' | 'auth_required' | 'error';
 
 export interface FirestoreSyncState {
+  enabled: boolean;
   status: FirestoreSyncStatus;
   deviceId: string;
   deviceName: string;

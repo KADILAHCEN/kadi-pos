@@ -96,6 +96,8 @@ export const Navbar: React.FC = () => {
     closeEmergencySession,
     shopEarRequests,
     isOnline,
+    cloudSyncEnabled,
+    setCloudSyncEnabled,
     cloudSyncState,
     signInCloudSync,
     offlineSalesQueue,
@@ -223,7 +225,7 @@ export const Navbar: React.FC = () => {
     const zakatAlertCount = zakatSummary.hasReachedNisab ? 1 : 0;
     const syncIssueCount =
       (offlineSalesQueue.length > 0 ? 1 : 0) +
-      (isOnline && cloudSyncState.isSignedIn && cloudSyncState.status === 'error' ? 1 : 0);
+      (isOnline && cloudSyncState.enabled && cloudSyncState.isSignedIn && cloudSyncState.status === 'error' ? 1 : 0);
     const emergencyAlertCount = currentShift.status === 'closed' && currentEmergencySession?.status === 'open' ? 1 : 0;
     const arrivedShopEarAlertCount = arrivedShopEarCount > 0 ? 1 : 0;
     const totalHomeAlerts =
@@ -240,11 +242,15 @@ export const Navbar: React.FC = () => {
       arrivedShopEarAlertCount;
 
     const isOnlineSynced =
+      cloudSyncState.enabled &&
       isOnline &&
       cloudSyncState.isSignedIn &&
       cloudSyncState.status !== 'error' &&
       !cloudSyncState.fromCache;
-    const isSyncingNow = isSyncingOfflineSales || cloudSyncState.status === 'syncing' || isManualSyncing;
+    const isSyncingNow =
+      isSyncingOfflineSales ||
+      (cloudSyncState.enabled && cloudSyncState.status === 'syncing') ||
+      isManualSyncing;
 
     return (
       <>
@@ -261,7 +267,7 @@ export const Navbar: React.FC = () => {
               type="button"
               onClick={async () => {
                 setShowNotificationsPopover(false);
-                if (!isOnline) {
+                if (!isOnline || !cloudSyncState.isSignedIn) {
                   try {
                     sessionStorage.setItem('kadi_settings_subtab', 'devices');
                   } catch {
@@ -270,15 +276,11 @@ export const Navbar: React.FC = () => {
                   handleTabClick('settings');
                   return;
                 }
-                if (!cloudSyncState.isSignedIn || cloudSyncState.status === 'error') {
-                  setIsSigningInGoogle(true);
-                  try {
-                    await signInCloudSync();
-                  } finally {
-                    setIsSigningInGoogle(false);
-                  }
+                if (cloudSyncEnabled) {
+                  setCloudSyncEnabled(false);
                   return;
                 }
+                setCloudSyncEnabled(true);
                 setIsManualSyncing(true);
                 try {
                   await forceCloudSyncNow('Quick icon sync');
@@ -289,10 +291,12 @@ export const Navbar: React.FC = () => {
               aria-label={isOnlineSynced ? 'ON' : 'OFF'}
               title={
                 isOnlineSynced
-                  ? isAr ? 'ON — متصل ومتزامن' : 'ON — Synced'
+                  ? isAr ? 'ON — متصل ومتزامن (اضغط للإيقاف)' : 'ON — Synced (Click to pause)'
+                  : !cloudSyncState.enabled
+                  ? isAr ? 'OFF — وضع محلي 100% (المزامنة متوقفة اختيارياً)' : 'OFF — 100% Local Offline-First'
                   : !isOnline
-                  ? isAr ? 'OFF — بدون أنترنت' : 'OFF — Offline'
-                  : isAr ? 'OFF — غير متصل بالسحابة' : 'OFF — Sync disconnected'
+                  ? isAr ? 'OFF — بدون أنترنت (يعمل محلياً)' : 'OFF — Offline (Local mode)'
+                  : isAr ? 'OFF — المزامنة السحابية غير مفعلة' : 'OFF — Cloud sync not connected'
               }
               className="relative w-7 h-7 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             >
@@ -301,12 +305,22 @@ export const Navbar: React.FC = () => {
               ) : isOnlineSynced ? (
                 <Wifi className="w-3.5 h-3.5 text-emerald-500" />
               ) : (
-                <WifiOff className={`w-3.5 h-3.5 ${!isOnline ? 'text-rose-500' : 'text-amber-500'}`} />
+                <WifiOff
+                  className={`w-3.5 h-3.5 ${
+                    !cloudSyncState.enabled
+                      ? 'text-slate-400 dark:text-slate-500'
+                      : !isOnline
+                      ? 'text-rose-500'
+                      : 'text-amber-500'
+                  }`}
+                />
               )}
               <span
                 className={`absolute top-1 end-1 w-1.5 h-1.5 rounded-full ${
                   isOnlineSynced
                     ? 'bg-emerald-500'
+                    : !cloudSyncState.enabled
+                    ? 'bg-slate-400'
                     : !isOnline
                     ? 'bg-rose-500'
                     : 'bg-amber-500'
@@ -885,17 +899,23 @@ export const Navbar: React.FC = () => {
 
       {/* Zone 3: Shift Status & Utilities */}
       <div className="flex flex-nowrap items-center justify-end gap-1.5 sm:gap-2 shrink-0">
-        {/* Live Firestore Multi-Device Sync Indicator + 1-Tap Google Sign-In */}
+        {/* Live Firestore Multi-Device Sync Indicator (Optional Backup) */}
         {(() => {
           const isCloudSynced =
+            cloudSyncState.enabled &&
             isOnline &&
             cloudSyncState.isSignedIn &&
             (cloudSyncState.status === 'synced' || cloudSyncState.status === 'syncing');
           const hasSyncError =
-            isOnline && cloudSyncState.isSignedIn && cloudSyncState.status === 'error';
+            cloudSyncState.enabled && isOnline && cloudSyncState.isSignedIn && cloudSyncState.status === 'error';
+          const isSyncPaused = !cloudSyncState.enabled;
           const count = cloudSyncState.activeDevicesCount;
           const shortEmail = cloudSyncState.userEmail ? cloudSyncState.userEmail.split('@')[0] : '';
-          const label = isCloudSynced
+          const label = isSyncPaused
+            ? isAr
+              ? 'محلي 100% (OFF)'
+              : 'Local 100% (OFF)'
+            : isCloudSynced
             ? isAr
               ? `متصل (${count} ${count > 1 ? 'أجهزة' : shortEmail || 'جهاز'}) ✅`
               : `Synced (${count}) ✅`
@@ -930,7 +950,11 @@ export const Navbar: React.FC = () => {
                   }, 40);
                 }}
                 title={
-                  isCloudSynced
+                  isSyncPaused
+                    ? isAr
+                      ? 'التطبيق يعمل 100% محلياً من الجهاز. المزامنة السحابية متوقفة اختيارياً — اضغط لتفعيلها أو رفع نسخة احتياطية.'
+                      : '100% Local Offline-First mode — Cloud sync is optionally OFF.'
+                    : isCloudSynced
                     ? isAr
                       ? `متصل: ${cloudSyncState.userEmail || cloudSyncState.deviceName} · متزامن مع ${count} أجهزة`
                       : `Synced live across ${count} devices`
@@ -945,7 +969,9 @@ export const Navbar: React.FC = () => {
                     : 'Click to connect Google & enable live Firestore sync'
                 }
                 className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-extrabold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                  isCloudSynced
+                  isSyncPaused
+                    ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    : isCloudSynced
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
                     : hasSyncError
                     ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100'
@@ -957,7 +983,9 @@ export const Navbar: React.FC = () => {
                 ) : (
                   <WifiOff
                     className={`w-3.5 h-3.5 shrink-0 ${
-                      hasSyncError
+                      isSyncPaused
+                        ? 'text-slate-500 dark:text-slate-400'
+                        : hasSyncError
                         ? 'text-rose-600 dark:text-rose-400'
                         : 'text-amber-600 dark:text-amber-400'
                     }`}
@@ -966,7 +994,7 @@ export const Navbar: React.FC = () => {
                 <span>{label}</span>
               </button>
 
-              {isOnline && (!cloudSyncState.isSignedIn || hasSyncError) && (
+              {cloudSyncState.enabled && isOnline && (!cloudSyncState.isSignedIn || hasSyncError) && (
                 <button
                   type="button"
                   disabled={isSigningInGoogle}

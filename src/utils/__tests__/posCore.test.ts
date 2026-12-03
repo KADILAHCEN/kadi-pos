@@ -1859,6 +1859,157 @@ describe('Selling Price Floor Protection & Period Customer Debt Invoice', () => 
   });
 });
 
+import {
+  APP_BOOTSTRAP_FLAG_KEY,
+  CLOUD_SYNC_ENABLED_KEY,
+  STORE_INIT_FLAG_KEYS,
+  hasStoreInitFlagSync,
+  isAppBootstrappedSync,
+  isCloudSyncEnabledInStorage,
+  markAppBootstrappedSync,
+  readLocalArrayIfPresent,
+  saveProductsMirrorToLocalStorage,
+  setCloudSyncEnabledInStorage,
+  shouldRunCloudSync
+} from '../offlineFirst';
+
+describe('Offline-First 100% Bootstrap, Empty Catalog Retention & Optional Cloud Sync Gating', () => {
+  const createMemoryStorage = (): Storage => {
+    const map = new Map<string, string>();
+    return {
+      get length() {
+        return map.size;
+      },
+      clear: () => map.clear(),
+      getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+      key: (i: number) => Array.from(map.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        map.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        map.set(k, String(v));
+      }
+    };
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  it('defaults cloud sync to OFF and persists user toggle locally', () => {
+    expect(isCloudSyncEnabledInStorage()).toBe(false);
+    setCloudSyncEnabledInStorage(true);
+    expect(localStorage.getItem(CLOUD_SYNC_ENABLED_KEY)).toBe('1');
+    expect(isCloudSyncEnabledInStorage()).toBe(true);
+    setCloudSyncEnabledInStorage(false);
+    expect(isCloudSyncEnabledInStorage()).toBe(false);
+  });
+
+  it('gates cloud sync strictly on cloudSyncEnabled && isOnline && isAuthenticated && isCoreHydrated', () => {
+    expect(
+      shouldRunCloudSync({
+        cloudSyncEnabled: false,
+        isOnline: true,
+        isAuthenticated: true,
+        isCoreHydrated: true
+      })
+    ).toBe(false);
+
+    expect(
+      shouldRunCloudSync({
+        cloudSyncEnabled: true,
+        isOnline: false,
+        isAuthenticated: true,
+        isCoreHydrated: true
+      })
+    ).toBe(false);
+
+    expect(
+      shouldRunCloudSync({
+        cloudSyncEnabled: true,
+        isOnline: true,
+        isAuthenticated: false,
+        isCoreHydrated: true
+      })
+    ).toBe(false);
+
+    expect(
+      shouldRunCloudSync({
+        cloudSyncEnabled: true,
+        isOnline: true,
+        isAuthenticated: true,
+        isCoreHydrated: false
+      })
+    ).toBe(false);
+
+    expect(
+      shouldRunCloudSync({
+        cloudSyncEnabled: true,
+        isOnline: true,
+        isAuthenticated: true,
+        isCoreHydrated: true
+      })
+    ).toBe(true);
+  });
+
+  it('prevents default products from returning once bootstrapped, even when catalog is emptied to 0 items', () => {
+    // Brand new device: nothing bootstrapped yet
+    expect(isAppBootstrappedSync()).toBe(false);
+    expect(readLocalArrayIfPresent<Product>('kadi_pos_products_v3')).toBeNull();
+
+    // First bootstrap happens -> marks flag and stores empty/cleared user catalog
+    markAppBootstrappedSync();
+    expect(isAppBootstrappedSync()).toBe(true);
+    expect(hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products)).toBe(true);
+
+    const modeEmpty = saveProductsMirrorToLocalStorage([]);
+    expect(modeEmpty).toBe('full');
+    expect(readLocalArrayIfPresent<Product>('kadi_pos_products_v3')).toEqual([]);
+  });
+
+  it('auto-marks legacy localStorage stores as bootstrapped without touching existing data', () => {
+    localStorage.setItem('kadi_pos_orders', JSON.stringify([{ id: 'ord-user-1' }]));
+    expect(isAppBootstrappedSync()).toBe(true);
+    expect(localStorage.getItem(APP_BOOTSTRAP_FLAG_KEY)).toBe('1');
+  });
+
+  it('saves compact mirror for catalogs >200 items or large base64 images and clears stale mirror on QuotaExceededError', () => {
+    const bigBase64 = 'data:image/jpeg;base64,' + 'A'.repeat(1000);
+    const largeCatalog: Product[] = Array.from({ length: 220 }, (_, i) =>
+      makeProduct({
+        id: `p_${i}`,
+        name: `سلعة ${i}`,
+        price: 15 + i,
+        stock: 10,
+        image: bigBase64
+      })
+    );
+
+    const mode = saveProductsMirrorToLocalStorage(largeCatalog);
+    expect(mode).toBe('stripped');
+    const restored = readLocalArrayIfPresent<Product>('kadi_pos_products_v3');
+    expect(restored).toHaveLength(220);
+    expect(restored?.[0].price).toBe(15);
+    expect(restored?.[0].image).toBeUndefined();
+
+    // Simulate QuotaExceededError when writing kadi_pos_products_v3
+    localStorage.setItem('kadi_pos_products_v3', JSON.stringify([{ id: 'stale' }]));
+    const originalSetItem = localStorage.setItem.bind(localStorage);
+    vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      if (k === 'kadi_pos_products_v3') {
+        throw new Error('QuotaExceededError');
+      }
+      originalSetItem(k, v);
+    });
+
+    const quotaMode = saveProductsMirrorToLocalStorage([makeProduct({ id: 'new1', name: 'منتج' })]);
+    expect(quotaMode).toBe('flag_only');
+    expect(localStorage.getItem('kadi_pos_products_v3')).toBeNull();
+    expect(hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products)).toBe(true);
+  });
+});
+
+
 
 
 

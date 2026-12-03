@@ -105,34 +105,44 @@ export function getDB(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
+const storeWriteQueues = new Map<string, Promise<boolean>>();
+
 /**
- * Save array of entities with 'id' to an object store (clears & batch writes in 1 transaction)
+ * Save array of entities with 'id' to an object store (clears & batch writes in 1 transaction),
+ * strictly serialized per storeName so rapid consecutive writes never overwrite newer state.
  */
-export async function saveList<T extends { id: string }>(
+export function saveList<T extends { id: string }>(
   storeName: string,
   items: T[]
 ): Promise<boolean> {
-  try {
-    const db = await getDB();
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction([storeName], 'readwrite');
-      const store = transaction.objectStore(storeName);
+  const prev = storeWriteQueues.get(storeName) ?? Promise.resolve(true);
+  const run = prev
+    .catch(() => true)
+    .then(async () => {
+      try {
+        const db = await getDB();
+        return await new Promise<boolean>((resolve, reject) => {
+          const transaction = db.transaction([storeName], 'readwrite');
+          const store = transaction.objectStore(storeName);
 
-      store.clear();
-      for (const item of items) {
-        store.put(item);
+          store.clear();
+          for (const item of items) {
+            store.put(item);
+          }
+
+          transaction.oncomplete = () => resolve(true);
+          transaction.onerror = () => {
+            console.error(`Error saving to store ${storeName}:`, transaction.error);
+            reject(transaction.error);
+          };
+        });
+      } catch (err) {
+        console.warn(`IndexedDB saveList failed for ${storeName}:`, err);
+        return false;
       }
-
-      transaction.oncomplete = () => resolve(true);
-      transaction.onerror = () => {
-        console.error(`Error saving to store ${storeName}:`, transaction.error);
-        reject(transaction.error);
-      };
     });
-  } catch (err) {
-    console.warn(`IndexedDB saveList failed for ${storeName}:`, err);
-    return false;
-  }
+  storeWriteQueues.set(storeName, run);
+  return run;
 }
 
 /**
@@ -878,6 +888,25 @@ export function hydrateProductsWithImageVault(
   });
 
   return anyChanged ? next : products;
+}
+
+const IDB_BOOTSTRAP_KEY = 'kadi_pos_bootstrapped_v1';
+
+export async function isAppBootstrappedInIDB(): Promise<boolean> {
+  try {
+    const val = await getKeyVal<boolean>(IDB_BOOTSTRAP_KEY);
+    return val === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function markAppBootstrappedInIDB(): Promise<boolean> {
+  try {
+    return await setKeyVal(IDB_BOOTSTRAP_KEY, true);
+  } catch {
+    return false;
+  }
 }
 
 

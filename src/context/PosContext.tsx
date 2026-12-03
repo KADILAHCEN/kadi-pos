@@ -106,8 +106,22 @@ import {
   applyVaultRemovalInMemory,
   purgeProductImageFromVault,
   hydrateProductsWithImageVault,
-  ProductImagesVault
+  ProductImagesVault,
+  isAppBootstrappedInIDB,
+  markAppBootstrappedInIDB
 } from '../utils/storage';
+import {
+  isAppBootstrappedSync,
+  markAppBootstrappedSync,
+  isCloudSyncEnabledInStorage,
+  setCloudSyncEnabledInStorage,
+  saveProductsMirrorToLocalStorage,
+  readLocalArrayIfPresent,
+  shouldRunCloudSync,
+  hasStoreInitFlagSync,
+  markStoreInitFlagSync,
+  STORE_INIT_FLAG_KEYS
+} from '../utils/offlineFirst';
 import { getProductImageFingerprint, normalizeProductImageSrc } from '../utils/productImages';
 import { getExpenseCategoryLabel, getLocalTodayYMD } from '../utils/expenses';
 import { addBatchFefo, deductStockFefo } from '../utils/fefoBatches';
@@ -636,7 +650,9 @@ interface PosContextType {
   deleteShopEarRequest: (requestId: string) => void;
   clearNotifiedShopEarRequests: () => void;
 
-  // Real-time Multi-Device Firestore Sync (المزامنة الفورية عبر Firestore)
+  // Real-time Multi-Device Firestore Sync (المزامنة الفورية عبر Firestore - اختيارية كنسخة احتياطية)
+  cloudSyncEnabled: boolean;
+  setCloudSyncEnabled: (enabled: boolean) => void;
   cloudSyncState: FirestoreSyncState;
   signInCloudSync: () => Promise<{ success: boolean; redirected?: boolean; error?: string }>;
   signOutCloudSync: () => Promise<void>;
@@ -813,11 +829,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [currentTab, setCurrentTab] = useState<AppTabId>('pos');
 
   // Activity Log State (سجل العمليات والنشاطات الرقابية)
-  const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>(() =>
-    safeReadStorageArray<ActivityLogItem>('kadi_pos_activity_logs', initialActivityLogs)
+  const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>(
+    () => readLocalArrayIfPresent<ActivityLogItem>('kadi_pos_activity_logs') ?? []
   );
 
   useEffect(() => {
+    if (!productsHydratedRef.current) return;
     safeLocalStorageSet('kadi_pos_activity_logs', JSON.stringify(activityLogs));
   }, [activityLogs]);
 
@@ -1113,6 +1130,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       safeLocalStorageSet('kadi_pos_settings_v3', JSON.stringify(merged));
       return merged;
     });
+
+    if (newSettings.cloudSyncEnabled !== undefined) {
+      const nextSyncFlag = Boolean(newSettings.cloudSyncEnabled);
+      cloudSyncEnabledRef.current = nextSyncFlag;
+      setCloudSyncEnabledState(nextSyncFlag);
+      setCloudSyncEnabledInStorage(nextSyncFlag);
+    }
 
     if (newSettings.managerPin !== undefined) {
       const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
@@ -1425,19 +1449,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return false;
   };
 
-  // Products & Categories
-  const [products, setProducts] = useState<Product[]>(() =>
-    safeReadStorageArray<Product>('kadi_pos_products_v3', initialProducts)
+  // Products & Categories — Offline-First: read strictly from local storage without resurrecting defaults
+  const [products, setProducts] = useState<Product[]>(
+    () => readLocalArrayIfPresent<Product>('kadi_pos_products_v3') ?? []
   );
 
-  const [categories, setCategories] = useState<Category[]>(() =>
-    safeReadStorageArray<Category>('kadi_pos_categories_v3', initialCategories, { allowEmpty: false })
+  const [categories, setCategories] = useState<Category[]>(
+    () => readLocalArrayIfPresent<Category>('kadi_pos_categories_v3') ?? []
   );
 
   const [productsHydrated, setProductsHydrated] = useState(false);
   const productsHydratedRef = useRef(false);
   const productImagesVaultRef = useRef<ProductImagesVault>({});
   const categoriesHydratedRef = useRef(false);
+  const syncPendingOfflineSalesRef = useRef<() => Promise<{ syncedCount: number }>>(async () => ({
+    syncedCount: 0
+  }));
 
   const syncProductsIntoVault = (items: Product[]) => {
     const entries = items
@@ -1455,81 +1482,316 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  const persistProductsNow = (nextProducts: Product[]) => {
+    latestProductsRef.current = nextProducts;
+    saveProductsMirrorToLocalStorage(nextProducts);
+    void saveProductsToIndexedDB(nextProducts);
+  };
+
   useEffect(() => {
     // Request OS persistent storage so phone/Android doesn't evict IndexedDB under pressure
     void requestPersistentStorage();
-    // Load dedicated Image Vault + Products from IndexedDB BEFORE enabling product persistence
-    Promise.all([loadProductsFromIndexedDB(), loadProductImagesVault()]).then(
-      async ([dbProducts, loadedVault]) => {
+  }, []);
+
+  // Unified Offline-First Local Bootstrap:
+  // 1. Always load from local IndexedDB / localStorage first without waiting for network/Firestore.
+  // 2. Seed initialProducts ONLY ONCE if the device has zero local data anywhere.
+  // 3. Once bootstrapped, NEVER resurrect initialProducts / sampleOrders / initialCustomers.
+  useEffect(() => {
+    let cancelled = false;
+
+    Promise.all([
+      loadProductsFromIndexedDB(),
+      loadProductImagesVault(),
+      loadCategoriesFromIndexedDB(),
+      loadOrdersFromIndexedDB(),
+      loadOfflineSalesQueue(),
+      loadCustomersFromIndexedDB(),
+      loadCreditTransactionsFromIndexedDB(),
+      loadStockMovementsFromIndexedDB(),
+      isAppBootstrappedInIDB(),
+      loadCloudBackupFromIDB<LocalStoreSyncPayload>()
+    ]).then(
+      ([
+        dbProducts,
+        loadedVault,
+        dbCats,
+        dbOrders,
+        dbQueue,
+        dbCustomers,
+        dbTxs,
+        dbMoves,
+        idbBootstrapped,
+        idbBackup
+      ]) => {
+        if (cancelled) return;
+
         productImagesVaultRef.current = loadedVault;
 
-        let resolvedProducts: Product[] | null = null;
-        if (Array.isArray(dbProducts) && dbProducts.length > 0) {
-          resolvedProducts = dbProducts;
-        } else {
-          const cloudBackup =
-            loadLocalCloudBackup() || (await loadCloudBackupFromIDB<LocalStoreSyncPayload>());
-          if (cloudBackup && cloudBackup.products.length > 0) {
-            resolvedProducts = cloudBackup.products;
-          }
-        }
+        const lsProducts = readLocalArrayIfPresent<Product>('kadi_pos_products_v3');
+        const lsCategories = readLocalArrayIfPresent<Category>('kadi_pos_categories_v3');
+        const lsOrders = readLocalArrayIfPresent<Order>('kadi_pos_orders');
+        const lsCustomers = readLocalArrayIfPresent<Customer>('kadi_pos_customers');
+        const lsCreditTxs = readLocalArrayIfPresent<CreditTransaction>('kadi_pos_credit_transactions_v1');
+        const lsMoves = readLocalArrayIfPresent<StockMovement>('kadi_pos_stock_movements_v3');
+        const lsLogs = readLocalArrayIfPresent<ActivityLogItem>('kadi_pos_activity_logs');
+        const localCloudBackup = loadLocalCloudBackup() || idbBackup;
 
-        const baseProducts = resolvedProducts ?? latestProductsRef.current;
-        const hydrated = hydrateProductsWithImageVault(baseProducts, loadedVault);
-        const { nextVault, changed } = applyVaultUpsertInMemory(
-          loadedVault,
-          hydrated
-            .filter((p) => Boolean(p.id && p.image))
+        const hasAnyIDBData =
+          (dbProducts !== null && dbProducts.length > 0) ||
+          (dbCats !== null && dbCats.length > 0) ||
+          (dbOrders !== null && dbOrders.length > 0) ||
+          (dbCustomers !== null && dbCustomers.length > 0) ||
+          (dbTxs !== null && dbTxs.length > 0) ||
+          (dbMoves !== null && dbMoves.length > 0);
+
+        const hasAnyLocalBackupData = Boolean(
+          localCloudBackup &&
+            ((localCloudBackup.products && localCloudBackup.products.length > 0) ||
+              (localCloudBackup.sales && localCloudBackup.sales.length > 0) ||
+              (localCloudBackup.customers && localCloudBackup.customers.length > 0) ||
+              (localCloudBackup.creditTransactions && localCloudBackup.creditTransactions.length > 0))
+        );
+
+        const isAlreadyInitialized =
+          isAppBootstrappedSync() || idbBootstrapped || hasAnyIDBData || hasAnyLocalBackupData;
+
+        if (!isAlreadyInitialized) {
+          // Brand-new first run only: seed defaults once and lock bootstrap markers
+          const seededProducts = hydrateProductsWithImageVault(initialProducts, loadedVault);
+          const seedEntries = seededProducts
+            .filter((p) => Boolean(p && p.id && p.image))
             .map((p) => ({
               productId: p.id,
               image: p.image,
               updatedAt: p.updatedAt || Date.now()
-            }))
-        );
-        if (changed) {
-          productImagesVaultRef.current = nextVault;
-          void saveProductImagesVault(nextVault);
+            }));
+          if (seedEntries.length > 0) {
+            const { nextVault, changed } = applyVaultUpsertInMemory(loadedVault, seedEntries);
+            if (changed) {
+              productImagesVaultRef.current = nextVault;
+              void saveProductImagesVault(nextVault);
+            }
+          }
+
+          setProducts(seededProducts);
+          setCategories(initialCategories);
+          setOrders([]);
+          setCustomers(initialCustomers);
+          setCreditTransactions(initialCreditTransactions);
+          setStockMovements([]);
+          setActivityLogs(initialActivityLogs);
+
+          saveProductsMirrorToLocalStorage(seededProducts);
+          safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(initialCategories));
+          safeLocalStorageSet('kadi_pos_orders', JSON.stringify([]));
+          safeLocalStorageSet('kadi_pos_customers', JSON.stringify(initialCustomers));
+          safeLocalStorageSet(
+            'kadi_pos_credit_transactions_v1',
+            JSON.stringify(initialCreditTransactions)
+          );
+          safeLocalStorageSet('kadi_pos_stock_movements_v3', JSON.stringify([]));
+          safeLocalStorageSet('kadi_pos_activity_logs', JSON.stringify(initialActivityLogs));
+
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.orders);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.customers);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.creditTransactions);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.stockMovements);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.activityLogs);
+          markAppBootstrappedSync();
+
+          void saveProductsToIndexedDB(seededProducts);
+          void saveCategoriesToIndexedDB(initialCategories);
+          void saveOrdersToIndexedDB([]);
+          void saveCustomersToIndexedDB(initialCustomers);
+          void saveCreditTransactionsToIndexedDB(initialCreditTransactions);
+          void saveStockMovementsToIndexedDB([]);
+          void markAppBootstrappedInIDB();
+        } else {
+          // Existing user or cleared catalog: preserve local state (including 0 items)
+          markAppBootstrappedSync();
+          void markAppBootstrappedInIDB();
+
+          let resolvedProducts: Product[] = [];
+          if (dbProducts !== null && dbProducts.length > 0) {
+            resolvedProducts = dbProducts;
+          } else if (lsProducts !== null) {
+            resolvedProducts = lsProducts;
+          } else if (
+            !hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products) &&
+            localCloudBackup?.products &&
+            localCloudBackup.products.length > 0
+          ) {
+            resolvedProducts = localCloudBackup.products;
+          }
+          const hydratedProducts = hydrateProductsWithImageVault(resolvedProducts, loadedVault);
+          const vaultEntries = hydratedProducts
+            .filter((p) => Boolean(p && p.id && p.image))
+            .map((p) => ({
+              productId: p.id,
+              image: p.image,
+              updatedAt: p.updatedAt || Date.now()
+            }));
+          if (vaultEntries.length > 0) {
+            const { nextVault, changed } = applyVaultUpsertInMemory(loadedVault, vaultEntries);
+            if (changed) {
+              productImagesVaultRef.current = nextVault;
+              void saveProductImagesVault(nextVault);
+            }
+          }
+          setProducts(hydratedProducts);
+          saveProductsMirrorToLocalStorage(hydratedProducts);
+          if (dbProducts === null || (hydratedProducts.length > 0 && dbProducts.length === 0)) {
+            void saveProductsToIndexedDB(hydratedProducts);
+          }
+
+          let resolvedCats: Category[] = [];
+          if (dbCats !== null && dbCats.length > 0) {
+            resolvedCats = dbCats;
+          } else if (lsCategories !== null) {
+            resolvedCats = lsCategories;
+          } else if (
+            !hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories) &&
+            localCloudBackup?.categories &&
+            localCloudBackup.categories.length > 0
+          ) {
+            resolvedCats = localCloudBackup.categories;
+          } else if (!hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories)) {
+            resolvedCats = initialCategories;
+          }
+          setCategories(resolvedCats);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories);
+          safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(resolvedCats));
+          if (dbCats === null) {
+            void saveCategoriesToIndexedDB(resolvedCats);
+          }
+
+          let rawResolvedOrders: Order[] = [];
+          if (dbOrders !== null && dbOrders.length > 0) {
+            rawResolvedOrders = dbOrders;
+          } else if (lsOrders !== null) {
+            rawResolvedOrders = lsOrders;
+          } else if (
+            !hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.orders) &&
+            localCloudBackup?.sales &&
+            localCloudBackup.sales.length > 0
+          ) {
+            rawResolvedOrders = localCloudBackup.sales;
+          }
+          const resolvedOrders = normalizeOrdersList(rawResolvedOrders, hydratedProducts);
+          setOrders(resolvedOrders);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.orders);
+          safeLocalStorageSet('kadi_pos_orders', JSON.stringify(resolvedOrders.slice(0, 200)));
+          if (dbOrders === null || (resolvedOrders.length > 0 && dbOrders.length === 0)) {
+            void saveOrdersToIndexedDB(resolvedOrders);
+          }
+
+          let resolvedCustomers: Customer[] = [];
+          if (dbCustomers !== null && dbCustomers.length > 0) {
+            resolvedCustomers = dbCustomers;
+          } else if (lsCustomers !== null) {
+            resolvedCustomers = lsCustomers;
+          } else if (
+            !hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.customers) &&
+            localCloudBackup?.customers &&
+            localCloudBackup.customers.length > 0
+          ) {
+            resolvedCustomers = localCloudBackup.customers;
+          }
+          setCustomers(resolvedCustomers);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.customers);
+          safeLocalStorageSet('kadi_pos_customers', JSON.stringify(resolvedCustomers));
+          if (dbCustomers === null || (resolvedCustomers.length > 0 && dbCustomers.length === 0)) {
+            void saveCustomersToIndexedDB(resolvedCustomers);
+          }
+
+          let resolvedCreditTxs: CreditTransaction[] = [];
+          if (dbTxs !== null && dbTxs.length > 0) {
+            resolvedCreditTxs = dbTxs;
+          } else if (lsCreditTxs !== null) {
+            resolvedCreditTxs = lsCreditTxs;
+          } else if (
+            !hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.creditTransactions) &&
+            localCloudBackup?.creditTransactions &&
+            localCloudBackup.creditTransactions.length > 0
+          ) {
+            resolvedCreditTxs = localCloudBackup.creditTransactions;
+          }
+          setCreditTransactions(resolvedCreditTxs);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.creditTransactions);
+          safeLocalStorageSet('kadi_pos_credit_transactions_v1', JSON.stringify(resolvedCreditTxs));
+          if (dbTxs === null || (resolvedCreditTxs.length > 0 && dbTxs.length === 0)) {
+            void saveCreditTransactionsToIndexedDB(resolvedCreditTxs);
+          }
+
+          let resolvedMoves: StockMovement[] = [];
+          if (dbMoves !== null && dbMoves.length > 0) {
+            resolvedMoves = dbMoves;
+          } else if (lsMoves !== null) {
+            resolvedMoves = lsMoves;
+          } else if (
+            !hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.stockMovements) &&
+            localCloudBackup?.stockMovements &&
+            localCloudBackup.stockMovements.length > 0
+          ) {
+            resolvedMoves = localCloudBackup.stockMovements;
+          }
+          setStockMovements(resolvedMoves);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.stockMovements);
+          safeLocalStorageSet(
+            'kadi_pos_stock_movements_v3',
+            JSON.stringify(resolvedMoves.slice(0, 300))
+          );
+          if (dbMoves === null || (resolvedMoves.length > 0 && dbMoves.length === 0)) {
+            void saveStockMovementsToIndexedDB(resolvedMoves);
+          }
+
+          if (lsLogs !== null) {
+            setActivityLogs(lsLogs);
+          }
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.activityLogs);
+        }
+
+        if (dbQueue.length > 0) {
+          setOfflineSalesQueue(dbQueue);
+          offlineQueueRef.current = dbQueue;
+          if (typeof navigator === 'undefined' || navigator.onLine) {
+            void syncPendingOfflineSalesRef.current();
+          }
         }
 
         productsHydratedRef.current = true;
-        if (resolvedProducts || hydrated !== baseProducts) {
-          setProducts(hydrated);
-          void saveProductsToIndexedDB(hydrated);
-        } else {
-          // Ensure IDB has the hydrated initial catalog when completely empty
-          void saveProductsToIndexedDB(hydrated);
-        }
+        categoriesHydratedRef.current = true;
+        ordersHydratedRef.current = true;
+        customersHydratedRef.current = true;
+        creditTxsHydratedRef.current = true;
+        stockMovementsHydratedRef.current = true;
+
         setProductsHydrated(true);
+        setOrdersHydrated(true);
+        setCustomersHydrated(true);
+        setCreditTxsHydrated(true);
       }
     );
-    loadCategoriesFromIndexedDB().then((dbCats) => {
-      if (Array.isArray(dbCats) && dbCats.length > 0) {
-        setCategories(dbCats);
-      }
-      categoriesHydratedRef.current = true;
-    });
-    loadLocalSnapshotFromIDB().then((snap) => {
-      if (snap.timestamp) {
-        setLocalSnapshotAt((prev) => prev || snap.timestamp);
-      }
-    });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
-    // Guard against mount overwrite race before IndexedDB + Image Vault finish loading
     if (!productsHydratedRef.current) return;
-    // Persist to IndexedDB (supports 2000+ to 50000+ items without quota limit)
-    saveProductsToIndexedDB(products);
-    if (products.length <= 500) {
-      safeLocalStorageSet('kadi_pos_products_v3', JSON.stringify(products));
-    }
+    void saveProductsToIndexedDB(products);
+    saveProductsMirrorToLocalStorage(products);
   }, [products]);
 
   useEffect(() => {
+    if (!categoriesHydratedRef.current) return;
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories);
     safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(categories));
-    if (categoriesHydratedRef.current) {
-      void saveCategoriesToIndexedDB(categories);
-    }
+    void saveCategoriesToIndexedDB(categories);
   }, [categories]);
 
   const seedLargeCatalogDemo = (count: number = 2000) => {
@@ -1556,7 +1818,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCategories(extendedCats);
     setProducts(newItems);
     syncProductsIntoVault(newItems);
-    saveProductsToIndexedDB(newItems);
+    persistProductsNow(newItems);
     playSound('success');
   };
 
@@ -1578,9 +1840,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const fallbackCatId = remaining[0]?.id || 'cat-oils-grains';
 
     // Reassign products from deleted category to fallback category so products are not lost
-    setProducts((prev) =>
-      prev.map((p) => (p.categoryId === id ? { ...p, categoryId: fallbackCatId } : p))
-    );
+    setProducts((prev) => {
+      const next = prev.map((p) => (p.categoryId === id ? { ...p, categoryId: fallbackCatId } : p));
+      persistProductsNow(next);
+      return next;
+    });
 
     setCategories((prev) => prev.filter((c) => c.id !== id));
     playSound('click');
@@ -1626,7 +1890,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         void saveProductImagesVault(nextVault);
       }
     }
-    setProducts((prev) => [newProduct, ...prev]);
+    setProducts((prev) => {
+      const next = [newProduct, ...prev];
+      persistProductsNow(next);
+      return next;
+    });
     if (newProduct.stock > 0) {
       markMatchingShopEarArrivedInternal(newProduct);
     }
@@ -1664,8 +1932,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         : updated.price !== undefined && Number(updated.price) > 0
         ? false
         : prevProd?.needsPriceSetup;
-    setProducts((prev) =>
-      prev.map((p) =>
+    setProducts((prev) => {
+      const next = prev.map((p) =>
         p.id === id
           ? {
               ...p,
@@ -1675,8 +1943,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               updatedAt: nowTs
             }
           : p
-      )
-    );
+      );
+      persistProductsNow(next);
+      return next;
+    });
     if (
       updated.price !== undefined &&
       prevProd &&
@@ -2677,8 +2947,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nowIso = new Date().toISOString();
 
     const changedPriceIds: string[] = [];
-    setProducts((prev) =>
-      prev.map((p) => {
+    setProducts((prev) => {
+      const next = prev.map((p) => {
         const item = updateMap.get(p.id);
         if (!item) return p;
 
@@ -2707,8 +2977,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
 
         return updatedProduct;
-      })
-    );
+      });
+      persistProductsNow(next);
+      return next;
+    });
 
     if (changedPriceIds.length > 0) {
       enqueuePriceLabelProducts(changedPriceIds);
@@ -2739,7 +3011,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       productImagesVaultRef.current = nextVault;
     }
     void purgeProductImageFromVault(id, productImagesVaultRef.current);
-    setProducts((prev) => prev.filter((p) => p.id !== id));
+    setProducts((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      persistProductsNow(next);
+      return next;
+    });
   };
 
   const importProductsBulk = (
@@ -2784,8 +3060,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...it,
         id: `prod-import-${timestamp}-${idx}`
       }));
+      const newIds = new Set(formatted.map((p) => p.id));
+      latestProductsRef.current.forEach((oldProd) => {
+        if (oldProd && oldProd.id && !newIds.has(oldProd.id)) {
+          recordDeletedProductTombstone(oldProd.id, oldProd.barcode);
+        }
+      });
       setProducts(formatted);
       syncProductsIntoVault(formatted);
+      persistProductsNow(formatted);
       addedCount = formatted.length;
 
       formatted.forEach((p, idx) => {
@@ -2874,13 +3157,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       setProducts(updatedList);
       syncProductsIntoVault(updatedList);
+      persistProductsNow(updatedList);
     } else {
       // Append mode
       const appendedList: Product[] = items.map((it, idx) => ({
         ...it,
         id: `prod-app-${timestamp}-${idx}`
       }));
-      setProducts((prev) => [...appendedList, ...prev]);
+      setProducts((prev) => {
+        const next = [...appendedList, ...prev];
+        persistProductsNow(next);
+        return next;
+      });
       syncProductsIntoVault(appendedList);
       addedCount = appendedList.length;
 
@@ -2910,72 +3198,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return { added: addedCount, updated: updatedCount, categoriesCreated: catsCreated };
   };
 
-  // Stock Movements Tracking State
-  const [stockMovements, setStockMovements] = useState<StockMovement[]>(() => {
-    const defaultMovements: StockMovement[] = [
-      {
-        id: 'mov-1',
-        productId: 'prod-1',
-        productName: 'زيت زيتون بكر ممتاز وادي سوس (باللتر)',
-        date: new Date(Date.now() - 24 * 3600 * 1000).toISOString(),
-        type: 'restock',
-        quantityChange: 30,
-        previousStock: 25,
-        newStock: 55,
-        unit: 'liter',
-        costPerUnit: 68,
-        reason: 'توريد شحنة زيت زيتون معصرة وادي سوس'
-      },
-      {
-        id: 'mov-2',
-        productId: 'prod-7',
-        productName: 'دقيق القمح اللين ميمونة فاخر (بالكيلو)',
-        date: new Date(Date.now() - 12 * 3600 * 1000).toISOString(),
-        type: 'restock',
-        quantityChange: 100,
-        previousStock: 60,
-        newStock: 160,
-        unit: 'kg',
-        costPerUnit: 4.7,
-        reason: 'توريد أكياس دقيق ميمونة من المطاحن الكبرى'
-      },
-      {
-        id: 'mov-3',
-        productId: 'prod-10',
-        productName: 'حليب سنطرال معقم طازج UHT (1 لتر)',
-        date: new Date(Date.now() - 6 * 3600 * 1000).toISOString(),
-        type: 'restock',
-        quantityChange: 60,
-        previousStock: 30,
-        newStock: 90,
-        unit: 'liter',
-        costPerUnit: 5.8,
-        reason: 'تسليم شحنة الحليب الصباحية من موزع سنطرال'
-      }
-    ];
-    return safeReadStorageArray<StockMovement>('kadi_pos_stock_movements_v3', defaultMovements);
-  });
+  // Stock Movements Tracking State (Offline-first: read strictly from local storage)
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>(
+    () => readLocalArrayIfPresent<StockMovement>('kadi_pos_stock_movements_v3') ?? []
+  );
   const stockMovementsHydratedRef = useRef(false);
 
   useEffect(() => {
-    let cancelled = false;
-    loadStockMovementsFromIndexedDB().then((dbMoves) => {
-      if (cancelled) return;
-      if (dbMoves && dbMoves.length > 0) {
-        setStockMovements(dbMoves);
-      }
-      stockMovementsHydratedRef.current = true;
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
+    if (!stockMovementsHydratedRef.current) return;
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.stockMovements);
     safeLocalStorageSet('kadi_pos_stock_movements_v3', JSON.stringify(stockMovements.slice(0, 300)));
-    if (stockMovementsHydratedRef.current) {
-      void saveStockMovementsToIndexedDB(stockMovements);
-    }
+    void saveStockMovementsToIndexedDB(stockMovements);
   }, [stockMovements]);
 
   const [stocktakeHistory, setStocktakeHistory] = useState<StocktakeSessionRecord[]>(() =>
@@ -2995,8 +3228,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const targetProduct = products.find((p) => p.id === productId);
     const prevStockVal = targetProduct?.stock ?? 0;
 
-    setProducts((prev) =>
-      prev.map((p) => {
+    setProducts((prev) => {
+      const next = prev.map((p) => {
         if (p.id === productId) {
           const prevStock = p.stock;
           const newStock = Math.max(0, Number((p.stock + quantityChange).toFixed(2)));
@@ -3062,8 +3295,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           };
         }
         return p;
-      })
-    );
+      });
+      persistProductsNow(next);
+      return next;
+    });
 
     if (targetProduct && quantityChange > 0 && prevStockVal + quantityChange > 0) {
       markMatchingShopEarArrivedInternal(targetProduct);
@@ -3100,8 +3335,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (cleanQty <= 0 || !cleanExp) return;
     const nowTs = Date.now();
 
-    setProducts((prev) =>
-      prev.map((p) => {
+    setProducts((prev) => {
+      const next = prev.map((p) => {
         if (p.id !== productId) return p;
         const { nextBatches, nextExpiryDate } = addBatchFefo(p.batches, {
           ...batch,
@@ -3118,8 +3353,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           expiryDate: nextExpiryDate || p.expiryDate,
           updatedAt: nowTs
         };
-      })
-    );
+      });
+      persistProductsNow(next);
+      return next;
+    });
   };
 
   const unpackBoxProduct = (
@@ -3169,8 +3406,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    setProducts((prev) =>
-      prev.map((p) => {
+    setProducts((prev) => {
+      const next = prev.map((p) => {
         if (p.id === boxProd.id) {
           return {
             ...p,
@@ -3189,8 +3426,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           };
         }
         return p;
-      })
-    );
+      });
+      persistProductsNow(next);
+      return next;
+    });
 
     const movOut: StockMovement = {
       id: `mov-unpack-out-${nowMs}`,
@@ -4313,76 +4552,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [cart, orderDiscount, settings.taxRate, settings.showTaxOnInvoice]);
 
-  // Orders State
+  // Orders State (Offline-first: read strictly from local storage, never resurrect fake sampleOrders)
   const [orders, setOrders] = useState<Order[]>(() => {
-    const sampleOrders: Order[] = [
-      {
-        id: 'ord-1001',
-        orderNumber: '#KD-1001',
-        date: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
-        items: [
-          {
-            productId: 'prod-2',
-            productName: 'فلات وايت أسترالي',
-            price: 18.0,
-            costPrice: 6.0,
-            quantity: 2,
-            variantName: 'صغير (Small - 6oz)',
-            total: 36.0,
-            discount: 0
-          },
-          {
-            productId: 'prod-5',
-            productName: 'كرواسون زبدة فرنسي فاخر',
-            price: 15.0,
-            costPrice: 5.0,
-            quantity: 1,
-            total: 15.0,
-            discount: 0
-          }
-        ],
-        subtotal: 51.0,
-        discountTotal: 0,
-        taxTotal: 7.65,
-        grandTotal: 58.65,
-        costTotal: 17.0,
-        profitTotal: 34.0,
-        paymentMethod: 'card',
-        cashierName: 'كاشير كادي (المسؤول)',
-        customerId: 'cust-1',
-        customerName: 'سلطان القحطاني',
-        status: 'completed',
-        zatcaQrString: ''
-      },
-      {
-        id: 'ord-1002',
-        orderNumber: '#KD-1002',
-        date: new Date(Date.now() - 45 * 60 * 1000).toISOString(),
-        items: [
-          {
-            productId: 'prod-8',
-            productName: 'عطر كادي الخاص (Kadi Signature Oud)',
-            price: 240.0,
-            costPrice: 95.0,
-            quantity: 1,
-            variantName: 'عبوة 50 مل (50ml)',
-            total: 240.0,
-            discount: 0
-          }
-        ],
-        subtotal: 240.0,
-        discountTotal: 0,
-        taxTotal: 36.0,
-        grandTotal: 276.0,
-        costTotal: 95.0,
-        profitTotal: 145.0,
-        paymentMethod: 'apple_pay',
-        cashierName: 'كاشير كادي (المسؤول)',
-        status: 'completed',
-        zatcaQrString: ''
-      }
-    ];
-    const rawOrders = safeReadStorageArray<Order>('kadi_pos_orders', sampleOrders);
+    const rawOrders = readLocalArrayIfPresent<Order>('kadi_pos_orders') ?? [];
     return normalizeOrdersList(rawOrders, products);
   });
 
@@ -4413,46 +4585,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, [ordersHydrated, products]);
 
   useEffect(() => {
+    if (!ordersHydratedRef.current) return;
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.orders);
     safeLocalStorageSet('kadi_pos_orders', JSON.stringify(orders.slice(0, 200)));
-    if (ordersHydratedRef.current) {
-      void saveOrdersToIndexedDB(orders);
-    }
+    void saveOrdersToIndexedDB(orders);
   }, [orders]);
 
-  // Customers State
-  const [customers, setCustomers] = useState<Customer[]>(() =>
-    safeReadStorageArray<Customer>('kadi_pos_customers', initialCustomers)
+  // Customers State (Offline-first: read strictly from local storage)
+  const [customers, setCustomers] = useState<Customer[]>(
+    () => readLocalArrayIfPresent<Customer>('kadi_pos_customers') ?? []
   );
   const customersHydratedRef = useRef(false);
   const [customersHydrated, setCustomersHydrated] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    loadCustomersFromIndexedDB().then(async (dbCustomers) => {
-      if (cancelled) return;
-      if (dbCustomers && dbCustomers.length > 0) {
-        setCustomers(dbCustomers);
-      } else {
-        const cloudBackup =
-          loadLocalCloudBackup() || (await loadCloudBackupFromIDB<LocalStoreSyncPayload>());
-        if (cloudBackup?.customers && cloudBackup.customers.length > 0) {
-          setCustomers(cloudBackup.customers);
-          void saveCustomersToIndexedDB(cloudBackup.customers);
-        }
-      }
-      customersHydratedRef.current = true;
-      setCustomersHydrated(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
+    if (!customersHydratedRef.current) return;
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.customers);
     safeLocalStorageSet('kadi_pos_customers', JSON.stringify(customers));
-    if (customersHydratedRef.current) {
-      void saveCustomersToIndexedDB(customers);
-    }
+    void saveCustomersToIndexedDB(customers);
   }, [customers]);
 
   // Automatic Real-time Trade Zakat Calculation (حساب آلي عند تجاوز نصاب 85 جم ذهب)
@@ -4460,43 +4610,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return calculateTradeZakatSummary(products, customers, settings);
   }, [products, customers, settings]);
 
-  // Credit Ledger (كناش الكريدي والديون)
-  const [creditTransactions, setCreditTransactions] = useState<CreditTransaction[]>(() =>
-    safeReadStorageArray<CreditTransaction>(
-      'kadi_pos_credit_transactions_v1',
-      initialCreditTransactions
-    )
+  // Credit Ledger (كناش الكريدي والديون - Offline-first)
+  const [creditTransactions, setCreditTransactions] = useState<CreditTransaction[]>(
+    () => readLocalArrayIfPresent<CreditTransaction>('kadi_pos_credit_transactions_v1') ?? []
   );
   const creditTxsHydratedRef = useRef(false);
   const [creditTxsHydrated, setCreditTxsHydrated] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    loadCreditTransactionsFromIndexedDB().then(async (dbTxs) => {
-      if (cancelled) return;
-      if (dbTxs && dbTxs.length > 0) {
-        setCreditTransactions(dbTxs);
-      } else {
-        const cloudBackup =
-          loadLocalCloudBackup() || (await loadCloudBackupFromIDB<LocalStoreSyncPayload>());
-        if (cloudBackup?.creditTransactions && cloudBackup.creditTransactions.length > 0) {
-          setCreditTransactions(cloudBackup.creditTransactions);
-          void saveCreditTransactionsToIndexedDB(cloudBackup.creditTransactions);
-        }
-      }
-      creditTxsHydratedRef.current = true;
-      setCreditTxsHydrated(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
+    if (!creditTxsHydratedRef.current) return;
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.creditTransactions);
     safeLocalStorageSet('kadi_pos_credit_transactions_v1', JSON.stringify(creditTransactions));
-    if (creditTxsHydratedRef.current) {
-      void saveCreditTransactionsToIndexedDB(creditTransactions);
-    }
+    void saveCreditTransactionsToIndexedDB(creditTransactions);
   }, [creditTransactions]);
 
   const addCustomer = (customerData: Omit<Customer, 'id' | 'points' | 'balance' | 'tier' | 'totalSpent' | 'ordersCount' | 'createdAt'> & { balance?: number }) => {
@@ -5348,41 +5473,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, [currentUser.name, currentUser.role, settings.enableSoundEffects]);
 
-  // Hydrate orders & offline sales queue from IndexedDB on mount + auto-sync if already online
-  useEffect(() => {
-    let cancelled = false;
-
-    Promise.all([loadOrdersFromIndexedDB(), loadOfflineSalesQueue()]).then(
-      async ([dbOrders, dbQueue]) => {
-        if (cancelled) return;
-        if (dbOrders && dbOrders.length > 0) {
-          setOrders(normalizeOrdersList(dbOrders, products));
-        } else {
-          const cloudBackup =
-            loadLocalCloudBackup() || (await loadCloudBackupFromIDB<LocalStoreSyncPayload>());
-          if (cloudBackup && cloudBackup.sales.length > 0) {
-            const restoredOrders = normalizeOrdersList(cloudBackup.sales, products);
-            setOrders(restoredOrders);
-            void saveOrdersToIndexedDB(restoredOrders);
-          }
-        }
-        ordersHydratedRef.current = true;
-        setOrdersHydrated(true);
-
-        if (dbQueue.length > 0) {
-          setOfflineSalesQueue(dbQueue);
-          offlineQueueRef.current = dbQueue;
-          if (typeof navigator === 'undefined' || navigator.onLine) {
-            void syncPendingOfflineSales();
-          }
-        }
-      }
-    );
-
-    return () => {
-      cancelled = true;
-    };
-  }, [syncPendingOfflineSales]);
+  syncPendingOfflineSalesRef.current = syncPendingOfflineSales;
 
   // Expenses State (إدارة المصاريف: كراء، كهرباء، نقل، شراء بضاعة، أخرى)
   const [expenses, setExpenses] = useState<Expense[]>(() =>
@@ -7875,6 +7966,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Reset to Demo Data
   const resetToDemoData = () => {
+    const prevSyncEnabled = cloudSyncEnabledRef.current;
     localStorage.clear();
     stopSecuritySiren();
     setIsSirenActive(false);
@@ -7885,7 +7977,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     void saveCustomersToIndexedDB(initialCustomers);
     setCreditTransactions(initialCreditTransactions);
     void saveCreditTransactionsToIndexedDB(initialCreditTransactions);
-    setSettings(initialSettings);
+    setSettings({ ...initialSettings, cloudSyncEnabled: prevSyncEnabled });
     setCurrentShift(initialShift);
     setBranches(initialBranches);
     setActiveBranchIdState('branch-sefrou-main');
@@ -7921,6 +8013,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setEmergencySessions([]);
     setDailyVisitorsByDate({});
     setShopEarRequests([]);
+
+    persistProductsNow(initialProducts);
+    void saveCategoriesToIndexedDB(initialCategories);
+    void saveOrdersToIndexedDB([]);
+    safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(initialCategories));
+    safeLocalStorageSet('kadi_pos_orders', JSON.stringify([]));
+    safeLocalStorageSet('kadi_pos_customers', JSON.stringify(initialCustomers));
+    safeLocalStorageSet('kadi_pos_credit_transactions_v1', JSON.stringify(initialCreditTransactions));
+    safeLocalStorageSet('kadi_pos_stock_movements_v3', JSON.stringify([]));
+    safeLocalStorageSet('kadi_pos_activity_logs', JSON.stringify(initialActivityLogs));
+    setCloudSyncEnabledInStorage(prevSyncEnabled);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.orders);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.customers);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.creditTransactions);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.stockMovements);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.activityLogs);
+    markAppBootstrappedSync();
+    void markAppBootstrappedInIDB();
   };
 
   // Snapshot & Backup Helpers
@@ -8089,15 +8201,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       latestProductsRef.current = restoredProducts;
       setProducts(restoredProducts);
       idbWrites.push(saveProductsToIndexedDB(restoredProducts));
-      if (restoredProducts.length <= 500) {
-        safeLocalStorageSet('kadi_pos_products_v3', JSON.stringify(restoredProducts));
-      } else {
-        try {
-          localStorage.removeItem('kadi_pos_products_v3');
-        } catch {
-          // ignore
-        }
-      }
+      saveProductsMirrorToLocalStorage(restoredProducts);
     }
 
     let restoredCategories = latestCategoriesRef.current;
@@ -8234,6 +8338,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       latestStockMovementsRef.current = nextMoves;
       setStockMovements(nextMoves);
       idbWrites.push(saveStockMovementsToIndexedDB(nextMoves));
+      safeLocalStorageSet('kadi_pos_stock_movements_v3', JSON.stringify(nextMoves.slice(0, 300)));
       safeLocalStorageSet('kadi_pos_stock_movements', JSON.stringify(nextMoves));
     }
 
@@ -8415,6 +8520,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     restoredCloudMirror.lastUpdated = nowMs;
     saveLocalCloudBackup(restoredCloudMirror);
     idbWrites.push(saveCloudBackupToIDB(restoredCloudMirror));
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.orders);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.customers);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.creditTransactions);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.stockMovements);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.activityLogs);
+    markAppBootstrappedSync();
+    idbWrites.push(markAppBootstrappedInIDB());
     saveKnownCloudProductIds(restoredProducts.map((p) => p.id));
 
     if (isFullStoreBackup) {
@@ -8859,11 +8973,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           updatedAt: nowMs
         };
       });
+      const nextIds = new Set(nextProducts.map((p) => p.id));
+      latestProductsRef.current.forEach((oldProd) => {
+        if (oldProd && oldProd.id && !nextIds.has(oldProd.id)) {
+          recordDeletedProductTombstone(oldProd.id, oldProd.barcode);
+        }
+      });
       setCategories(workingCats);
       void saveCategoriesToIndexedDB(workingCats);
       setProducts(nextProducts);
       syncProductsIntoVault(nextProducts);
-      void saveProductsToIndexedDB(nextProducts);
+      persistProductsNow(nextProducts);
       if (settings.enableSoundEffects) playSound('success');
       return { success: true, added, updated, imagesRestored };
     }
@@ -8962,14 +9082,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     void saveCategoriesToIndexedDB(workingCats);
     setProducts(finalProducts);
     syncProductsIntoVault(finalProducts);
-    void saveProductsToIndexedDB(finalProducts);
+    persistProductsNow(finalProducts);
     if (settings.enableSoundEffects) playSound('success');
     return { success: true, added, updated, imagesRestored };
   };
 
   // =====================================================================
   // Real-time Multi-Device Firestore Sync (kadi_pos/store) & Offline Cache
+  // Strictly OPTIONAL backup: defaults OFF so offline-first local storage is 100% independent.
   // =====================================================================
+  const [cloudSyncEnabled, setCloudSyncEnabledState] = useState<boolean>(() => {
+    if (isCloudSyncEnabledInStorage()) return true;
+    return settings.cloudSyncEnabled === true;
+  });
+  const cloudSyncEnabledRef = useRef<boolean>(cloudSyncEnabled);
+  cloudSyncEnabledRef.current = cloudSyncEnabled;
+
   const deviceIdRef = useRef<string>(getOrCreateDeviceId());
   const [deviceName, setDeviceName] = useState<string>(() => getStoredDeviceName(deviceIdRef.current));
   const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
@@ -8993,6 +9121,28 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [hasPendingLocalChanges, setHasPendingLocalChanges] = useState<boolean>(
     () => !!getPendingCloudSyncFlag()
   );
+
+  const setCloudSyncEnabled = useCallback((enabled: boolean) => {
+    const next = Boolean(enabled);
+    cloudSyncEnabledRef.current = next;
+    setCloudSyncEnabledState(next);
+    setCloudSyncEnabledInStorage(next);
+    setSettings((prev) => {
+      if (prev.cloudSyncEnabled === next) return prev;
+      const updated = { ...prev, cloudSyncEnabled: next, updatedAt: Date.now() };
+      safeLocalStorageSet('kadi_pos_settings_v3', JSON.stringify(updated));
+      return updated;
+    });
+    if (!next) {
+      if (syncDebounceTimerRef.current) {
+        clearTimeout(syncDebounceTimerRef.current);
+        syncDebounceTimerRef.current = null;
+      }
+      setCloudSyncingNow(false);
+      setCloudSyncError(null);
+      setCloudFromCache(true);
+    }
+  }, []);
 
   const cachedRemoteDocRef = useRef<FirestoreStoreDocument | null>(null);
   const isApplyingRemoteRef = useRef<boolean>(false);
@@ -9330,6 +9480,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         redirectHandledRef.current = true;
         setFirebaseUser(redirectedUser);
         setCloudSyncError(null);
+        setCloudSyncEnabled(true);
         if (redirectedUser.emailVerified && navigator.onLine) {
           window.setTimeout(() => {
             void pushCurrentStoreToCloud('ربط حساب Google وبدء المزامنة', true);
@@ -9344,16 +9495,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return () => {
       active = false;
     };
-  }, [pushCurrentStoreToCloud]);
+  }, [pushCurrentStoreToCloud, setCloudSyncEnabled]);
 
-  // Real-time onSnapshot listener across all devices (per-merchant kadi_pos/store_<uid> or joined store)
+  // Real-time onSnapshot listener across all devices (ONLY when optional cloudSyncEnabled is ON)
   useEffect(() => {
     const isCoreHydrated =
       productsHydrated && ordersHydrated && customersHydrated && creditTxsHydrated;
-    if (!isCoreHydrated || !isOnline || !firebaseUser || !firebaseUser.emailVerified) {
+    if (
+      !firebaseUser ||
+      !firebaseUser.emailVerified ||
+      !shouldRunCloudSync({
+        cloudSyncEnabled,
+        isOnline,
+        isAuthenticated: true,
+        isCoreHydrated
+      })
+    ) {
       return;
     }
 
+    const currentUid = firebaseUser.uid;
     setCloudSyncingNow(true);
 
     const unsubscribe = subscribeStoreSyncDoc(
@@ -9382,7 +9543,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         cachedRemoteDocRef.current = remoteDoc;
         setStoreExistsInCloud(true);
         setCloudOwnerEmail(remoteDoc.ownerEmail || null);
-        setCloudIsOwner(remoteDoc.ownerUid === firebaseUser.uid);
+        setCloudIsOwner(remoteDoc.ownerUid === currentUid);
         setCloudAllowedEmails(remoteDoc.allowedEmails || []);
         setCloudLastUpdated(remoteDoc.lastUpdated);
         setCloudUpdatedBy(remoteDoc.updatedBy);
@@ -9871,6 +10032,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unsubscribe();
     };
   }, [
+    cloudSyncEnabled,
     productsHydrated,
     ordersHydrated,
     customersHydrated,
@@ -10158,6 +10320,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
     const authed = !!firebaseUser && firebaseUser.emailVerified;
 
+    // When optional cloud sync is OFF, local storage/IndexedDB is already updated; do zero Firestore pushes
+    if (!cloudSyncEnabled) {
+      return;
+    }
+
     if (!onlineNow || !authed) {
       setPendingCloudSyncFlag(activity);
       setHasPendingLocalChanges(true);
@@ -10177,6 +10344,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     };
   }, [
+    cloudSyncEnabled,
     products,
     orders,
     currentShift,
@@ -10207,9 +10375,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     pushCurrentStoreToCloud
   ]);
 
-  // Periodic heartbeat (every 35s) & tab-focus sync so multi-device active status stays accurate
+  // Periodic heartbeat (every 35s) & tab-focus sync (ONLY when optional cloudSyncEnabled is ON)
   useEffect(() => {
-    if (!isOnline || !firebaseUser || !firebaseUser.emailVerified) return;
+    if (
+      !shouldRunCloudSync({
+        cloudSyncEnabled,
+        isOnline,
+        isAuthenticated: Boolean(firebaseUser && firebaseUser.emailVerified),
+        isCoreHydrated: true
+      })
+    ) {
+      return;
+    }
 
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -10279,7 +10456,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       document.removeEventListener('visibilitychange', handleVisibilityOfflineSave);
       window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [isOnline, firebaseUser, pushCurrentStoreToCloud, buildCurrentLocalPayload]);
+  }, [cloudSyncEnabled, isOnline, firebaseUser, pushCurrentStoreToCloud, buildCurrentLocalPayload]);
 
   // Always flush local backup on pagehide/background even while offline or unauthenticated
   useEffect(() => {
@@ -10314,7 +10491,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (offlineQueueRef.current.length > 0) {
         void syncPendingOfflineSales();
       }
-      if (auth.currentUser?.emailVerified) {
+      if (cloudSyncEnabledRef.current && auth.currentUser?.emailVerified) {
         void pushCurrentStoreToCloud('استعادة الاتصال والمزامنة التلقائية', true);
       }
     };
@@ -10346,6 +10523,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         return { success: true, redirected: true };
       }
       setFirebaseUser(user);
+      setCloudSyncEnabled(true);
       if (user.emailVerified && navigator.onLine) {
         window.setTimeout(() => {
           void pushCurrentStoreToCloud('ربط حساب Google وبدء المزامنة', true);
@@ -10357,7 +10535,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setCloudSyncError(msg);
       return { success: false, error: msg };
     }
-  }, [pushCurrentStoreToCloud]);
+  }, [pushCurrentStoreToCloud, setCloudSyncEnabled]);
 
   const signOutCloudSync = useCallback(async (): Promise<void> => {
     const user = auth.currentUser;
@@ -10791,7 +10969,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const cloudSyncState = useMemo<FirestoreSyncState>(() => {
     const isSignedIn = !!firebaseUser && firebaseUser.emailVerified;
     let status: FirestoreSyncStatus = 'offline';
-    if (!isOnline) {
+    if (!cloudSyncEnabled || !isOnline) {
       status = 'offline';
     } else if (!isSignedIn) {
       status = 'auth_required';
@@ -10809,9 +10987,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         d.online !== false &&
         (d.deviceId === deviceIdRef.current || (d.lastUpdatedMs || 0) >= cutoffMs)
     );
-    const activeDevicesCount = isSignedIn && isOnline ? Math.max(1, activeDevices.length) : 0;
+    const activeDevicesCount =
+      cloudSyncEnabled && isSignedIn && isOnline ? Math.max(1, activeDevices.length) : 0;
 
     return {
+      enabled: cloudSyncEnabled,
       status,
       deviceId: deviceIdRef.current,
       deviceName,
@@ -10825,16 +11005,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       updatedBy: cloudUpdatedBy,
       devices: cloudDevices,
       activeDevicesCount,
-      hasPendingLocalChanges,
-      fromCache: !isOnline || !isSignedIn ? true : cloudFromCache,
-      hasPendingWrites: cloudHasPendingWrites,
+      hasPendingLocalChanges: cloudSyncEnabled ? hasPendingLocalChanges : false,
+      fromCache: !cloudSyncEnabled || !isOnline || !isSignedIn ? true : cloudFromCache,
+      hasPendingWrites: cloudSyncEnabled ? cloudHasPendingWrites : false,
       lastSyncedAtIso: cloudLastSyncedAtIso,
       storeExistsInCloud,
       storeDocId: activeStoreDocId,
       customStoreDocId,
-      lastError: cloudSyncError
+      lastError: cloudSyncEnabled ? cloudSyncError : null
     };
   }, [
+    cloudSyncEnabled,
     firebaseUser,
     isOnline,
     cloudSyncError,
@@ -11046,6 +11227,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         markShopEarNotified,
         deleteShopEarRequest,
         clearNotifiedShopEarRequests,
+        cloudSyncEnabled,
+        setCloudSyncEnabled,
         cloudSyncState,
         signInCloudSync,
         signOutCloudSync,

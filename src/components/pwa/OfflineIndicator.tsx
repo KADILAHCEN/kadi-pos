@@ -22,6 +22,8 @@ export const OfflineIndicator: React.FC = () => {
     isSyncingOfflineSales,
     lastOfflineSyncResult,
     syncPendingOfflineSales,
+    cloudSyncEnabled,
+    setCloudSyncEnabled,
     cloudSyncState,
     forceCloudSyncNow,
     signInCloudSync,
@@ -206,6 +208,47 @@ export const OfflineIndicator: React.FC = () => {
             </span>
           </span>
         </div>
+      </div>
+    );
+  }
+
+  // 1.5) OFF (Intentional): Cloud sync disabled — 100% Offline-First Local Mode
+  if (!cloudSyncEnabled) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="bg-slate-800 dark:bg-slate-900 text-slate-100 text-[10px] font-bold px-2.5 sm:px-3 py-0.5 flex flex-nowrap items-center justify-between gap-1.5 shadow-xs border-b border-slate-700"
+      >
+        <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-slate-700 border border-slate-500/40 text-[9px] font-black tracking-wider shrink-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-slate-300" />
+            <span>OFF</span>
+          </span>
+          <Database className="w-3 h-3 shrink-0 text-emerald-400" />
+          <span className="truncate">
+            {isAr
+              ? 'وضع محلي 100% (IndexedDB + localStorage) — المزامنة السحابية متوقفة اختيارياً'
+              : isFr
+              ? 'Mode local 100% (IndexedDB) — Sync cloud désactivée'
+              : '100% Local Offline-First Mode — Cloud sync OFF'}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          disabled={isConnectingGoogle}
+          onClick={() => {
+            if (cloudSyncState.isSignedIn) {
+              setCloudSyncEnabled(true);
+            } else {
+              void handleGoogleSignIn();
+            }
+          }}
+          className="px-2 py-0.5 rounded-md bg-slate-700 hover:bg-slate-600 text-white border border-slate-500/40 disabled:opacity-60 text-[9.5px] font-black transition-colors flex items-center gap-1 shrink-0 whitespace-nowrap"
+        >
+          <span>{isAr ? 'تفعيل' : 'Enable'}</span>
+        </button>
       </div>
     );
   }
