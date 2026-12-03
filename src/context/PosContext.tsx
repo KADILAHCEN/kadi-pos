@@ -121,6 +121,7 @@ import {
   normalizeOrderFinancials,
   normalizeOrdersList
 } from '../utils/posLedgerMath';
+import { isPriceBelowCost, LOSS_SALE_ERROR_MSG } from '../utils/priceAlerts';
 import { computeCumulativeLoyaltyPoints } from '../utils/customerInsights';
 import { DEFAULT_DELIVERY_ZONES, REMOTE_ORDERS_CHANNEL } from '../utils/remoteCatalog';
 import {
@@ -171,6 +172,7 @@ import {
   recordDeletedCreditTxTombstone,
   clearDeletedCustomerTombstone,
   clearDeletedCreditTxTombstone,
+  clearAllDeletionTombstones,
   resolveActiveStoreDocId,
   saveKnownCloudProductIds,
   saveLocalCloudBackup,
@@ -194,10 +196,12 @@ import {
   CompleteBackupExtras,
   CompleteBackupSummaryStats,
   buildCompleteBackupHtml,
+  buildFallbackCategoriesFromUnifiedProducts,
   collectLocalBackupExtras,
   computeCompleteBackupStats,
   embedAllImagesInBackupPayload,
   extractCompleteBackupPayload,
+  normalizeBackupProductsList,
   restoreLocalBackupExtras
 } from '../utils/completeBackup';
 
@@ -396,6 +400,19 @@ interface PosContextType {
     marginPct: number;
   };
   refundOrder: (orderId: string, full: boolean, amount?: number) => void;
+  updateOrder: (
+    orderId: string,
+    payload: {
+      date: string;
+      items: OrderItem[];
+      discountTotal?: number;
+      taxTotal?: number;
+      paymentMethod?: PaymentMethod;
+      customerId?: string;
+      customerName?: string;
+      note?: string;
+    }
+  ) => { success: boolean; order?: Order; message?: string };
   processReturnAndExchange: (params: {
     orderId: string;
     returnSelections: { productId: string; quantity: number }[];
@@ -419,11 +436,37 @@ interface PosContextType {
   deleteCustomer: (id: string) => void;
   linkCustomerToOrder: (orderId: string, customer: Customer) => void;
   creditTransactions: CreditTransaction[];
-  addCreditDebt: (customerId: string, amount: number, notes?: string, receiptNumber?: string) => { success: boolean; message?: string };
+  addCreditDebt: (
+    customerId: string,
+    amount: number,
+    notes?: string,
+    receiptNumber?: string,
+    items?: OrderItem[]
+  ) => { success: boolean; message?: string };
   settleCustomerCredit: (customerId: string, amount: number, notes?: string) => { success: boolean; message?: string };
-  updateCreditTransaction: (txId: string, updates: { type?: 'debt' | 'payment'; amount?: number; date?: string; notes?: string; receiptNumber?: string }) => { success: boolean; message?: string };
+  updateCreditTransaction: (
+    txId: string,
+    updates: {
+      type?: 'debt' | 'payment';
+      amount?: number;
+      date?: string;
+      notes?: string;
+      receiptNumber?: string;
+      items?: OrderItem[];
+    }
+  ) => { success: boolean; message?: string };
   deleteCreditTransaction: (txId: string) => { success: boolean; message?: string };
-  addCustomCreditEntry: (customerId: string, entry: { type: 'debt' | 'payment'; amount: number; date: string; notes?: string; receiptNumber?: string }) => { success: boolean; message?: string };
+  addCustomCreditEntry: (
+    customerId: string,
+    entry: {
+      type: 'debt' | 'payment';
+      amount: number;
+      date: string;
+      notes?: string;
+      receiptNumber?: string;
+      items?: OrderItem[];
+    }
+  ) => { success: boolean; message?: string };
   rebuildCustomerCreditLedger: (customerId: string) => void;
 
   // Shifts
@@ -635,12 +678,20 @@ interface PosContextType {
   buildFullBackupObject: () => CompleteAppBackupPayload;
   buildCompleteUnifiedBackupObject: () => Promise<CompleteAppBackupPayload>;
   resetToDemoData: () => void;
-  exportDatabaseJson: () => void;
+  exportDatabaseJson: () => Promise<{
+    filename: string;
+    stats: CompleteBackupSummaryStats;
+  }>;
   exportCompleteAllInOneBackupFile: () => Promise<{
     filename: string;
     stats: CompleteBackupSummaryStats;
   }>;
   importDatabaseJson: (jsonStr: string) => boolean;
+  restoreCompleteBackupFile: (rawText: string) => Promise<{
+    success: boolean;
+    stats?: CompleteBackupSummaryStats;
+    error?: string;
+  }>;
   exportImagesBackupJson: () => {
     productImagesCount: number;
     categoryImagesCount: number;
@@ -4568,14 +4619,62 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     playSound('click');
   };
 
-  const addCreditDebt = (customerId: string, amount: number, notes?: string, receiptNumber?: string) => {
-    if (amount <= 0) return { success: false, message: 'المبلغ يجب أن يكون أكبر من 0' };
+  const validateCreditItemsAgainstCost = (items?: OrderItem[]): string | null => {
+    if (!items || items.length === 0) return null;
+    const costById = buildProductCostMap(products);
+    for (const it of items) {
+      const catalogCost = it.productId ? costById.get(it.productId) ?? 0 : 0;
+      const effectiveCost = Number(it.costPrice) > 0 ? Number(it.costPrice) : catalogCost;
+      if (isPriceBelowCost(Number(it.price), effectiveCost)) {
+        return LOSS_SALE_ERROR_MSG;
+      }
+    }
+    return null;
+  };
+
+  const addCreditDebt = (
+    customerId: string,
+    amount: number,
+    notes?: string,
+    receiptNumber?: string,
+    items?: OrderItem[]
+  ) => {
+    const costViolation = validateCreditItemsAgainstCost(items);
+    if (costViolation) return { success: false, message: costViolation };
+
+    const cleanItems =
+      items && items.length > 0
+        ? items.map((it) => {
+            const qty = Math.max(0.001, Number(it.quantity) || 1);
+            const price = Math.max(0, Number(it.price) || 0);
+            const disc = Math.max(0, Number(it.discount) || 0);
+            const prod = it.productId ? products.find((p) => p.id === it.productId) : undefined;
+            const costPrice = Number(
+              ((Number(it.costPrice) > 0 ? Number(it.costPrice) : prod?.costPrice) || 0).toFixed(2)
+            );
+            return {
+              ...it,
+              quantity: Number(qty.toFixed(3)),
+              price: Number(price.toFixed(2)),
+              costPrice,
+              discount: Number(disc.toFixed(2)),
+              total: Number(Math.max(0, price * qty - disc).toFixed(2))
+            };
+          })
+        : undefined;
+
+    const computedAmount =
+      cleanItems && cleanItems.length > 0
+        ? Number(cleanItems.reduce((sum, it) => sum + it.total, 0).toFixed(2))
+        : Number(amount) || 0;
+
+    if (computedAmount <= 0) return { success: false, message: 'المبلغ يجب أن يكون أكبر من 0' };
     const target = customers.find((c) => c.id === customerId);
     if (!target) return { success: false, message: 'العميل غير موجود' };
 
     const nowMs = Date.now();
     const prevBal = target.balance;
-    const newBal = Number((prevBal + amount).toFixed(2));
+    const newBal = Number((prevBal + computedAmount).toFixed(2));
 
     setCustomers((prev) => {
       const next = prev.map((c) =>
@@ -4585,15 +4684,21 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return next;
     });
 
+    const autoNotes =
+      cleanItems && cleanItems.length > 0 && !notes?.trim()
+        ? cleanItems.map((it) => `${it.productName} ×${it.quantity}`).join('، ')
+        : notes;
+
     const newTx: CreditTransaction = {
       id: `cred-tx-${nowMs}`,
       customerId: target.id,
       customerName: target.name,
       type: 'debt',
-      amount,
+      amount: computedAmount,
       date: new Date(nowMs).toISOString(),
-      notes: notes || 'تقييد كريدي جديد على الحساب',
+      notes: autoNotes || 'تقييد كريدي جديد على الحساب',
       receiptNumber,
+      ...(cleanItems ? { items: cleanItems } : {}),
       previousBalance: prevBal,
       newBalance: newBal,
       recordedBy: currentUser.name,
@@ -4610,7 +4715,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addActivityLog({
       category: 'credit_ledger',
       title: `تقييد كريدي جديد: ${target.name}`,
-      description: `تم تقييد ${amount} درهم على حساب ${target.name} (${notes || 'بدون ملاحظات'}). الرصيد السابق: ${prevBal} د.م، الجديد: ${newBal} د.م`,
+      description: `تم تقييد ${computedAmount.toFixed(2)} درهم على حساب ${target.name} (${autoNotes || 'بدون ملاحظات'}). الرصيد السابق: ${prevBal} د.م، الجديد: ${newBal} د.م`,
       actor: currentUser.name,
       actorRole: currentUser.role,
       severity: 'info'
@@ -4732,12 +4837,47 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       date?: string;
       notes?: string;
       receiptNumber?: string;
+      items?: OrderItem[];
     }
   ) => {
     const targetTx = creditTransactions.find((tx) => tx.id === txId);
     if (!targetTx) return { success: false, message: 'الحركة غير موجودة' };
+
+    const costViolation = validateCreditItemsAgainstCost(updates.items);
+    if (costViolation) return { success: false, message: costViolation };
+
+    const cleanItems =
+      updates.items !== undefined
+        ? updates.items.map((it) => {
+            const qty = Math.max(0.001, Number(it.quantity) || 1);
+            const price = Math.max(0, Number(it.price) || 0);
+            const disc = Math.max(0, Number(it.discount) || 0);
+            const prod = it.productId ? products.find((p) => p.id === it.productId) : undefined;
+            const costPrice = Number(
+              ((Number(it.costPrice) > 0 ? Number(it.costPrice) : prod?.costPrice) || 0).toFixed(2)
+            );
+            return {
+              ...it,
+              quantity: Number(qty.toFixed(3)),
+              price: Number(price.toFixed(2)),
+              costPrice,
+              discount: Number(disc.toFixed(2)),
+              total: Number(Math.max(0, price * qty - disc).toFixed(2))
+            };
+          })
+        : targetTx.items;
+
+    const itemsTotal =
+      cleanItems && cleanItems.length > 0
+        ? Number(cleanItems.reduce((sum, it) => sum + it.total, 0).toFixed(2))
+        : null;
+
     const cleanAmount =
-      updates.amount !== undefined ? Math.max(0.01, Number(updates.amount) || 0) : targetTx.amount;
+      itemsTotal !== null && updates.items !== undefined
+        ? itemsTotal
+        : updates.amount !== undefined
+        ? Math.max(0.01, Number(updates.amount) || 0)
+        : targetTx.amount;
     if (cleanAmount <= 0) return { success: false, message: 'المبلغ يجب أن يكون أكبر من 0' };
 
     const nowMs = Date.now();
@@ -4750,6 +4890,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             date: updates.date ? new Date(updates.date).toISOString() : tx.date,
             notes: updates.notes !== undefined ? updates.notes : tx.notes,
             receiptNumber: updates.receiptNumber !== undefined ? updates.receiptNumber : tx.receiptNumber,
+            items: cleanItems,
             updatedAt: nowMs
           }
         : tx
@@ -4773,7 +4914,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addActivityLog({
       category: 'credit_ledger',
       title: `تعديل حركة في الكناش: ${targetTx.customerName}`,
-      description: `تم تعديل حركة (${updates.type ?? targetTx.type === 'debt' ? 'دين' : 'تسديد'}) بمبلغ ${cleanAmount.toFixed(2)} ${settings.currencySymbol} وإعادة احتساب الرصيد (${finalBalance.toFixed(2)} ${settings.currencySymbol})`,
+      description: `تم تعديل حركة (${(updates.type ?? targetTx.type) === 'debt' ? 'دين' : 'تسديد'}) بمبلغ ${cleanAmount.toFixed(2)} ${settings.currencySymbol} وإعادة احتساب الرصيد (${finalBalance.toFixed(2)} ${settings.currencySymbol})`,
       actor: currentUser.name,
       actorRole: currentUser.role,
       severity: 'info'
@@ -4826,14 +4967,47 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       date: string;
       notes?: string;
       receiptNumber?: string;
+      items?: OrderItem[];
     }
   ) => {
-    const cleanAmount = Math.max(0, Number(entry.amount) || 0);
+    const costViolation = validateCreditItemsAgainstCost(entry.items);
+    if (costViolation) return { success: false, message: costViolation };
+
+    const cleanItems =
+      entry.items && entry.items.length > 0
+        ? entry.items.map((it) => {
+            const qty = Math.max(0.001, Number(it.quantity) || 1);
+            const price = Math.max(0, Number(it.price) || 0);
+            const disc = Math.max(0, Number(it.discount) || 0);
+            const prod = it.productId ? products.find((p) => p.id === it.productId) : undefined;
+            const costPrice = Number(
+              ((Number(it.costPrice) > 0 ? Number(it.costPrice) : prod?.costPrice) || 0).toFixed(2)
+            );
+            return {
+              ...it,
+              quantity: Number(qty.toFixed(3)),
+              price: Number(price.toFixed(2)),
+              costPrice,
+              discount: Number(disc.toFixed(2)),
+              total: Number(Math.max(0, price * qty - disc).toFixed(2))
+            };
+          })
+        : undefined;
+
+    const cleanAmount =
+      cleanItems && cleanItems.length > 0
+        ? Number(cleanItems.reduce((sum, it) => sum + it.total, 0).toFixed(2))
+        : Math.max(0, Number(entry.amount) || 0);
     if (cleanAmount <= 0) return { success: false, message: 'المبلغ يجب أن يكون أكبر من 0' };
     const target = customers.find((c) => c.id === customerId);
     if (!target) return { success: false, message: 'العميل غير موجود' };
 
     const nowMs = Date.now();
+    const autoNotes =
+      cleanItems && cleanItems.length > 0 && !entry.notes?.trim()
+        ? cleanItems.map((it) => `${it.productName} ×${it.quantity}`).join('، ')
+        : entry.notes?.trim();
+
     const newTx: CreditTransaction = {
       id: `cred-tx-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
       customerId: target.id,
@@ -4841,8 +5015,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       type: entry.type,
       amount: Number(cleanAmount.toFixed(2)),
       date: entry.date ? new Date(entry.date).toISOString() : new Date(nowMs).toISOString(),
-      notes: entry.notes?.trim() || (entry.type === 'debt' ? 'قيد مخصص في الكناش' : 'دفعة مخصصة في الكناش'),
+      notes: autoNotes || (entry.type === 'debt' ? 'قيد مخصص في الكناش' : 'دفعة مخصصة في الكناش'),
       receiptNumber: entry.receiptNumber?.trim() || undefined,
+      ...(cleanItems ? { items: cleanItems } : {}),
       previousBalance: 0,
       newBalance: 0,
       recordedBy: currentUser.name,
@@ -7160,6 +7335,303 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  const updateOrder = (
+    orderId: string,
+    payload: {
+      date: string;
+      items: OrderItem[];
+      discountTotal?: number;
+      taxTotal?: number;
+      paymentMethod?: PaymentMethod;
+      customerId?: string;
+      customerName?: string;
+      note?: string;
+    }
+  ): { success: boolean; order?: Order; message?: string } => {
+    const existingOrder = orders.find((o) => o.id === orderId);
+    if (!existingOrder) {
+      return { success: false, message: 'الفاتورة غير موجودة' };
+    }
+    if (!Array.isArray(payload.items) || payload.items.length === 0) {
+      return { success: false, message: 'يجب أن تحتوي الفاتورة على منتوج واحد على الأقل' };
+    }
+
+    const productMap = new Map(products.map((p) => [p.id, p]));
+    const productCostMap = buildProductCostMap(products);
+
+    const cleanItems: OrderItem[] = [];
+    for (const rawItem of payload.items) {
+      const qty = Math.max(0.001, Number(rawItem.quantity) || 0);
+      const sellPrice = Number(rawItem.price);
+      const catalogProd = rawItem.productId ? productMap.get(rawItem.productId) : undefined;
+      const effectiveCost = Number(
+        (
+          (Number(rawItem.costPrice) > 0
+            ? Number(rawItem.costPrice)
+            : catalogProd?.costPrice) || 0
+        ).toFixed(2)
+      );
+
+      if (isPriceBelowCost(sellPrice, effectiveCost)) {
+        return { success: false, message: LOSS_SALE_ERROR_MSG };
+      }
+
+      const disc = Math.max(0, Number(rawItem.discount) || 0);
+      const lineTotal = Number(Math.max(0, sellPrice * qty - disc).toFixed(2));
+      cleanItems.push({
+        ...rawItem,
+        productName: (rawItem.productName || catalogProd?.name || 'Produit').trim(),
+        price: Number(sellPrice.toFixed(2)),
+        costPrice: effectiveCost,
+        quantity: Number(qty.toFixed(3)),
+        discount: Number(disc.toFixed(2)),
+        total: lineTotal
+      });
+    }
+
+    const nowMs = Date.now();
+    const parsedDate = payload.date ? new Date(payload.date) : new Date(existingOrder.date);
+    const nextDate = !isNaN(parsedDate.getTime()) ? parsedDate.toISOString() : existingOrder.date;
+
+    const subtotal = Number(
+      cleanItems.reduce((sum, it) => sum + it.price * it.quantity, 0).toFixed(2)
+    );
+    const itemDiscounts = Number(
+      cleanItems.reduce((sum, it) => sum + (it.discount || 0), 0).toFixed(2)
+    );
+    const oldItemDiscounts = existingOrder.items.reduce((sum, it) => sum + (it.discount || 0), 0);
+    const preservedOrderDiscount = Math.max(0, (existingOrder.discountTotal || 0) - oldItemDiscounts);
+    const discountTotal =
+      payload.discountTotal !== undefined
+        ? Number(Math.max(itemDiscounts, Number(payload.discountTotal) || 0).toFixed(2))
+        : Number((itemDiscounts + preservedOrderDiscount).toFixed(2));
+    const taxTotal =
+      payload.taxTotal !== undefined
+        ? Number(Math.max(0, Number(payload.taxTotal) || 0).toFixed(2))
+        : Number((existingOrder.taxTotal || 0).toFixed(2));
+    const deliveryFee = Number(existingOrder.deliveryFee || 0);
+    const grandTotal = Number(
+      Math.max(0, subtotal - discountTotal + taxTotal + deliveryFee).toFixed(2)
+    );
+
+    const nextPaymentMethod = payload.paymentMethod ?? existingOrder.paymentMethod;
+    const nextCustomerId =
+      payload.customerId !== undefined ? payload.customerId || undefined : existingOrder.customerId;
+    const resolvedCustomer = nextCustomerId
+      ? customers.find((c) => c.id === nextCustomerId)
+      : undefined;
+    const nextCustomerName =
+      resolvedCustomer?.name ??
+      (payload.customerName !== undefined
+        ? payload.customerName.trim() || undefined
+        : existingOrder.customerName);
+
+    const updatedOrder = normalizeOrderFinancials(
+      {
+        ...existingOrder,
+        date: nextDate,
+        items: cleanItems,
+        subtotal,
+        discountTotal,
+        taxTotal,
+        grandTotal,
+        paymentMethod: nextPaymentMethod,
+        customerId: nextCustomerId,
+        customerName: nextCustomerName,
+        customerPhone: resolvedCustomer?.phone ?? existingOrder.customerPhone,
+        note: payload.note !== undefined ? payload.note : existingOrder.note,
+        updatedAt: nowMs
+      },
+      productCostMap
+    );
+
+    // 1. Reconcile product stock deltas when order is not fully refunded
+    if (existingOrder.status !== 'refunded') {
+      const oldQtyMap = new Map<string, number>();
+      existingOrder.items.forEach((it) => {
+        if (!it.productId) return;
+        const net = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
+        oldQtyMap.set(it.productId, Number(((oldQtyMap.get(it.productId) || 0) + net).toFixed(3)));
+      });
+
+      const newQtyMap = new Map<string, number>();
+      cleanItems.forEach((it) => {
+        if (!it.productId) return;
+        const net = Math.max(0, (Number(it.quantity) || 0) - (Number(it.returnedQty) || 0));
+        newQtyMap.set(it.productId, Number(((newQtyMap.get(it.productId) || 0) + net).toFixed(3)));
+      });
+
+      const allTouchedIds = new Set<string>([...oldQtyMap.keys(), ...newQtyMap.keys()]);
+      const deltaMovements: StockMovement[] = [];
+
+      setProducts((prev) => {
+        const nextProducts = prev.map((prod) => {
+          if (!allTouchedIds.has(prod.id)) return prod;
+          const oldQty = oldQtyMap.get(prod.id) || 0;
+          const newQty = newQtyMap.get(prod.id) || 0;
+          const stockDelta = Number((oldQty - newQty).toFixed(3));
+          if (Math.abs(stockDelta) < 0.0005) return prod;
+
+          const prevStock = prod.stock;
+          const nextStock = Math.max(0, Number((prevStock + stockDelta).toFixed(3)));
+          const branchId = existingOrder.branchId || activeBranch.id;
+          const nextBranchStocks = prod.branchStocks ? { ...prod.branchStocks } : undefined;
+          if (nextBranchStocks && nextBranchStocks[branchId] !== undefined) {
+            nextBranchStocks[branchId] = Math.max(
+              0,
+              Number((nextBranchStocks[branchId] + stockDelta).toFixed(3))
+            );
+          }
+
+          deltaMovements.push({
+            id: `mov-ord-edit-${nowMs}-${prod.id}`,
+            productId: prod.id,
+            productName: prod.name,
+            date: new Date(nowMs).toISOString(),
+            type: 'audit_adjustment',
+            quantityChange: stockDelta,
+            previousStock: prevStock,
+            newStock: nextStock,
+            unit: prod.unitType || 'piece',
+            costPerUnit: prod.costPrice,
+            orderNumber: existingOrder.orderNumber,
+            reason: `تعديل فاتورة ${existingOrder.orderNumber}`
+          });
+
+          return {
+            ...prod,
+            stock: nextStock,
+            ...(nextBranchStocks ? { branchStocks: nextBranchStocks } : {}),
+            updatedAt: nowMs
+          };
+        });
+        void saveProductsToIndexedDB(nextProducts);
+        return nextProducts;
+      });
+
+      if (deltaMovements.length > 0) {
+        setStockMovements((prev) => [...deltaMovements, ...prev]);
+      }
+    }
+
+    // 2. Save updated order
+    setOrders((prev) => {
+      const next = prev.map((o) => (o.id === orderId ? updatedOrder : o));
+      void saveOrdersToIndexedDB(next);
+      return next;
+    });
+
+    // 3. Synchronize linked credit ledger & customer balances
+    const affectedCustomerIds = new Set<string>();
+    if (existingOrder.customerId) affectedCustomerIds.add(existingOrder.customerId);
+    if (nextCustomerId) affectedCustomerIds.add(nextCustomerId);
+
+    const linkedCreditTx = creditTransactions.find(
+      (tx) => tx.receiptNumber === existingOrder.orderNumber && tx.type === 'debt'
+    );
+    if (linkedCreditTx?.customerId) affectedCustomerIds.add(linkedCreditTx.customerId);
+
+    let nextCreditTxs = [...creditTransactions];
+    let ledgerChanged = false;
+
+    if (nextPaymentMethod === 'credit' && nextCustomerId) {
+      if (linkedCreditTx) {
+        nextCreditTxs = nextCreditTxs.map((tx) =>
+          tx.id === linkedCreditTx.id
+            ? {
+                ...tx,
+                customerId: nextCustomerId,
+                customerName: nextCustomerName || tx.customerName,
+                amount: updatedOrder.grandTotal,
+                date: nextDate,
+                items: cleanItems,
+                updatedAt: nowMs
+              }
+            : tx
+        );
+        ledgerChanged = true;
+      } else {
+        const newLinkedTx: CreditTransaction = {
+          id: `cred-tx-${nowMs}`,
+          customerId: nextCustomerId,
+          customerName: nextCustomerName || 'زبون',
+          type: 'debt',
+          amount: updatedOrder.grandTotal,
+          date: nextDate,
+          notes: `مشتريات على الحساب (فاتورة #${existingOrder.orderNumber})`,
+          receiptNumber: existingOrder.orderNumber,
+          items: cleanItems,
+          previousBalance: 0,
+          newBalance: 0,
+          recordedBy: currentUser.name,
+          updatedAt: nowMs
+        };
+        clearDeletedCreditTxTombstone(newLinkedTx.id);
+        nextCreditTxs = [newLinkedTx, ...nextCreditTxs];
+        ledgerChanged = true;
+      }
+    } else if (linkedCreditTx) {
+      recordDeletedCreditTxTombstone(linkedCreditTx.id);
+      nextCreditTxs = nextCreditTxs.filter((tx) => tx.id !== linkedCreditTx.id);
+      ledgerChanged = true;
+    }
+
+    const updatedBalances = new Map<string, number>();
+    if (ledgerChanged) {
+      affectedCustomerIds.forEach((cid) => {
+        const res = recalculateLedgerForCustomer(cid, nextCreditTxs, nowMs);
+        nextCreditTxs = res.updatedTxs;
+        updatedBalances.set(cid, res.finalBalance);
+      });
+      setCreditTransactions(nextCreditTxs);
+      void saveCreditTransactionsToIndexedDB(nextCreditTxs);
+    }
+
+    const totalDelta = Number((updatedOrder.grandTotal - existingOrder.grandTotal).toFixed(2));
+    if (affectedCustomerIds.size > 0) {
+      setCustomers((prev) => {
+        const next = prev.map((c) => {
+          if (!affectedCustomerIds.has(c.id)) return c;
+          let nextTotalSpent = c.totalSpent;
+          let nextOrdersCount = c.ordersCount;
+          if (existingOrder.customerId === c.id && nextCustomerId === c.id) {
+            nextTotalSpent = Math.max(0, Number((c.totalSpent + totalDelta).toFixed(2)));
+          } else if (existingOrder.customerId === c.id && nextCustomerId !== c.id) {
+            nextTotalSpent = Math.max(0, Number((c.totalSpent - existingOrder.grandTotal).toFixed(2)));
+            nextOrdersCount = Math.max(0, c.ordersCount - 1);
+          } else if (existingOrder.customerId !== c.id && nextCustomerId === c.id) {
+            nextTotalSpent = Number((c.totalSpent + updatedOrder.grandTotal).toFixed(2));
+            nextOrdersCount = c.ordersCount + 1;
+          }
+          const nextBalance = updatedBalances.has(c.id) ? updatedBalances.get(c.id)! : c.balance;
+          return {
+            ...c,
+            totalSpent: nextTotalSpent,
+            ordersCount: nextOrdersCount,
+            balance: nextBalance,
+            updatedAt: nowMs
+          };
+        });
+        void saveCustomersToIndexedDB(next);
+        return next;
+      });
+    }
+
+    addActivityLog({
+      category: 'sale_large',
+      title: `تعديل فاتورة (${existingOrder.orderNumber})`,
+      description: `تم تعديل الفاتورة ${existingOrder.orderNumber}: ${updatedOrder.grandTotal.toFixed(2)} ${settings.currencySymbol} (${cleanItems.length} أصناف، التاريخ ${nextDate.slice(0, 10)})`,
+      actor: currentUser.name,
+      actorRole: currentUser.role,
+      amount: updatedOrder.grandTotal,
+      severity: 'info',
+      metadata: { orderNumber: existingOrder.orderNumber }
+    });
+
+    if (settings.enableSoundEffects) playSound('success');
+    return { success: true, order: updatedOrder };
+  };
+
   const processReturnAndExchange = (params: {
     orderId: string;
     returnSelections: { productId: string; quantity: number }[];
@@ -7464,15 +7936,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     format: 'KadiPOS_Complete_Backup_v2',
     version: '2.0',
     exportedAt: new Date().toISOString(),
-    settings,
-    products,
-    categories,
-    customers,
-    creditTransactions,
-    orders,
-    expenses,
-    supplierInvoices,
-    suppliers,
+    settings: latestSettingsRef.current,
+    products: latestProductsRef.current,
+    categories: latestCategoriesRef.current,
+    customers: latestCustomersRef.current,
+    creditTransactions: latestCreditTxRef.current,
+    orders: latestOrdersRef.current,
+    expenses: latestExpensesRef.current,
+    supplierInvoices: latestSupplierInvoicesRef.current,
+    suppliers: latestSuppliersRef.current,
     remiseBox: loadRemiseBoxData(),
     deliveryZones,
     remoteOrders,
@@ -7483,46 +7955,62 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     activityLogs,
     theftAlerts,
     stocktakeHistory,
-    stockMovements,
-    currentShift,
-    shiftsHistory,
+    stockMovements: latestStockMovementsRef.current,
+    currentShift: latestCurrentShiftRef.current,
+    shiftsHistory: latestShiftsHistoryRef.current,
     currentEmergencySession,
-    emergencySessions,
-    dailyVisitorsByDate,
-    shopEarRequests,
-    heldTickets,
+    emergencySessions: latestEmergencySessionsRef.current,
+    dailyVisitorsByDate: latestDailyVisitorsRef.current,
+    shopEarRequests: latestShopEarRef.current,
+    heldTickets: latestHeldTicketsRef.current,
     cart,
     offlineSalesQueue,
-    users,
+    users: latestUsersRef.current,
     currentUserId,
-    cloudSecurityConfig,
+    cloudSecurityConfig: latestSecurityConfigRef.current,
     compressedOcrScans: [],
     extras: collectLocalBackupExtras()
   });
 
   const buildCompleteUnifiedBackupObject = async (): Promise<CompleteAppBackupPayload> => {
     const base = buildFullBackupObject();
-    const compressedOcrScans = await loadCompressedOcrScansFromIndexedDB().catch(() => []);
+    const [compressedOcrScans, diskVault] = await Promise.all([
+      loadCompressedOcrScansFromIndexedDB().catch(() => []),
+      loadProductImagesVault().catch(() => ({} as ProductImagesVault))
+    ]);
+
+    const mergedVault: ProductImagesVault = {
+      ...diskVault,
+      ...productImagesVaultRef.current
+    };
+    const hydratedProducts = hydrateProductsWithImageVault(base.products, mergedVault);
+
     return embedAllImagesInBackupPayload({
       ...base,
+      products: hydratedProducts,
       compressedOcrScans
     });
   };
 
   // Export & Import Full Unified Database (JSON or All-in-One HTML+JSON)
-  const exportDatabaseJson = () => {
+  const exportDatabaseJson = async (): Promise<{
+    filename: string;
+    stats: CompleteBackupSummaryStats;
+  }> => {
     const nowIso = new Date().toISOString();
-    void (async () => {
-      const backup = await buildCompleteUnifiedBackupObject();
-      await saveOrShareFileToDevice({
-        content: JSON.stringify(backup, null, 2),
-        filename: `kadi_pos_backup_${nowIso.slice(0, 10)}.json`,
-        mimeType: 'application/json;charset=utf-8',
-        title: `نسخة Kadi POS الشاملة - ${settings.storeName}`
-      });
-      updateSettings({ lastBackupAt: nowIso });
-      if (settings.enableSoundEffects) playSound('success');
-    })();
+    const backup = await buildCompleteUnifiedBackupObject();
+    const stats = computeCompleteBackupStats(backup);
+    const filename = `kadi_pos_backup_${nowIso.slice(0, 10)}.json`;
+    await saveOrShareFileToDevice({
+      content: JSON.stringify(backup, null, 2),
+      filename,
+      mimeType: 'application/json;charset=utf-8',
+      title: `نسخة Kadi POS الشاملة - ${latestSettingsRef.current.storeName}`,
+      dispatchReadyEvent: true
+    });
+    updateSettings({ lastBackupAt: nowIso });
+    if (latestSettingsRef.current.enableSoundEffects) playSound('success');
+    return { filename, stats };
   };
 
   const exportCompleteAllInOneBackupFile = async (): Promise<{
@@ -7538,219 +8026,469 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       content: html,
       filename,
       mimeType: 'text/html;charset=utf-8',
-      title: `النسخة الاحتياطية الشاملة - ${settings.storeName}`,
+      title: `النسخة الاحتياطية الشاملة - ${latestSettingsRef.current.storeName}`,
       dispatchReadyEvent: true
     });
     updateSettings({ lastBackupAt: nowIso });
-    if (settings.enableSoundEffects) playSound('success');
+    if (latestSettingsRef.current.enableSoundEffects) playSound('success');
     return { filename, stats };
+  };
+
+  const AUTHORITATIVE_RESTORE_FLAG_KEY = 'kadi_pos_authoritative_restore_pending';
+
+  const applyExtractedBackupPayload = (
+    data: Record<string, unknown>
+  ): {
+    stats: CompleteBackupSummaryStats;
+    isFullStoreBackup: boolean;
+    idbWrites: Promise<unknown>[];
+  } => {
+    const nowMs = Date.now();
+    const idbWrites: Promise<unknown>[] = [];
+    const isCatalogOnlyFile =
+      data.format === 'KadiPOS_Unified_Catalog_v2' &&
+      !Array.isArray(data.orders) &&
+      !Array.isArray(data.customers) &&
+      !Array.isArray(data.creditTransactions);
+    const isFullStoreBackup = !isCatalogOnlyFile;
+
+    let restoredProducts = latestProductsRef.current;
+    if (data.products && Array.isArray(data.products)) {
+      const normalizedImported = normalizeBackupProductsList(
+        data.products,
+        normalizeProductImageSrc
+      );
+
+      // Rebuild Image Vault cleanly on full restore, or upsert on catalog-only import
+      const baseVault = isFullStoreBackup ? {} : productImagesVaultRef.current;
+      const { nextVault } = applyVaultUpsertInMemory(
+        baseVault,
+        normalizedImported
+          .filter((p) => Boolean(p.id && p.image))
+          .map((p) => ({
+            productId: p.id,
+            image: p.image,
+            updatedAt: p.updatedAt || nowMs
+          }))
+      );
+      productImagesVaultRef.current = nextVault;
+      idbWrites.push(saveProductImagesVault(nextVault));
+
+      restoredProducts = isFullStoreBackup
+        ? normalizedImported
+        : hydrateProductsWithImageVault(normalizedImported, nextVault);
+
+      if (isFullStoreBackup) {
+        clearAllDeletionTombstones();
+      } else {
+        restoredProducts.forEach((p) => {
+          if (p && p.id) clearDeletedProductTombstone(p.id, p.barcode);
+        });
+      }
+
+      latestProductsRef.current = restoredProducts;
+      setProducts(restoredProducts);
+      idbWrites.push(saveProductsToIndexedDB(restoredProducts));
+      if (restoredProducts.length <= 500) {
+        safeLocalStorageSet('kadi_pos_products_v3', JSON.stringify(restoredProducts));
+      } else {
+        try {
+          localStorage.removeItem('kadi_pos_products_v3');
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    let restoredCategories = latestCategoriesRef.current;
+    if (data.categories && Array.isArray(data.categories)) {
+      restoredCategories = data.categories as Category[];
+      latestCategoriesRef.current = restoredCategories;
+      setCategories(restoredCategories);
+      idbWrites.push(saveCategoriesToIndexedDB(restoredCategories));
+      safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(restoredCategories));
+    } else if (Array.isArray(data.products)) {
+      const enrichedCats = buildFallbackCategoriesFromUnifiedProducts(
+        data.products,
+        latestCategoriesRef.current
+      );
+      if (enrichedCats.length !== latestCategoriesRef.current.length) {
+        restoredCategories = enrichedCats;
+        latestCategoriesRef.current = enrichedCats;
+        setCategories(enrichedCats);
+        idbWrites.push(saveCategoriesToIndexedDB(enrichedCats));
+        safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(enrichedCats));
+      }
+    }
+
+    let restoredCustomers = latestCustomersRef.current;
+    if (data.customers && Array.isArray(data.customers)) {
+      restoredCustomers = data.customers as Customer[];
+      restoredCustomers.forEach((c) => {
+        if (c && c.id) clearDeletedCustomerTombstone(c.id);
+      });
+      latestCustomersRef.current = restoredCustomers;
+      setCustomers(restoredCustomers);
+      idbWrites.push(saveCustomersToIndexedDB(restoredCustomers));
+      safeLocalStorageSet('kadi_pos_customers', JSON.stringify(restoredCustomers));
+    }
+
+    let restoredCreditTxs = latestCreditTxRef.current;
+    if (data.creditTransactions && Array.isArray(data.creditTransactions)) {
+      restoredCreditTxs = data.creditTransactions as CreditTransaction[];
+      restoredCreditTxs.forEach((tx) => {
+        if (tx && tx.id) clearDeletedCreditTxTombstone(tx.id);
+      });
+      latestCreditTxRef.current = restoredCreditTxs;
+      setCreditTransactions(restoredCreditTxs);
+      idbWrites.push(saveCreditTransactionsToIndexedDB(restoredCreditTxs));
+      safeLocalStorageSet('kadi_pos_credit_transactions_v1', JSON.stringify(restoredCreditTxs));
+    }
+
+    const importedNormalizedSettings =
+      data.settings && isPlainRecord(data.settings)
+        ? normalizeStoreSettings(data.settings)
+        : null;
+    if (importedNormalizedSettings) {
+      latestSettingsRef.current = importedNormalizedSettings;
+      setSettings(importedNormalizedSettings);
+      safeLocalStorageSet('kadi_pos_settings_v3', JSON.stringify(importedNormalizedSettings));
+    }
+
+    let restoredOrders = latestOrdersRef.current;
+    if (data.orders && Array.isArray(data.orders)) {
+      restoredOrders = normalizeOrdersList(data.orders as Order[], restoredProducts);
+      latestOrdersRef.current = restoredOrders;
+      setOrders(restoredOrders);
+      idbWrites.push(saveOrdersToIndexedDB(restoredOrders));
+      safeLocalStorageSet('kadi_pos_orders', JSON.stringify(restoredOrders.slice(0, 200)));
+    }
+
+    if (data.expenses && Array.isArray(data.expenses)) {
+      const nextExpenses = data.expenses as Expense[];
+      latestExpensesRef.current = nextExpenses;
+      setExpenses(nextExpenses);
+      idbWrites.push(saveExpensesToIndexedDB(nextExpenses));
+      safeLocalStorageSet('kadi_pos_expenses_v1', JSON.stringify(nextExpenses));
+    }
+
+    if (data.supplierInvoices && Array.isArray(data.supplierInvoices)) {
+      const nextInvoices = data.supplierInvoices as SupplierInvoice[];
+      latestSupplierInvoicesRef.current = nextInvoices;
+      setSupplierInvoices(nextInvoices);
+      idbWrites.push(saveSupplierInvoicesToIndexedDB(nextInvoices));
+      safeLocalStorageSet('kadi_pos_supplier_invoices_v1', JSON.stringify(nextInvoices));
+    }
+
+    if (data.suppliers && Array.isArray(data.suppliers)) {
+      const nextSuppliers = data.suppliers as SupplierProfile[];
+      latestSuppliersRef.current = nextSuppliers;
+      setSuppliers(nextSuppliers);
+      idbWrites.push(saveSuppliersToIndexedDB(nextSuppliers));
+      safeLocalStorageSet('kadi_pos_suppliers_v1', JSON.stringify(nextSuppliers));
+    }
+
+    if (data.remiseBox && isPlainRecord(data.remiseBox)) {
+      const rb = data.remiseBox as Partial<RemiseBoxData>;
+      saveRemiseBoxData({
+        wallets: isPlainRecord(rb.wallets) ? (rb.wallets as RemiseBoxData['wallets']) : {},
+        history: Array.isArray(rb.history) ? (rb.history as RemiseBoxData['history']) : []
+      });
+      window.dispatchEvent(new CustomEvent('kadi:remise-box-updated'));
+    }
+
+    if (data.deliveryZones && Array.isArray(data.deliveryZones)) {
+      const nextZones = data.deliveryZones as DeliveryZone[];
+      setDeliveryZones(nextZones);
+      idbWrites.push(saveDeliveryZonesToIndexedDB(nextZones));
+      safeLocalStorageSet('kadi_pos_delivery_zones_v1', JSON.stringify(nextZones));
+    }
+
+    if (data.remoteOrders && Array.isArray(data.remoteOrders)) {
+      const nextRemoteOrders = data.remoteOrders as RemoteOrder[];
+      setRemoteOrders(nextRemoteOrders);
+      idbWrites.push(saveRemoteOrdersToIndexedDB(nextRemoteOrders));
+      safeLocalStorageSet('kadi_pos_remote_orders_v1', JSON.stringify(nextRemoteOrders));
+    }
+
+    if (data.cpuRecords && Array.isArray(data.cpuRecords)) {
+      const hadLegacyBrackets =
+        data.settings &&
+        isPlainRecord(data.settings) &&
+        isPlainRecord(data.settings.cpuSettings) &&
+        isLegacyDefaultCnssBrackets(
+          (data.settings.cpuSettings as Partial<CpuTaxSettings>).cnssBrackets
+        );
+      const rawCpu = data.cpuRecords as CpuQuarterRecord[];
+      const importedCpuRecs =
+        hadLegacyBrackets && importedNormalizedSettings?.cpuSettings
+          ? reconcileCpuRecordsList(rawCpu, importedNormalizedSettings.cpuSettings)
+          : rawCpu;
+      setCpuRecords(importedCpuRecs);
+      idbWrites.push(saveCpuRecordsToIndexedDB(importedCpuRecs));
+      safeLocalStorageSet('kadi_pos_cpu_records_v1', JSON.stringify(importedCpuRecs));
+    }
+
+    if (data.stockMovements && Array.isArray(data.stockMovements)) {
+      const nextMoves = data.stockMovements as StockMovement[];
+      latestStockMovementsRef.current = nextMoves;
+      setStockMovements(nextMoves);
+      idbWrites.push(saveStockMovementsToIndexedDB(nextMoves));
+      safeLocalStorageSet('kadi_pos_stock_movements', JSON.stringify(nextMoves));
+    }
+
+    if (data.currentShift && isPlainRecord(data.currentShift)) {
+      const restoredShift = data.currentShift as unknown as Shift;
+      latestCurrentShiftRef.current = restoredShift;
+      setCurrentShift(restoredShift);
+      safeLocalStorageSet('kadi_pos_current_shift', JSON.stringify(restoredShift));
+    }
+
+    if (data.shiftsHistory && Array.isArray(data.shiftsHistory)) {
+      const curShiftId =
+        data.currentShift && isPlainRecord(data.currentShift) && typeof data.currentShift.id === 'string'
+          ? data.currentShift.id
+          : null;
+      const rawShifts = (data.shiftsHistory as Shift[]).filter(
+        (s) => s && typeof s === 'object' && (!curShiftId || s.id !== curShiftId)
+      );
+      if (!data.currentShift && rawShifts.length > 0 && rawShifts[0].status === 'open') {
+        latestCurrentShiftRef.current = rawShifts[0];
+        setCurrentShift(rawShifts[0]);
+        safeLocalStorageSet('kadi_pos_current_shift', JSON.stringify(rawShifts[0]));
+        const restShifts = rawShifts.slice(1);
+        latestShiftsHistoryRef.current = restShifts;
+        setShiftsHistory(restShifts);
+        idbWrites.push(saveShiftsHistoryToIndexedDB(restShifts));
+        safeLocalStorageSet('kadi_pos_shifts_history', JSON.stringify(restShifts));
+      } else {
+        latestShiftsHistoryRef.current = rawShifts;
+        setShiftsHistory(rawShifts);
+        idbWrites.push(saveShiftsHistoryToIndexedDB(rawShifts));
+        safeLocalStorageSet('kadi_pos_shifts_history', JSON.stringify(rawShifts));
+      }
+    }
+
+    if (data.currentEmergencySession && isPlainRecord(data.currentEmergencySession)) {
+      const emgCur = data.currentEmergencySession as unknown as EmergencyOpeningSession;
+      setCurrentEmergencySession(emgCur);
+      safeLocalStorageSet('kadi_pos_current_emergency_session', JSON.stringify(emgCur));
+    } else if (data.currentEmergencySession === null) {
+      setCurrentEmergencySession(null);
+      try {
+        localStorage.removeItem('kadi_pos_current_emergency_session');
+      } catch {
+        // ignore
+      }
+    }
+
+    if (data.emergencySessions && Array.isArray(data.emergencySessions)) {
+      const emgList = data.emergencySessions as EmergencyOpeningSession[];
+      latestEmergencySessionsRef.current = emgList;
+      setEmergencySessions(emgList);
+      safeLocalStorageSet('kadi_pos_emergency_sessions', JSON.stringify(emgList));
+    }
+
+    if (data.heldTickets && Array.isArray(data.heldTickets)) {
+      const held = data.heldTickets as HeldTicket[];
+      latestHeldTicketsRef.current = held;
+      setHeldTickets(held);
+      safeLocalStorageSet('kadi_pos_held_tickets', JSON.stringify(held));
+    }
+
+    if (data.cart && Array.isArray(data.cart)) {
+      const restoredCart = data.cart as CartItem[];
+      setCart(restoredCart);
+      safeLocalStorageSet('kadi_pos_cart', JSON.stringify(restoredCart));
+    } else if (isFullStoreBackup) {
+      setCart([]);
+      safeLocalStorageSet('kadi_pos_cart', JSON.stringify([]));
+    }
+
+    if (data.offlineSalesQueue && Array.isArray(data.offlineSalesQueue)) {
+      const nextQueue = data.offlineSalesQueue as OfflineSaleQueueItem[];
+      setOfflineSalesQueue(nextQueue);
+      offlineQueueRef.current = nextQueue;
+      idbWrites.push(saveOfflineSalesQueue(nextQueue));
+    }
+
+    if (data.users && Array.isArray(data.users) && data.users.length > 0) {
+      const nextUsers = data.users as AppUser[];
+      latestUsersRef.current = nextUsers;
+      setUsers(nextUsers);
+      safeLocalStorageSet('kadi_pos_users_v3', JSON.stringify(nextUsers));
+      if (
+        typeof data.currentUserId === 'string' &&
+        nextUsers.some((u) => u.id === data.currentUserId)
+      ) {
+        setCurrentUserIdState(data.currentUserId);
+        safeLocalStorageSet('kadi_pos_current_user_id', data.currentUserId);
+      }
+    }
+
+    if (data.cloudSecurityConfig && isPlainRecord(data.cloudSecurityConfig)) {
+      const sec = data.cloudSecurityConfig as {
+        mahalPinHash?: string;
+        managerPinHash?: string;
+        updatedAt?: number;
+      };
+      latestSecurityConfigRef.current = sec;
+      setCloudSecurityConfig(sec);
+      safeLocalStorageSet('kadi_pos_security_config_v1', JSON.stringify(sec));
+    }
+
+    if (data.compressedOcrScans && Array.isArray(data.compressedOcrScans)) {
+      idbWrites.push(saveAllCompressedOcrScansToIndexedDB(data.compressedOcrScans));
+    }
+
+    if (data.branches && Array.isArray(data.branches)) {
+      const nextBranches = data.branches as Branch[];
+      setBranches(nextBranches);
+      safeLocalStorageSet('kadi_pos_branches_v1', JSON.stringify(nextBranches));
+    }
+
+    if (data.branchTransfers && Array.isArray(data.branchTransfers)) {
+      const nextTransfers = data.branchTransfers as BranchTransfer[];
+      setBranchTransfers(nextTransfers);
+      safeLocalStorageSet('kadi_pos_branch_transfers', JSON.stringify(nextTransfers));
+    }
+
+    if (data.activityLogs && Array.isArray(data.activityLogs)) {
+      const nextLogs = data.activityLogs as ActivityLogItem[];
+      setActivityLogs(nextLogs);
+      safeLocalStorageSet('kadi_pos_activity_logs', JSON.stringify(nextLogs));
+    }
+
+    if (data.theftAlerts && Array.isArray(data.theftAlerts)) {
+      const nextAlerts = data.theftAlerts as TheftAlertItem[];
+      setTheftAlerts(nextAlerts);
+      safeLocalStorageSet('kadi_pos_theft_alerts', JSON.stringify(nextAlerts));
+    }
+
+    if (data.stocktakeHistory && Array.isArray(data.stocktakeHistory)) {
+      const nextStocktakes = data.stocktakeHistory as StocktakeSessionRecord[];
+      setStocktakeHistory(nextStocktakes);
+      safeLocalStorageSet('kadi_pos_stocktake_history', JSON.stringify(nextStocktakes));
+    }
+
+    if (data.dailyVisitorsByDate && isPlainRecord(data.dailyVisitorsByDate)) {
+      const cleanVisitors: Record<string, number> = {};
+      Object.entries(data.dailyVisitorsByDate).forEach(([k, v]) => {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+          cleanVisitors[k] = Math.round(v);
+        }
+      });
+      latestDailyVisitorsRef.current = cleanVisitors;
+      setDailyVisitorsByDate(cleanVisitors);
+      safeLocalStorageSet('kadi_pos_daily_visitors_v1', JSON.stringify(cleanVisitors));
+    }
+
+    if (data.shopEarRequests && Array.isArray(data.shopEarRequests)) {
+      const nextEar = data.shopEarRequests as ShopEarRequest[];
+      latestShopEarRef.current = nextEar;
+      setShopEarRequests(nextEar);
+      safeLocalStorageSet('kadi_pos_shop_ear_requests_v1', JSON.stringify(nextEar));
+    }
+
+    if (data.activeBranchId && typeof data.activeBranchId === 'string') {
+      setActiveBranchIdState(data.activeBranchId);
+      safeLocalStorageSet('kadi_pos_active_branch_id', data.activeBranchId);
+    }
+
+    if (data.extras && isPlainRecord(data.extras)) {
+      restoreLocalBackupExtras(data.extras as CompleteBackupExtras);
+    }
+
+    if (isFullStoreBackup) {
+      setSelectedCustomer(null);
+      setLastCompletedOrder(null);
+    }
+
+    // Prevent stale cloud merge & ensure cloud backup mirror reflects restored data immediately
+    lastLocalUpdatedAtRef.current = nowMs;
+    lastLocalActivityRef.current = isFullStoreBackup
+      ? 'استرجاع نسخة احتياطية شاملة'
+      : 'استيراد كتالوج السلع والصور';
+    skipNextLocalPushRef.current = true;
+
+    const restoredCloudMirror = buildCurrentLocalPayload();
+    restoredCloudMirror.lastUpdated = nowMs;
+    saveLocalCloudBackup(restoredCloudMirror);
+    idbWrites.push(saveCloudBackupToIDB(restoredCloudMirror));
+    saveKnownCloudProductIds(restoredProducts.map((p) => p.id));
+
+    if (isFullStoreBackup) {
+      safeLocalStorageSet(AUTHORITATIVE_RESTORE_FLAG_KEY, '1');
+      setPendingCloudSyncFlag('استرجاع نسخة احتياطية شاملة');
+      setHasPendingLocalChanges(true);
+    }
+
+    const stats = computeCompleteBackupStats({
+      ...(data as Partial<CompleteAppBackupPayload>),
+      products: restoredProducts,
+      categories: restoredCategories,
+      customers: restoredCustomers,
+      creditTransactions: restoredCreditTxs,
+      orders: restoredOrders,
+      settings: importedNormalizedSettings || latestSettingsRef.current
+    });
+
+    if (latestSettingsRef.current.enableSoundEffects) playSound('success');
+    return { stats, isFullStoreBackup, idbWrites };
+  };
+
+  const restoreCompleteBackupFile = async (
+    rawText: string
+  ): Promise<{
+    success: boolean;
+    stats?: CompleteBackupSummaryStats;
+    error?: string;
+  }> => {
+    try {
+      const data = extractCompleteBackupPayload(rawText);
+      if (!data) {
+        return {
+          success: false,
+          error:
+            latestSettingsRef.current.language === 'ar'
+              ? 'ملف النسخة الاحتياطية غير صالح أو فارغ'
+              : 'Invalid or empty backup file'
+        };
+      }
+      const { stats, isFullStoreBackup, idbWrites } = applyExtractedBackupPayload(data);
+      await Promise.all(idbWrites);
+
+      const nowOnline = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
+      if (auth.currentUser?.emailVerified && nowOnline) {
+        await pushCurrentStoreToCloud(
+          isFullStoreBackup ? 'استرجاع نسخة احتياطية شاملة' : 'استيراد كتالوج السلع',
+          true,
+          { overwriteRemoteStore: isFullStoreBackup }
+        );
+      }
+
+      return { success: true, stats };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Backup restore failed'
+      };
+    }
   };
 
   const importDatabaseJson = (jsonStr: string): boolean => {
     try {
       const data = extractCompleteBackupPayload(jsonStr);
       if (!data) return false;
-
-      if (data.products && Array.isArray(data.products)) {
-        const nextProducts = hydrateProductsWithImageVault(
-          (data.products as Product[]).map((p) =>
-            p && p.image ? { ...p, image: normalizeProductImageSrc(p.image) } : p
-          ),
-          productImagesVaultRef.current
-        );
-        nextProducts.forEach((p) => {
-          if (p && p.id) clearDeletedProductTombstone(p.id, p.barcode);
-        });
-        setProducts(nextProducts);
-        syncProductsIntoVault(nextProducts);
-        void saveProductsToIndexedDB(nextProducts);
-      }
-      if (data.categories && Array.isArray(data.categories)) {
-        const nextCategories = data.categories as Category[];
-        setCategories(nextCategories);
-        void saveCategoriesToIndexedDB(nextCategories);
-      }
-      if (data.customers && Array.isArray(data.customers)) {
-        const nextCustomers = data.customers as Customer[];
-        nextCustomers.forEach((c) => {
-          if (c && c.id) clearDeletedCustomerTombstone(c.id);
-        });
-        setCustomers(nextCustomers);
-        void saveCustomersToIndexedDB(nextCustomers);
-      }
-      if (data.creditTransactions && Array.isArray(data.creditTransactions)) {
-        const nextTxs = data.creditTransactions as CreditTransaction[];
-        nextTxs.forEach((tx) => {
-          if (tx && tx.id) clearDeletedCreditTxTombstone(tx.id);
-        });
-        setCreditTransactions(nextTxs);
-        void saveCreditTransactionsToIndexedDB(nextTxs);
-      }
-      const importedNormalizedSettings =
-        data.settings && isPlainRecord(data.settings)
-          ? normalizeStoreSettings(data.settings)
-          : null;
-      if (importedNormalizedSettings) {
-        setSettings(importedNormalizedSettings);
-      }
-      if (data.orders && Array.isArray(data.orders)) {
-        const importProducts = Array.isArray(data.products) ? (data.products as Product[]) : products;
-        const normOrders = normalizeOrdersList(data.orders as Order[], importProducts);
-        setOrders(normOrders);
-        void saveOrdersToIndexedDB(normOrders);
-      }
-      if (data.expenses && Array.isArray(data.expenses)) {
-        const nextExpenses = data.expenses as Expense[];
-        setExpenses(nextExpenses);
-        void saveExpensesToIndexedDB(nextExpenses);
-      }
-      if (data.supplierInvoices && Array.isArray(data.supplierInvoices)) {
-        const nextInvoices = data.supplierInvoices as SupplierInvoice[];
-        setSupplierInvoices(nextInvoices);
-        void saveSupplierInvoicesToIndexedDB(nextInvoices);
-      }
-      if (data.suppliers && Array.isArray(data.suppliers)) {
-        const nextSuppliers = data.suppliers as SupplierProfile[];
-        setSuppliers(nextSuppliers);
-        void saveSuppliersToIndexedDB(nextSuppliers);
-      }
-      if (data.remiseBox && isPlainRecord(data.remiseBox)) {
-        const rb = data.remiseBox as Partial<RemiseBoxData>;
-        saveRemiseBoxData({
-          wallets: isPlainRecord(rb.wallets) ? (rb.wallets as RemiseBoxData['wallets']) : {},
-          history: Array.isArray(rb.history) ? (rb.history as RemiseBoxData['history']) : []
-        });
-        window.dispatchEvent(new CustomEvent('kadi:remise-box-updated'));
-      }
-      if (data.deliveryZones && Array.isArray(data.deliveryZones)) {
-        const nextZones = data.deliveryZones as DeliveryZone[];
-        setDeliveryZones(nextZones);
-        void saveDeliveryZonesToIndexedDB(nextZones);
-      }
-      if (data.remoteOrders && Array.isArray(data.remoteOrders)) {
-        const nextRemoteOrders = data.remoteOrders as RemoteOrder[];
-        setRemoteOrders(nextRemoteOrders);
-        void saveRemoteOrdersToIndexedDB(nextRemoteOrders);
-      }
-      if (data.cpuRecords && Array.isArray(data.cpuRecords)) {
-        const hadLegacyBrackets =
-          data.settings &&
-          isPlainRecord(data.settings) &&
-          isPlainRecord(data.settings.cpuSettings) &&
-          isLegacyDefaultCnssBrackets(
-            (data.settings.cpuSettings as Partial<CpuTaxSettings>).cnssBrackets
-          );
-        const rawCpu = data.cpuRecords as CpuQuarterRecord[];
-        const importedCpuRecs =
-          hadLegacyBrackets && importedNormalizedSettings?.cpuSettings
-            ? reconcileCpuRecordsList(rawCpu, importedNormalizedSettings.cpuSettings)
-            : rawCpu;
-        setCpuRecords(importedCpuRecs);
-        void saveCpuRecordsToIndexedDB(importedCpuRecs);
-      }
-      if (data.stockMovements && Array.isArray(data.stockMovements)) {
-        const nextMoves = data.stockMovements as StockMovement[];
-        setStockMovements(nextMoves);
-        void saveStockMovementsToIndexedDB(nextMoves);
-      }
-      if (data.currentShift && isPlainRecord(data.currentShift)) {
-        setCurrentShift(data.currentShift as unknown as Shift);
-      }
-      if (data.shiftsHistory && Array.isArray(data.shiftsHistory)) {
-        const curShiftId =
-          data.currentShift && isPlainRecord(data.currentShift) && typeof data.currentShift.id === 'string'
-            ? data.currentShift.id
-            : null;
-        const rawShifts = (data.shiftsHistory as Shift[]).filter(
-          (s) => s && typeof s === 'object' && (!curShiftId || s.id !== curShiftId)
-        );
-        // Handle legacy v1.1 backups that packed currentShift at index 0 of shiftsHistory without a separate currentShift field
-        if (!data.currentShift && rawShifts.length > 0 && rawShifts[0].status === 'open') {
-          setCurrentShift(rawShifts[0]);
-          const restShifts = rawShifts.slice(1);
-          setShiftsHistory(restShifts);
-          void saveShiftsHistoryToIndexedDB(restShifts);
-        } else {
-          setShiftsHistory(rawShifts);
-          void saveShiftsHistoryToIndexedDB(rawShifts);
-        }
-      }
-      if (data.currentEmergencySession && isPlainRecord(data.currentEmergencySession)) {
-        setCurrentEmergencySession(data.currentEmergencySession as unknown as EmergencyOpeningSession);
-      } else if (data.currentEmergencySession === null) {
-        setCurrentEmergencySession(null);
-      }
-      if (data.emergencySessions && Array.isArray(data.emergencySessions)) {
-        setEmergencySessions(data.emergencySessions as EmergencyOpeningSession[]);
-      }
-      if (data.heldTickets && Array.isArray(data.heldTickets)) {
-        setHeldTickets(data.heldTickets as HeldTicket[]);
-      }
-      if (data.cart && Array.isArray(data.cart)) {
-        setCart(data.cart as CartItem[]);
-      }
-      if (data.offlineSalesQueue && Array.isArray(data.offlineSalesQueue)) {
-        const nextQueue = data.offlineSalesQueue as OfflineSaleQueueItem[];
-        setOfflineSalesQueue(nextQueue);
-        offlineQueueRef.current = nextQueue;
-        void saveOfflineSalesQueue(nextQueue);
-      }
-      if (data.users && Array.isArray(data.users) && data.users.length > 0) {
-        const nextUsers = data.users as AppUser[];
-        setUsers(nextUsers);
-        if (
-          typeof data.currentUserId === 'string' &&
-          nextUsers.some((u) => u.id === data.currentUserId)
-        ) {
-          setCurrentUserIdState(data.currentUserId);
-        }
-      }
-      if (data.cloudSecurityConfig && isPlainRecord(data.cloudSecurityConfig)) {
-        setCloudSecurityConfig(
-          data.cloudSecurityConfig as {
-            mahalPinHash?: string;
-            managerPinHash?: string;
-            updatedAt?: number;
-          }
+      const { isFullStoreBackup } = applyExtractedBackupPayload(data);
+      const nowOnline = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
+      if (auth.currentUser?.emailVerified && nowOnline) {
+        void pushCurrentStoreToCloud(
+          isFullStoreBackup ? 'استرجاع نسخة احتياطية شاملة' : 'استيراد كتالوج السلع',
+          true,
+          { overwriteRemoteStore: isFullStoreBackup }
         );
       }
-      if (data.compressedOcrScans && Array.isArray(data.compressedOcrScans)) {
-        void saveAllCompressedOcrScansToIndexedDB(data.compressedOcrScans);
-      }
-      if (data.branches && Array.isArray(data.branches)) {
-        setBranches(data.branches as Branch[]);
-      }
-      if (data.branchTransfers && Array.isArray(data.branchTransfers)) {
-        setBranchTransfers(data.branchTransfers as BranchTransfer[]);
-      }
-      if (data.activityLogs && Array.isArray(data.activityLogs)) {
-        setActivityLogs(data.activityLogs as ActivityLogItem[]);
-      }
-      if (data.theftAlerts && Array.isArray(data.theftAlerts)) {
-        setTheftAlerts(data.theftAlerts as TheftAlertItem[]);
-      }
-      if (data.stocktakeHistory && Array.isArray(data.stocktakeHistory)) {
-        setStocktakeHistory(data.stocktakeHistory as StocktakeSessionRecord[]);
-      }
-      if (data.dailyVisitorsByDate && isPlainRecord(data.dailyVisitorsByDate)) {
-        const cleanVisitors: Record<string, number> = {};
-        Object.entries(data.dailyVisitorsByDate).forEach(([k, v]) => {
-          if (/^\d{4}-\d{2}-\d{2}$/.test(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-            cleanVisitors[k] = Math.round(v);
-          }
-        });
-        setDailyVisitorsByDate(cleanVisitors);
-      }
-      if (data.shopEarRequests && Array.isArray(data.shopEarRequests)) {
-        setShopEarRequests(data.shopEarRequests as ShopEarRequest[]);
-      }
-      if (data.activeBranchId && typeof data.activeBranchId === 'string') {
-        setActiveBranchIdState(data.activeBranchId);
-      }
-      if (data.extras && isPlainRecord(data.extras)) {
-        restoreLocalBackupExtras(data.extras as CompleteBackupExtras);
-      }
-      if (settings.enableSoundEffects) playSound('success');
       return true;
     } catch {
       return false;
@@ -8481,7 +9219,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const pushCurrentStoreToCloud = useCallback(
     async (
       activityLabel?: string,
-      onlineFlag: boolean = true
+      onlineFlag: boolean = true,
+      options?: { overwriteRemoteStore?: boolean }
     ): Promise<{ success: boolean; error?: string }> => {
       const user = auth.currentUser;
       const nowOnline = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
@@ -8507,6 +9246,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       cloudPushInFlightRef.current = true;
       setCloudSyncingNow(true);
 
+      let hasPendingRestoreOverwrite = false;
+      try {
+        hasPendingRestoreOverwrite =
+          localStorage.getItem('kadi_pos_authoritative_restore_pending') === '1';
+      } catch {
+        hasPendingRestoreOverwrite = false;
+      }
+      const shouldOverwriteRemote = Boolean(
+        options?.overwriteRemoteStore || hasPendingRestoreOverwrite
+      );
+
       let result: { success: boolean; error?: string } = { success: true };
       try {
         const localPayload = buildCurrentLocalPayload();
@@ -8522,8 +9272,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           cashierName: latestCashierNameRef.current,
           activityLabel: activityLabel || lastLocalActivityRef.current || 'تحديث البيانات',
           online: onlineFlag,
-          storeDocId: activeStoreDocId
+          storeDocId: activeStoreDocId,
+          overwriteRemoteStore: shouldOverwriteRemote
         });
+
+        if (shouldOverwriteRemote) {
+          try {
+            localStorage.removeItem('kadi_pos_authoritative_restore_pending');
+          } catch {
+            // ignore
+          }
+        }
 
         cachedRemoteDocRef.current = writtenDoc;
         setCloudDevices(
@@ -8633,6 +9392,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           (a, b) => (b.lastUpdatedMs || 0) - (a.lastUpdatedMs || 0)
         );
         setCloudDevices(devicesList);
+
+        let hasPendingRestoreOverwrite = false;
+        try {
+          hasPendingRestoreOverwrite =
+            localStorage.getItem('kadi_pos_authoritative_restore_pending') === '1';
+        } catch {
+          hasPendingRestoreOverwrite = false;
+        }
+        if (hasPendingRestoreOverwrite) {
+          if (!meta.fromCache) {
+            void pushCurrentStoreToCloud('استرجاع نسخة احتياطية شاملة', true, {
+              overwriteRemoteStore: true
+            });
+          }
+          return;
+        }
 
         // Merge remote + local data using concurrent conflict resolution & deletion tombstones
         const localPayload = buildCurrentLocalPayload();
@@ -10157,6 +10932,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         recordMahaliUnitSale,
         updateProductPurchaseCostAndRecalculateProfit,
         refundOrder,
+        updateOrder,
         processReturnAndExchange,
         lastCompletedOrder,
         setLastCompletedOrder,
@@ -10293,6 +11069,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         exportDatabaseJson,
         exportCompleteAllInOneBackupFile,
         importDatabaseJson,
+        restoreCompleteBackupFile,
         exportImagesBackupJson,
         importImagesBackupJson,
         exportUnifiedCatalogHtmlFile,

@@ -26,7 +26,8 @@ import {
   calculateSalesReport,
   calculateInventoryReport,
   classifyProductStock,
-  normalizeOrderFinancials
+  normalizeOrderFinancials,
+  filterAndSortInvoices
 } from '../posLedgerMath';
 import { computeExpenseMetrics, getLocalTodayYMD, toLocalDateYMD } from '../expenses';
 import {
@@ -51,7 +52,9 @@ import {
   buildPortableCatalogHtml,
   parseUnifiedCatalogContent
 } from '../catalogGmailExport';
-import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings } from '../../types';
+import { isPriceBelowCost, LOSS_SALE_ERROR_MSG } from '../priceAlerts';
+import { buildCustomerDebtInvoiceData } from '../debtInvoice';
+import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings, Customer } from '../../types';
 
 const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
   nameEn: overrides.name,
@@ -1039,6 +1042,8 @@ import {
   buildCompleteBackupHtml,
   computeCompleteBackupStats,
   extractCompleteBackupPayload,
+  normalizeBackupProductsList,
+  buildFallbackCategoriesFromUnifiedProducts,
   CompleteAppBackupPayload
 } from '../completeBackup';
 
@@ -1536,6 +1541,325 @@ describe('Product Image resolver & per-ID Image Vault protection', () => {
     expect(afterNewPhoto[0].image).toBe('data:image/jpeg;base64,NEW_PHOTO_3000');
   });
 });
+
+describe('Selling Price Floor Protection & Period Customer Debt Invoice', () => {
+  it('enforces selling price >= purchase cost price and exposes exact loss-sale French error message', () => {
+    expect(LOSS_SALE_ERROR_MSG).toBe(
+      "IMPOSSIBLE, PRIX INFÉRIEUR AU PRIX D'ACHAT - VENTE À PERTE INTERDITE"
+    );
+    expect(isPriceBelowCost(15, 10)).toBe(false);
+    expect(isPriceBelowCost(10, 10)).toBe(false);
+    expect(isPriceBelowCost(9.99, 10)).toBe(true);
+    expect(isPriceBelowCost(0, 10)).toBe(true);
+    expect(isPriceBelowCost(-5, 0)).toBe(true);
+    expect(isPriceBelowCost(5, 0)).toBe(false);
+  });
+
+  it('builds detailed itemized customer debt invoice grouped by invoice and filtered by date period', () => {
+    const customer: Customer = {
+      id: 'cust_period_1',
+      name: 'يوسف',
+      phone: '0600001122',
+      balance: 270,
+      points: 0,
+      tier: 'Silver',
+      totalSpent: 350,
+      ordersCount: 2,
+      createdAt: '2026-11-01'
+    };
+
+    const orders: Order[] = [
+      {
+        id: 'ord_nov',
+        orderNumber: '#KD-101',
+        date: '2026-11-10T10:00:00.000Z',
+        items: [
+          {
+            productId: 'p1',
+            productName: 'زيت',
+            price: 50,
+            costPrice: 40,
+            quantity: 2,
+            total: 100,
+            discount: 0
+          }
+        ],
+        subtotal: 100,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 100,
+        costTotal: 80,
+        profitTotal: 20,
+        paymentMethod: 'credit',
+        customerId: 'cust_period_1',
+        customerName: 'يوسف',
+        cashierName: 'أحمد',
+        status: 'completed'
+      },
+      {
+        id: 'ord_dec',
+        orderNumber: '#KD-205',
+        date: '2026-12-02T14:30:00.000Z',
+        items: [
+          {
+            productId: 'p2',
+            productName: 'دقيق',
+            price: 60,
+            costPrice: 45,
+            quantity: 3,
+            total: 180,
+            discount: 0
+          }
+        ],
+        subtotal: 180,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 180,
+        costTotal: 135,
+        profitTotal: 45,
+        paymentMethod: 'credit',
+        customerId: 'cust_period_1',
+        customerName: 'يوسف',
+        cashierName: 'أحمد',
+        status: 'completed'
+      }
+    ];
+
+    const txs: CreditTransaction[] = [
+      {
+        id: 'ctx_nov',
+        customerId: 'cust_period_1',
+        customerName: 'يوسف',
+        type: 'debt',
+        amount: 100,
+        date: '2026-11-10T10:00:00.000Z',
+        receiptNumber: '#KD-101',
+        previousBalance: 0,
+        newBalance: 100
+      },
+      {
+        id: 'ctx_dec_1',
+        customerId: 'cust_period_1',
+        customerName: 'يوسف',
+        type: 'debt',
+        amount: 180,
+        date: '2026-12-02T14:30:00.000Z',
+        receiptNumber: '#KD-205',
+        previousBalance: 100,
+        newBalance: 280
+      },
+      {
+        id: 'ctx_dec_items',
+        customerId: 'cust_period_1',
+        customerName: 'يوسف',
+        type: 'debt',
+        amount: 70,
+        date: '2026-12-03T09:00:00.000Z',
+        previousBalance: 280,
+        newBalance: 350,
+        items: [
+          {
+            productId: 'p3',
+            productName: 'شاي أخضر',
+            price: 35,
+            costPrice: 25,
+            quantity: 2,
+            total: 70,
+            discount: 0
+          }
+        ]
+      },
+      {
+        id: 'ctx_dec_pay',
+        customerId: 'cust_period_1',
+        customerName: 'يوسف',
+        type: 'payment',
+        amount: 80,
+        date: '2026-12-03T12:00:00.000Z',
+        previousBalance: 350,
+        newBalance: 270
+      }
+    ];
+
+    const allData = buildCustomerDebtInvoiceData(customer, txs, orders, 'fr');
+    expect(allData.isFilteredByPeriod).toBe(false);
+    expect(allData.ordersCount).toBe(3);
+    expect(allData.totalPurchasesDebt).toBe(350);
+    expect(allData.totalPayments).toBe(80);
+    expect(allData.remainingDebt).toBe(270);
+    expect(allData.customerCurrentBalance).toBe(270);
+
+    const decOnly = buildCustomerDebtInvoiceData(customer, txs, orders, 'fr', {
+      startDate: '2026-12-01',
+      endDate: '2026-12-31'
+    });
+    expect(decOnly.isFilteredByPeriod).toBe(true);
+    expect(decOnly.periodStart).toBe('2026-12-01');
+    expect(decOnly.periodEnd).toBe('2026-12-31');
+    expect(decOnly.ordersCount).toBe(2);
+    expect(decOnly.invoices.map((i) => i.orderNumber)).toContain('#KD-205');
+    expect(decOnly.purchaseItems.some((it) => it.description === 'شاي أخضر')).toBe(true);
+    expect(decOnly.totalPurchasesDebt).toBe(250); // 180 + 70
+    expect(decOnly.totalPayments).toBe(80);
+    expect(decOnly.remainingDebt).toBe(170);
+    expect(decOnly.customerCurrentBalance).toBe(270);
+  });
+
+  it('filters all cash & credit invoices by customer name/phone/number and exact date, newest first', () => {
+    const sampleOrders: Order[] = [
+      {
+        id: 'ord_cash_old',
+        orderNumber: '#KD-010',
+        date: '2026-11-20T09:15:00.000Z',
+        items: [
+          {
+            productId: 'p1',
+            productName: 'سكر',
+            price: 12,
+            costPrice: 10,
+            quantity: 1,
+            total: 12,
+            discount: 0
+          }
+        ],
+        subtotal: 12,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 12,
+        costTotal: 10,
+        profitTotal: 2,
+        paymentMethod: 'cash',
+        customerName: 'سعيد',
+        customerPhone: '0611002233',
+        cashierName: 'أحمد',
+        status: 'completed'
+      },
+      {
+        id: 'ord_credit_new',
+        orderNumber: '#KD-025',
+        date: '2026-12-03T11:30:00.000Z',
+        items: [
+          {
+            productId: 'p2',
+            productName: 'شاي',
+            price: 25,
+            costPrice: 18,
+            quantity: 2,
+            total: 50,
+            discount: 0
+          }
+        ],
+        subtotal: 50,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 50,
+        costTotal: 36,
+        profitTotal: 14,
+        paymentMethod: 'credit',
+        customerName: 'رشيدة',
+        customerPhone: '0699887766',
+        cashierName: 'أحمد',
+        status: 'completed'
+      },
+      {
+        id: 'ord_cash_today',
+        orderNumber: '#KD-026',
+        date: '2026-12-03T13:00:00.000Z',
+        items: [
+          {
+            productId: 'p3',
+            productName: 'قهوة',
+            price: 30,
+            costPrice: 22,
+            quantity: 1,
+            total: 30,
+            discount: 0
+          }
+        ],
+        subtotal: 30,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 30,
+        costTotal: 22,
+        profitTotal: 8,
+        paymentMethod: 'cash',
+        customerName: 'سعيد',
+        cashierName: 'أحمد',
+        status: 'completed'
+      }
+    ];
+
+    const allSorted = filterAndSortInvoices(sampleOrders);
+    expect(allSorted.map((o) => o.id)).toEqual([
+      'ord_cash_today',
+      'ord_credit_new',
+      'ord_cash_old'
+    ]);
+
+    const byCustomer = filterAndSortInvoices(sampleOrders, { query: 'سعيد' });
+    expect(byCustomer.map((o) => o.id)).toEqual(['ord_cash_today', 'ord_cash_old']);
+
+    const byDate = filterAndSortInvoices(sampleOrders, { date: '2026-12-03' });
+    expect(byDate.map((o) => o.id)).toEqual(['ord_cash_today', 'ord_credit_new']);
+
+    const byCustomerAndDate = filterAndSortInvoices(sampleOrders, {
+      query: 'رشيدة',
+      date: '2026-12-03'
+    });
+    expect(byCustomerAndDate.map((o) => o.id)).toEqual(['ord_credit_new']);
+  });
+
+  it('extracts BOM-prefixed JSON and single-quoted HTML script backups and normalizes imageDataUrl products', () => {
+    const bomJson =
+      '\uFEFF' +
+      JSON.stringify({
+        format: 'KadiPOS_Complete_Backup_v2',
+        products: [
+          {
+            id: 'p_img',
+            name: 'عسل',
+            categoryId: 'cat_honey',
+            categoryName: 'عسل ومربى',
+            price: 90,
+            costPrice: 65,
+            stock: 10,
+            imageDataUrl: 'data:image/png;base64,HONEYIMG=='
+          }
+        ],
+        sales: [
+          {
+            id: 'ord_legacy',
+            orderNumber: '#KD-1',
+            date: '2026-12-01T10:00:00.000Z',
+            items: [],
+            subtotal: 90,
+            discountTotal: 0,
+            taxTotal: 0,
+            grandTotal: 90,
+            costTotal: 65,
+            profitTotal: 25,
+            paymentMethod: 'cash',
+            cashierName: 'أحمد',
+            status: 'completed'
+          }
+        ]
+      });
+
+    const parsedBom = extractCompleteBackupPayload(bomJson);
+    expect(parsedBom).not.toBeNull();
+    expect(parsedBom?.orders).toHaveLength(1);
+    const normalizedProducts = normalizeBackupProductsList(parsedBom?.products);
+    expect(normalizedProducts[0].image).toBe('data:image/png;base64,HONEYIMG==');
+    const fallbackCats = buildFallbackCategoriesFromUnifiedProducts(parsedBom?.products);
+    expect(fallbackCats.map((c) => c.id)).toContain('cat_honey');
+
+    const singleQuotedHtml = `<html><body><script id='kadi-complete-backup-json' type='application/json'>\n${bomJson.slice(1)}\n</script></body></html>`;
+    const parsedHtml = extractCompleteBackupPayload(singleQuotedHtml);
+    expect(parsedHtml?.products).toHaveLength(1);
+  });
+});
+
+
 
 
 

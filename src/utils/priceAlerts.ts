@@ -33,6 +33,19 @@ export interface OldStockPriceIssue {
 const STORAGE_KEY = 'kadi_price_alerts_v1';
 export const PRICE_ALERTS_CHANGED_EVENT = 'kadi:price-alerts-changed';
 
+export const LOSS_SALE_ERROR_MSG =
+  "IMPOSSIBLE, PRIX INFÉRIEUR AU PRIX D'ACHAT - VENTE À PERTE INTERDITE";
+
+export function isPriceBelowCost(sellingPrice: number, costPrice: number): boolean {
+  const safeSell = Number(sellingPrice);
+  const safeCost = Number(costPrice);
+  if (!Number.isFinite(safeSell) || safeSell < 0) return true;
+  if (Number.isFinite(safeCost) && safeCost > 0 && safeSell + 0.0001 < safeCost) {
+    return true;
+  }
+  return false;
+}
+
 export function normalizeNumericDigits(raw: string): string {
   return raw
     .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))

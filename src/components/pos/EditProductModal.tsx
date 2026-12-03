@@ -285,6 +285,11 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     const nextPrice = Math.max(0, parseMoroccanNumber(priceInput));
     const nextCost = Math.max(0, parseMoroccanNumber(costPriceInput));
 
+    if (nextCost > 0 && nextPrice + 0.0001 < nextCost) {
+      playSound('error');
+      return;
+    }
+
     const parsedUnitsPerBox = parseInt(unitsPerBox, 10);
     const parsedSemiQty = parseFloat(semiWholesaleMinQty.replace(',', '.'));
     const parsedSemiPrice = parseMoroccanNumber(semiWholesalePrice);
@@ -543,9 +548,14 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  {isAr ? 'ثمن البيع بالدرهم *' : 'Selling Price *'}
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    {isAr ? 'ثمن البيع بالدرهم *' : 'Selling Price *'}
+                  </label>
+                  <span className="text-[11px] font-extrabold font-mono text-amber-800 dark:text-amber-300">
+                    {isAr ? 'الشراء:' : "Prix d'achat:"} {costPrice.toFixed(2)} {currencySymbol}
+                  </span>
+                </div>
                 <div className="relative">
                   <input
                     type="text"
@@ -554,7 +564,11 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                     value={priceInput}
                     placeholder="0.00"
                     onChange={(e) => setPriceInput(sanitizeDecimalInput(e.target.value))}
-                    className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-mono font-bold text-sm focus:border-emerald-500"
+                    className={`w-full px-3 py-2 bg-white dark:bg-slate-800 border rounded-xl font-mono font-bold text-sm focus:border-emerald-500 ${
+                      costPrice > 0 && price + 0.0001 < costPrice
+                        ? 'border-rose-600 ring-2 ring-rose-500/30 text-rose-700 dark:text-rose-300'
+                        : 'border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white'
+                    }`}
                   />
                   <span className="absolute end-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold">
                     {currencySymbol}
@@ -581,6 +595,15 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {costPrice > 0 && price + 0.0001 < costPrice && (
+              <div
+                role="alert"
+                className="p-2.5 rounded-xl bg-rose-600 text-white text-xs font-black"
+              >
+                IMPOSSIBLE, PRIX INFÉRIEUR AU PRIX D'ACHAT - VENTE À PERTE INTERDITE
+              </div>
+            )}
 
             <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/80 flex items-center justify-between text-xs">
               <span className="text-emerald-900 dark:text-emerald-300 font-medium">
@@ -1125,7 +1148,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm hover:shadow transition-all flex items-center gap-2 active:scale-95"
+                disabled={costPrice > 0 && price + 0.0001 < costPrice}
+                className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-extrabold shadow-sm hover:shadow transition-all flex items-center gap-2 active:scale-95"
               >
                 <Check className="w-4 h-4 stroke-[3]" />
                 <span>{isAr ? 'حفظ التعديلات' : 'Save Changes'}</span>

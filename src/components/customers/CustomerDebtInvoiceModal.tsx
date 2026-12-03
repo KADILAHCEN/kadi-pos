@@ -63,15 +63,29 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
   } | null>(null);
   const [copied, setCopied] = useState(false);
   const [sendingWaPdf, setSendingWaPdf] = useState(false);
+  const [periodStartDate, setPeriodStartDate] = useState('');
+  const [periodEndDate, setPeriodEndDate] = useState('');
 
   useEffect(() => {
     return bluetoothPrinter.subscribe(setPrinterState);
   }, []);
 
   const invoiceData = useMemo(
-    () => buildCustomerDebtInvoiceData(customer, creditTransactions, orders, language),
-    [customer, creditTransactions, orders, language]
+    () =>
+      buildCustomerDebtInvoiceData(customer, creditTransactions, orders, language, {
+        startDate: periodStartDate || undefined,
+        endDate: periodEndDate || undefined
+      }),
+    [customer, creditTransactions, orders, language, periodStartDate, periodEndDate]
   );
+
+  const periodLabel = invoiceData.isFilteredByPeriod
+    ? `${invoiceData.periodStart || '...'} → ${invoiceData.periodEnd || '...'}`
+    : isAr
+    ? 'جميع الفترات'
+    : language === 'fr'
+    ? 'Toutes périodes'
+    : 'All Dates';
 
   const paperWidth = settings.receiptPaperWidth || '80mm';
   const isBtConnected =
@@ -277,9 +291,12 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
               isThermal ? '9px' : '11px'
             };">
               <span>${isAr ? 'تاريخ الطباعة:' : 'Issued:'} ${escapeHtml(issueDateStr)}</span>
-              <span>${isAr ? 'عدد السلع/البنود:' : 'Items:'} ${
-      invoiceData.purchaseItems.length
-    }</span>
+              <span>${isAr ? 'الفترة:' : language === 'fr' ? 'Période:' : 'Period:'} ${escapeHtml(
+      periodLabel
+    )}</span>
+              <span>${isAr ? 'الفواتير / البنود:' : 'Invoices/Items:'} ${
+      invoiceData.ordersCount
+    } / ${invoiceData.purchaseItems.length}</span>
             </div>
           </div>
 
@@ -498,6 +515,7 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
     const lines: string[] = [
       `${settings.storeName} — ${isAr ? 'فاتورة الدين بالمشتريات' : 'Debt Invoice'}`,
       `${isAr ? 'الزبون:' : 'Customer:'} ${customer.name} (${customer.phone})`,
+      `${isAr ? 'الفترة:' : 'Period:'} ${periodLabel}`,
       `${isAr ? 'التاريخ:' : 'Date:'} ${issueDateStr}`,
       '--------------------------------',
       isAr ? 'تفاصيل المشتريات:' : 'Purchases:'
@@ -695,6 +713,76 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
           )}
         </div>
 
+        {/* Period Filter Selector Bar */}
+        <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-amber-50/60 dark:bg-amber-950/20 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-extrabold text-amber-900 dark:text-amber-300 flex items-center gap-1">
+              <Calendar className="w-3.5 h-3.5" />
+              <span>{isAr ? 'فترة الفاتورة:' : language === 'fr' ? 'Période :' : 'Period:'}</span>
+            </span>
+            <input
+              type="date"
+              value={periodStartDate}
+              onChange={(e) => setPeriodStartDate(e.target.value)}
+              className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 text-xs font-mono text-slate-900 dark:text-white"
+              title={isAr ? 'من تاريخ' : language === 'fr' ? 'Date début' : 'From'}
+            />
+            <span className="text-slate-400 font-bold">→</span>
+            <input
+              type="date"
+              value={periodEndDate}
+              onChange={(e) => setPeriodEndDate(e.target.value)}
+              className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 text-xs font-mono text-slate-900 dark:text-white"
+              title={isAr ? 'إلى تاريخ' : language === 'fr' ? 'Date fin' : 'To'}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setPeriodStartDate('');
+                setPeriodEndDate('');
+              }}
+              className={`px-2.5 py-1 rounded-lg font-bold transition-colors ${
+                !periodStartDate && !periodEndDate
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {isAr ? 'الكل' : language === 'fr' ? 'Tout' : 'All'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const now = new Date();
+                const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
+                const toYmd = (d: Date) =>
+                  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                setPeriodStartDate(toYmd(firstDay));
+                setPeriodEndDate(toYmd(now));
+              }}
+              className="px-2.5 py-1 rounded-lg font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-amber-100"
+            >
+              {isAr ? 'هذا الشهر' : language === 'fr' ? 'Ce mois' : 'This Month'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const now = new Date();
+                const past = new Date(now.getTime() - 29 * 86_400_000);
+                const toYmd = (d: Date) =>
+                  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                setPeriodStartDate(toYmd(past));
+                setPeriodEndDate(toYmd(now));
+              }}
+              className="px-2.5 py-1 rounded-lg font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-amber-100"
+            >
+              {isAr ? 'آخر 30 يوم' : language === 'fr' ? '30 jours' : '30 Days'}
+            </button>
+          </div>
+        </div>
+
         {/* Status Toast */}
         {statusToast && (
           <div
@@ -766,15 +854,28 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
 
                 <div className="flex flex-col justify-center sm:items-end space-y-1">
                   <div className="text-xs font-semibold text-amber-800">
-                    {isAr ? 'صافي الدين الباقي في الذمة' : 'Remaining Balance Due'}
+                    {invoiceData.isFilteredByPeriod
+                      ? isAr
+                        ? 'الواجب أداؤه خلال الفترة'
+                        : language === 'fr'
+                        ? 'Total à payer (Période)'
+                        : 'Period Balance Due'
+                      : isAr
+                      ? 'صافي الدين الباقي في الذمة'
+                      : language === 'fr'
+                      ? 'Total à payer'
+                      : 'Remaining Balance Due'}
                   </div>
                   <div className="text-2xl font-extrabold text-rose-700 tabular-nums">
                     {invoiceData.remainingDebt.toFixed(2)} {currencySymbol}
                   </div>
                   <div className="text-xs text-slate-600 tabular-nums">
                     {isAr
-                      ? `${invoiceData.purchaseItems.length} بنود مشتريات · ${invoiceData.paymentItems.length} دفعات`
-                      : `${invoiceData.purchaseItems.length} items · ${invoiceData.paymentItems.length} payments`}
+                      ? `${invoiceData.ordersCount} فواتير · ${invoiceData.purchaseItems.length} بنود · ${invoiceData.paymentItems.length} دفعات`
+                      : `${invoiceData.ordersCount} invoices · ${invoiceData.purchaseItems.length} items · ${invoiceData.paymentItems.length} payments`}
+                  </div>
+                  <div className="text-[11px] font-mono font-bold text-amber-800">
+                    {periodLabel}
                   </div>
                 </div>
               </div>

@@ -1,11 +1,13 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
-import { Customer, Order } from '../../types';
+import { Customer, Order, OrderItem } from '../../types';
 import { ReceiptModal } from '../pos/ReceiptModal';
 import { CustomerDebtInvoiceModal } from './CustomerDebtInvoiceModal';
 import { CustomerCreditPage } from './CustomerCreditPage';
+import { CreditItemsEditor } from './CreditItemsEditor';
 import { ExportCreditLedgerGmailModal } from './ExportCreditLedgerGmailModal';
+import { LOSS_SALE_ERROR_MSG, isPriceBelowCost } from '../../utils/priceAlerts';
 import {
   Users,
   Plus,
@@ -125,6 +127,8 @@ export const CustomersView: React.FC = () => {
   // Form states for Add Debt (تقييد دين جديد)
   const [newDebtAmount, setNewDebtAmount] = useState<number>(0);
   const [newDebtNotes, setNewDebtNotes] = useState('');
+  const [newDebtItems, setNewDebtItems] = useState<OrderItem[]>([]);
+  const [newDebtError, setNewDebtError] = useState<string | null>(null);
 
   // Custom WhatsApp message edit
   const [customWhatsAppMsg, setCustomWhatsAppMsg] = useState('');
@@ -422,29 +426,55 @@ export const CustomersView: React.FC = () => {
   // Handle Add Debt Submit
   const handleAddDebtSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!addDebtModalCustomer || newDebtAmount <= 0) return;
+    setNewDebtError(null);
+    if (!addDebtModalCustomer) return;
+    const hasLoss = newDebtItems.some((it) => {
+      const p = products.find((prod) => prod.id === it.productId);
+      const cost = typeof it.costPrice === 'number' && it.costPrice > 0 ? it.costPrice : p?.costPrice ?? 0;
+      return isPriceBelowCost(it.price, cost);
+    });
+    if (hasLoss) {
+      setNewDebtError(LOSS_SALE_ERROR_MSG);
+      return;
+    }
+    const itemsSum = Number(newDebtItems.reduce((s, it) => s + it.total, 0).toFixed(2));
+    const effectiveAmount = newDebtItems.length > 0 ? itemsSum : newDebtAmount;
+    if (effectiveAmount <= 0) return;
+
+    const autoNotes =
+      newDebtItems.length > 0
+        ? newDebtItems.map((it) => `${it.productName} ×${it.quantity}`).join(' + ')
+        : undefined;
+    const finalNotes = newDebtNotes.trim() || autoNotes;
 
     const res = addCreditDebt(
       addDebtModalCustomer.id,
-      newDebtAmount,
-      newDebtNotes.trim() || undefined
+      effectiveAmount,
+      finalNotes,
+      undefined,
+      newDebtItems.length > 0 ? newDebtItems : undefined
     );
-    if (res.success) {
-      const offlineSuffix = !isOnline
-        ? isAr
-          ? ' (محفوظ محلياً أوفلاين)'
-          : ' (saved offline)'
-        : '';
-      setPaymentToast(
-        isAr
-          ? `تم تقييد كريدي جديد (${newDebtAmount.toFixed(2)} ${currencySymbol}) على "${addDebtModalCustomer.name}"${offlineSuffix}`
-          : `Added ${newDebtAmount.toFixed(2)} ${currencySymbol} credit for "${addDebtModalCustomer.name}"${offlineSuffix}`
-      );
-      setTimeout(() => setPaymentToast(null), 4000);
+    if (!res.success) {
+      setNewDebtError(res.message || LOSS_SALE_ERROR_MSG);
+      return;
     }
+
+    const offlineSuffix = !isOnline
+      ? isAr
+        ? ' (محفوظ محلياً أوفلاين)'
+        : ' (saved offline)'
+      : '';
+    setPaymentToast(
+      isAr
+        ? `تم تقييد كريدي جديد (${effectiveAmount.toFixed(2)} ${currencySymbol}) على "${addDebtModalCustomer.name}"${offlineSuffix}`
+        : `Added ${effectiveAmount.toFixed(2)} ${currencySymbol} credit for "${addDebtModalCustomer.name}"${offlineSuffix}`
+    );
+    setTimeout(() => setPaymentToast(null), 4000);
     setAddDebtModalCustomer(null);
     setNewDebtAmount(0);
     setNewDebtNotes('');
+    setNewDebtItems([]);
+    setNewDebtError(null);
   };
 
   // Open WhatsApp Modal & Preload Polite Message
@@ -514,7 +544,9 @@ export const CustomersView: React.FC = () => {
           storeName={settings.storeName || (isAr ? 'البقالة' : 'Store')}
           onBack={() => setSelectedCustomerPageId(null)}
           onSelectCustomer={(id) => setSelectedCustomerPageId(id)}
-          onAddDebt={(amount, notes) => addCreditDebt(selectedPageCustomer.id, amount, notes)}
+          onAddDebt={(amount, notes, items) =>
+            addCreditDebt(selectedPageCustomer.id, amount, notes, undefined, items)
+          }
           onSettleDebt={(amount, notes) => settleCustomerCredit(selectedPageCustomer.id, amount, notes)}
           onUpdateCustomer={(updates) => updateCustomer(selectedPageCustomer.id, updates)}
           onDeleteCustomer={() => openProtectedDeleteModal(selectedPageCustomer)}
@@ -1026,12 +1058,25 @@ export const CustomersView: React.FC = () => {
                               setAddDebtModalCustomer(cust);
                               setNewDebtAmount(0);
                               setNewDebtNotes('');
+                              setNewDebtItems([]);
+                              setNewDebtError(null);
                             }}
                             className="min-h-[34px] px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-100 text-xs font-bold"
                             title={isAr ? 'تقييد كريدي جديد' : 'Add debt'}
                           >
                             + {isAr ? 'دين' : 'Debt'}
                           </button>
+                          {hasDebt && (
+                            <button
+                              type="button"
+                              onClick={() => setDebtInvoiceCustomer(cust)}
+                              className="min-h-[34px] px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 text-xs font-bold flex items-center gap-1"
+                              title={isAr ? 'فاتورة مفصلة للزبون حسب الفترة' : 'Detailed Debt Invoice'}
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              <span>{isAr ? 'فاتورة مفصلة' : language === 'fr' ? 'Facture' : 'Invoice'}</span>
+                            </button>
+                          )}
                           {hasDebt && (
                             <button
                               type="button"
@@ -1206,6 +1251,8 @@ export const CustomersView: React.FC = () => {
                               setAddDebtModalCustomer(cust);
                               setNewDebtAmount(0);
                               setNewDebtNotes('');
+                              setNewDebtItems([]);
+                              setNewDebtError(null);
                             }}
                             className="min-h-[38px] px-3 py-1.5 text-xs font-bold rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300 transition-colors flex items-center gap-1"
                             title={isAr ? 'تقييد كريدي جديد على الحساب' : 'Record Credit'}
@@ -1301,10 +1348,17 @@ export const CustomersView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setDebtInvoiceCustomer(cust)}
-                        className="min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors flex items-center gap-1"
-                        title={isAr ? 'طبع فاتورة الدين بتفاصيل المشتريات' : 'Print Debt Invoice'}
+                        className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1 ${
+                          hasDebt
+                            ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
+                            : 'text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                        title={isAr ? 'طبع فاتورة الدين بتفاصيل المشتريات والفترة' : 'Print Detailed Debt Invoice'}
                       >
-                        <Printer className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+                        <Printer className="w-3.5 h-3.5" />
+                        {hasDebt && (
+                          <span>{isAr ? 'فاتورة مفصلة' : language === 'fr' ? 'Facture' : 'Invoice'}</span>
+                        )}
                       </button>
 
                       {hasDebt && (
@@ -1900,7 +1954,7 @@ export const CustomersView: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150">
           <form
             onSubmit={handleAddDebtSubmit}
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-2.5">
@@ -1935,6 +1989,27 @@ export const CustomersView: React.FC = () => {
               </span>
             </div>
 
+            {/* Optional Itemized Products Editor */}
+            <CreditItemsEditor
+              items={newDebtItems}
+              onChange={(nextItems) => {
+                setNewDebtItems(nextItems);
+                if (nextItems.length > 0) {
+                  setNewDebtAmount(Number(nextItems.reduce((s, it) => s + it.total, 0).toFixed(2)));
+                }
+                setNewDebtError(null);
+              }}
+              products={products}
+              currencySymbol={currencySymbol}
+              language={language}
+            />
+
+            {newDebtError && (
+              <div className="p-3 rounded-xl bg-rose-600 text-white text-xs font-black">
+                {newDebtError}
+              </div>
+            )}
+
             {/* Debt Amount input */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -1946,6 +2021,7 @@ export const CustomersView: React.FC = () => {
                   step="any"
                   min="0.1"
                   required
+                  readOnly={newDebtItems.length > 0}
                   value={newDebtAmount || ''}
                   onChange={(e) => setNewDebtAmount(parseFloat(e.target.value) || 0)}
                   placeholder="0.00"
@@ -1967,11 +2043,11 @@ export const CustomersView: React.FC = () => {
             {/* Details / Item Description */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                {isAr ? 'بيان السلع والملاحظات (مهم للتتبع)' : 'Items Description / Notes'} *
+                {isAr ? 'بيان السلع والملاحظات' : 'Items Description / Notes'}
               </label>
               <input
                 type="text"
-                required
+                required={newDebtItems.length === 0}
                 value={newDebtNotes}
                 onChange={(e) => setNewDebtNotes(e.target.value)}
                 placeholder={isAr ? 'مثال: أخذ 5 لتر زيت لوسيور + 2 قالب سكر + شاي...' : 'e.g. 5L Olive oil, sugar, tea...'}

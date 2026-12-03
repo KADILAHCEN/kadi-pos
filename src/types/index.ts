@@ -177,6 +177,7 @@ export interface CreditTransaction {
   date: string; // ISO string
   notes?: string;
   receiptNumber?: string;
+  items?: OrderItem[]; // Optional itemized products attached directly to credit ledger entry
   previousBalance: number;
   newBalance: number;
   recordedBy?: string;

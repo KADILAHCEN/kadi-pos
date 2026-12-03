@@ -116,9 +116,13 @@ export function computeCompleteBackupStats(
   const expenses = Array.isArray(payload.expenses) ? payload.expenses : [];
   const shiftsHistory = Array.isArray(payload.shiftsHistory) ? payload.shiftsHistory : [];
 
-  const productImagesCount = products.filter(
-    (p) => typeof p?.image === 'string' && p.image.trim().length > 0
-  ).length;
+  const productImagesCount = products.filter((p) => {
+    const raw =
+      (typeof p?.image === 'string' && p.image.trim()) ||
+      (typeof (p as { imageDataUrl?: unknown })?.imageDataUrl === 'string' &&
+        ((p as { imageDataUrl?: string }).imageDataUrl || '').trim());
+    return Boolean(raw);
+  }).length;
   const categoryImagesCount = categories.filter(
     (c) => typeof c?.image === 'string' && c.image.trim().length > 0
   ).length;
@@ -128,7 +132,14 @@ export function computeCompleteBackupStats(
       payload.settings.storeLogo.trim().length > 0
   );
 
-  const totalSalesAmount = orders
+  const rawOrders =
+    orders.length > 0
+      ? orders
+      : Array.isArray((payload as { sales?: Order[] }).sales)
+      ? ((payload as { sales?: Order[] }).sales as Order[])
+      : [];
+
+  const totalSalesAmount = rawOrders
     .filter((o) => o && o.status !== 'refunded')
     .reduce((sum, o) => sum + (Number(o.grandTotal) || 0), 0);
 
@@ -141,7 +152,7 @@ export function computeCompleteBackupStats(
     productsCount: products.length,
     productImagesCount,
     categoryImagesCount,
-    ordersCount: orders.length,
+    ordersCount: rawOrders.length,
     supplierInvoicesCount: supplierInvoices.length,
     ocrScansCount: ocrScans.length,
     customersCount: customers.length,
@@ -238,6 +249,15 @@ export function restoreLocalBackupExtras(extras?: CompleteBackupExtras): void {
     } catch {
       // ignore
     }
+  }
+
+  try {
+    window.dispatchEvent(new CustomEvent('kadi:dream-updated'));
+    window.dispatchEvent(new CustomEvent('kadi:notebook-updated'));
+    window.dispatchEvent(new CustomEvent('kadi:price-alerts-changed'));
+    window.dispatchEvent(new CustomEvent('kadi:price-label-queue-changed'));
+  } catch {
+    // ignore
   }
 }
 
@@ -652,32 +672,113 @@ export function buildCompleteBackupHtml(payload: CompleteAppBackupPayload): stri
 }
 
 /**
+ * Normalizes backup products from both Complete Backup v2 (`image`)
+ * and Unified Catalog v2 (`imageDataUrl` / `categoryName`) into standard `Product[]`.
+ */
+export function normalizeBackupProductsList(
+  rawProducts: unknown,
+  normalizeSrc: (src?: string | null) => string | undefined = (s) => (s || '').trim() || undefined
+): Product[] {
+  if (!Array.isArray(rawProducts)) return [];
+  return rawProducts
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => {
+      const p = item as Partial<Product> & { imageDataUrl?: string };
+      const rawImage =
+        (typeof p.image === 'string' && p.image.trim()) ||
+        (typeof p.imageDataUrl === 'string' && p.imageDataUrl.trim()) ||
+        '';
+      const normalizedImage = rawImage ? normalizeSrc(rawImage) : undefined;
+      const cleanPrice = Number.isFinite(Number(p.price)) ? Number(p.price) : 0;
+      const cleanCost = Number.isFinite(Number(p.costPrice)) ? Number(p.costPrice) : 0;
+      const cleanStock = Number.isFinite(Number(p.stock)) ? Number(p.stock) : 0;
+      const cleanThreshold = Number.isFinite(Number(p.lowStockThreshold))
+        ? Number(p.lowStockThreshold)
+        : 5;
+
+      const next: Record<string, unknown> = {
+        ...item,
+        id: typeof p.id === 'string' && p.id.trim() ? p.id.trim() : `prod-restored-${Date.now()}-${idx}`,
+        name: typeof p.name === 'string' ? p.name : 'سلعة',
+        nameEn: typeof p.nameEn === 'string' ? p.nameEn : typeof p.name === 'string' ? p.name : 'Item',
+        sku: typeof p.sku === 'string' ? p.sku : '',
+        barcode: typeof p.barcode === 'string' ? p.barcode : '',
+        categoryId: typeof p.categoryId === 'string' && p.categoryId ? p.categoryId : 'cat-oils-grains',
+        price: cleanPrice,
+        costPrice: cleanCost,
+        stock: cleanStock,
+        lowStockThreshold: cleanThreshold,
+        unitType: p.unitType || 'piece'
+      };
+      delete next.imageDataUrl;
+      if (normalizedImage) {
+        next.image = normalizedImage;
+      } else {
+        delete next.image;
+      }
+      return next as unknown as Product;
+    });
+}
+
+export function buildFallbackCategoriesFromUnifiedProducts(
+  rawProducts: unknown,
+  existingCategories: Category[] = []
+): Category[] {
+  const result = Array.isArray(existingCategories) ? [...existingCategories] : [];
+  const knownIds = new Set(result.map((c) => c.id));
+  if (!Array.isArray(rawProducts)) return result;
+  rawProducts.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const rec = item as { categoryId?: unknown; categoryName?: unknown };
+    const catId = typeof rec.categoryId === 'string' ? rec.categoryId.trim() : '';
+    const catName = typeof rec.categoryName === 'string' ? rec.categoryName.trim() : '';
+    if (catId && !knownIds.has(catId)) {
+      knownIds.add(catId);
+      result.push({
+        id: catId,
+        name: catName || catId,
+        nameEn: catName || catId
+      });
+    }
+  });
+  return result;
+}
+
+/**
  * Extracts and validates the JSON backup payload from EITHER:
- * - A `.json` full backup file
+ * - A `.json` full backup file (with or without UTF-8 BOM)
  * - A `.html` all-in-one complete backup file (`#kadi-complete-backup-json`)
  * - A `.html` unified catalog file (`#kadi-unified-catalog-json`)
+ * - A local cloud backup / Firestore sync snapshot (`sales` + `cash`)
  */
 export function extractCompleteBackupPayload(rawText: string): Record<string, unknown> | null {
-  const trimmed = (rawText || '').trim();
-  if (!trimmed) return null;
+  const cleaned = (rawText || '').replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return null;
 
-  let jsonCandidate = trimmed;
+  let jsonCandidate = cleaned;
 
-  if (!trimmed.startsWith('{')) {
-    const completeMatch = trimmed.match(
-      /<script[^>]+id=["']kadi-complete-backup-json["'][^>]*>([\s\S]*?)<\/script>/i
+  if (!cleaned.startsWith('{')) {
+    const completeMatch = cleaned.match(
+      /<script[^>]*\bid\s*=\s*(?:["']kadi-complete-backup-json["']|kadi-complete-backup-json\b)[^>]*>([\s\S]*?)<\/script>/i
     );
     const catalogMatch = !completeMatch
-      ? trimmed.match(
-          /<script[^>]+id=["']kadi-unified-catalog-json["'][^>]*>([\s\S]*?)<\/script>/i
+      ? cleaned.match(
+          /<script[^>]*\bid\s*=\s*(?:["']kadi-unified-catalog-json["']|kadi-unified-catalog-json\b)[^>]*>([\s\S]*?)<\/script>/i
         )
       : null;
 
     const matched = completeMatch || catalogMatch;
-    if (!matched || !matched[1]) {
-      return null;
+    if (matched && matched[1]) {
+      jsonCandidate = matched[1].replace(/<\\\/script/gi, '</script').trim();
+    } else {
+      const firstBrace = cleaned.indexOf('{');
+      const lastBrace = cleaned.lastIndexOf('}');
+      if (firstBrace >= 0 && lastBrace > firstBrace && !cleaned.toLowerCase().includes('<html')) {
+        jsonCandidate = cleaned.slice(firstBrace, lastBrace + 1);
+      } else {
+        return null;
+      }
     }
-    jsonCandidate = matched[1].replace(/<\\\/script/gi, '</script').trim();
   }
 
   try {
@@ -685,7 +786,26 @@ export function extractCompleteBackupPayload(rawText: string): Record<string, un
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
     }
-    const rec = parsed as Record<string, unknown>;
+    const rec = { ...(parsed as Record<string, unknown>) };
+
+    // Support cloud-backup shape (`sales` -> `orders`, `cash` -> `currentShift`/`shiftsHistory`)
+    if (!Array.isArray(rec.orders) && Array.isArray(rec.sales)) {
+      rec.orders = rec.sales;
+    }
+    if (rec.cash && typeof rec.cash === 'object' && !Array.isArray(rec.cash)) {
+      const cash = rec.cash as Record<string, unknown>;
+      if (!rec.currentShift && cash.currentShift) rec.currentShift = cash.currentShift;
+      if (!rec.shiftsHistory && Array.isArray(cash.shiftsHistory)) {
+        rec.shiftsHistory = cash.shiftsHistory;
+      }
+      if (!rec.emergencySessions && Array.isArray(cash.emergencySessions)) {
+        rec.emergencySessions = cash.emergencySessions;
+      }
+      if (!rec.dailyVisitorsByDate && cash.dailyVisitorsByDate) {
+        rec.dailyVisitorsByDate = cash.dailyVisitorsByDate;
+      }
+    }
+
     const hasKnownSection =
       Array.isArray(rec.products) ||
       Array.isArray(rec.orders) ||

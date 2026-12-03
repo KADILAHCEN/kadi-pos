@@ -108,7 +108,7 @@ export async function saveOrShareFileToDevice(params: {
   }
 
   const blobUrl = URL.createObjectURL(blob);
-  triggerAnchorDownload(blobUrl, filename, 12000);
+  triggerAnchorDownload(blobUrl, filename, dispatchReadyEvent ? 60000 : 12000);
   if (dispatchReadyEvent && typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent('kadi:pdf-ready', { detail: { blobUrl, filename } })

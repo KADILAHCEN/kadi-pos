@@ -20,6 +20,7 @@ import {
   Mail,
   MessageSquare,
   Package,
+  Pencil,
   Phone,
   Plus,
   Printer,
@@ -34,8 +35,11 @@ import {
   User,
   X
 } from 'lucide-react';
-import { CreditTransaction, Customer, Order, Product } from '../../types';
+import { CreditTransaction, Customer, Order, OrderItem, Product } from '../../types';
 import { calculateSalesReport } from '../../utils/posLedgerMath';
+import { CreditItemsEditor } from './CreditItemsEditor';
+import { EditOrderModal } from '../orders/EditOrderModal';
+import { LOSS_SALE_ERROR_MSG, isPriceBelowCost } from '../../utils/priceAlerts';
 
 interface CustomerCreditPageProps {
   customer: Customer;
@@ -48,7 +52,7 @@ interface CustomerCreditPageProps {
   storeName: string;
   onBack: () => void;
   onSelectCustomer: (customerId: string) => void;
-  onAddDebt: (amount: number, notes?: string) => void;
+  onAddDebt: (amount: number, notes?: string, items?: OrderItem[]) => { success: boolean; message?: string } | void;
   onSettleDebt: (amount: number, notes?: string) => { success: boolean; error?: string };
   onUpdateCustomer: (updates: Partial<Customer>) => void;
   onDeleteCustomer: () => void;
@@ -57,7 +61,14 @@ interface CustomerCreditPageProps {
   onOpenWhatsAppReminder: () => void;
   onUpdateTransaction?: (
     txId: string,
-    updates: { type?: 'debt' | 'payment'; amount?: number; date?: string; notes?: string; receiptNumber?: string }
+    updates: {
+      type?: 'debt' | 'payment';
+      amount?: number;
+      date?: string;
+      notes?: string;
+      receiptNumber?: string;
+      items?: OrderItem[];
+    }
   ) => { success: boolean; message?: string };
   onDeleteTransaction?: (txId: string) => { success: boolean; message?: string };
   onAddCustomEntry?: (entry: {
@@ -66,6 +77,7 @@ interface CustomerCreditPageProps {
     date: string;
     notes?: string;
     receiptNumber?: string;
+    items?: OrderItem[];
   }) => { success: boolean; message?: string };
   onRebuildLedger?: () => void;
 }
@@ -117,6 +129,9 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
   // Quick Debt / Payment forms
   const [debtAmount, setDebtAmount] = useState<string>('');
   const [debtNotes, setDebtNotes] = useState<string>('');
+  const [debtItems, setDebtItems] = useState<OrderItem[]>([]);
+  const [showDebtItemsEditor, setShowDebtItemsEditor] = useState(false);
+  const [debtFormError, setDebtFormError] = useState<string | null>(null);
   const [payAmount, setPayAmount] = useState<string>('');
   const [payNotes, setPayNotes] = useState<string>('');
   const [actionBanner, setActionBanner] = useState<{ type: 'debt' | 'payment' | 'edit'; text: string; lastPaid?: number } | null>(null);
@@ -130,18 +145,23 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
   const [editNotes, setEditNotes] = useState(customer.notes || '');
   const [showProfit, setShowProfit] = useState(false);
 
-  // Ledger row edit / delete / custom entry modals
+  // Ledger row edit / delete / custom entry modals + order editing
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [editingTx, setEditingTx] = useState<CreditTransaction | null>(null);
   const [txEditType, setTxEditType] = useState<'debt' | 'payment'>('debt');
   const [txEditAmount, setTxEditAmount] = useState<string>('');
   const [txEditDate, setTxEditDate] = useState<string>('');
   const [txEditNotes, setTxEditNotes] = useState<string>('');
+  const [txEditItems, setTxEditItems] = useState<OrderItem[]>([]);
+  const [txEditError, setTxEditError] = useState<string | null>(null);
   const [confirmDeleteTxId, setConfirmDeleteTxId] = useState<string | null>(null);
   const [showCustomEntryModal, setShowCustomEntryModal] = useState(false);
   const [customType, setCustomType] = useState<'debt' | 'payment'>('debt');
   const [customAmount, setCustomAmount] = useState<string>('');
   const [customDate, setCustomDate] = useState<string>(() => new Date().toISOString().slice(0, 16));
   const [customNotes, setCustomNotes] = useState<string>('');
+  const [customItems, setCustomItems] = useState<OrderItem[]>([]);
+  const [customEntryError, setCustomEntryError] = useState<string | null>(null);
 
   // History filtering & Activity Log tab
   const [txFilter, setTxFilter] = useState<'all' | 'debt' | 'payment' | 'invoices' | 'activity'>('all');
@@ -157,6 +177,9 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     setIsEditingProfile(false);
     setDebtAmount('');
     setDebtNotes('');
+    setDebtItems([]);
+    setShowDebtItemsEditor(false);
+    setDebtFormError(null);
     setPayAmount('');
     setPayNotes('');
     setActionBanner(null);
@@ -286,11 +309,44 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     };
   }, [customerOrders, stats.totalPayments]);
 
+  const productCostLookup = useMemo(() => {
+    const map = new Map<string, number>();
+    products.forEach((p) => map.set(p.id, p.costPrice || 0));
+    return map;
+  }, [products]);
+
+  const hasLossInItems = (itemsList: OrderItem[]) =>
+    itemsList.some((it) => {
+      const c =
+        typeof it.costPrice === 'number' && it.costPrice > 0
+          ? it.costPrice
+          : productCostLookup.get(it.productId) ?? 0;
+      return isPriceBelowCost(it.price, c);
+    });
+
   const handleQuickDebtSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const val = parseFloat(debtAmount);
+    setDebtFormError(null);
+    if (debtItems.length > 0 && hasLossInItems(debtItems)) {
+      setDebtFormError(LOSS_SALE_ERROR_MSG);
+      return;
+    }
+    const itemsTotal = Number(debtItems.reduce((s, it) => s + it.total, 0).toFixed(2));
+    const val = debtItems.length > 0 ? itemsTotal : parseFloat(debtAmount);
     if (!val || val <= 0) return;
-    onAddDebt(val, debtNotes.trim() || undefined);
+
+    const autoNotes =
+      debtItems.length > 0
+        ? debtItems.map((it) => `${it.productName} ×${it.quantity}`).join(' + ')
+        : undefined;
+    const finalNotes = debtNotes.trim() || autoNotes;
+
+    const res = onAddDebt(val, finalNotes, debtItems.length > 0 ? debtItems : undefined);
+    if (res && typeof res === 'object' && 'success' in res && !res.success) {
+      setDebtFormError(res.message || LOSS_SALE_ERROR_MSG);
+      return;
+    }
+
     setActionBanner({
       type: 'debt',
       text: isAr
@@ -299,6 +355,8 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     });
     setDebtAmount('');
     setDebtNotes('');
+    setDebtItems([]);
+    setShowDebtItemsEditor(false);
   };
 
   const handleQuickPaySubmit = (e: React.FormEvent) => {
@@ -409,10 +467,20 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
           <button
             type="button"
             onClick={onOpenDebtInvoice}
-            className="min-h-[38px] px-3 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5"
+            className={`min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-extrabold border flex items-center gap-1.5 transition-colors ${
+              customer.balance > 0
+                ? 'bg-amber-600 hover:bg-amber-700 text-white border-amber-600 shadow-xs'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
           >
-            <Printer className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-            <span>{isAr ? 'طبع فاتورة الدين PDF' : 'Print Statement'}</span>
+            <Printer className="w-3.5 h-3.5" />
+            <span>
+              {isAr
+                ? 'فاتورة مفصلة بالفترة / الكريدي'
+                : language === 'fr'
+                ? 'Facture détaillée (Période)'
+                : 'Detailed Debt Invoice'}
+            </span>
           </button>
 
           <button
@@ -869,6 +937,56 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowDebtItemsEditor((v) => !v)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border flex items-center gap-1.5 transition-colors ${
+                showDebtItemsEditor
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              <Package className="w-3.5 h-3.5" />
+              <span>
+                {isAr
+                  ? showDebtItemsEditor
+                    ? 'إخفاء اختيار السلع'
+                    : '+ إضافة / تعديل سلع مفصلة'
+                  : language === 'fr'
+                  ? showDebtItemsEditor
+                    ? 'Masquer les produits'
+                    : '+ Ajouter des produits'
+                  : showDebtItemsEditor
+                  ? 'Hide Items'
+                  : '+ Add Detailed Items'}
+              </span>
+            </button>
+          </div>
+
+          {showDebtItemsEditor && (
+            <CreditItemsEditor
+              items={debtItems}
+              onChange={(nextItems) => {
+                setDebtItems(nextItems);
+                if (nextItems.length > 0) {
+                  const sum = nextItems.reduce((s, it) => s + it.total, 0);
+                  setDebtAmount(sum.toFixed(2));
+                }
+                setDebtFormError(null);
+              }}
+              products={products}
+              currencySymbol={currencySymbol}
+              language={language}
+            />
+          )}
+
+          {debtFormError && (
+            <div className="p-2.5 rounded-xl bg-rose-600 text-white text-xs font-black">
+              {debtFormError}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div className="sm:col-span-1">
               <input
@@ -876,6 +994,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                 min="0.01"
                 step="any"
                 required
+                readOnly={debtItems.length > 0}
                 value={debtAmount}
                 onChange={(e) => setDebtAmount(e.target.value)}
                 placeholder={isAr ? `المبلغ (${currencySymbol})` : `Amount (${currencySymbol})`}
@@ -892,7 +1011,11 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
               />
               <button
                 type="submit"
-                disabled={!debtAmount || parseFloat(debtAmount) <= 0}
+                disabled={
+                  !debtAmount ||
+                  parseFloat(debtAmount) <= 0 ||
+                  (debtItems.length > 0 && hasLossInItems(debtItems))
+                }
                 className="min-h-[40px] px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white text-xs font-bold shrink-0 transition-all active:scale-95"
               >
                 {isAr ? '+ تقييد' : '+ Add'}
@@ -1037,6 +1160,8 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                   setCustomAmount('');
                   setCustomDate(new Date().toISOString().slice(0, 16));
                   setCustomNotes('');
+                  setCustomItems([]);
+                  setCustomEntryError(null);
                   setShowCustomEntryModal(true);
                 }}
                 className="min-h-[34px] px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 shadow-2xs"
@@ -1300,7 +1425,15 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                     )}
                   </div>
 
-                  <div className="flex justify-end">
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingOrder(ord)}
+                      className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'تعديل الفاتورة' : language === 'fr' ? 'Modifier' : 'Edit'}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => onOpenOrderReceipt(ord)}
@@ -1376,18 +1509,40 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                         <div className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-relaxed">
                           {tx.notes || (isDebt ? (isAr ? 'أخذ سلع على الحساب' : 'Credit purchase') : (isAr ? 'دفعة نقدية' : 'Cash payment'))}
                         </div>
+                        {Array.isArray(tx.items) && tx.items.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {tx.items.map((it, idx) => (
+                              <span
+                                key={idx}
+                                className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                              >
+                                {it.productName} ×{it.quantity} ({it.price.toFixed(2)})
+                              </span>
+                            ))}
+                          </div>
+                        )}
                         {linkedOrder && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenOrderReceipt(linkedOrder)}
-                            className="mt-1 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 text-xs font-semibold inline-flex items-center gap-1"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            <span>
-                              {linkedOrder.orderNumber} ({linkedOrder.items.length}{' '}
-                              {isAr ? 'سلع' : 'items'})
-                            </span>
-                          </button>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onOpenOrderReceipt(linkedOrder)}
+                              className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 text-xs font-semibold inline-flex items-center gap-1"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              <span>
+                                {linkedOrder.orderNumber} ({linkedOrder.items.length}{' '}
+                                {isAr ? 'سلع' : 'items'})
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingOrder(linkedOrder)}
+                              className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 text-xs font-bold inline-flex items-center gap-1"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>{isAr ? 'تعديل' : language === 'fr' ? 'Modifier' : 'Edit'}</span>
+                            </button>
+                          </div>
                         )}
                       </td>
                       <td className="py-3.5 px-3.5 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
@@ -1420,6 +1575,8 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                                   setTxEditAmount(String(tx.amount));
                                   setTxEditDate(tx.date ? tx.date.slice(0, 16) : new Date().toISOString().slice(0, 16));
                                   setTxEditNotes(tx.notes || '');
+                                  setTxEditItems(Array.isArray(tx.items) ? tx.items : []);
+                                  setTxEditError(null);
                                 }}
                                 className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
                                 title={isAr ? 'تعديل الحركة' : 'Edit Entry'}
@@ -1472,21 +1629,36 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const amt = parseFloat(txEditAmount);
+              setTxEditError(null);
+              if (txEditType === 'debt' && txEditItems.length > 0 && hasLossInItems(txEditItems)) {
+                setTxEditError(LOSS_SALE_ERROR_MSG);
+                return;
+              }
+              const itemsSum = Number(txEditItems.reduce((s, it) => s + it.total, 0).toFixed(2));
+              const amt =
+                txEditType === 'debt' && txEditItems.length > 0
+                  ? itemsSum
+                  : parseFloat(txEditAmount);
               if (!amt || amt <= 0) return;
-              onUpdateTransaction(editingTx.id, {
+
+              const res = onUpdateTransaction(editingTx.id, {
                 type: txEditType,
                 amount: amt,
                 date: txEditDate ? new Date(txEditDate).toISOString() : editingTx.date,
-                notes: txEditNotes.trim() || undefined
+                notes: txEditNotes.trim() || undefined,
+                items: txEditType === 'debt' && txEditItems.length > 0 ? txEditItems : undefined
               });
+              if (res && !res.success) {
+                setTxEditError(res.message || LOSS_SALE_ERROR_MSG);
+                return;
+              }
               setEditingTx(null);
               setActionBanner({
                 type: 'edit',
                 text: isAr ? 'تم تعديل الحركة وإعادة حساب الأرصدة بنجاح' : 'Updated entry & rebuilt balances'
               });
             }}
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <h4 className="font-black text-slate-900 dark:text-white text-sm">
@@ -1514,6 +1686,30 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                 </button>
               ))}
             </div>
+
+            {txEditType === 'debt' && (
+              <CreditItemsEditor
+                items={txEditItems}
+                onChange={(nextItems) => {
+                  setTxEditItems(nextItems);
+                  if (nextItems.length > 0) {
+                    const sum = nextItems.reduce((s, it) => s + it.total, 0);
+                    setTxEditAmount(sum.toFixed(2));
+                  }
+                  setTxEditError(null);
+                }}
+                products={products}
+                currencySymbol={currencySymbol}
+                language={language}
+              />
+            )}
+
+            {txEditError && (
+              <div className="p-2.5 rounded-xl bg-rose-600 text-white text-xs font-black">
+                {txEditError}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-bold text-slate-500 mb-1">
@@ -1524,6 +1720,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                   step="any"
                   min="0.01"
                   required
+                  readOnly={txEditType === 'debt' && txEditItems.length > 0}
                   value={txEditAmount}
                   onChange={(e) => setTxEditAmount(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
@@ -1563,7 +1760,8 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center gap-1.5"
+                disabled={txEditType === 'debt' && txEditItems.length > 0 && hasLossInItems(txEditItems)}
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-black flex items-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>{isAr ? 'حفظ وإعادة الحساب' : 'Save & Rebuild'}</span>
@@ -1579,14 +1777,34 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const amt = parseFloat(customAmount);
+              setCustomEntryError(null);
+              if (customType === 'debt' && customItems.length > 0 && hasLossInItems(customItems)) {
+                setCustomEntryError(LOSS_SALE_ERROR_MSG);
+                return;
+              }
+              const itemsSum = Number(customItems.reduce((s, it) => s + it.total, 0).toFixed(2));
+              const amt =
+                customType === 'debt' && customItems.length > 0
+                  ? itemsSum
+                  : parseFloat(customAmount);
               if (!amt || amt <= 0) return;
-              onAddCustomEntry({
+
+              const autoNotes =
+                customType === 'debt' && customItems.length > 0
+                  ? customItems.map((it) => `${it.productName} ×${it.quantity}`).join(' + ')
+                  : undefined;
+
+              const res = onAddCustomEntry({
                 type: customType,
                 amount: amt,
                 date: customDate ? new Date(customDate).toISOString() : new Date().toISOString(),
-                notes: customNotes.trim() || undefined
+                notes: customNotes.trim() || autoNotes,
+                items: customType === 'debt' && customItems.length > 0 ? customItems : undefined
               });
+              if (res && !res.success) {
+                setCustomEntryError(res.message || LOSS_SALE_ERROR_MSG);
+                return;
+              }
               setShowCustomEntryModal(false);
               setActionBanner({
                 type: customType,
@@ -1595,7 +1813,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                   : 'Added custom entry & sorted chronologically'
               });
             }}
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <h4 className="font-black text-slate-900 dark:text-white text-sm">
@@ -1623,6 +1841,30 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                 </button>
               ))}
             </div>
+
+            {customType === 'debt' && (
+              <CreditItemsEditor
+                items={customItems}
+                onChange={(nextItems) => {
+                  setCustomItems(nextItems);
+                  if (nextItems.length > 0) {
+                    const sum = nextItems.reduce((s, it) => s + it.total, 0);
+                    setCustomAmount(sum.toFixed(2));
+                  }
+                  setCustomEntryError(null);
+                }}
+                products={products}
+                currencySymbol={currencySymbol}
+                language={language}
+              />
+            )}
+
+            {customEntryError && (
+              <div className="p-2.5 rounded-xl bg-rose-600 text-white text-xs font-black">
+                {customEntryError}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-bold text-slate-500 mb-1">
@@ -1633,6 +1875,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                   step="any"
                   min="0.01"
                   required
+                  readOnly={customType === 'debt' && customItems.length > 0}
                   value={customAmount}
                   onChange={(e) => setCustomAmount(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
@@ -1673,7 +1916,8 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5"
+                disabled={customType === 'debt' && customItems.length > 0 && hasLossInItems(customItems)}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white text-xs font-bold flex items-center gap-1.5"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{isAr ? 'إضافة وإعادة بناء الرصيد' : 'Add & Rebuild'}</span>
@@ -1682,6 +1926,21 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
           </form>
         </div>
       )}
+
+      {/* Full Post-Creation Invoice Editor inside Customer Credit Page */}
+      <EditOrderModal
+        order={editingOrder}
+        isOpen={!!editingOrder}
+        onClose={() => setEditingOrder(null)}
+        onSaved={(updated) => {
+          setActionBanner({
+            type: 'edit',
+            text: isAr
+              ? `✅ تم تعديل الفاتورة ${updated.orderNumber} وإعادة حساب كناش الكريدي (${updated.grandTotal.toFixed(2)} ${currencySymbol})`
+              : `✅ Invoice ${updated.orderNumber} updated & credit ledger synced`
+          });
+        }}
+      />
 
       {/* Customer Loyalty Quick Summary Footer */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-slate-100/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">

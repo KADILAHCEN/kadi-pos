@@ -558,6 +558,16 @@ export function clearDeletedCreditTxTombstone(txId?: string): void {
   clearIdTombstone(DELETED_CREDIT_TX_TOMBSTONE_KEY, txId);
 }
 
+export function clearAllDeletionTombstones(): void {
+  try {
+    localStorage.removeItem(DELETED_PRODUCTS_TOMBSTONE_KEY);
+    localStorage.removeItem(DELETED_CUSTOMERS_TOMBSTONE_KEY);
+    localStorage.removeItem(DELETED_CREDIT_TX_TOMBSTONE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function loadKnownCloudProductIds(): Set<string> {
   try {
     const raw = localStorage.getItem(KNOWN_CLOUD_PRODUCT_IDS_KEY);
@@ -1547,6 +1557,7 @@ export async function pushMergedStoreToFirestore(params: {
   activityLabel: string;
   online?: boolean;
   storeDocId?: string;
+  overwriteRemoteStore?: boolean;
 }): Promise<FirestoreStoreDocument> {
   const {
     user,
@@ -1557,7 +1568,8 @@ export async function pushMergedStoreToFirestore(params: {
     cashierName,
     activityLabel,
     online = true,
-    storeDocId
+    storeDocId,
+    overwriteRemoteStore = false
   } = params;
 
   const targetDocId =
@@ -1583,14 +1595,15 @@ export async function pushMergedStoreToFirestore(params: {
         baseRemote.products.forEach((p) => knownCloudIds.add(p.id));
       }
 
-      const merged = baseRemote
-        ? mergePosStoreData(localPayload, baseRemote, {
-            previouslySyncedProductIds: knownCloudIds,
-            locallyDeleted: loadDeletedProductTombstones(),
-            locallyDeletedCustomers: loadDeletedCustomerTombstones(),
-            locallyDeletedCreditTxs: loadDeletedCreditTxTombstones()
-          })
-        : localPayload;
+      const merged =
+        baseRemote && !overwriteRemoteStore
+          ? mergePosStoreData(localPayload, baseRemote, {
+              previouslySyncedProductIds: knownCloudIds,
+              locallyDeleted: loadDeletedProductTombstones(),
+              locallyDeletedCustomers: loadDeletedCustomerTombstones(),
+              locallyDeletedCreditTxs: loadDeletedCreditTxTombstones()
+            })
+          : localPayload;
 
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();

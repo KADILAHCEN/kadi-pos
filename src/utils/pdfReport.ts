@@ -1624,8 +1624,12 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
       align: isAr ? 'left' : 'right'
     }
   );
+  const periodText = data.isFilteredByPeriod
+    ? `${isAr ? 'الفترة:' : 'Période:'} ${data.periodStart || '...'} → ${data.periodEnd || '...'}`
+    : `${isAr ? 'تاريخ الطباعة:' : 'Date:'} ${new Date().toLocaleDateString(isAr ? 'ar-MA' : 'fr-FR')}`;
+
   drawText(
-    `${isAr ? 'تاريخ الطباعة:' : 'Date:'} ${new Date().toLocaleDateString(isAr ? 'ar-MA' : 'fr-FR')}`,
+    periodText,
     endEdge + (isAr ? 20 : -20),
     curY + 58,
     {
@@ -1659,7 +1663,17 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
     }
   );
 
-  drawText(isAr ? 'الصافي المستحق للدفع:' : 'Remaining Debt Due:', endEdge + (isAr ? 16 : -16), curY + 24, {
+  drawText(
+    data.isFilteredByPeriod
+      ? isAr
+        ? 'المستحق للفترة المحددة:'
+        : 'Total à payer (Période):'
+      : isAr
+      ? 'الصافي المستحق للدفع:'
+      : 'Remaining Debt Due:',
+    endEdge + (isAr ? 16 : -16),
+    curY + 24,
+    {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#b45309',
     align: isAr ? 'left' : 'right'
@@ -1920,8 +1934,15 @@ export async function downloadAndSendDebtInvoiceViaWhatsApp(
 
   const lines: string[] = [
     `🧾 *${settings.storeName || 'Kadi POS'}*`,
-    isAr ? '📋 *كشف وفاتورة الدين بالمشتريات*' : '📋 *Itemized Customer Debt Invoice*',
-    isAr ? `👤 الزبون: *${customer.name}*` : `👤 Customer: *${customer.name}*`,
+    isAr ? '📋 *كشف وفاتورة الدين بالمشتريات*' : '📋 *Facture Détaillée Client (Crédit)*',
+    isAr ? `👤 الزبون: *${customer.name}*` : `👤 Client: *${customer.name}*`,
+    ...(data.isFilteredByPeriod
+      ? [
+          isAr
+            ? `📅 الفترة: ${data.periodStart || '...'} ➔ ${data.periodEnd || '...'}`
+            : `📅 Période: ${data.periodStart || '...'} ➔ ${data.periodEnd || '...'}`
+        ]
+      : []),
     '━━━━━━━━━━━━━━'
   ];
 

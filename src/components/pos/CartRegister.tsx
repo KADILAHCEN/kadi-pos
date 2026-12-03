@@ -34,12 +34,16 @@ import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAler
 interface CartRegisterProps {
   onOpenCheckout: () => void;
   onOpenHeldTickets: () => void;
+  onOpenAllInvoices?: () => void;
+  showHeaderTitle?: boolean;
   onQuickCheckoutSuccess?: (order: Order) => void;
 }
 
 export const CartRegister: React.FC<CartRegisterProps> = ({
   onOpenCheckout,
   onOpenHeldTickets,
+  onOpenAllInvoices,
+  showHeaderTitle = true,
   onQuickCheckoutSuccess
 }) => {
   const {
@@ -506,7 +510,38 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
   return (
     <div className="w-full lg:w-96 xl:w-[420px] flex flex-col h-full min-h-0 overflow-hidden bg-white dark:bg-slate-900 border-l rtl:border-l-0 rtl:border-r border-slate-200 dark:border-slate-800 shrink-0">
       {/* Ticket Header & Customer Selection */}
-      <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 shrink-0 relative z-30">
+      <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 shrink-0 relative z-30 space-y-2">
+        {showHeaderTitle && (
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/70 dark:border-slate-700/70">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-black text-xs sm:text-sm text-slate-900 dark:text-white whitespace-nowrap">
+                {isAr ? 'الفاتورة الحالية' : isFr ? 'Facture en cours' : 'Current Order'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenAllInvoices) {
+                    onOpenAllInvoices();
+                  } else {
+                    window.dispatchEvent(new CustomEvent('kadi:open-all-invoices'));
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-1 shadow-2xs transition-colors shrink-0"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                <span>فواتير</span>
+                {orders.length > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-mono tabular-nums">
+                    {orders.length}
+                  </span>
+                )}
+              </button>
+            </div>
+            <span className="text-[11px] font-mono font-bold text-slate-400 tabular-nums shrink-0">
+              {cart.reduce((s, i) => s + i.quantity, 0)} {isAr ? 'سلع' : 'items'}
+            </span>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2">
           {/* Customer button */}
           <div className="relative flex-1">

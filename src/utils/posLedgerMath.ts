@@ -543,3 +543,79 @@ export function calculateInventoryReport(
   };
 }
 
+export interface InvoiceFilterOptions {
+  query?: string;
+  date?: string; // YYYY-MM-DD
+  startDate?: string; // YYYY-MM-DD
+  endDate?: string; // YYYY-MM-DD
+  paymentMethod?: string; // 'all' | PaymentMethod
+}
+
+export function extractInvoiceLocalDateYMD(isoOrDate: string | undefined | null): string {
+  if (!isoOrDate) return '';
+  const trimmed = String(isoOrDate).trim();
+  if (!trimmed) return '';
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : '';
+}
+
+export function filterAndSortInvoices<T extends Order>(
+  orders: T[],
+  options: InvoiceFilterOptions = {}
+): T[] {
+  const query = (options.query || '').trim().toLowerCase();
+  const exactDate = (options.date || '').trim();
+  const startDate = (options.startDate || '').trim();
+  const endDate = (options.endDate || '').trim();
+  const method = (options.paymentMethod || 'all').trim();
+
+  return orders
+    .filter((o) => {
+      if (method && method !== 'all' && o.paymentMethod !== method) {
+        return false;
+      }
+
+      if (exactDate || startDate || endDate) {
+        const ordDay = extractInvoiceLocalDateYMD(o.date);
+        const isoDay = typeof o.date === 'string' ? o.date.slice(0, 10) : '';
+        if (exactDate && ordDay !== exactDate && isoDay !== exactDate) {
+          return false;
+        }
+        const comparableDay = ordDay || isoDay;
+        if (startDate && (!comparableDay || comparableDay < startDate)) {
+          return false;
+        }
+        if (endDate && (!comparableDay || comparableDay > endDate)) {
+          return false;
+        }
+      }
+
+      if (!query) return true;
+
+      const numMatch = (o.orderNumber || '').toLowerCase().includes(query);
+      const custMatch = (o.customerName || '').toLowerCase().includes(query);
+      const phoneMatch = (o.customerPhone || '').toLowerCase().includes(query);
+      const itemMatch = Array.isArray(o.items)
+        ? o.items.some((it) => (it.productName || '').toLowerCase().includes(query))
+        : false;
+
+      return numMatch || custMatch || phoneMatch || itemMatch;
+    })
+    .slice()
+    .sort((a, b) => {
+      const ta = new Date(a.date).getTime();
+      const tb = new Date(b.date).getTime();
+      const safeA = Number.isNaN(ta) ? 0 : ta;
+      const safeB = Number.isNaN(tb) ? 0 : tb;
+      return safeB - safeA;
+    });
+}
+
+

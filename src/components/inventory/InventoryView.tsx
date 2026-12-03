@@ -752,6 +752,69 @@ export const InventoryView: React.FC = () => {
         </div>
       </div>
 
+      {/* Stock Alert Banner (Dedicated exclusively inside Inventory page) */}
+      {lowStockProducts.length > 0 && (
+        <div className="mb-2 sm:mb-3 rounded-xl border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="p-1 rounded-lg bg-rose-600 text-white shrink-0">
+              <AlertTriangle className="w-3.5 h-3.5" />
+            </span>
+            <div className="min-w-0">
+              <span className="font-black text-amber-950 dark:text-amber-200">
+                {isAr
+                  ? `تنبيه المخزون (${lowStockProducts.length} منتجات): `
+                  : isFr
+                  ? `Alerte Stock (${lowStockProducts.length} produits): `
+                  : `Stock Alert (${lowStockProducts.length} products): `}
+              </span>
+              <span className="text-amber-800 dark:text-amber-300 font-medium">
+                {lowStockProducts
+                  .slice(0, 4)
+                  .map((p) => `${p.name} (${p.stock}/${p.lowStockThreshold})`)
+                  .join(' · ')}
+                {lowStockProducts.length > 4 && ` +${lowStockProducts.length - 4}`}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('catalog');
+                setOnlyLowStock((prev) => !prev);
+                setOnlyOutOfStock(false);
+                setOnlyStagnant(false);
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-colors whitespace-nowrap ${
+                onlyLowStock
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                  : 'bg-amber-600 hover:bg-amber-700 text-white'
+              }`}
+            >
+              {onlyLowStock
+                ? isAr
+                  ? 'عرض كل المنتجات'
+                  : isFr
+                  ? 'Voir tout'
+                  : 'Show All'
+                : isAr
+                ? 'تصفية الناقصة'
+                : isFr
+                ? 'Filtrer stock faible'
+                : 'Filter Low Stock'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCurrentTab('alerts')}
+              className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] font-bold hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors whitespace-nowrap"
+            >
+              {isAr ? 'مركز التنبيهات' : isFr ? 'Alertes' : 'Alerts'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Banner KPI Cards (.stats-grid: 2 per row on phone, tablet+ preserved) */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-2.5 mb-2 sm:mb-3 shrink-0">
         <div className="p-2.5 sm:p-3 rounded-xl sm:rounded-2xl bg-indigo-50/75 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 shadow-2xs">
@@ -1119,8 +1182,8 @@ export const InventoryView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => {
-                exportDatabaseJson();
+              onClick={async () => {
+                await exportDatabaseJson();
                 setProductToast(isAr ? '💾 تم تحميل النسخة الاحتياطية JSON بنجاح' : '💾 JSON backup downloaded');
                 setTimeout(() => setProductToast(null), 3200);
               }}

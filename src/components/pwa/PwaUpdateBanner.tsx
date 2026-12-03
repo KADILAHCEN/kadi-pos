@@ -9,7 +9,7 @@ import {
 } from '../../utils/pwaUpdater';
 
 export const PwaUpdateBanner: React.FC = () => {
-  const { language } = usePos();
+  const { language, currentTab } = usePos();
   const isAr = language === 'ar';
   const [state, setState] = useState<PwaUpdateState | null>(null);
 
@@ -18,6 +18,7 @@ export const PwaUpdateBanner: React.FC = () => {
   }, []);
 
   if (
+    currentTab === 'pos' ||
     !state ||
     state.dismissed ||
     (state.status !== 'available' && state.status !== 'updating' && state.status !== 'updated')

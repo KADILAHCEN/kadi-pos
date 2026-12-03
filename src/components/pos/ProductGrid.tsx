@@ -22,7 +22,9 @@ import {
   readTberkikaList
 } from './TberkikaButton';
 import {
+  LOSS_SALE_ERROR_MSG,
   auditOldStockPrices,
+  isPriceBelowCost,
   markPriceAlertFixed,
   OldStockPriceIssue,
   parseMoroccanNumber,
@@ -123,10 +125,16 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     initialName?: string;
   } | null>(null);
 
-  const needsPriceProducts = useMemo(
-    () => products.filter((p) => p.needsPriceSetup),
-    [products]
-  );
+  useEffect(() => {
+    const handleEditFromAlert = (evt: Event) => {
+      const detail = (evt as CustomEvent<Product>).detail;
+      if (detail?.id) {
+        setEditingProduct(detail);
+      }
+    };
+    window.addEventListener('kadi:edit-product-price', handleEditFromAlert);
+    return () => window.removeEventListener('kadi:edit-product-price', handleEditFromAlert);
+  }, []);
 
   const { todaySummary, monthlySummary } = useMemo(() => {
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -414,6 +422,12 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
       return;
     }
 
+    if (isPriceBelowCost(rawPrice, buyModalProduct.costPrice)) {
+      playSound('error');
+      setBuyModalError(LOSS_SALE_ERROR_MSG);
+      return;
+    }
+
     const cleanQty = Number(rawQty.toFixed(2));
     const cleanPrice = Number(rawPrice.toFixed(4));
 
@@ -470,6 +484,11 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     const nextCost = useSuggested
       ? quickFixIssue.suggestedCostPrice
       : Number(parseMoroccanNumber(quickFixCostInput).toFixed(2));
+
+    if (isPriceBelowCost(nextPrice, nextCost)) {
+      playSound('error');
+      return;
+    }
 
     updateProduct(quickFixIssue.product.id, {
       price: nextPrice,
@@ -700,29 +719,6 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
           </div>
         )}
       </div>
-
-      {/* Needs Price Setup Alerts for Unlisted Products Auto-Registered on Sale */}
-      {needsPriceProducts.length > 0 && (
-        <div className="mb-1.5 shrink-0 space-y-1">
-          {needsPriceProducts.slice(0, 3).map((np) => (
-            <div
-              key={np.id}
-              className="px-2.5 py-1.5 rounded-xl bg-rose-100 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200 text-[11px] font-extrabold flex items-center justify-between gap-2"
-            >
-              <span>
-                ⚠️ {np.name} {isAr ? 'جديدة - عدل الثمن ديالها' : 'needs price setup'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setEditingProduct(np)}
-                className="px-2.5 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black shrink-0"
-              >
-                {isAr ? 'عدل دابا' : 'Set Price'}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
 
       {/* Compact Search & Narrow Single-Line Add-Product Strip */}
       <div className="flex items-center gap-1.5 mb-1.5 shrink-0">
@@ -1522,11 +1518,18 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
                     ? `Nouveau prix (${currencySymbol})`
                     : `New Price (${currencySymbol})`}
                 </label>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {isAr
-                    ? `الثمن الحالي: ${buyModalProduct.price.toFixed(2)} ${currencySymbol}`
-                    : `Current: ${buyModalProduct.price.toFixed(2)} ${currencySymbol}`}
-                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-[11px] font-extrabold text-amber-900 dark:text-amber-200 tabular-nums">
+                    {isAr
+                      ? `الشراء: ${(buyModalProduct.costPrice || 0).toFixed(2)} ${currencySymbol}`
+                      : `Achat: ${(buyModalProduct.costPrice || 0).toFixed(2)} ${currencySymbol}`}
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {isAr
+                      ? `الحالي: ${buyModalProduct.price.toFixed(2)} ${currencySymbol}`
+                      : `Actuel: ${buyModalProduct.price.toFixed(2)} ${currencySymbol}`}
+                  </span>
+                </div>
               </div>
               <input
                 type="text"
@@ -1537,17 +1540,26 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
                   if (buyModalError) setBuyModalError(null);
                 }}
                 placeholder={String(buyModalProduct.price)}
-                className="w-full px-3.5 py-2.5 text-base font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 tabular-nums"
+                className={`w-full px-3.5 py-2.5 text-base font-bold rounded-xl border bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 tabular-nums ${
+                  isPriceBelowCost(parseMoroccanNumber(buyPriceInput), buyModalProduct.costPrice)
+                    ? 'border-rose-600 focus:ring-rose-500 text-rose-700 dark:text-rose-300'
+                    : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-500'
+                }`}
               />
             </div>
 
-            {buyModalError && (
+            {(buyModalError ||
+              isPriceBelowCost(parseMoroccanNumber(buyPriceInput), buyModalProduct.costPrice)) && (
               <div
                 role="alert"
-                className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-extrabold flex items-center gap-2"
+                className="px-3.5 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-black flex items-center gap-2 shadow-sm"
               >
                 <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{buyModalError}</span>
+                <span>
+                  {isPriceBelowCost(parseMoroccanNumber(buyPriceInput), buyModalProduct.costPrice)
+                    ? LOSS_SALE_ERROR_MSG
+                    : buyModalError}
+                </span>
               </div>
             )}
 
@@ -1561,7 +1573,8 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm transition-all active:scale-95"
+                disabled={isPriceBelowCost(parseMoroccanNumber(buyPriceInput), buyModalProduct.costPrice)}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-xs font-extrabold shadow-sm transition-all active:scale-95"
               >
                 {isAr ? 'زيد' : isFr ? 'Ajouter' : 'Add'}
               </button>
@@ -1669,6 +1682,19 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
               }}
             />
 
+            {isPriceBelowCost(
+              parseMoroccanNumber(quickFixPriceInput),
+              parseMoroccanNumber(quickFixCostInput)
+            ) && (
+              <div
+                role="alert"
+                className="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-black flex items-center gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{LOSS_SALE_ERROR_MSG}</span>
+              </div>
+            )}
+
             <div className="flex flex-col gap-2 pt-1">
               <button
                 type="button"
@@ -1682,8 +1708,12 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={isPriceBelowCost(
+                    parseMoroccanNumber(quickFixPriceInput),
+                    parseMoroccanNumber(quickFixCostInput)
+                  )}
                   onClick={() => handleConfirmQuickFix(false)}
-                  className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-xs font-extrabold transition-colors"
+                  className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 disabled:opacity-45 text-white text-xs font-extrabold transition-colors"
                 >
                   {isAr ? 'حفظ الأثمنة المكتوبة' : 'Save Entered Prices'}
                 </button>

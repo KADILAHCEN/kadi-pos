@@ -1,7 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Order, UnitType } from '../../types';
-import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAlerts';
+import {
+  LOSS_SALE_ERROR_MSG,
+  isPriceBelowCost,
+  parseMoroccanNumber,
+  sanitizeDecimalInput
+} from '../../utils/priceAlerts';
 import { playSound } from '../../utils/audio';
 import { downloadAndSendInvoiceViaWhatsApp } from '../../utils/pdfReport';
 import {
@@ -261,6 +266,11 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
 
     const cleanPrice = Number(parsedPrice.toFixed(2));
     const cleanCost = parsedCost !== null && parsedCost >= 0 ? Number(parsedCost.toFixed(2)) : 0;
+    if (isPriceBelowCost(cleanPrice, cleanCost)) {
+      if (settings.enableSoundEffects) playSound('error');
+      setNewProdError(LOSS_SALE_ERROR_MSG);
+      return;
+    }
     const cleanStock =
       stockTrimmed && parsedStock !== null && parsedStock >= 0
         ? Number(parsedStock.toFixed(2))
@@ -361,6 +371,14 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
     if (existingProduct) {
       const effectivePrice =
         parsedPrice !== null && parsedPrice > 0 ? parsedPrice : existingProduct.price;
+      if (isPriceBelowCost(effectivePrice, existingProduct.costPrice || 0)) {
+        if (settings.enableSoundEffects) playSound('error');
+        setFeedback({
+          type: 'error',
+          msg: `${LOSS_SALE_ERROR_MSG} (${isAr ? 'الشراء:' : 'Achat:'} ${(existingProduct.costPrice || 0).toFixed(2)} ${currencySymbol})`
+        });
+        return;
+      }
       addLineOrIncrement(existingProduct.name, effectivePrice, qty, itemUnit);
       setItemName('');
       setItemPriceInput('');
@@ -810,7 +828,8 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                             {p.name}
                           </div>
                           <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                            {p.price.toFixed(2)} {currencySymbol} / {getUnitLabel(p.unitType)} -{' '}
+                            {p.price.toFixed(2)} {currencySymbol} / {getUnitLabel(p.unitType)} ·{' '}
+                            {isAr ? `الشراء: ${(p.costPrice || 0).toFixed(2)}` : `Achat: ${(p.costPrice || 0).toFixed(2)}`} ·{' '}
                             {isAr ? `المخزون: ${p.stock}` : `Stock: ${p.stock}`}
                           </div>
                         </div>

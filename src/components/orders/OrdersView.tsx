@@ -26,13 +26,20 @@ import {
   FileSpreadsheet,
   ArrowLeftRight,
   Landmark,
-  Plus
+  Plus,
+  Pencil,
+  Calendar
 } from 'lucide-react';
 import { exportOrdersToExcel, exportOrdersToPdf } from '../../utils/exportReports';
 import { ReturnExchangeModal } from './ReturnExchangeModal';
+import { EditOrderModal } from './EditOrderModal';
 import { AccountingTvaExportModal } from '../cpu/AccountingTvaExportModal';
 import { QuickManualInvoicePanel } from './QuickManualInvoicePanel';
-import { buildProductCostMap, calculateOrderSalesMetrics } from '../../utils/posLedgerMath';
+import {
+  buildProductCostMap,
+  calculateOrderSalesMetrics,
+  filterAndSortInvoices
+} from '../../utils/posLedgerMath';
 import { saveOrShareFileToDevice } from '../../utils/fileExport';
 
 export const OrdersView: React.FC = () => {
@@ -54,12 +61,14 @@ export const OrdersView: React.FC = () => {
   const isFr = language === 'fr';
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterDate, setFilterDate] = useState('');
   const [filterMethod, setFilterMethod] = useState<string>('all');
   const [selectedReceipt, setSelectedReceipt] = useState<Order | null>(null);
   const [receiptViewMode, setReceiptViewMode] = useState<'thermal' | 'detailed'>('thermal');
   const [pdfFeedback, setPdfFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [refundConfirmOrder, setRefundConfirmOrder] = useState<Order | null>(null);
   const [exchangeOrder, setExchangeOrder] = useState<Order | null>(null);
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [showAccountingExportModal, setShowAccountingExportModal] = useState(false);
   const [showQuickInvoice, setShowQuickInvoice] = useState(true);
   const [visibleOrdersLimit, setVisibleOrdersLimit] = useState<number>(40);
@@ -135,19 +144,15 @@ export const OrdersView: React.FC = () => {
     setTimeout(() => setPdfFeedback(null), 5000);
   };
 
-  const filteredOrders = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    return orders.filter((o) => {
-      const matchesMethod = filterMethod === 'all' || o.paymentMethod === filterMethod;
-      const matchesQuery =
-        !query ||
-        o.orderNumber.toLowerCase().includes(query) ||
-        (o.customerName && o.customerName.toLowerCase().includes(query)) ||
-        o.items.some((i) => i.productName.toLowerCase().includes(query));
-
-      return matchesMethod && matchesQuery;
-    });
-  }, [orders, filterMethod, searchQuery]);
+  const filteredOrders = useMemo(
+    () =>
+      filterAndSortInvoices(orders, {
+        query: searchQuery,
+        date: filterDate,
+        paymentMethod: filterMethod
+      }),
+    [orders, filterMethod, searchQuery, filterDate]
+  );
 
   const displayedOrders = useMemo(
     () => filteredOrders.slice(0, visibleOrdersLimit),
@@ -156,7 +161,7 @@ export const OrdersView: React.FC = () => {
 
   useEffect(() => {
     setVisibleOrdersLimit(40);
-  }, [searchQuery, filterMethod]);
+  }, [searchQuery, filterDate, filterMethod]);
 
   useEffect(() => {
     const el = ordersSentinelRef.current;
@@ -273,9 +278,33 @@ export const OrdersView: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={isAr ? 'ابحث برقم الفاتورة أو العميل...' : 'Search invoice or customer...'}
+              placeholder={isAr ? 'ابحث برقم الفاتورة أو العميل...' : isFr ? 'Chercher par client ou facture...' : 'Search invoice or customer...'}
               className="w-full py-2 px-9 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl"
             />
+          </div>
+
+          {/* Date filter */}
+          <div className="flex items-center gap-1">
+            <div className="relative">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="date"
+                value={filterDate}
+                onChange={(e) => setFilterDate(e.target.value)}
+                aria-label={isAr ? 'تصفية بالتاريخ' : isFr ? 'Filtrer par date' : 'Filter by date'}
+                className="py-2 ps-8 pe-2 text-xs font-mono font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-700 dark:text-slate-200"
+              />
+            </div>
+            {filterDate && (
+              <button
+                type="button"
+                onClick={() => setFilterDate('')}
+                className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100"
+                title={isAr ? 'مسح التاريخ' : 'Clear date'}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           {/* Payment filter */}
@@ -442,7 +471,11 @@ export const OrdersView: React.FC = () => {
                   const totalItems = o.items.reduce((sum, it) => sum + it.quantity, 0);
 
                   return (
-                    <tr key={o.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                    <tr
+                      key={o.id}
+                      onClick={() => setEditingOrder(o)}
+                      className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors cursor-pointer"
+                    >
                       <td className="py-3 px-4 font-mono font-extrabold text-slate-900 dark:text-white">
                         <div>{o.orderNumber}</div>
                         {o.syncStatus === 'pending_sync' && (
@@ -509,7 +542,10 @@ export const OrdersView: React.FC = () => {
                           );
                         })()}
                       </td>
-                      <td className="py-3 px-4 text-center">
+                      <td
+                        className="py-3 px-4 text-center"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <div className="flex items-center justify-center gap-1.5">
                           <button
                             type="button"
@@ -549,6 +585,15 @@ export const OrdersView: React.FC = () => {
                             title={isAr ? 'عرض الإيصال الحراري والباركود' : 'View thermal receipt & QR'}
                           >
                             <Eye className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingOrder(o)}
+                            className="px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+                            title={isAr ? 'تعديل الفاتورة (سلع، كمية، ثمن، تاريخ)' : isFr ? 'Modifier la facture' : 'Edit Invoice'}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'تعديل' : isFr ? 'Modifier' : 'Edit'}</span>
                           </button>
                           <button
                             onClick={() => {
@@ -684,6 +729,27 @@ export const OrdersView: React.FC = () => {
         onSuccess={(message) => {
           if (settings.enableSoundEffects) playSound('success');
           setPdfFeedback({ ok: true, msg: message });
+          setTimeout(() => setPdfFeedback(null), 4500);
+        }}
+      />
+
+      {/* Full Post-Creation Invoice Editor */}
+      <EditOrderModal
+        order={editingOrder}
+        isOpen={!!editingOrder}
+        onClose={() => setEditingOrder(null)}
+        onSaved={(updated) => {
+          if (selectedReceipt?.id === updated.id) {
+            setSelectedReceipt(updated);
+          }
+          setPdfFeedback({
+            ok: true,
+            msg: isAr
+              ? `✅ تم تعديل وحفظ الفاتورة ${updated.orderNumber} (${updated.grandTotal.toFixed(2)} ${currencySymbol})`
+              : isFr
+              ? `✅ Facture ${updated.orderNumber} modifiée (${updated.grandTotal.toFixed(2)} ${currencySymbol})`
+              : `✅ Invoice ${updated.orderNumber} updated (${updated.grandTotal.toFixed(2)} ${currencySymbol})`
+          });
           setTimeout(() => setPdfFeedback(null), 4500);
         }}
       />

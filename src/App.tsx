@@ -58,6 +58,9 @@ const CustomerDisplayLauncherModal = lazy(() =>
 const QuickNewBarcodeProductModal = lazy(() =>
   import('./components/pos/QuickNewBarcodeProductModal').then((m) => ({ default: m.QuickNewBarcodeProductModal }))
 );
+const AllInvoicesModal = lazy(() =>
+  import('./components/orders/AllInvoicesModal').then((m) => ({ default: m.AllInvoicesModal }))
+);
 
 // Lazy-loaded secondary views to keep initial POS boot fast on mobile hardware
 const InventoryView = lazy(() =>
@@ -102,7 +105,6 @@ const DreamView = lazy(() =>
 const BourseHanoutView = lazy(() =>
   import('./components/bourse/BourseHanoutView').then((m) => ({ default: m.BourseHanoutView }))
 );
-import { SmartDreamGoalBanner } from './components/analytics/SmartDreamGoalBanner';
 const ShopEarView = lazy(() =>
   import('./components/shopEar/ShopEarView').then((m) => ({ default: m.ShopEarView }))
 );
@@ -149,12 +151,12 @@ import {
   AlertTriangle,
   X,
   Download,
-  BellRing,
   Zap,
   Lock,
   LayoutGrid,
   ArrowRight,
-  ArrowLeft
+  ArrowLeft,
+  Receipt
 } from 'lucide-react';
 
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
@@ -178,6 +180,7 @@ const PosMainContent: React.FC = () => {
     currentTab,
     setCurrentTab,
     products,
+    orders,
     addToCart,
     cart,
     cartSubtotal,
@@ -185,15 +188,12 @@ const PosMainContent: React.FC = () => {
     cartTaxTotal,
     cartGrandTotal,
     selectedCustomer,
-    lowStockProducts,
     language,
     isTabProtected,
     settings,
     updateSettings,
     buildFullBackupObject,
     currencySymbol,
-    notificationPermission,
-    requestNotificationPermission,
     currentShift,
     currentEmergencySession,
     closeEmergencySession
@@ -256,20 +256,9 @@ const PosMainContent: React.FC = () => {
   const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<Order | null>(null);
 
-  // Mobile cart sheet toggle
+  // Mobile cart sheet toggle & All Invoices modal
   const [showMobileCart, setShowMobileCart] = useState(false);
-
-  // Smart Dream Progress Banner toggle on main screen
-  const [isDreamBannerDismissed, setIsDreamBannerDismissed] = useState(false);
-
-  // Low stock banner dismissed state tied to current low-stock signature (auto-resets on any new stock drop)
-  const [dismissedLowStockSignature, setDismissedLowStockSignature] = useState<string>('');
-  const currentLowStockSignature = lowStockProducts
-    .map((p) => `${p.id}:${p.stock}`)
-    .sort()
-    .join('|');
-  const isBannerDismissed =
-    dismissedLowStockSignature !== '' && dismissedLowStockSignature === currentLowStockSignature;
+  const [showAllInvoicesModal, setShowAllInvoicesModal] = useState(false);
 
   // Immediate post-sale alert toast
   const [postSaleAlert, setPostSaleAlert] = useState<string | null>(null);
@@ -402,6 +391,13 @@ const PosMainContent: React.FC = () => {
     const handleOpenTheftSecurity = () => setShowTheftSecurityModal(true);
     window.addEventListener('kadi:open-theft-security', handleOpenTheftSecurity);
     return () => window.removeEventListener('kadi:open-theft-security', handleOpenTheftSecurity);
+  }, []);
+
+  // Listen for "فواتير" (All Invoices) quick modal trigger
+  useEffect(() => {
+    const handleOpenAllInvoices = () => setShowAllInvoicesModal(true);
+    window.addEventListener('kadi:open-all-invoices', handleOpenAllInvoices);
+    return () => window.removeEventListener('kadi:open-all-invoices', handleOpenAllInvoices);
   }, []);
 
   // Real-time BroadcastChannel & localStorage sync to any open Customer Display window/tab
@@ -634,8 +630,8 @@ const PosMainContent: React.FC = () => {
         </div>
       )}
 
-      {/* Persistent Download Recovery Banner for PDF / Excel inside Sandboxed iFrames */}
-      {pdfReadyToast && (
+      {/* Persistent Download Recovery Banner for PDF / Excel inside Sandboxed iFrames (suppressed on home POS) */}
+      {pdfReadyToast && currentTab !== 'pos' && (
         <div className="fixed bottom-20 lg:bottom-5 left-3 right-3 sm:right-auto sm:left-5 z-50 px-4 py-3 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white border border-emerald-500/60 shadow-2xl flex items-center gap-3 text-xs animate-in fade-in slide-in-from-bottom-2">
           <Download className="w-4 h-4 text-emerald-400 shrink-0" />
           <div className="min-w-0">
@@ -663,8 +659,8 @@ const PosMainContent: React.FC = () => {
         </div>
       )}
 
-      {/* Floating Post-Sale Critical Stock Toast */}
-      {postSaleAlert && (
+      {/* Floating Post-Sale Critical Stock Toast (hidden on home POS; shown in Bell alerts) */}
+      {postSaleAlert && currentTab !== 'pos' && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-5 py-3 bg-amber-900 text-amber-100 border border-amber-600 rounded-2xl shadow-2xl flex items-center gap-3 text-xs font-bold animate-in fade-in slide-in-from-top-2">
           <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
           <span>{postSaleAlert}</span>
@@ -677,67 +673,8 @@ const PosMainContent: React.FC = () => {
         </div>
       )}
 
-      {/* Persistent Visual Low Stock Alert Banner (Shown across all screens outside Inventory & Alerts) */}
-      {settings.enableLowStockVisualAlerts !== false &&
-        !isBannerDismissed &&
-        lowStockProducts.length > 0 &&
-        currentTab !== 'inventory' &&
-        currentTab !== 'alerts' && (
-          <div className="bg-amber-50 dark:bg-amber-950/75 border-b border-amber-200 dark:border-amber-800/80 px-2.5 sm:px-3 py-0.5 flex flex-nowrap items-center justify-between gap-1.5 text-[10px] shrink-0 transition-colors">
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-              <span className="p-0.5 rounded bg-rose-600 text-white shrink-0 animate-pulse">
-                <AlertTriangle className="w-2.5 h-2.5" />
-              </span>
-              <div className="truncate">
-                <span className="font-extrabold text-amber-950 dark:text-amber-200">
-                  {isAr
-                    ? `تنبيه المخزون (${lowStockProducts.length} منتجات): `
-                    : isFr
-                    ? `Alerte Stock (${lowStockProducts.length}): `
-                    : `Stock Alert (${lowStockProducts.length}): `}
-                </span>
-                <span className="hidden sm:inline text-amber-800 dark:text-amber-300 font-medium">
-                  {lowStockProducts
-                    .slice(0, 3)
-                    .map((p) => `${p.name} (${p.stock}/${p.lowStockThreshold})`)
-                    .join(' · ')}
-                  {lowStockProducts.length > 3 && ` +${lowStockProducts.length - 3}`}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {notificationPermission === 'default' && (
-                <button
-                  type="button"
-                  onClick={() => void requestNotificationPermission()}
-                  className="hidden sm:flex px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] items-center gap-1 transition-colors shadow-2xs"
-                >
-                  <BellRing className="w-3 h-3" />
-                  <span>{isAr ? 'تفعيل Push' : 'Enable Push'}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setCurrentTab('alerts')}
-                className="px-2 py-0.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-bold text-[10px] transition-colors shadow-2xs whitespace-nowrap"
-              >
-                {isAr ? 'عرض التنبيهات' : isFr ? 'Alertes' : 'View Alerts'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDismissedLowStockSignature(currentLowStockSignature)}
-                className="p-0.5 text-amber-700 hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-200"
-                title={isAr ? 'إخفاء مؤقتاً' : 'Dismiss'}
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-
-      {/* Active Emergency Opening Bar (only shown while emergency open is active) */}
-      {currentShift.status === 'closed' && currentEmergencySession?.status === 'open' && (
+      {/* Active Emergency Opening Bar (shown outside home POS; accessible from Bell alerts on home) */}
+      {currentTab !== 'pos' && currentShift.status === 'closed' && currentEmergencySession?.status === 'open' && (
         <div className="bg-amber-50 dark:bg-amber-950/50 border-b border-amber-300 dark:border-amber-800 px-3 py-1 flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0 text-amber-900 dark:text-amber-200 font-bold truncate">
             <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
@@ -762,14 +699,6 @@ const PosMainContent: React.FC = () => {
             <span>{isAr ? 'إغلاق بيدي' : 'Close'}</span>
           </button>
         </div>
-      )}
-
-      {/* Smart Daily Dream Goal & Proactive Tip Banner (Main Home Screen) */}
-      {currentTab === 'pos' && !isDreamBannerDismissed && (
-        <SmartDreamGoalBanner
-          variant="compact"
-          onDismiss={() => setIsDreamBannerDismissed(true)}
-        />
       )}
 
       {/* Back to Store Map Quick Bar when user navigated from the 21-section map */}
@@ -813,6 +742,8 @@ const PosMainContent: React.FC = () => {
               <CartRegister
                 onOpenCheckout={() => setShowCheckout(true)}
                 onOpenHeldTickets={() => setShowHeldTickets(true)}
+                onOpenAllInvoices={() => setShowAllInvoicesModal(true)}
+                showHeaderTitle={true}
                 onQuickCheckoutSuccess={handleCheckoutSuccess}
               />
             </div>
@@ -844,11 +775,31 @@ const PosMainContent: React.FC = () => {
                   <div className="pt-2 flex justify-center shrink-0">
                     <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
                   </div>
-                  <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center shrink-0">
-                    <span className="font-bold text-sm text-slate-900 dark:text-white">{isAr ? 'الفاتورة الحالية' : 'Current Order'}</span>
+                  <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-bold text-sm text-slate-900 dark:text-white whitespace-nowrap">
+                        {isAr ? 'الفاتورة الحالية' : isFr ? 'Facture en cours' : 'Current Order'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileCart(false);
+                          setShowAllInvoicesModal(true);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-1 shadow-2xs transition-colors shrink-0"
+                      >
+                        <Receipt className="w-3.5 h-3.5" />
+                        <span>فواتير</span>
+                        {orders.length > 0 && (
+                          <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-mono tabular-nums">
+                            {orders.length}
+                          </span>
+                        )}
+                      </button>
+                    </div>
                     <button
                       onClick={() => setShowMobileCart(false)}
-                      className="min-h-[38px] text-xs font-bold px-3 py-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                      className="min-h-[38px] text-xs font-bold px-3 py-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors shrink-0"
                     >
                       {isAr ? 'إغلاق' : 'Close'}
                     </button>
@@ -863,6 +814,11 @@ const PosMainContent: React.FC = () => {
                         setShowMobileCart(false);
                         setShowHeldTickets(true);
                       }}
+                      onOpenAllInvoices={() => {
+                        setShowMobileCart(false);
+                        setShowAllInvoicesModal(true);
+                      }}
+                      showHeaderTitle={false}
                       onQuickCheckoutSuccess={handleCheckoutSuccess}
                     />
                   </div>
@@ -926,6 +882,13 @@ const PosMainContent: React.FC = () => {
           <BarcodeScannerModal
             onClose={() => setShowBarcodeScanner(false)}
             onScanned={handleBarcodeScanned}
+          />
+        )}
+
+        {showAllInvoicesModal && (
+          <AllInvoicesModal
+            isOpen={showAllInvoicesModal}
+            onClose={() => setShowAllInvoicesModal(false)}
           />
         )}
 
@@ -1029,14 +992,16 @@ const PosMainContent: React.FC = () => {
         )}
       </Suspense>
 
-      {/* Global Real-Time Low Stock Visual Push Alert Stack */}
-      <StockAlertOverlay onNavigateInventory={() => handleProtectedTab('inventory')} />
+      {/* Global Real-Time Low Stock Visual Push Alert Stack (hidden on home POS; shown in Bell alerts) */}
+      {currentTab !== 'pos' && (
+        <StockAlertOverlay onNavigateInventory={() => handleProtectedTab('inventory')} />
+      )}
 
-      {/* Global Real-Time Anti-Theft Visual Alert & Siren Banner */}
-      <TheftAlertOverlay />
+      {/* Global Real-Time Anti-Theft Visual Alert & Siren Banner (hidden on home POS; shown in Bell alerts) */}
+      {currentTab !== 'pos' && <TheftAlertOverlay />}
 
-      {/* Global PWA Auto-Update Activation Toast */}
-      <PwaUpdateBanner />
+      {/* Global PWA Auto-Update Activation Toast (hidden on home POS) */}
+      {currentTab !== 'pos' && <PwaUpdateBanner />}
     </div>
   );
 };

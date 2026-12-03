@@ -15,7 +15,12 @@ import {
   Info
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
-import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAlerts';
+import {
+  LOSS_SALE_ERROR_MSG,
+  isPriceBelowCost,
+  parseMoroccanNumber,
+  sanitizeDecimalInput
+} from '../../utils/priceAlerts';
 
 interface PriceOverrideModalProps {
   isOpen: boolean;
@@ -94,7 +99,7 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
   const originalPrice = item.originalPrice !== undefined ? item.originalPrice : item.price;
   const costPrice = item.costPrice;
   const parsedPrice = parseMoroccanNumber(newPrice);
-  const isBelowCost = parsedPrice > 0 && parsedPrice < costPrice;
+  const isBelowCost = isPriceBelowCost(parsedPrice, costPrice);
 
   // New profit & margin calculation
   const newProfit = parsedPrice - costPrice;
@@ -126,7 +131,10 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
   };
 
   const handleSave = () => {
-    if (parsedPrice < 0) return;
+    if (parsedPrice < 0 || isBelowCost) {
+      playSound('error');
+      return;
+    }
     const finalReason = customReason.trim() ? customReason.trim() : selectedReason;
     onConfirmOverride(item.id, parsedPrice, finalReason);
     playSound('beep');
@@ -351,23 +359,44 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
 
               {/* Price Input Form */}
               <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-800 dark:text-slate-200">
-                  {t.new_price} ({currencySymbol})
-                </label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={newPrice}
-                    onChange={(e) => setNewPrice(sanitizeDecimalInput(e.target.value))}
-                    placeholder="0.00"
-                    autoFocus
-                    className="w-full text-2xl font-black px-4 py-3 bg-slate-50 dark:bg-slate-800 border-2 border-emerald-500 rounded-xl text-slate-900 dark:text-white focus:outline-hidden tabular-nums"
-                  />
-                  <span className="absolute end-4 top-1/2 -translate-y-1/2 font-bold text-sm text-slate-400 pointer-events-none">
-                    {currencySymbol}
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-bold text-slate-800 dark:text-slate-200">
+                    {t.new_price} ({currencySymbol})
+                  </label>
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-extrabold font-mono tabular-nums">
+                    {isAr ? 'ثمن الشراء:' : "Prix d'achat:"} {costPrice.toFixed(2)} {currencySymbol}
                   </span>
                 </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={newPrice}
+                      onChange={(e) => setNewPrice(sanitizeDecimalInput(e.target.value))}
+                      placeholder="0.00"
+                      autoFocus
+                      className={`w-full text-2xl font-black px-4 py-3 bg-slate-50 dark:bg-slate-800 border-2 rounded-xl focus:outline-hidden tabular-nums ${
+                        isBelowCost
+                          ? 'border-rose-600 text-rose-700 dark:text-rose-400'
+                          : 'border-emerald-500 text-slate-900 dark:text-white'
+                      }`}
+                    />
+                    <span className="absolute end-4 top-1/2 -translate-y-1/2 font-bold text-sm text-slate-400 pointer-events-none">
+                      {currencySymbol}
+                    </span>
+                  </div>
+                </div>
+
+                {isBelowCost && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-rose-600 text-white text-xs font-black flex items-center gap-2 shadow-sm"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{LOSS_SALE_ERROR_MSG}</span>
+                  </div>
+                )}
 
                 {/* Quick discount presets */}
                 <div className="flex flex-wrap gap-1.5 pt-1">
@@ -408,7 +437,7 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
                   <div>
                     <div className="font-bold">
                       {isBelowCost
-                        ? t.below_cost_warning
+                        ? LOSS_SALE_ERROR_MSG
                         : isAr
                         ? 'الربح المحسوب بعد التعديل'
                         : 'New Net Profit Margin'}
@@ -503,7 +532,7 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
               <button
                 type="button"
                 onClick={handleSave}
-                disabled={parsedPrice < 0}
+                disabled={parsedPrice < 0 || isBelowCost}
                 className="px-5 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md transition-colors flex items-center gap-1.5 disabled:opacity-50"
               >
                 <Check className="w-4 h-4" />

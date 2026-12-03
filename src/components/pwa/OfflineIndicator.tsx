@@ -15,6 +15,7 @@ import { formatFriendlySyncError } from '../../utils/firestoreSync';
 
 export const OfflineIndicator: React.FC = () => {
   const {
+    currentTab,
     language,
     isOnline,
     offlineSalesQueue,
@@ -156,6 +157,10 @@ export const OfflineIndicator: React.FC = () => {
     (cloudSyncState.hasPendingLocalChanges || cloudSyncState.hasPendingWrites ? 1 : 0);
   const lastSyncTimeLabel = formatLastSyncTime();
   const otherDevicesCount = Math.max(0, cloudSyncState.activeDevicesCount - 1);
+
+  if (currentTab === 'pos') {
+    return null;
+  }
 
   // 1) OFF: Browser offline — no network connection
   if (!isOnline) {

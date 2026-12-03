@@ -30,7 +30,15 @@ import {
   Tag,
   SlidersHorizontal,
   Calculator,
-  ClipboardList
+  ClipboardList,
+  Sparkles,
+  AlertTriangle,
+  Menu,
+  VolumeX,
+  Calendar,
+  X,
+  RefreshCw,
+  Package
 } from 'lucide-react';
 import {
   NOTEBOOK_UPDATED_EVENT,
@@ -89,7 +97,11 @@ export const Navbar: React.FC = () => {
     shopEarRequests,
     isOnline,
     cloudSyncState,
-    signInCloudSync
+    signInCloudSync,
+    offlineSalesQueue,
+    isSyncingOfflineSales,
+    forceCloudSyncNow,
+    stopActiveSecuritySiren
   } = usePos();
 
   const arrivedShopEarCount = shopEarRequests.filter((r) => r.status === 'arrived').length;
@@ -101,6 +113,8 @@ export const Navbar: React.FC = () => {
   const newRemoteOrdersCount = remoteOrders.filter((r) => r.status === 'new').length;
 
   const [showKPanel, setShowKPanel] = useState(false);
+  const [showNotificationsPopover, setShowNotificationsPopover] = useState(false);
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [showBranchDropdown, setShowBranchDropdown] = useState(false);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
   const [showPaletteDropdown, setShowPaletteDropdown] = useState(false);
@@ -156,6 +170,520 @@ export const Navbar: React.FC = () => {
   );
 
   const isEpicerieGold = activePalette.id === 'epicerie_gold';
+
+  const pinGateModalNode = (
+    <PinGateModal
+      isOpen={showPinModal}
+      onClose={() => {
+        setShowPinModal(false);
+        setPendingTab(null);
+      }}
+      onSuccess={() => {
+        if (pendingTab) {
+          setCurrentTab(pendingTab);
+          if (pendingTab === 'shifts' && sessionStorage.getItem('kadi_open_eod_modal') === '1') {
+            window.setTimeout(() => {
+              window.dispatchEvent(new CustomEvent('kadi:open-eod-closing'));
+            }, 80);
+          } else if (pendingTab === 'shifts' && sessionStorage.getItem('kadi_open_daily_report') === '1') {
+            window.setTimeout(() => {
+              window.dispatchEvent(new CustomEvent('kadi:open-daily-report'));
+            }, 80);
+          } else if (pendingTab === 'settings' && sessionStorage.getItem('kadi_settings_subtab') === 'devices') {
+            window.setTimeout(() => {
+              window.dispatchEvent(new CustomEvent('kadi:open-connected-devices'));
+            }, 80);
+          }
+          setPendingTab(null);
+        }
+      }}
+      title={
+        pendingTab === 'inventory'
+          ? (isAr ? 'المخزون محمي برقم سري' : 'Inventory Protected')
+          : pendingTab === 'shifts'
+          ? (isAr ? 'الصندوق محمي برقم سري' : 'Cash Drawer Protected')
+          : (isAr ? 'الإعدادات محمية برقم سري' : 'Settings Protected')
+      }
+      description={
+        !settings.managerPin || settings.managerPin === '1234'
+          ? isAr
+            ? 'هذا القسم محمي بكلمة مرور. أدخل الرقم السري للمدير (الافتراضي: 1234) للمتابعة.'
+            : 'Manager authorization required. Enter PIN (Default: 1234).'
+          : isAr
+          ? 'هذا القسم محمي بكلمة مرور. المرجو إدخال الرقم السري المخصص للمدير للمتابعة.'
+          : 'Manager authorization required. Enter custom Manager PIN.'
+      }
+    />
+  );
+
+  // Ultra-compact, text-free top bar on Home POS screen: ON/OFF + Star ✨ + Bell 🔔
+  if (currentTab === 'pos') {
+    const needsPriceProducts = products.filter((p) => p.needsPriceSetup);
+    const oldStockIssues = auditOldStockPrices(products);
+    const zakatAlertCount = zakatSummary.hasReachedNisab ? 1 : 0;
+    const syncIssueCount =
+      (offlineSalesQueue.length > 0 ? 1 : 0) +
+      (isOnline && cloudSyncState.isSignedIn && cloudSyncState.status === 'error' ? 1 : 0);
+    const emergencyAlertCount = currentShift.status === 'closed' && currentEmergencySession?.status === 'open' ? 1 : 0;
+    const arrivedShopEarAlertCount = arrivedShopEarCount > 0 ? 1 : 0;
+    const totalHomeAlerts =
+      oldStockIssues.length +
+      loggedPriceAlertsCount +
+      needsPriceProducts.length +
+      lowStockProducts.length +
+      expiringSoonProducts.length +
+      zakatAlertCount +
+      cpuAlerts.length +
+      unresolvedTheftAlerts.length +
+      syncIssueCount +
+      emergencyAlertCount +
+      arrivedShopEarAlertCount;
+
+    const isOnlineSynced =
+      isOnline &&
+      cloudSyncState.isSignedIn &&
+      cloudSyncState.status !== 'error' &&
+      !cloudSyncState.fromCache;
+    const isSyncingNow = isSyncingOfflineSales || cloudSyncState.status === 'syncing' || isManualSyncing;
+
+    return (
+      <>
+        <header
+          className={`sticky top-0 z-30 h-9 px-2.5 flex items-center justify-between border-b transition-colors ${
+            isEpicerieGold
+              ? 'bg-[#FDFBF7] dark:bg-slate-900 border-[#D4AF37]/35'
+              : 'bg-white/95 dark:bg-slate-900/95 border-slate-200/80 dark:border-slate-800/80'
+          }`}
+        >
+          {/* Left: Tiny ON / OFF icon (no text) + discreet desktop-only menu drawer */}
+          <div className="flex items-center gap-1.5 relative">
+            <button
+              type="button"
+              onClick={async () => {
+                setShowNotificationsPopover(false);
+                if (!isOnline) {
+                  try {
+                    sessionStorage.setItem('kadi_settings_subtab', 'devices');
+                  } catch {
+                    // ignore
+                  }
+                  handleTabClick('settings');
+                  return;
+                }
+                if (!cloudSyncState.isSignedIn || cloudSyncState.status === 'error') {
+                  setIsSigningInGoogle(true);
+                  try {
+                    await signInCloudSync();
+                  } finally {
+                    setIsSigningInGoogle(false);
+                  }
+                  return;
+                }
+                setIsManualSyncing(true);
+                try {
+                  await forceCloudSyncNow('Quick icon sync');
+                } finally {
+                  setIsManualSyncing(false);
+                }
+              }}
+              aria-label={isOnlineSynced ? 'ON' : 'OFF'}
+              title={
+                isOnlineSynced
+                  ? isAr ? 'ON — متصل ومتزامن' : 'ON — Synced'
+                  : !isOnline
+                  ? isAr ? 'OFF — بدون أنترنت' : 'OFF — Offline'
+                  : isAr ? 'OFF — غير متصل بالسحابة' : 'OFF — Sync disconnected'
+              }
+              className="relative w-7 h-7 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              {isSyncingNow || isSigningInGoogle ? (
+                <RefreshCw className="w-3.5 h-3.5 text-blue-500 animate-spin" />
+              ) : isOnlineSynced ? (
+                <Wifi className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <WifiOff className={`w-3.5 h-3.5 ${!isOnline ? 'text-rose-500' : 'text-amber-500'}`} />
+              )}
+              <span
+                className={`absolute top-1 end-1 w-1.5 h-1.5 rounded-full ${
+                  isOnlineSynced
+                    ? 'bg-emerald-500'
+                    : !isOnline
+                    ? 'bg-rose-500'
+                    : 'bg-amber-500'
+                }`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowNotificationsPopover(false);
+                setShowKPanel((prev) => !prev);
+              }}
+              aria-label={isAr ? 'القائمة' : 'Menu'}
+              className="hidden lg:inline-flex w-7 h-7 rounded-lg items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Menu className="w-3.5 h-3.5" />
+            </button>
+
+            <KExecutivePanel
+              isOpen={showKPanel}
+              onClose={() => setShowKPanel(false)}
+              onNavigate={handleTabClick}
+            />
+          </div>
+
+          {/* Right: Tiny Star ✨ (Dream Board) + Bell 🔔 (All Alerts Popover) */}
+          <div className="flex items-center gap-1.5 relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowNotificationsPopover(false);
+                setShowKPanel(false);
+                handleTabClick('dream');
+              }}
+              aria-label={isAr ? 'لوحة الحلم' : 'Dream Board'}
+              title={isAr ? 'لوحة الحلم والأرباح' : 'Dream & Profit Board'}
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors"
+            >
+              <Sparkles className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowKPanel(false);
+                setShowNotificationsPopover((prev) => !prev);
+              }}
+              aria-label={isAr ? 'التنبيهات' : 'Notifications'}
+              title={isAr ? 'التنبيهات والإشعارات' : 'Notifications'}
+              className={`relative w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
+                showNotificationsPopover
+                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Bell className={`w-4 h-4 ${isSirenActive ? 'text-rose-500 animate-bounce' : ''}`} />
+              {(totalHomeAlerts > 0 || isSirenActive) && (
+                <span className="absolute top-1 end-1 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900" />
+              )}
+            </button>
+
+            {showNotificationsPopover && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setShowNotificationsPopover(false)}
+                />
+                <div className="absolute top-full end-0 mt-1.5 z-50 w-[min(92vw,340px)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in">
+                  <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-black text-slate-900 dark:text-white">
+                      <Bell className="w-4 h-4 text-rose-500" />
+                      <span>
+                        {isAr
+                          ? `الإشعارات والتنبيهات (${totalHomeAlerts})`
+                          : isFr
+                          ? `Notifications (${totalHomeAlerts})`
+                          : `Notifications (${totalHomeAlerts})`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowNotificationsPopover(false)}
+                      className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="max-h-[65vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                    {totalHomeAlerts === 0 && !isSirenActive && (
+                      <div className="p-6 text-center text-slate-500 dark:text-slate-400 font-bold">
+                        {isAr
+                          ? '✅ لا توجد تنبيهات حالياً — كل شيء على ما يرام'
+                          : isFr
+                          ? '✅ Aucune alerte pour le moment'
+                          : '✅ No alerts right now'}
+                      </div>
+                    )}
+
+                    {isSirenActive && (
+                      <div className="p-3 bg-rose-50 dark:bg-rose-950/50 flex items-center justify-between gap-2">
+                        <span className="font-black text-rose-700 dark:text-rose-300">
+                          {isAr ? '🚨 صافرة إنذار السرقة مفعّلة!' : '🚨 Anti-theft siren active!'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => stopActiveSecuritySiren()}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-black text-[11px] flex items-center gap-1"
+                        >
+                          <VolumeX className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'إيقاف' : 'Mute'}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {unresolvedTheftAlerts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowNotificationsPopover(false);
+                          window.dispatchEvent(new CustomEvent('kadi:open-theft-security'));
+                        }}
+                        className="w-full p-3 text-start hover:bg-rose-50/70 dark:hover:bg-rose-950/30 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+                          <div className="truncate font-bold text-slate-900 dark:text-white">
+                            {isAr
+                              ? `تنبيهات الأمان والسرقة (${unresolvedTheftAlerts.length})`
+                              : `Security alerts (${unresolvedTheftAlerts.length})`}
+                          </div>
+                        </div>
+                        <span className="text-[10px] font-black text-rose-600 shrink-0">
+                          {isAr ? 'فتح' : 'Open'}
+                        </span>
+                      </button>
+                    )}
+
+                    {needsPriceProducts.map((np) => (
+                      <button
+                        key={np.id}
+                        type="button"
+                        onClick={() => {
+                          setShowNotificationsPopover(false);
+                          window.dispatchEvent(new CustomEvent('kadi:edit-product-price', { detail: np }));
+                        }}
+                        className="w-full p-3 text-start hover:bg-rose-50/70 dark:hover:bg-rose-950/30 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Tag className="w-4 h-4 text-rose-600 shrink-0" />
+                          <div className="truncate font-bold text-slate-900 dark:text-white">
+                            {np.name} — {isAr ? 'تحتاج ضبط الثمن' : 'Needs price setup'}
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black shrink-0">
+                          {isAr ? 'تعديل' : 'Fix'}
+                        </span>
+                      </button>
+                    ))}
+
+                    {(oldStockIssues.length > 0 || loggedPriceAlertsCount > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowNotificationsPopover(false);
+                          setCurrentTab('alerts');
+                        }}
+                        className="w-full p-3 text-start hover:bg-amber-50/70 dark:hover:bg-amber-950/30 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+                          <div className="truncate font-bold text-slate-900 dark:text-white">
+                            {isAr
+                              ? `تنبيهات الأثمنة والخسارة (${oldStockIssues.length + loggedPriceAlertsCount})`
+                              : `Price & loss alerts (${oldStockIssues.length + loggedPriceAlertsCount})`}
+                          </div>
+                        </div>
+                        <span className="text-[10px] font-black text-amber-600 shrink-0">
+                          {isAr ? 'عرض' : 'View'}
+                        </span>
+                      </button>
+                    )}
+
+                    {lowStockProducts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowNotificationsPopover(false);
+                          handleTabClick('inventory');
+                        }}
+                        className="w-full p-3 text-start hover:bg-amber-50/70 dark:hover:bg-amber-950/30 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
+                            <Package className="w-4 h-4 text-amber-600 shrink-0" />
+                            <span>
+                              {isAr
+                                ? `تنبيه المخزون (${lowStockProducts.length} منتجات)`
+                                : isFr
+                                ? `Alerte Stock (${lowStockProducts.length} produits)`
+                                : `Low Stock (${lowStockProducts.length} items)`}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 ps-6">
+                            {lowStockProducts.slice(0, 3).map((p) => `${p.name} (${p.stock})`).join(' · ')}
+                          </div>
+                        </div>
+                        <span className="text-[10px] font-black text-amber-600 shrink-0">
+                          {isAr ? 'المخزون' : 'Stock'}
+                        </span>
+                      </button>
+                    )}
+
+                    {expiringSoonProducts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowNotificationsPopover(false);
+                          setCurrentTab('alerts');
+                        }}
+                        className="w-full p-3 text-start hover:bg-amber-50/70 dark:hover:bg-amber-950/30 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Calendar className="w-4 h-4 text-amber-600 shrink-0" />
+                          <span className="truncate font-bold text-slate-900 dark:text-white">
+                            {isAr
+                              ? `قرب انتهاء الصلاحية (${expiringSoonProducts.length})`
+                              : `Expiring soon (${expiringSoonProducts.length})`}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-black text-amber-600 shrink-0">
+                          {isAr ? 'عرض' : 'View'}
+                        </span>
+                      </button>
+                    )}
+
+                    {cpuAlerts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowNotificationsPopover(false);
+                          handleTabClick('cpu_tax');
+                        }}
+                        className="w-full p-3 text-start hover:bg-amber-50/70 dark:hover:bg-amber-950/30 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                          <span className="truncate font-bold text-slate-900 dark:text-white">
+                            {isAr ? `تنبيهات الضريبة CPU (${cpuAlerts.length})` : `CPU Tax Alerts (${cpuAlerts.length})`}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-black text-amber-600 shrink-0">
+                          {isAr ? 'عرض' : 'View'}
+                        </span>
+                      </button>
+                    )}
+
+                    {zakatAlertCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowNotificationsPopover(false);
+                          setCurrentTab('alerts');
+                        }}
+                        className="w-full p-3 text-start hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span className="truncate font-bold text-slate-900 dark:text-white">
+                            {isAr ? 'بلغ المال نصاب الزكاة' : 'Zakat Nisab Reached'}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-black text-emerald-600 shrink-0">
+                          {isAr ? 'عرض' : 'View'}
+                        </span>
+                      </button>
+                    )}
+
+                    {arrivedShopEarCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowNotificationsPopover(false);
+                          handleTabClick('shop_ear');
+                        }}
+                        className="w-full p-3 text-start hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Ear className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span className="truncate font-bold text-slate-900 dark:text-white">
+                            {isAr
+                              ? `ودن الحانوت: وصلت ${arrivedShopEarCount} سلع`
+                              : `Shop Ear: ${arrivedShopEarCount} arrived`}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-black text-emerald-600 shrink-0">
+                          {isAr ? 'فتح' : 'Open'}
+                        </span>
+                      </button>
+                    )}
+
+                    {emergencyAlertCount > 0 && (
+                      <div className="p-3 bg-amber-50/60 dark:bg-amber-950/40 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Zap className="w-4 h-4 text-amber-600 shrink-0" />
+                          <span className="truncate font-bold text-amber-900 dark:text-amber-200">
+                            {isAr ? 'الفتح الاستعجالي للصندوق مفعّل' : 'Emergency open active'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeEmergencySession();
+                            setShowNotificationsPopover(false);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-black shrink-0"
+                        >
+                          {isAr ? 'إغلاق' : 'Close'}
+                        </button>
+                      </div>
+                    )}
+
+                    {syncIssueCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowNotificationsPopover(false);
+                          try {
+                            sessionStorage.setItem('kadi_settings_subtab', 'devices');
+                          } catch {
+                            // ignore
+                          }
+                          handleTabClick('settings');
+                        }}
+                        className="w-full p-3 text-start hover:bg-blue-50/70 dark:hover:bg-blue-950/30 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
+                          <span className="truncate font-bold text-slate-900 dark:text-white">
+                            {offlineSalesQueue.length > 0
+                              ? isAr
+                                ? `${offlineSalesQueue.length} فواتير بانتظار المزامنة`
+                                : `${offlineSalesQueue.length} queued offline sales`
+                              : isAr
+                              ? 'تحتاج مراجعة مزامنة السحابة'
+                              : 'Cloud sync attention needed'}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-black text-blue-600 shrink-0">
+                          {isAr ? 'تفاصيل' : 'Details'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowNotificationsPopover(false);
+                        setCurrentTab('alerts');
+                      }}
+                      className="w-full py-2 rounded-xl bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white text-xs font-black transition-colors"
+                    >
+                      {isAr ? 'فتح مركز التنبيهات الكامل' : isFr ? 'Voir toutes les alertes' : 'Open Full Alerts Center'}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </header>
+        {pinGateModalNode}
+      </>
+    );
+  }
 
   return (
     <header
@@ -1195,49 +1723,7 @@ export const Navbar: React.FC = () => {
         )}
       </div>
 
-      {/* PIN Gate Modal for protected tab navigation */}
-      <PinGateModal
-        isOpen={showPinModal}
-        onClose={() => {
-          setShowPinModal(false);
-          setPendingTab(null);
-        }}
-        onSuccess={() => {
-          if (pendingTab) {
-            setCurrentTab(pendingTab);
-            if (pendingTab === 'shifts' && sessionStorage.getItem('kadi_open_eod_modal') === '1') {
-              window.setTimeout(() => {
-                window.dispatchEvent(new CustomEvent('kadi:open-eod-closing'));
-              }, 80);
-            } else if (pendingTab === 'shifts' && sessionStorage.getItem('kadi_open_daily_report') === '1') {
-              window.setTimeout(() => {
-                window.dispatchEvent(new CustomEvent('kadi:open-daily-report'));
-              }, 80);
-            } else if (pendingTab === 'settings' && sessionStorage.getItem('kadi_settings_subtab') === 'devices') {
-              window.setTimeout(() => {
-                window.dispatchEvent(new CustomEvent('kadi:open-connected-devices'));
-              }, 80);
-            }
-            setPendingTab(null);
-          }
-        }}
-        title={
-          pendingTab === 'inventory'
-            ? (isAr ? 'المخزون محمي برقم سري' : 'Inventory Protected')
-            : pendingTab === 'shifts'
-            ? (isAr ? 'الصندوق محمي برقم سري' : 'Cash Drawer Protected')
-            : (isAr ? 'الإعدادات محمية برقم سري' : 'Settings Protected')
-        }
-        description={
-          !settings.managerPin || settings.managerPin === '1234'
-            ? isAr
-              ? 'هذا القسم محمي بكلمة مرور. أدخل الرقم السري للمدير (الافتراضي: 1234) للمتابعة.'
-              : 'Manager authorization required. Enter PIN (Default: 1234).'
-            : isAr
-            ? 'هذا القسم محمي بكلمة مرور. المرجو إدخال الرقم السري المخصص للمدير للمتابعة.'
-            : 'Manager authorization required. Enter custom Manager PIN.'
-        }
-      />
+      {pinGateModalNode}
     </header>
   );
 };

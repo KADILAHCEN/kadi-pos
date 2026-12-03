@@ -726,6 +726,14 @@ class BluetoothPrinterManager {
         new Date().toLocaleDateString(isAr ? 'ar-MA' : 'fr-FR')
       );
       y += lineH;
+      if (data.isFilteredByPeriod) {
+        drawRow(
+          isAr ? 'الفترة:' : 'Période:',
+          `${data.periodStart || '...'} -> ${data.periodEnd || '...'}`,
+          true
+        );
+        y += lineH;
+      }
 
       drawDash();
       y += lineH;
