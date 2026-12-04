@@ -115,12 +115,7 @@ export const INITIAL_BRANCH_PRODUCT_TEMPLATES: Array<{
   id: string;
   name: string;
   stock: number;
-}> = [
-  { id: 'aicha', name: 'مطيشة عائشة', stock: 94 },
-  { id: 'hommos', name: 'حمص', stock: 50 },
-  { id: 'sanida', name: 'سنيدة', stock: 80 },
-  { id: 'halib', name: 'حليب', stock: 30 }
-];
+}> = [];
 
 const LOCAL_STORE_PREFIX = 'kadi_branch_rtdb_v1_';
 const ACTIVE_BRANCH_KEY_STORAGE = 'kadi_rtdb_active_branch_key';
@@ -436,7 +431,7 @@ function normalizeRtdbProducts(
   rawProducts: unknown
 ): Record<string, BranchProductItem> {
   if (!rawProducts || typeof rawProducts !== 'object') {
-    return buildDefaultProductsMap();
+    return {};
   }
   const out: Record<string, BranchProductItem> = {};
   Object.entries(rawProducts as Record<string, unknown>).forEach(([id, val]) => {
@@ -451,7 +446,7 @@ function normalizeRtdbProducts(
       updatedByDevice: item.updatedByDevice
     };
   });
-  return Object.keys(out).length > 0 ? out : buildDefaultProductsMap();
+  return out;
 }
 
 function normalizeRtdbSales(rawSales: unknown): BranchSaleEntry[] {

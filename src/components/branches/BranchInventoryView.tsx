@@ -261,15 +261,7 @@ export const BranchInventoryView: React.FC = () => {
   };
 
   const orderedProducts = useMemo(() => {
-    const priorityOrder = ['aicha', 'hommos', 'sanida', 'halib'];
-    return Object.values(snapshot.products).sort((a, b) => {
-      const ia = priorityOrder.indexOf(a.id);
-      const ib = priorityOrder.indexOf(b.id);
-      if (ia !== -1 && ib !== -1) return ia - ib;
-      if (ia !== -1) return -1;
-      if (ib !== -1) return 1;
-      return a.name.localeCompare(b.name, 'ar');
-    });
+    return Object.values(snapshot.products).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   }, [snapshot.products]);
 
   const branchSalesOnly = useMemo(
@@ -566,6 +558,24 @@ export const BranchInventoryView: React.FC = () => {
       )}
 
       {/* Main Products Grid — Giant Arabic Cards & Big -1 / +1 Buttons */}
+      {orderedProducts.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-3">
+          <div className="text-base font-black text-slate-800 dark:text-slate-100">
+            لا توجد سلع مسجلة في {branchConfig.labelAr} حالياً
+          </div>
+          <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+            أضف أول سلعة لهذا الفرع لبدء تتبع المخزون والمبيعات بين الأجهزة.
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowAddForm(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+          >
+            <Plus className="w-4 h-4" />
+            <span>إضافة سلعة جديدة</span>
+          </button>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {orderedProducts.map((prod) => {
           const isOut = prod.stock <= 0;
@@ -652,6 +662,7 @@ export const BranchInventoryView: React.FC = () => {
           );
         })}
       </div>
+      )}
 
       {/* Active Branch Devices (2 devices) + Branch-Only Sales History Log */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1024,10 +1035,10 @@ export const BranchInventoryView: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-base font-black text-rose-700 dark:text-rose-300">
-                      تأكيد إرجاع المخزون للأصل
+                      تأكيد تفريغ مخزون الفرع
                     </h4>
                     <p className="text-xs font-bold text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-                      متأكد بغيتي ترجع مخزون {branchConfig.labelAr} كامل للأصل (94/50/80/30)؟ هادشي ما كيرجعش!
+                      متأكد بغيتي تفرّغ سلع مخزون {branchConfig.labelAr} بالكامل؟ هادشي ما كيرجعش!
                     </p>
                   </div>
                 </div>
@@ -1051,12 +1062,12 @@ export const BranchInventoryView: React.FC = () => {
                       setResetModalStep('closed');
                       setResetPinInput('');
                       setResetPinError(null);
-                      showToast(`تم إرجاع مخزون ${branchConfig.labelAr} للأصل ✅`);
+                      showToast(`تم تفريغ مخزون ${branchConfig.labelAr} ✅`);
                     }}
                     className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-1.5"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>نعم، رجع المخزون</span>
+                    <span>نعم، فرّغ المخزون</span>
                   </button>
                 </div>
               </div>

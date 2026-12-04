@@ -36,7 +36,7 @@ import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
 import { parseMoroccanNumber, recordPriceAlert, sanitizeDecimalInput } from '../../utils/priceAlerts';
 import { RetailProductSearchSelect } from './RetailProductSearchSelect';
-import { PRESET_GROCERY_IMAGES, resolveProductImageUrl } from '../../utils/productImages';
+import { resolveProductImageUrl } from '../../utils/productImages';
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -78,11 +78,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     { name: 'Dark Slate', hex: '#334155' }
   ];
 
-  // Commercial Real Images (bundled via Vite)
-  const sampleImages = PRESET_GROCERY_IMAGES.map((item) => ({
-    label: isAr ? item.labelAr : item.labelFr,
-    url: item.url
-  }));
 
   // Loyverse Form State
   const [name, setName] = useState('');
@@ -1434,40 +1429,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     />
                   </div>
                 )}
-
-                {/* Pre-made Moroccan Grocery Images */}
-                <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
-                  <span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                    {isAr ? 'أو اختر صورة جاهزة للمنتجات المغربية:' : 'Or choose a ready Moroccan grocery photo:'}
-                  </span>
-                  <div className="grid grid-cols-5 gap-2">
-                    {sampleImages.map((img) => {
-                      const isSelected = !customCapturedImage && selectedImage === img.url;
-                      return (
-                        <button
-                          key={img.url}
-                          type="button"
-                          onClick={() => {
-                            setCustomCapturedImage(null);
-                            setSelectedImage(img.url);
-                          }}
-                          className={`relative rounded-xl overflow-hidden aspect-square border-2 transition-all ${
-                            isSelected
-                              ? 'border-emerald-600 shadow-md ring-2 ring-emerald-500/30 scale-102'
-                              : 'border-slate-200 dark:border-slate-700 opacity-60 hover:opacity-100'
-                          }`}
-                        >
-                          <img src={img.url} alt={img.label} className="w-full h-full object-cover" />
-                          {isSelected && (
-                            <div className="absolute inset-0 bg-emerald-600/30 flex items-center justify-center">
-                              <Check className="w-5 h-5 text-white stroke-[3]" />
-                            </div>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
               </div>
             ) : (
               /* Loyverse Signature Color Palette */

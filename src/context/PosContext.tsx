@@ -128,6 +128,16 @@ import { getExpenseCategoryLabel, getLocalTodayYMD } from '../utils/expenses';
 import { addBatchFefo, deductStockFefo } from '../utils/fefoBatches';
 import { matchEntityByName } from '../utils/darijaVoiceParser';
 import { generate2000MoroccanProducts } from '../utils/catalogGenerator';
+
+const sanitizeCategoryImages = (cats: Category[]): Category[] =>
+  cats.map((c) => {
+    if (!c.image) return c;
+    const cleanImg = normalizeProductImageSrc(c.image);
+    if (cleanImg === c.image) return c;
+    if (cleanImg) return { ...c, image: cleanImg };
+    const { image: _dropped, ...rest } = c;
+    return rest as Category;
+  });
 import { calculateTradeZakatSummary, ZakatSummary } from '../utils/zakat';
 import {
   buildProductCostMap,
@@ -1662,6 +1672,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           } else if (!hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories)) {
             resolvedCats = initialCategories;
           }
+          resolvedCats = sanitizeCategoryImages(resolvedCats);
           setCategories(resolvedCats);
           markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories);
           safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(resolvedCats));
@@ -8211,7 +8222,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     let restoredCategories = latestCategoriesRef.current;
     if (data.categories && Array.isArray(data.categories)) {
-      restoredCategories = data.categories as Category[];
+      restoredCategories = sanitizeCategoryImages(data.categories as Category[]);
       latestCategoriesRef.current = restoredCategories;
       setCategories(restoredCategories);
       idbWrites.push(saveCategoriesToIndexedDB(restoredCategories));
@@ -8807,10 +8818,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       let restoredCategories = 0;
       if (catById.size > 0 || catByName.size > 0) {
         const nextCats = categories.map((c) => {
-          const matchImg =
+          const rawMatchImg =
             catById.get(c.id) ||
             catByName.get(c.name.trim().toLowerCase()) ||
             (c.nameEn ? catByName.get(c.nameEn.trim().toLowerCase()) : undefined);
+          const matchImg = normalizeProductImageSrc(rawMatchImg);
           if (!matchImg || c.image === matchImg) return c;
           restoredCategories++;
           return { ...c, image: matchImg };
@@ -9906,8 +9918,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             void saveCreditTransactionsToIndexedDB(merged.creditTransactions);
           }
           if (catChanged && merged.categories) {
-            setCategories(merged.categories);
-            void saveCategoriesToIndexedDB(merged.categories);
+            const cleanCats = sanitizeCategoryImages(merged.categories);
+            setCategories(cleanCats);
+            void saveCategoriesToIndexedDB(cleanCats);
           }
           if (expChanged && merged.expenses) {
             setExpenses(merged.expenses);

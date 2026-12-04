@@ -39,7 +39,7 @@ import {
   sortBatchesFefo
 } from '../../utils/fefoBatches';
 import { RetailProductSearchSelect } from './RetailProductSearchSelect';
-import { PRESET_GROCERY_IMAGES, resolveProductImageUrl } from '../../utils/productImages';
+import { resolveProductImageUrl } from '../../utils/productImages';
 import { ProductImageThumb } from './ProductImageThumb';
 
 interface EditProductModalProps {
@@ -58,10 +58,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
-  const sampleImages = PRESET_GROCERY_IMAGES.map((item) => ({
-    label: isAr ? item.labelAr : item.labelFr,
-    url: item.url
-  }));
 
   const paletteColors = ['#059669', '#2563EB', '#D97706', '#DC2626', '#7C3AED', '#DB2777', '#0D9488', '#475569'];
 
@@ -1077,34 +1073,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                       accept="image/*"
                       className="hidden"
                     />
-                  </div>
-                </div>
-
-                {/* Moroccan Presets */}
-                <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
-                  <span className="block text-[11px] font-semibold text-slate-500 mb-2">
-                    {isAr ? 'أو اختر من صور المواد الغذائية الجاهزة:' : 'Or choose preset photo:'}
-                  </span>
-                  <div className="grid grid-cols-5 gap-2">
-                    {sampleImages.map((img) => (
-                      <button
-                        key={img.url}
-                        type="button"
-                        onClick={() => setImage(img.url)}
-                        className={`relative rounded-xl overflow-hidden aspect-square border-2 transition-all ${
-                          image === img.url
-                            ? 'border-emerald-600 ring-2 ring-emerald-500/30 scale-105'
-                            : 'border-slate-200 dark:border-slate-700 opacity-70 hover:opacity-100'
-                        }`}
-                      >
-                        <img src={img.url} alt={img.label} className="w-full h-full object-cover" />
-                        {image === img.url && (
-                          <div className="absolute inset-0 bg-emerald-600/30 flex items-center justify-center">
-                            <Check className="w-5 h-5 text-white stroke-[3]" />
-                          </div>
-                        )}
-                      </button>
-                    ))}
                   </div>
                 </div>
               </div>

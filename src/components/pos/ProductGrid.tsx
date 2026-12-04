@@ -917,21 +917,14 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                {cat.image ? (
-                  <img
-                    src={cat.image}
-                    alt={cat.name}
-                    referrerPolicy="no-referrer"
-                    className="w-5 h-5 object-cover rounded shrink-0 border border-slate-100 dark:border-slate-800"
-                  />
-                ) : (
-                  <div
-                    className="w-5 h-5 rounded flex items-center justify-center text-white shrink-0 font-bold"
-                    style={{ backgroundColor: cat.color || '#059669' }}
-                  >
-                    <Layers className="w-3 h-3" />
-                  </div>
-                )}
+                <ProductImageThumb
+                  src={cat.image}
+                  alt={cat.name}
+                  color={cat.color || '#059669'}
+                  fallbackIcon={<Layers className="w-3 h-3" />}
+                  className="w-5 h-5 object-cover rounded shrink-0 border border-slate-100 dark:border-slate-800"
+                  fallbackClassName="w-5 h-5 rounded flex items-center justify-center text-white shrink-0 font-bold"
+                />
                 <span className={`text-[11px] font-bold whitespace-nowrap ${isSelected ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-800 dark:text-slate-200'}`}>
                   {isAr ? cat.name : (isFr ? (cat.nameEn || cat.name) : cat.nameEn)}
                 </span>

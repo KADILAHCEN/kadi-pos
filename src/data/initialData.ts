@@ -1,6 +1,5 @@
 import { Category, Customer, Product, Shift, StoreSettings, Branch, BranchTransfer, AppUser, ActivityLogItem, CreditTransaction, TheftAlertSettings } from '../types';
 import { DEFAULT_CPU_SETTINGS } from '../utils/cpuTax';
-import { BUNDLED_GROCERY_IMAGES } from '../utils/productImages';
 
 export const initialCategories: Category[] = [
   { id: 'cat-all', name: 'جميع المواد الغذائية', nameEn: 'Tous les produits', iconName: 'Grid' },
@@ -9,40 +8,35 @@ export const initialCategories: Category[] = [
     name: 'زيوت ومواد دهنية',
     nameEn: 'Huiles & Matières Grasses',
     iconName: 'Droplet',
-    color: '#059669',
-    image: BUNDLED_GROCERY_IMAGES.oliveOil
+    color: '#059669'
   },
   {
     id: 'cat-tea-sugar',
     name: 'شاي، سكر ومشروبات',
     nameEn: 'Thé, Sucre & Boissons',
     iconName: 'Coffee',
-    color: '#0284C7',
-    image: BUNDLED_GROCERY_IMAGES.moroccanTea
+    color: '#0284C7'
   },
   {
     id: 'cat-flour-couscous',
     name: 'دقيق، كسكس وبقوليات',
     nameEn: 'Farines, Couscous & Légumes Secs',
     iconName: 'Wheat',
-    color: '#D97706',
-    image: BUNDLED_GROCERY_IMAGES.couscousGrains
+    color: '#D97706'
   },
   {
     id: 'cat-dairy',
     name: 'ألبان، أجبان ومشتقاتها',
     nameEn: 'Produits Laitiers & Fromages',
     iconName: 'Milk',
-    color: '#3B82F6',
-    image: BUNDLED_GROCERY_IMAGES.dairyCheese
+    color: '#3B82F6'
   },
   {
     id: 'cat-canned',
     name: 'معلبات، صلصات وتوابل',
     nameEn: 'Conserves, Sauces & Épices',
     iconName: 'Package',
-    color: '#DC2626',
-    image: BUNDLED_GROCERY_IMAGES.cannedSardines
+    color: '#DC2626'
   }
 ];
 
@@ -329,109 +323,6 @@ export const initialBranches: Branch[] = [
   }
 ];
 
-export const initialTransfers: BranchTransfer[] = [
-  {
-    id: 'tr-1',
-    transferNumber: 'TR-101',
-    date: new Date(Date.now() - 36 * 3600 * 1000).toISOString(),
-    fromBranchId: 'branch-sefrou-main',
-    fromBranchName: 'فرع صفرو - باب المقام (الرئيسي)',
-    toBranchId: 'branch-sefrou-bensffar',
-    toBranchName: 'فرع صفرو - حي بن صفار (طريق فاس)',
-    productId: 'prod-1',
-    productName: 'زيت زيتون واد سوس بكر ممتاز (1 لتر)',
-    quantity: 15,
-    unit: 'liter',
-    status: 'completed',
-    notes: 'إمداد فرع بن صفار بنقص زيت الزيتون',
-    createdBy: 'الحاج التهامي'
-  },
-  {
-    id: 'tr-2',
-    transferNumber: 'TR-102',
-    date: new Date(Date.now() - 12 * 3600 * 1000).toISOString(),
-    fromBranchId: 'branch-sefrou-main',
-    fromBranchName: 'فرع صفرو - باب المقام (الرئيسي)',
-    toBranchId: 'branch-fes-saada',
-    toBranchName: 'فرع فاس - المدينة الجديدة (حي السعادة)',
-    productId: 'prod-4',
-    productName: 'شاي أخضر الصويري ممتاز (200g)',
-    quantity: 30,
-    unit: 'piece',
-    status: 'completed',
-    notes: 'شحنة أتاي الصويري الأسبوعية لفرع فاس',
-    createdBy: 'الحاج التهامي'
-  }
-];
+export const initialTransfers: BranchTransfer[] = [];
 
-export const initialActivityLogs: ActivityLogItem[] = [
-  {
-    id: 'log-1',
-    timestamp: new Date(Date.now() - 35 * 60 * 1000).toISOString(),
-    category: 'auth_login',
-    title: 'تسجيل دخول: الحاج رشيد (المدير)',
-    description: 'تسجيل الدخول إلى نقطة البيع بصلاحيات الإدارة الكاملة',
-    actor: 'الحاج رشيد',
-    actorRole: 'manager',
-    severity: 'info'
-  },
-  {
-    id: 'log-2',
-    timestamp: new Date(Date.now() - 85 * 60 * 1000).toISOString(),
-    category: 'sale_large',
-    title: 'إتمام عملية بيع كبرى (340.00 د.م)',
-    description: 'فاتورة #KD-1024 بقيمة إجمالية 340.00 د.م (8 مواد غذائية متنوعة)',
-    actor: 'أمين التازي',
-    actorRole: 'cashier',
-    amount: 340.0,
-    severity: 'success',
-    metadata: {
-      orderNumber: '#KD-1024',
-      details: 'طريقة الدفع: نقداً - العميل: الحاج التهامي السملالي'
-    }
-  },
-  {
-    id: 'log-3',
-    timestamp: new Date(Date.now() - 4 * 3600 * 1000).toISOString(),
-    category: 'inventory_major',
-    title: 'توريد جوهري في المخزون (+50 لتر)',
-    description: 'توريد وتحديث رصيد زيت زيتون واد سوس بكر ممتاز بمقدار +50 لتر (الرصيد الجديد: 62 لتر)',
-    actor: 'الحاج رشيد',
-    actorRole: 'manager',
-    severity: 'warning',
-    metadata: {
-      productName: 'زيت زيتون واد سوس بكر ممتاز (1 لتر)',
-      quantityChange: 50,
-      previousStock: 12,
-      newStock: 62,
-      details: 'فاتورة المورد #SUP-882'
-    }
-  },
-  {
-    id: 'log-4',
-    timestamp: new Date(Date.now() - 18 * 3600 * 1000).toISOString(),
-    category: 'auth_login',
-    title: 'تسجيل دخول: أمين التازي (كاشير)',
-    description: 'بدء مناوبة العمل وجلسة الكاشير الصباحية',
-    actor: 'أمين التازي',
-    actorRole: 'cashier',
-    severity: 'info'
-  },
-  {
-    id: 'log-5',
-    timestamp: new Date(Date.now() - 26 * 3600 * 1000).toISOString(),
-    category: 'inventory_major',
-    title: 'تسجيل إتلاف مخزون (-5 حبات)',
-    description: 'إتلاف -5 حبات حليب سنطرال معقم طازج UHT لانتهاء الصلاحية',
-    actor: 'الحاج رشيد',
-    actorRole: 'manager',
-    severity: 'warning',
-    metadata: {
-      productName: 'حليب سنطرال معقم طازج UHT (1 لتر)',
-      quantityChange: -5,
-      previousStock: 50,
-      newStock: 45,
-      details: 'جرد أسبوعي دوري لتواريخ الصلاحية'
-    }
-  }
-];
+export const initialActivityLogs: ActivityLogItem[] = [];

@@ -884,6 +884,12 @@ export function hydrateProductsWithImageVault(
       }
     }
 
+    if (p.image) {
+      anyChanged = true;
+      const { image: _droppedLegacy, ...rest } = p;
+      return rest as Product;
+    }
+
     return p;
   });
 

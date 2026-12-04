@@ -33,7 +33,6 @@ import {
 } from '../posLedgerMath';
 import { computeExpenseMetrics, getLocalTodayYMD, toLocalDateYMD } from '../expenses';
 import {
-  BUNDLED_GROCERY_IMAGES,
   resolveProductImageUrl,
   normalizeProductImageSrc
 } from '../productImages';
@@ -1478,20 +1477,21 @@ describe('Stock classification, per-item breakdown reconciliation & date localiz
 });
 
 describe('Product Image resolver & per-ID Image Vault protection', () => {
-  it('resolves legacy /src/assets/images/... paths to Vite-bundled URLs while preserving data URLs', () => {
+  it('strips removed legacy default /src/assets/images/... paths while preserving user data URLs', () => {
     expect(
       resolveProductImageUrl('/src/assets/images/grocery_olive_oil_1794130799863.jpg')
-    ).toBe(BUNDLED_GROCERY_IMAGES.oliveOil);
+    ).toBe('');
     expect(
       resolveProductImageUrl('grocery_moroccan_tea_1794130814562.jpg')
-    ).toBe(BUNDLED_GROCERY_IMAGES.moroccanTea);
+    ).toBe('');
     expect(resolveProductImageUrl('  data:image/jpeg;base64,ABC==  ')).toBe(
       'data:image/jpeg;base64,ABC=='
     );
+    expect(normalizeProductImageSrc('/src/assets/images/grocery_olive_oil_1794130799863.jpg')).toBeUndefined();
     expect(normalizeProductImageSrc('   ')).toBeUndefined();
   });
 
-  it('restores stripped images strictly by product.id, resolves legacy paths, and honors intentional removal timestamps', () => {
+  it('restores stripped user images strictly by product.id, strips legacy default paths, and honors intentional removal timestamps', () => {
     let vault: ProductImagesVault = {};
     const upsertRes = applyVaultUpsertInMemory(vault, [
       { productId: 'p_cam', image: 'data:image/jpeg;base64,CAM_PHOTO_1', updatedAt: 1000 },
@@ -1529,7 +1529,7 @@ describe('Product Image resolver & per-ID Image Vault protection', () => {
     const hydrated = hydrateProductsWithImageVault(compactedProducts, vault);
     expect(hydrated.find((p) => p.id === 'p_cam')?.image).toBe('data:image/jpeg;base64,CAM_PHOTO_1');
     expect(hydrated.find((p) => p.id === 'p_other')?.image).toBe('data:image/jpeg;base64,OTHER_PHOTO_2');
-    expect(hydrated.find((p) => p.id === 'p_legacy')?.image).toBe(BUNDLED_GROCERY_IMAGES.oliveOil);
+    expect(hydrated.find((p) => p.id === 'p_legacy')?.image).toBeUndefined();
     expect(hydrated.find((p) => p.id === 'p_blank')?.image).toBeUndefined();
 
     // Intentional removal at t=2000 must suppress stale image from t=1500

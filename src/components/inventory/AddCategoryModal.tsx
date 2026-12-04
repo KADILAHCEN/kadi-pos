@@ -21,7 +21,7 @@ import {
 import { playSound } from '../../utils/audio';
 import { compressImageFile } from '../../utils/imageUtils';
 import { ProductCameraModal } from '../pos/ProductCameraModal';
-import { PRESET_GROCERY_IMAGES, resolveProductImageUrl } from '../../utils/productImages';
+import { resolveProductImageUrl } from '../../utils/productImages';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
 
 interface AddCategoryModalProps {
@@ -74,10 +74,6 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
     }
   }, [isOpen, initialTab]);
 
-  const sampleCategoryImages = PRESET_GROCERY_IMAGES.map((item) => ({
-    label: isAr ? item.labelAr : item.labelFr,
-    url: item.url
-  }));
 
   const categoryColors = [
     '#059669', // Emerald
@@ -431,38 +427,6 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                 onChange={handleImageFileChange}
                 className="hidden"
               />
-
-              {/* Moroccan Presets Gallery */}
-              <div className="space-y-1.5 pt-1 border-t border-emerald-200/50 dark:border-emerald-900/30">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                  {isAr ? 'أو اختر من صور المواد الغذائية المغربية الجاهزة:' : 'Or choose grocery preset:'}
-                </span>
-                <div className="grid grid-cols-5 gap-1.5">
-                  {sampleCategoryImages.map((s, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => {
-                        setSelectedImage(s.url);
-                        playSound('click');
-                      }}
-                      className={`relative aspect-square rounded-xl overflow-hidden border-2 transition-all ${
-                        selectedImage === s.url
-                          ? 'border-emerald-600 ring-2 ring-emerald-500/40 scale-105 shadow-sm'
-                          : 'border-slate-200 dark:border-slate-700 opacity-70 hover:opacity-100'
-                      }`}
-                      title={s.label}
-                    >
-                      <img src={s.url} alt={s.label} className="w-full h-full object-cover" />
-                      {selectedImage === s.url && (
-                        <div className="absolute inset-0 bg-emerald-600/30 flex items-center justify-center">
-                          <Check className="w-4 h-4 text-white stroke-[3]" />
-                        </div>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
             </div>
 
             {/* Color Badge Palette */}

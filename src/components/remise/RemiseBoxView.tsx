@@ -52,16 +52,7 @@ const FIXED_VENDORS_MAP: Record<string, { name: string; code: string }> = {
   OMAR: { name: 'فندور OMAR', code: '-' }
 };
 
-const CORE_REMISE_PRODUCTS = [
-  'LEVURE IDEAL 100 SAC',
-  'LEVURE IDEAL 50 SAC',
-  'CACAO SPECIAL',
-  'SUCRE VANILLINE',
-  'ETUI SUCRE',
-  'SUCRE MORCEAUX',
-  'FARINE',
-  'HUILE'
-] as const;
+const CORE_REMISE_PRODUCTS: readonly string[] = [];
 
 interface InvoiceLineDraft {
   id: string;
@@ -73,7 +64,7 @@ interface InvoiceLineDraft {
 }
 
 const createLineFromPreset = (
-  selectedOption: string = CORE_REMISE_PRODUCTS[0],
+  selectedOption: string = OTHER_PRODUCT_VALUE,
   qty = '1',
   brut = '',
   net = '',
@@ -88,10 +79,7 @@ const createLineFromPreset = (
 });
 
 const createInitialExampleLines = (): InvoiceLineDraft[] => [
-  createLineFromPreset('LEVURE IDEAL 100 SAC', '7', '273', '252.01'),
-  createLineFromPreset('CACAO SPECIAL', '15', '118.5', '118.5'),
-  createLineFromPreset('SUCRE VANILLINE', '1', '39', '36'),
-  createLineFromPreset('ETUI SUCRE', '15', '105', '105')
+  createLineFromPreset(OTHER_PRODUCT_VALUE, '1', '', '')
 ];
 
 const getLineProductName = (line: InvoiceLineDraft): string =>
