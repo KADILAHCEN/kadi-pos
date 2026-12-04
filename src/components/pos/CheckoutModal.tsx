@@ -224,22 +224,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
         </div>
 
         {/* Total Banner */}
-        <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
+        <div className="px-6 py-4 bg-white text-black font-bold border-t border-gray-300 border-b border-gray-200 flex items-center justify-between shrink-0">
           <div>
-            <div className="text-xs text-slate-400 font-medium">{t.total_to_pay}</div>
+            <div className="text-xs text-black font-bold">{t.total_to_pay}</div>
             <div className="flex items-baseline gap-2.5 flex-wrap">
-              <div className="text-3xl font-black font-mono tracking-tight tabular-nums text-emerald-400">
+              <div className="text-3xl font-black font-mono tracking-tight tabular-nums text-black">
                 {payableTotal.toFixed(2)}{' '}
-                <span className="text-lg font-sans text-white">{currencySymbol}</span>
+                <span className="text-lg font-sans font-bold text-black">{currencySymbol}</span>
               </div>
               {loyaltyDiscount > 0 && (
-                <span className="text-xs font-mono text-slate-400 line-through">
+                <span className="text-xs font-mono font-bold text-gray-600 line-through">
                   {cartGrandTotal.toFixed(2)} {currencySymbol}
                 </span>
               )}
             </div>
             {loyaltyDiscount > 0 && (
-              <div className="text-[11px] font-bold text-amber-300 mt-0.5">
+              <div className="text-[11px] font-bold text-black mt-0.5">
                 {isAr
                   ? `خصم نقاط الولاء: -${loyaltyDiscount.toFixed(2)} ${currencySymbol} (${clampedPointsToRedeem} نقطة)`
                   : `Loyalty discount: -${loyaltyDiscount.toFixed(2)} ${currencySymbol} (${clampedPointsToRedeem} pts)`}
@@ -249,8 +249,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
 
           {method === 'cash' && (
             <div className="text-right rtl:text-left">
-              <div className="text-xs text-slate-400 font-medium">{t.change_due}</div>
-              <div className="text-2xl font-black font-mono tabular-nums text-amber-400">
+              <div className="text-xs text-black font-bold">{t.change_due}</div>
+              <div className="text-2xl font-black font-mono tabular-nums text-black">
                 {changeDue.toFixed(2)} {currencySymbol}
               </div>
             </div>

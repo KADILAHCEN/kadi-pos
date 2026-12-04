@@ -54,6 +54,15 @@ import {
 } from '../catalogGmailExport';
 import { isPriceBelowCost, LOSS_SALE_ERROR_MSG } from '../priceAlerts';
 import { buildCustomerDebtInvoiceData } from '../debtInvoice';
+import { initialProducts } from '../../data/initialData';
+import {
+  clearOpenInvoiceTimer,
+  getOpenInvoiceAlertState,
+  OPEN_INVOICE_WARNING_THRESHOLD_MS,
+  readOpenInvoiceStartedAt,
+  syncOpenInvoiceTimer
+} from '../openInvoiceTimer';
+import { buildCameraConstraintCandidates } from '../fastBarcodeEngine';
 import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings, Customer } from '../../types';
 
 const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
@@ -2006,6 +2015,83 @@ describe('Offline-First 100% Bootstrap, Empty Catalog Retention & Optional Cloud
     expect(quotaMode).toBe('flag_only');
     expect(localStorage.getItem('kadi_pos_products_v3')).toBeNull();
     expect(hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products)).toBe(true);
+  });
+});
+
+describe('Default empty catalog, open-invoice >10m alert, camera fallback, and summary reconciliation', () => {
+  it('starts the default version with zero products', () => {
+    expect(initialProducts).toEqual([]);
+    const inv = calculateInventoryReport(initialProducts);
+    expect(inv.totalItems).toBe(0);
+    expect(inv.totalCostValue).toBe(0);
+    expect(inv.totalSaleValue).toBe(0);
+    expect(inv.expectedProfit).toBe(0);
+  });
+
+  it('tracks open invoice >10m timer accurately and clears when cart becomes empty', () => {
+    clearOpenInvoiceTimer();
+    const start = 1_700_000_000_000;
+    expect(syncOpenInvoiceTimer(true, start)).toBe(start);
+    expect(readOpenInvoiceStartedAt()).toBe(start);
+
+    // Updating cart 2 minutes later preserves the original start timestamp
+    expect(syncOpenInvoiceTimer(true, start + 2 * 60_000)).toBe(start);
+
+    // At 9m59s, not overdue yet
+    const under = getOpenInvoiceAlertState(true, start + OPEN_INVOICE_WARNING_THRESHOLD_MS - 1_000);
+    expect(under.isOverdue).toBe(false);
+    expect(under.elapsedMinutes).toBe(9);
+
+    // After 10m01s, alert becomes active
+    const over = getOpenInvoiceAlertState(true, start + OPEN_INVOICE_WARNING_THRESHOLD_MS + 61_000);
+    expect(over.isOverdue).toBe(true);
+    expect(over.elapsedMinutes).toBe(11);
+    expect(over.startedAt).toBe(start);
+
+    // Emptying the cart clears the timer immediately
+    expect(syncOpenInvoiceTimer(false, start + OPEN_INVOICE_WARNING_THRESHOLD_MS + 120_000)).toBeNull();
+    expect(readOpenInvoiceStartedAt()).toBeNull();
+    expect(getOpenInvoiceAlertState(false, start + OPEN_INVOICE_WARNING_THRESHOLD_MS + 120_000).isOverdue).toBe(false);
+  });
+
+  it('builds progressive camera constraint candidates ending with universal { video: true } fallback', () => {
+    const withDevice = buildCameraConstraintCandidates('cam-rear-1');
+    expect(withDevice.length).toBeGreaterThanOrEqual(5);
+    expect(withDevice[0].video).toMatchObject({ deviceId: { exact: 'cam-rear-1' } });
+    expect(withDevice[withDevice.length - 1]).toEqual({ video: true, audio: false });
+
+    const generic = buildCameraConstraintCandidates();
+    expect(generic[generic.length - 1]).toEqual({ video: true, audio: false });
+  });
+
+  it('reconciles custom/unlisted invoice lines without productId alongside catalog items', () => {
+    const order = {
+      id: 'ord-custom-1',
+      orderNumber: '#KD-5001',
+      date: new Date().toISOString(),
+      branchId: 'b1',
+      branchName: 'Main',
+      items: [
+        { productId: '', productName: 'سلعة حرة', price: 30, costPrice: 20, quantity: 2, total: 60, discount: 0 }
+      ],
+      subtotal: 60,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: 60,
+      costTotal: 40,
+      profitTotal: 20,
+      paymentMethod: 'cash' as const,
+      cashierName: 'Admin',
+      status: 'completed' as const
+    };
+    const report = calculateSalesReport([order], []);
+    const breakdowns = calculateOrderItemBreakdowns(order);
+    expect(report.totalAmount).toBe(60);
+    expect(report.totalCost).toBe(40);
+    expect(report.totalProfit).toBe(20);
+    expect(breakdowns).toHaveLength(1);
+    expect(breakdowns[0].productName).toBe('سلعة حرة');
+    expect(breakdowns[0].profit).toBe(20);
   });
 });
 

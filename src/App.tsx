@@ -13,6 +13,7 @@ import { StockAlertOverlay } from './components/alerts/StockAlertOverlay';
 import { TheftAlertOverlay } from './components/alerts/TheftAlertOverlay';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { classifyProductStock } from './utils/posLedgerMath';
+import { getOpenInvoiceAlertState } from './utils/openInvoiceTimer';
 
 // Lazy-loaded global modals so camera/OCR/PDF/voice engines don't bloat startup bundle
 const CheckoutModal = lazy(() =>
@@ -259,6 +260,16 @@ const PosMainContent: React.FC = () => {
   // Mobile cart sheet toggle & All Invoices modal
   const [showMobileCart, setShowMobileCart] = useState(false);
   const [showAllInvoicesModal, setShowAllInvoicesModal] = useState(false);
+
+  // Subtle mobile indicator when an open invoice stays unpaid > 10 minutes
+  const [mobileTimerNow, setMobileTimerNow] = useState(() => Date.now());
+  useEffect(() => {
+    setMobileTimerNow(Date.now());
+    if (cart.length === 0) return;
+    const id = window.setInterval(() => setMobileTimerNow(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [cart.length]);
+  const mobileOpenInvoiceAlert = getOpenInvoiceAlertState(cart.length > 0, mobileTimerNow);
 
   // Immediate post-sale alert toast
   const [postSaleAlert, setPostSaleAlert] = useState<string | null>(null);
@@ -761,6 +772,18 @@ const PosMainContent: React.FC = () => {
                   <span className="px-1.5 py-0.2 bg-emerald-700 rounded-full text-[10px] tabular-nums">
                     {cart.reduce((s, i) => s + i.quantity, 0)}
                   </span>
+                  {mobileOpenInvoiceAlert.isOverdue && (
+                    <span
+                      title={
+                        isAr
+                          ? `فاتورة مفتوحة منذ ${mobileOpenInvoiceAlert.elapsedMinutes} دقيقة`
+                          : `Open ${mobileOpenInvoiceAlert.elapsedMinutes}m`
+                      }
+                      className="px-1.5 py-0.2 rounded-full bg-amber-400/95 text-slate-950 text-[9px] font-black tabular-nums"
+                    >
+                      ⏱ {mobileOpenInvoiceAlert.elapsedMinutes}{isAr ? 'د' : 'm'}
+                    </span>
+                  )}
                 </div>
                 <span className="font-mono text-[11px] font-black tabular-nums">
                   {cartGrandTotal.toFixed(2)} {currencySymbol}

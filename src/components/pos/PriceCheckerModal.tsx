@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   applyHardwareZoomConstraint,
   applyTrackTorchConstraint,
+  attachStreamAndPlayVideo,
   CameraHardwareCapabilities,
   decodeBarcodeFromImageFile,
   inspectTrackCapabilities,
@@ -232,8 +233,7 @@ export const PriceCheckerModal: React.FC = () => {
           return;
         }
 
-        video.srcObject = stream;
-        await video.play().catch(() => {});
+        await attachStreamAndPlayVideo(video, stream);
         if (!mounted) return;
 
         setCameraActive(true);
@@ -259,13 +259,24 @@ export const PriceCheckerModal: React.FC = () => {
         });
       } catch (err) {
         if (!mounted) return;
-        setCameraActive(false);
+        stopCamera();
+        const errName = err instanceof Error ? err.name : '';
         const unavailable = err instanceof Error && err.message === 'CAMERA_UNAVAILABLE';
+        const notAllowed = errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
+        const inUse = errName === 'NotReadableError' || errName === 'TrackStartError';
         setCameraError(
           unavailable
             ? isAr
               ? 'الكاميرا غير مدعومة هنا — استعمل خانة البحث أو صورة الباركود أو قارئ البلوتوث.'
               : 'Camera unavailable — use search, photo scan, or Bluetooth scanner.'
+            : inUse
+            ? isAr
+              ? 'الكاميرا مشغولة بتطبيق آخر — أغلقه ثم أعد المحاولة.'
+              : 'Camera is busy in another app — close it and retry.'
+            : notAllowed
+            ? isAr
+              ? 'تم رفض إذن الكاميرا — فعّل الإذن ثم اضغط إعادة المحاولة.'
+              : 'Camera permission denied — enable access and retry.'
             : isAr
             ? 'تعذر فتح الكاميرا — اضغط إعادة المحاولة أو اكتب الباركود / اسم السلعة.'
             : 'Could not open camera — retry or search manually.'
@@ -427,6 +438,7 @@ export const PriceCheckerModal: React.FC = () => {
           >
             <video
               ref={videoRef}
+              autoPlay
               playsInline
               muted
               style={{

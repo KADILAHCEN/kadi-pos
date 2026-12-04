@@ -156,18 +156,20 @@ export const AnalyticsView: React.FC = () => {
 
     const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
     breakdowns.forEach((b) => {
-      if (!b.productId || b.qty <= 0) return;
-      if (!productPerformance[b.productId]) {
-        productPerformance[b.productId] = {
-          name: b.productName,
+      const cleanName = (b.productName || '').trim();
+      const itemKey = b.productId || (cleanName ? `custom:${cleanName.toLowerCase()}` : '');
+      if (!itemKey || b.qty <= 0) return;
+      if (!productPerformance[itemKey]) {
+        productPerformance[itemKey] = {
+          name: cleanName || b.productId,
           qty: 0,
           sales: 0,
           profit: 0
         };
       }
-      productPerformance[b.productId].qty += b.qty;
-      productPerformance[b.productId].sales += b.sales;
-      productPerformance[b.productId].profit += b.profit;
+      productPerformance[itemKey].qty += b.qty;
+      productPerformance[itemKey].sales += b.sales;
+      productPerformance[itemKey].profit += b.profit;
     });
   });
 
@@ -196,13 +198,15 @@ export const AnalyticsView: React.FC = () => {
       if (days !== null && new Date(o.date).getTime() < cutoffMs) return;
       const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
       breakdowns.forEach((b) => {
-        if (!b.productId || b.qty <= 0) return;
-        if (!map[b.productId]) {
-          map[b.productId] = { name: b.productName, qty: 0, sales: 0, profit: 0 };
+        const cleanName = (b.productName || '').trim();
+        const itemKey = b.productId || (cleanName ? `custom:${cleanName.toLowerCase()}` : '');
+        if (!itemKey || b.qty <= 0) return;
+        if (!map[itemKey]) {
+          map[itemKey] = { name: cleanName || b.productId, qty: 0, sales: 0, profit: 0 };
         }
-        map[b.productId].qty += b.qty;
-        map[b.productId].sales += b.sales;
-        map[b.productId].profit += b.profit;
+        map[itemKey].qty += b.qty;
+        map[itemKey].sales += b.sales;
+        map[itemKey].profit += b.profit;
       });
     });
 

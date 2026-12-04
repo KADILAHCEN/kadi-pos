@@ -13,12 +13,13 @@ import {
   ShoppingBag,
   Wallet
 } from 'lucide-react';
-import { computeExpenseMetrics } from '../utils/expenses';
+import { computeExpenseMetrics, getLocalTodayYMD } from '../utils/expenses';
 import {
   buildProductCostMap,
   calculateInventoryReport,
   calculateOrderItemBreakdowns,
-  calculateSalesReport
+  calculateSalesReport,
+  extractInvoiceLocalDateYMD
 } from '../utils/posLedgerMath';
 
 interface KExecutivePanelProps {
@@ -28,6 +29,7 @@ interface KExecutivePanelProps {
 }
 
 type BestSellerSort = 'qty' | 'sales' | 'profit';
+type SummaryPeriod = 'all' | 'today' | 'month';
 
 export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
   isOpen,
@@ -49,6 +51,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
   const isFr = language === 'fr';
 
   const [bestSellerSort, setBestSellerSort] = useState<BestSellerSort>('qty');
+  const [summaryPeriod, setSummaryPeriod] = useState<SummaryPeriod>('all');
   const [restockedId, setRestockedId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -61,7 +64,15 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
   }, [isOpen, onClose]);
 
   const metrics = useMemo(() => {
-    const activeOrders = orders.filter((o) => o.status !== 'refunded');
+    const todayYmd = getLocalTodayYMD();
+    const monthPrefix = todayYmd.slice(0, 7);
+    const activeOrders = orders.filter((o) => {
+      if (o.status === 'refunded') return false;
+      if (summaryPeriod === 'all') return true;
+      const ordDay = extractInvoiceLocalDateYMD(o.date);
+      if (summaryPeriod === 'today') return ordDay === todayYmd;
+      return ordDay.startsWith(monthPrefix);
+    });
     const productCostMap = buildProductCostMap(products);
     const salesReport = calculateSalesReport(activeOrders, products);
     const inventoryReport = calculateInventoryReport(products);
@@ -74,19 +85,21 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
     activeOrders.forEach((o) => {
       const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
       breakdowns.forEach((b) => {
-        if (!b.productId || b.qty <= 0) return;
-        if (!productSalesMap[b.productId]) {
-          productSalesMap[b.productId] = {
-            id: b.productId,
-            name: b.productName,
+        const cleanName = (b.productName || '').trim();
+        const itemKey = b.productId || (cleanName ? `custom:${cleanName.toLowerCase()}` : '');
+        if (!itemKey || b.qty <= 0) return;
+        if (!productSalesMap[itemKey]) {
+          productSalesMap[itemKey] = {
+            id: itemKey,
+            name: cleanName || b.productId || (isAr ? 'منتوج مخصص' : 'Custom Item'),
             qty: 0,
             sales: 0,
             profit: 0
           };
         }
-        productSalesMap[b.productId].qty += b.qty;
-        productSalesMap[b.productId].sales += b.sales;
-        productSalesMap[b.productId].profit += b.profit;
+        productSalesMap[itemKey].qty += b.qty;
+        productSalesMap[itemKey].sales += b.sales;
+        productSalesMap[itemKey].profit += b.profit;
       });
     });
 
@@ -120,7 +133,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
       outOfStockCount: inventoryReport.outOfStock,
       allSoldProducts
     };
-  }, [orders, products]);
+  }, [orders, products, summaryPeriod, isAr]);
 
   const topSellingProducts = useMemo(() => {
     const list = [...metrics.allSoldProducts];
@@ -133,14 +146,22 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
   }, [metrics.allSoldProducts, bestSellerSort]);
 
   const expenseMetrics = useMemo(() => computeExpenseMetrics(expenses), [expenses]);
+  const scopedOperatingExpenses =
+    summaryPeriod === 'today'
+      ? expenseMetrics.operatingTodayTotal
+      : summaryPeriod === 'month'
+      ? expenseMetrics.operatingMonthTotal
+      : expenseMetrics.operatingAllTimeTotal;
   const netProfitAfterExpenses = Number(
-    (metrics.totalProfit - expenseMetrics.operatingAllTimeTotal).toFixed(2)
+    (metrics.totalProfit - scopedOperatingExpenses).toFixed(2)
   );
 
   if (!isOpen) return null;
 
-  const formatNum = (val: number) =>
-    val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const formatNum = (val: number) => {
+    const safe = Number.isFinite(val) ? val : 0;
+    return safe.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
 
   const handleQuickRestock = (productId: string) => {
     adjustStock(productId, 10, isAr ? 'توريد سريع من قائمة K' : 'Quick restock from K menu', 'restock');
@@ -157,11 +178,11 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
         aria-hidden="true"
       />
 
-      {/* Dropdown / Drawer anchored under K button on the right (RTL start) */}
+      {/* Dropdown / Drawer anchored cleanly on mobile & under K button on desktop */}
       <div
         role="dialog"
         aria-label={isAr ? 'ملخص إدارة المخزون والأرباح والأكثر مبيعاً' : 'Inventory, Revenue, Profit & Best Sellers'}
-        className="absolute top-full start-0 z-50 mt-2.5 w-[calc(100vw-2rem)] sm:w-[480px] md:w-[540px] max-h-[82vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="max-sm:fixed max-sm:inset-x-3 max-sm:top-12 sm:absolute sm:top-full sm:start-0 z-50 sm:mt-2.5 sm:w-[480px] md:w-[540px] max-h-[82vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 bg-slate-50/70 dark:bg-slate-900">
@@ -199,26 +220,48 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
           {/* 1. المبلغ الإجمالي ونسبة الأرباح (Total Revenue & Profit Percentage) */}
-          <section className="p-5 space-y-3">
-            <div className="flex items-center justify-between">
+          <section className="p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                 <TrendingUp className="w-4 h-4 text-emerald-600" />
                 <span>{isAr ? 'المبلغ الإجمالي ونسبة الأرباح' : 'Total Sales & Profit Rate'}</span>
               </h4>
-              <button
-                type="button"
-                onClick={() => {
-                  onNavigate('analytics');
-                  onClose();
-                }}
-                className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 whitespace-nowrap"
-              >
-                <span>{isAr ? 'التقارير الكاملة' : 'Full Analytics'}</span>
-                {isAr ? <ArrowUpLeft className="w-3.5 h-3.5" /> : <ArrowUpRight className="w-3.5 h-3.5" />}
-              </button>
+              <div className="flex items-center gap-2">
+                <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold">
+                  {([
+                    { id: 'today', ar: 'اليوم', fr: 'Auj.', en: 'Today' },
+                    { id: 'month', ar: 'الشهر', fr: 'Mois', en: 'Month' },
+                    { id: 'all', ar: 'الكل', fr: 'Tout', en: 'All' }
+                  ] as const).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSummaryPeriod(p.id)}
+                      className={`px-2 py-0.5 rounded-md transition-colors ${
+                        summaryPeriod === p.id
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {isAr ? p.ar : isFr ? p.fr : p.en}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate('analytics');
+                    onClose();
+                  }}
+                  className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 whitespace-nowrap"
+                >
+                  <span>{isAr ? 'التقارير الكاملة' : 'Full Analytics'}</span>
+                  {isAr ? <ArrowUpLeft className="w-3.5 h-3.5" /> : <ArrowUpRight className="w-3.5 h-3.5" />}
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
               {/* المبلغ الإجمالي للمبيعات */}
               <div className="p-3.5 rounded-xl bg-blue-50/80 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/70">
                 <div className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
@@ -345,7 +388,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                   <span className="text-xs font-semibold ms-1">{currencySymbol}</span>
                 </div>
                 <div className="text-[10px] text-slate-600 dark:text-slate-300 mt-1 font-mono tabular-nums">
-                  {formatNum(metrics.totalProfit)} − {formatNum(expenseMetrics.operatingAllTimeTotal)} {currencySymbol}
+                  {formatNum(metrics.totalProfit)} − {formatNum(scopedOperatingExpenses)} {currencySymbol}
                 </div>
               </div>
 
@@ -510,8 +553,26 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
               </span>
             </div>
 
-            {/* Quick Low Stock Restock List */}
-            {lowStockProducts.length > 0 ? (
+            {/* Quick Low Stock Restock List or Empty State */}
+            {products.length === 0 ? (
+              <div className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2 font-medium">
+                <span>
+                  {isAr
+                    ? 'المخزون فارغ حالياً — أضف أول سلعة لمتابعة رأس المال والأرباح.'
+                    : 'Inventory is empty — add your first product.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate('inventory');
+                    onClose();
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0"
+                >
+                  {isAr ? '+ إضافة منتوج' : '+ Add Product'}
+                </button>
+              </div>
+            ) : lowStockProducts.length > 0 ? (
               <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 divide-y divide-amber-100 dark:divide-slate-800 overflow-hidden">
                 <div className="px-3 py-2 bg-amber-50/90 dark:bg-amber-950/35 flex items-center justify-between text-[11px] font-bold text-amber-800 dark:text-amber-300">
                   <span className="flex items-center gap-1.5">

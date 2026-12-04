@@ -14,7 +14,12 @@ import { bluetoothScanner, ScannedBarcodePayload } from '../../utils/bluetoothSc
 import { playSound } from '../../utils/audio';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
-import { buildProductCostMap, calculateOrderSalesMetrics } from '../../utils/posLedgerMath';
+import {
+  buildProductCostMap,
+  calculateOrderSalesMetrics,
+  extractInvoiceLocalDateYMD
+} from '../../utils/posLedgerMath';
+import { getLocalTodayYMD } from '../../utils/expenses';
 import { ProductImageThumb } from './ProductImageThumb';
 import {
   TberkikaButton,
@@ -137,7 +142,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
   }, []);
 
   const { todaySummary, monthlySummary } = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalTodayYMD();
     const monthStr = todayStr.slice(0, 7);
     const productCostMap = buildProductCostMap(products);
     let tTotal = 0;
@@ -149,12 +154,14 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
     for (const ord of orders) {
       if (ord.status === 'refunded') continue;
-      const ordDate = ord.date.slice(0, 10);
+      const ordDate = extractInvoiceLocalDateYMD(ord.date);
       const metrics = calculateOrderSalesMetrics(ord, productCostMap);
       if (ordDate === todayStr) {
         tTotal += metrics.amount;
         tProfit += metrics.profit;
-        if (ord.paymentMethod === 'credit') tCredit += metrics.amount;
+        if (ord.paymentMethod === 'credit') {
+          tCredit += metrics.amount;
+        }
       }
       if (ordDate.startsWith(monthStr)) {
         mTotal += metrics.amount;
@@ -164,8 +171,17 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     }
 
     return {
-      todaySummary: { total: tTotal, profit: tProfit, credit: tCredit },
-      monthlySummary: { month: monthStr, total: mTotal, profit: mProfit, count: mCount }
+      todaySummary: {
+        total: Number(tTotal.toFixed(2)),
+        profit: Number(tProfit.toFixed(2)),
+        credit: Number(tCredit.toFixed(2))
+      },
+      monthlySummary: {
+        month: monthStr,
+        total: Number(mTotal.toFixed(2)),
+        profit: Number(mProfit.toFixed(2)),
+        count: mCount
+      }
     };
   }, [orders, products]);
 
@@ -672,34 +688,47 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
         </div>
       )}
 
-      {/* Compact Daily & Monthly Summary Strip ("📊 اليوم | الربح | الكريدي" + "📅 الفاتورة الشهرية") */}
+      {/* Compact Daily & Monthly Summary Strip — Clean iOS / iPhone Frosted Style */}
       <div className="mb-1.5 shrink-0">
-        <div className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white flex flex-wrap items-center justify-between gap-2 text-[11px] font-extrabold shadow-2xs">
+        <div className="px-3 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200/85 dark:border-slate-700/80 text-slate-900 dark:text-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold shadow-[0_2px_10px_rgba(15,23,42,0.05)]">
           <div className="flex flex-wrap items-center gap-2 tabular-nums">
             <span>
-              📊 {isAr ? 'اليوم:' : 'Today:'} {todaySummary.total.toFixed(2)} {currencySymbol}
+              📊 {isAr ? 'اليوم:' : 'Today:'}{' '}
+              <strong className="font-black text-slate-950 dark:text-white">
+                {todaySummary.total.toFixed(2)} {currencySymbol}
+              </strong>
             </span>
-            <span className="opacity-60">|</span>
+            <span className="text-slate-300 dark:text-slate-700">|</span>
             <span>
-              {isAr ? 'الربح:' : 'Profit:'} {todaySummary.profit.toFixed(2)} {currencySymbol}
+              {isAr ? 'الربح:' : 'Profit:'}{' '}
+              <strong className="font-black text-emerald-600 dark:text-emerald-400">
+                {todaySummary.profit.toFixed(2)} {currencySymbol}
+              </strong>
             </span>
-            <span className="opacity-60">|</span>
+            <span className="text-slate-300 dark:text-slate-700">|</span>
             <span>
-              {isAr ? 'الكريدي:' : 'Credit:'} {todaySummary.credit.toFixed(2)} {currencySymbol}
+              {isAr ? 'الكريدي:' : 'Credit:'}{' '}
+              <strong className="font-black text-amber-600 dark:text-amber-400">
+                {todaySummary.credit.toFixed(2)} {currencySymbol}
+              </strong>
             </span>
           </div>
           <button
             type="button"
             onClick={() => setShowMonthlySummary((prev) => !prev)}
-            className="px-2 py-0.5 rounded-lg bg-white text-slate-900 text-[10px] font-black hover:bg-emerald-50 transition-colors shrink-0"
+            className={`px-2.5 py-1 rounded-xl border text-[10px] font-bold transition-colors shrink-0 ${
+              showMonthlySummary
+                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                : 'bg-slate-100/90 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 border-slate-200/80 dark:border-slate-700'
+            }`}
           >
             📅 {isAr ? 'شوف الفاتورة الشهرية' : 'Monthly Summary'}
           </button>
         </div>
 
         {showMonthlySummary && (
-          <div className="mt-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-xs text-slate-800 dark:text-slate-100 flex flex-wrap items-center justify-between gap-2 shadow-xs">
-            <span className="font-black text-emerald-700 dark:text-emerald-400">
+          <div className="mt-1.5 px-3 py-2.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200/85 dark:border-slate-700/80 text-xs text-slate-800 dark:text-slate-100 flex flex-wrap items-center justify-between gap-2 shadow-[0_4px_14px_rgba(15,23,42,0.06)]">
+            <span className="font-black text-slate-900 dark:text-white">
               📅 {isAr ? `فاتورة شهر ${monthlySummary.month}` : `Month ${monthlySummary.month}`}
             </span>
             <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold tabular-nums">
@@ -1032,33 +1061,63 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
       {/* Products Grid */}
       <div className="flex-1 overflow-y-auto pr-1 rtl:pr-0 rtl:pl-1 pb-20 lg:pb-2">
         {filteredProducts.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-64 text-center p-6 text-slate-400">
-            <Search className="w-8 h-8 mb-2 stroke-1 text-slate-300 dark:text-slate-600" />
-            <p className="text-sm font-semibold">{isAr ? 'لا توجد منتجات مطابقة للبحث' : isFr ? 'Aucun article trouvé' : 'No matching products'}</p>
-            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-              <button
-                onClick={() => setShowAddProductModal(true)}
-                className="px-3.5 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-xs flex items-center gap-1.5 transition-all active:scale-95"
-              >
-                <PackagePlus className="w-3.5 h-3.5" />
-                <span>{isAr ? 'إضافة هذا الصنف الآن' : 'Add Item Now'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  window.dispatchEvent(
-                    new CustomEvent('kadi:open-shop-ear-modal', {
-                      detail: { initialQuery: searchQuery.trim() }
-                    })
-                  )
-                }
-                className="px-3.5 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl shadow-xs flex items-center gap-1.5 transition-all active:scale-95"
-              >
-                <Ear className="w-3.5 h-3.5" />
-                <span>{isAr ? 'سجلها في ودن الحانوت' : 'Log in Shop Ear'}</span>
-              </button>
+          products.length === 0 && !searchQuery.trim() ? (
+            <div className="flex flex-col items-center justify-center h-64 text-center p-6 text-slate-500 dark:text-slate-400">
+              <Layers className="w-10 h-10 mb-2.5 stroke-1.5 text-slate-300 dark:text-slate-600" />
+              <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                {isAr
+                  ? 'المخزون فارغ حالياً — أضف أول سلعة للبدء بالبيع'
+                  : isFr
+                  ? 'Catalogue vide — ajoutez votre premier article'
+                  : 'Store is empty — add your first product'}
+              </p>
+              <p className="text-xs text-slate-400 mt-1 max-w-xs">
+                {isAr
+                  ? 'ابدأ بإضافة منتجاتك بالباركود أو الاسم وستحفظ محلياً فوراً'
+                  : isFr
+                  ? 'Ajoutez vos articles par code-barres ou par nom'
+                  : 'Add products by barcode or name to get started'}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddProductModal(true)}
+                  className="px-4 py-2.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-xs flex items-center gap-1.5 transition-all active:scale-95"
+                >
+                  <PackagePlus className="w-4 h-4" />
+                  <span>{isAr ? 'إضافة منتوج جديد' : isFr ? 'Ajouter un produit' : 'Add Product'}</span>
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center h-64 text-center p-6 text-slate-400">
+              <Search className="w-8 h-8 mb-2 stroke-1 text-slate-300 dark:text-slate-600" />
+              <p className="text-sm font-semibold">{isAr ? 'لا توجد منتجات مطابقة للبحث' : isFr ? 'Aucun article trouvé' : 'No matching products'}</p>
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  onClick={() => setShowAddProductModal(true)}
+                  className="px-3.5 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-xs flex items-center gap-1.5 transition-all active:scale-95"
+                >
+                  <PackagePlus className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'إضافة هذا الصنف الآن' : 'Add Item Now'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent('kadi:open-shop-ear-modal', {
+                        detail: { initialQuery: searchQuery.trim() }
+                      })
+                    )
+                  }
+                  className="px-3.5 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl shadow-xs flex items-center gap-1.5 transition-all active:scale-95"
+                >
+                  <Ear className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'سجلها في ودن الحانوت' : 'Log in Shop Ear'}</span>
+                </button>
+              </div>
+            </div>
+          )
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3">
             {displayedProducts.map((prod) => {

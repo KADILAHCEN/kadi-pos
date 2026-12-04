@@ -334,10 +334,17 @@ export const Navbar: React.FC = () => {
                 setShowNotificationsPopover(false);
                 setShowKPanel((prev) => !prev);
               }}
-              aria-label={isAr ? 'القائمة' : 'Menu'}
-              className="hidden lg:inline-flex w-7 h-7 rounded-lg items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              aria-expanded={showKPanel}
+              aria-label={isAr ? 'ملخص المخزون والمبيعات والأرباح' : 'Inventory, Sales & Profit Summary'}
+              title={isAr ? 'ملخص المخزون، المبيعات والأرباح' : 'Inventory, Sales & Profit Summary'}
+              className={`inline-flex w-7 h-7 rounded-lg items-center justify-center font-black text-xs transition-colors ${
+                showKPanel
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
             >
-              <Menu className="w-3.5 h-3.5" />
+              <span className="lg:hidden">K</span>
+              <Menu className="hidden lg:block w-3.5 h-3.5" />
             </button>
 
             <KExecutivePanel

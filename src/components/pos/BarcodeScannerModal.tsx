@@ -4,15 +4,16 @@ import { getT } from '../../utils/translations';
 import { playSound } from '../../utils/audio';
 import { Product } from '../../types';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
-import { BrowserCodeReader } from '@zxing/browser';
 import { BarcodeFormat } from '@zxing/library';
 import {
   applyHardwareZoomConstraint,
   applyTrackTorchConstraint,
+  attachStreamAndPlayVideo,
   CameraHardwareCapabilities,
   decodeBarcodeFromImageFile,
   inspectTrackCapabilities,
   isTwoDimensionalFormat,
+  listAvailableVideoCameras,
   openHighResCameraStream,
   sampleVideoAmbientLuminance,
   ScanFormatMode,
@@ -338,7 +339,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     detectedCallbackRef.current = handleDetectedCode;
   }, [handleDetectedCode]);
 
-  // Start 1080p stream + ultra-fast multi-scale Native & ZXing scan engine + auto-torch darkness check
+  const scanFormatModeRef = useRef<ScanFormatMode>(scanFormatMode);
+  useEffect(() => {
+    scanFormatModeRef.current = scanFormatMode;
+  }, [scanFormatMode]);
+
+  // Camera Stream Lifecycle (strictly decoupled from scanFormatMode so switching format never drops/freezes camera)
   useEffect(() => {
     let mounted = true;
     isClosingRef.current = false;
@@ -346,7 +352,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
     const scheduleAutoTorchEvaluation = (attempt = 0) => {
       if (!mounted || userToggledTorchRef.current) return;
-      const delayMs = attempt === 0 ? 180 : 220;
+      const delayMs = attempt === 0 ? 220 : 250;
       autoTorchTimerRef.current = window.setTimeout(async () => {
         if (!mounted || userToggledTorchRef.current || isClosingRef.current) return;
         if (!luminanceCanvasRef.current) {
@@ -364,15 +370,16 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           if (!mounted || userToggledTorchRef.current) return;
           if (hwEnabled) {
             setTorchSupported(true);
+            setTorchOn(true);
+            setAutoTorchActivated(true);
           }
-          setTorchOn(true);
-          setAutoTorchActivated(true);
         }
       }, delayMs);
     };
 
     async function initAndStartCamera() {
       setCameraError(null);
+      setCameraActive(false);
 
       try {
         const stream = await openHighResCameraStream(selectedDeviceId);
@@ -388,8 +395,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           return;
         }
 
-        video.srcObject = stream;
-        await video.play().catch(() => {});
+        await attachStreamAndPlayVideo(video, stream);
         if (!mounted) return;
 
         setCameraActive(true);
@@ -404,35 +410,39 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           void applyHardwareZoomConstraint(activeTrack, macroZoomRef.current);
         }
 
-        stopFastLoopRef.current = startFastBarcodeLoop({
-          video,
-          scanFormatMode,
-          macroZoomRef,
-          onDetected: (hit) => {
-            if (!mounted || isClosingRef.current) return;
-            detectedCallbackRef.current(hit.text, hit.format);
-          }
-        });
-
         scheduleAutoTorchEvaluation(0);
 
-        try {
-          const videoDevices = await BrowserCodeReader.listVideoInputDevices();
-          if (mounted) {
-            setDevices(videoDevices);
-          }
-        } catch {
-          // ignore device enumeration errors
+        const videoDevices = await listAvailableVideoCameras();
+        if (mounted) {
+          setDevices(videoDevices);
         }
       } catch (err) {
         if (!mounted) return;
-        setCameraActive(false);
-        const unavailable = err instanceof Error && err.message === 'CAMERA_UNAVAILABLE';
+        stopScanner();
+        const errName = err instanceof Error ? err.name : '';
+        const errMsg = err instanceof Error ? err.message : '';
+        const unavailable = errMsg === 'CAMERA_UNAVAILABLE';
+        const notAllowed = errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
+        const inUse = errName === 'NotReadableError' || errName === 'TrackStartError';
+        const insecure = typeof window !== 'undefined' && !window.isSecureContext;
+
         setCameraError(
-          unavailable
+          insecure
+            ? isAr
+              ? 'الكاميرا تتطلب اتصالاً آمناً (HTTPS). يمكنك مسح صورة باركود أو إدخال الرقم يدوياً.'
+              : 'Camera requires HTTPS. Scan from image or enter barcode manually.'
+            : unavailable
             ? isAr
               ? 'المتصفح لا يدعم الوصول المباشر للكاميرا. يمكنك مسح صورة باركود أو إدخال الرقم يدوياً.'
               : 'Camera API unavailable. Scan from image or enter barcode manually.'
+            : inUse
+            ? isAr
+              ? 'الكاميرا مستخدمة حالياً من تطبيق آخر — أغلقه ثم اضغط "إعادة المحاولة".'
+              : 'Camera is busy in another app. Close it and tap Retry.'
+            : notAllowed
+            ? isAr
+              ? 'تم رفض إذن الكاميرا — فعّل الإذن من إعدادات المتصفح ثم اضغط "سمح للكاميرا".'
+              : 'Camera permission denied. Enable camera access and tap Allow Camera.'
             : isAr
             ? 'تعذر فتح الكاميرا — اضغط على "سمح للكاميرا" لتفعيلها أو استخدم المسح من صورة.'
             : 'Camera access denied or unavailable. Click Allow Camera or scan from image.'
@@ -446,7 +456,39 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       mounted = false;
       stopScanner();
     };
-  }, [selectedDeviceId, cameraRetryNonce, scanFormatMode, applyHardwareTorch, stopScanner, isAr]);
+  }, [selectedDeviceId, cameraRetryNonce, applyHardwareTorch, stopScanner, isAr]);
+
+  // Decode Loop Lifecycle (runs whenever camera stream is active; switching format restarts ONLY decoder)
+  useEffect(() => {
+    if (!cameraActive || !videoRef.current) return;
+
+    let active = true;
+    try {
+      stopFastLoopRef.current?.();
+    } catch {
+      // ignore
+    }
+
+    stopFastLoopRef.current = startFastBarcodeLoop({
+      video: videoRef.current,
+      scanFormatMode,
+      macroZoomRef,
+      onDetected: (hit) => {
+        if (!active || isClosingRef.current) return;
+        detectedCallbackRef.current(hit.text, hit.format);
+      }
+    });
+
+    return () => {
+      active = false;
+      try {
+        stopFastLoopRef.current?.();
+      } catch {
+        // ignore
+      }
+      stopFastLoopRef.current = null;
+    };
+  }, [cameraActive, scanFormatMode]);
 
   // Apply hardware zoom when user changes 1x / 2x / 3x macro magnification
   const handleSelectMacroZoom = async (level: 1 | 2 | 3) => {
@@ -463,9 +505,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     userToggledTorchRef.current = true;
     setAutoTorchActivated(false);
     const next = !torchOn;
-    setTorchOn(next);
     const applied = await applyHardwareTorch(next);
-    if (!applied && torchSupported) {
+    if (applied) {
+      setTorchOn(next);
+      setTorchSupported(true);
+    } else {
+      setTorchOn(false);
       setTorchSupported(false);
     }
   };
@@ -488,8 +533,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
   const handleSwitchCamera = () => {
     if (devices.length < 2) return;
-    const currentIndex = devices.findIndex((d) => d.deviceId === selectedDeviceId);
-    const nextIndex = (currentIndex + 1) % devices.length;
+    const activeDeviceId =
+      streamRef.current?.getVideoTracks?.()[0]?.getSettings?.().deviceId || selectedDeviceId;
+    const currentIndex = activeDeviceId
+      ? devices.findIndex((d) => d.deviceId === activeDeviceId)
+      : 0;
+    const nextIndex = (Math.max(0, currentIndex) + 1) % devices.length;
     userToggledTorchRef.current = false;
     stopScanner();
     setSelectedDeviceId(devices[nextIndex].deviceId);
@@ -697,10 +746,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 cameraActive ? 'opacity-100' : 'opacity-0'
               }`}
             />
-
-            {torchOn && !torchSupported && cameraActive && (
-              <div className="absolute inset-0 bg-white/25 pointer-events-none mix-blend-screen" />
-            )}
 
             {focusReticle && cameraActive && (
               <div
@@ -980,7 +1025,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               ref={imageInputRef}
               type="file"
               accept="image/*"
-              capture="environment"
               onChange={handleScanFromImageFile}
               className="hidden"
             />

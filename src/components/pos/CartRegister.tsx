@@ -25,11 +25,13 @@ import {
   AlertTriangle,
   Search,
   PackagePlus,
-  RotateCcw
+  RotateCcw,
+  Clock
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
 import { computeCustomerVisitInsight } from '../../utils/customerInsights';
 import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAlerts';
+import { getOpenInvoiceAlertState } from '../../utils/openInvoiceTimer';
 
 interface CartRegisterProps {
   onOpenCheckout: () => void;
@@ -170,6 +172,32 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
   const [quickStockInput, setQuickStockInput] = useState('');
   const [quickStockUnit, setQuickStockUnit] = useState<QuickUnit>('piece');
   const [quickModalError, setQuickModalError] = useState<string | null>(null);
+
+  // Subtle open-invoice >10 minutes timer alert state
+  const [openTimerTick, setOpenTimerTick] = useState(() => Date.now());
+  const [dismissedOverdueAt, setDismissedOverdueAt] = useState<number | null>(null);
+
+  useEffect(() => {
+    setOpenTimerTick(Date.now());
+    if (cart.length === 0) {
+      setDismissedOverdueAt(null);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setOpenTimerTick(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [cart.length]);
+
+  const openInvoiceAlert = useMemo(
+    () => getOpenInvoiceAlertState(cart.length > 0, openTimerTick),
+    [cart.length, openTimerTick]
+  );
+
+  const showOpenInvoiceWarning =
+    openInvoiceAlert.isOverdue &&
+    openInvoiceAlert.startedAt !== null &&
+    dismissedOverdueAt !== openInvoiceAlert.startedAt;
 
   const getQuickUnitLabel = (u: QuickUnit) =>
     u === 'kg' ? (isAr ? 'كغ' : 'kg') : u === 'liter' ? (isAr ? 'لتر' : 'L') : isAr ? 'حبة' : 'pcs';
@@ -683,6 +711,43 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
       {/* Scrollable Body: Today KPI, Custom Quick Item, Cart Items, Totals, Discount & Hold */}
       <div className="flex-1 min-h-0 overflow-y-auto bg-slate-50/40 dark:bg-slate-950/30">
         <div className="px-2.5 pt-2 pb-1.5 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40">
+          {/* Subtle Visual Alert: Open Invoice > 10 minutes without checkout */}
+          {showOpenInvoiceWarning && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-2 px-2.5 py-2 rounded-xl border border-amber-200/90 dark:border-amber-800/70 bg-amber-50/85 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2 text-[11px] animate-in fade-in duration-200"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="font-bold leading-snug truncate">
+                  {isAr
+                    ? `فاتورة مفتوحة منذ ${openInvoiceAlert.elapsedMinutes} دقيقة — لا تنسَ إتمام الدفع`
+                    : isFr
+                    ? `Facture ouverte depuis ${openInvoiceAlert.elapsedMinutes} min sans paiement`
+                    : `Invoice open for ${openInvoiceAlert.elapsedMinutes}m without payment`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenCheckout}
+                  className="px-2 py-0.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-950 dark:text-amber-100 font-extrabold text-[10px] transition-colors whitespace-nowrap"
+                >
+                  {isAr ? 'الدفع' : isFr ? 'Payer' : 'Pay'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedOverdueAt(openInvoiceAlert.startedAt)}
+                  aria-label={isAr ? 'إخفاء التنبيه' : 'Dismiss alert'}
+                  className="p-0.5 rounded-md text-amber-700/70 hover:text-amber-900 dark:text-amber-300/70 dark:hover:text-amber-100"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Selected Customer Visit History & 15-Day Win-Back Alert */}
           {selectedCustomer && selectedCustomerInsight && (selectedCustomerInsight.isAbsent15Days || selectedCustomerInsight.isReturningCustomer) && (
             <div

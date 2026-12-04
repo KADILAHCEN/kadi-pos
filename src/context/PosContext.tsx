@@ -61,6 +61,7 @@ import {
 import { playSound, startSecuritySiren, stopSecuritySiren } from '../utils/audio';
 import { generateZatcaTlvBase64 } from '../utils/zatca';
 import { enqueuePriceLabelProducts } from '../utils/priceLabelQueue';
+import { clearOpenInvoiceTimer, syncOpenInvoiceTimer } from '../utils/openInvoiceTimer';
 import {
   saveProductsToIndexedDB,
   loadProductsFromIndexedDB,
@@ -4137,6 +4138,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   useEffect(() => {
     safeLocalStorageSet('kadi_pos_cart', JSON.stringify(cart));
+    syncOpenInvoiceTimer(cart.length > 0);
   }, [cart]);
 
   const resolveTierPricing = useCallback(
@@ -4401,6 +4403,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
     setCart([]);
+    clearOpenInvoiceTimer();
     setOrderDiscountState(null);
     setSelectedCustomer(null);
   };
@@ -7983,6 +7986,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setActiveBranchIdState('branch-sefrou-main');
     setBranchTransfers(initialTransfers);
     setCart([]);
+    clearOpenInvoiceTimer();
     setOrders([]);
     setExpenses([]);
     void saveExpensesToIndexedDB([]);

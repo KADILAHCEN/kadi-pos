@@ -140,44 +140,154 @@ export function inspectTrackCapabilities(track?: MediaStreamTrack | null): Camer
 }
 
 /**
- * Opens the rear camera at Full HD (1920x1080 ideal, graceful fallback) for crisp tiny-barcode bars.
+ * Ordered camera constraint candidates from crisp rear HD down to universal `{ video: true }`,
+ * preventing OverconstrainedError / NotFoundError / stale deviceId failures across Android, iOS, and desktop webcams.
+ */
+export function buildCameraConstraintCandidates(deviceId?: string): MediaStreamConstraints[] {
+  const candidates: MediaStreamConstraints[] = [];
+
+  if (deviceId) {
+    candidates.push({
+      video: {
+        deviceId: { exact: deviceId },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        frameRate: { ideal: 30 }
+      },
+      audio: false
+    });
+    candidates.push({
+      video: {
+        deviceId: { exact: deviceId }
+      },
+      audio: false
+    });
+  }
+
+  candidates.push({
+    video: {
+      facingMode: { ideal: 'environment' },
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
+      frameRate: { ideal: 30 }
+    },
+    audio: false
+  });
+
+  candidates.push({
+    video: {
+      facingMode: { ideal: 'environment' },
+      width: { ideal: 1280 },
+      height: { ideal: 720 }
+    },
+    audio: false
+  });
+
+  candidates.push({
+    video: {
+      facingMode: { ideal: 'environment' }
+    },
+    audio: false
+  });
+
+  candidates.push({
+    video: true,
+    audio: false
+  });
+
+  return candidates;
+}
+
+/**
+ * Opens the rear camera with progressive fallback all the way down to `{ video: true }`,
+ * ensuring camera preview opens reliably even when HD or specific deviceId constraints fail.
  */
 export async function openHighResCameraStream(deviceId?: string): Promise<MediaStream> {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     throw new Error('CAMERA_UNAVAILABLE');
   }
 
-  const baseVideo: MediaTrackConstraints = deviceId
-    ? {
-        deviceId: { exact: deviceId },
-        width: { ideal: 1920, min: 640 },
-        height: { ideal: 1080, min: 480 },
-        frameRate: { ideal: 30, min: 15 }
+  const candidates = buildCameraConstraintCandidates(deviceId);
+  let lastError: unknown = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(candidates[i]);
+      const track = stream.getVideoTracks()[0];
+      if (track?.applyConstraints) {
+        await track
+          .applyConstraints({
+            advanced: [{ focusMode: 'continuous' } as unknown as MediaTrackConstraintSet]
+          })
+          .catch(() => {});
       }
-    : {
-        facingMode: { ideal: 'environment' },
-        width: { ideal: 1920, min: 640 },
-        height: { ideal: 1080, min: 480 },
-        frameRate: { ideal: 30, min: 15 }
-      };
+      return stream;
+    } catch (err) {
+      lastError = err;
+      const errName = err instanceof DOMException ? err.name : (err as { name?: string })?.name;
+      // Permission denied or hardware strictly unavailable won't succeed on looser constraints
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError' || errName === 'SecurityError') {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('CAMERA_OPEN_FAILED');
+}
+
+/**
+ * Attaches a MediaStream to an HTMLVideoElement with full iOS/Android inline attributes
+ * and waits cleanly for video metadata & playback readiness before scanning frames.
+ */
+export async function attachStreamAndPlayVideo(
+  video: HTMLVideoElement,
+  stream: MediaStream
+): Promise<void> {
+  video.muted = true;
+  video.autoplay = true;
+  video.playsInline = true;
+  video.setAttribute('playsinline', 'true');
+  video.setAttribute('webkit-playsinline', 'true');
+  video.setAttribute('muted', 'true');
+  video.srcObject = stream;
+
+  await new Promise<void>((resolve) => {
+    if (video.readyState >= 1 && video.videoWidth > 0) {
+      resolve();
+      return;
+    }
+
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      video.removeEventListener('loadedmetadata', finish);
+      video.removeEventListener('canplay', finish);
+      window.clearTimeout(timerId);
+      resolve();
+    };
+
+    const timerId = window.setTimeout(finish, 1800);
+    video.addEventListener('loadedmetadata', finish, { once: true });
+    video.addEventListener('canplay', finish, { once: true });
+  });
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: baseVideo, audio: false });
-    const track = stream.getVideoTracks()[0];
-    if (track?.applyConstraints) {
-      await track
-        .applyConstraints({
-          advanced: [{ focusMode: 'continuous' } as unknown as MediaTrackConstraintSet]
-        })
-        .catch(() => {});
-    }
-    return stream;
+    await video.play();
   } catch {
-    // Graceful fallback without 1080p ideal constraints for older webcams/devices
-    const fallbackVideo: MediaTrackConstraints = deviceId
-      ? { deviceId: { exact: deviceId } }
-      : { facingMode: { ideal: 'environment' } };
-    return navigator.mediaDevices.getUserMedia({ video: fallbackVideo, audio: false });
+    // Some WebViews autoplay via attribute; frame loop checks video.readyState >= 2 safely
+  }
+}
+
+export async function listAvailableVideoCameras(): Promise<MediaDeviceInfo[]> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+    return [];
+  }
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    return all.filter((d) => d.kind === 'videoinput');
+  } catch {
+    return [];
   }
 }
 
