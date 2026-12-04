@@ -32,6 +32,11 @@ import { playSound } from '../../utils/audio';
 import { computeCustomerVisitInsight } from '../../utils/customerInsights';
 import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAlerts';
 import { getOpenInvoiceAlertState } from '../../utils/openInvoiceTimer';
+import { getLocalTodayYMD } from '../../utils/expenses';
+import {
+  calculateSalesReport,
+  extractInvoiceLocalDateYMD
+} from '../../utils/posLedgerMath';
 
 interface CartRegisterProps {
   onOpenCheckout: () => void;
@@ -322,17 +327,17 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
   };
 
   const todaySalesSummary = useMemo(() => {
-    const todayStr = new Date().toDateString();
+    const todayYmd = getLocalTodayYMD();
     const todayOrders = orders.filter(
-      (o) => o.status === 'completed' && new Date(o.date).toDateString() === todayStr
+      (o) => o.status !== 'refunded' && extractInvoiceLocalDateYMD(o.date) === todayYmd
     );
-    const total = todayOrders.reduce((sum, o) => sum + o.grandTotal, 0);
+    const salesReport = calculateSalesReport(todayOrders, products);
     return {
-      total,
-      count: todayOrders.length,
+      total: salesReport.totalAmount,
+      count: salesReport.totalInvoices,
       recentOrders: todayOrders.slice(0, 5)
     };
-  }, [orders]);
+  }, [orders, products]);
 
   const selectedCustomerInsight = useMemo(
     () => computeCustomerVisitInsight(selectedCustomer, orders, settings.storeName),

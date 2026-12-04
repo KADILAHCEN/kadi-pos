@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Order } from '../../types';
 import {
+  calculateSalesReport,
   extractInvoiceLocalDateYMD,
   filterAndSortInvoices
 } from '../../utils/posLedgerMath';
@@ -26,7 +27,7 @@ interface AllInvoicesModalProps {
 }
 
 export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onClose }) => {
-  const { orders, currencySymbol, language } = usePos();
+  const { orders, products, currencySymbol, language } = usePos();
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
@@ -48,22 +49,22 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
   );
 
   const summary = useMemo(() => {
-    let totalAmount = 0;
+    const salesReport = calculateSalesReport(filteredInvoices, products);
     let cashCount = 0;
     let creditCount = 0;
     for (const o of filteredInvoices) {
-      if (o.status !== 'refunded') {
-        totalAmount += Number(o.grandTotal) || 0;
-      }
       if (o.paymentMethod === 'credit') creditCount++;
       else cashCount++;
     }
     return {
-      totalAmount: Number(totalAmount.toFixed(2)),
+      totalAmount: salesReport.totalAmount,
+      totalCost: salesReport.totalCost,
+      totalProfit: salesReport.totalProfit,
+      profitRatio: salesReport.profitRatio,
       cashCount,
       creditCount
     };
-  }, [filteredInvoices]);
+  }, [filteredInvoices, products]);
 
   if (!isOpen) return null;
 

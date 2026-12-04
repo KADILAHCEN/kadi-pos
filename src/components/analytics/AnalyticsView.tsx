@@ -713,19 +713,19 @@ export const AnalyticsView: React.FC = () => {
             {totalGrossSales.toFixed(2)} {currencySymbol}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            {completedOrders.length} {t.orders_count}
+            {completedOrders.length} {t.orders_count} · {salesReport.totalItems} {isAr ? 'قطعة مباعة' : 'sold'}
           </div>
         </div>
 
         <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
           <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            {t.cogs}
+            {isAr ? 'تكلفة المبيعات فقط' : t.cogs}
           </div>
           <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums font-mono">
             {totalCost.toFixed(2)} {currencySymbol}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            {isAr ? 'إجمالي تكلفة المنتجات المباعة' : 'Total cost of items sold'}
+            {isAr ? 'إجمالي تكلفة المنتجات المباعة فقط' : 'Total cost of sold items only'}
           </div>
         </div>
 

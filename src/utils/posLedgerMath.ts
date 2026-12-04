@@ -380,6 +380,109 @@ export function calculateSalesReport(
   };
 }
 
+export interface SaleLineInput {
+  productId?: string | number;
+  qty?: number;
+  quantity?: number;
+  returnedQty?: number;
+  sellPrice?: number;
+  price?: number;
+  buyPrice?: number;
+  costPrice?: number;
+  cost?: number;
+}
+
+export interface SalesOnlyReportResult {
+  totalSales: string;
+  totalCost: string;
+  totalProfit: string;
+  profitPercent: string;
+  totalQty: number;
+  invoices: number;
+}
+
+export interface ProductProfitInput {
+  sellPrice?: number;
+  price?: number;
+  buyPrice?: number;
+  costPrice?: number;
+  cost?: number;
+}
+
+export interface ProductProfitResult {
+  sales: number;
+  cost: number;
+  profit: number;
+  percent: string;
+}
+
+/**
+ * Sales-only profit report calculator:
+ * Computes totalSales, totalCost (COGS of sold items only), totalProfit, profitPercent, totalQty, and invoices
+ * strictly from sold lines without ever reading unsold inventory stock.
+ */
+export function calculateReport(salesList: SaleLineInput[]): SalesOnlyReportResult {
+  let totalSales = 0;
+  let totalCost = 0;
+  let totalProfit = 0;
+  let totalQty = 0;
+
+  for (const sale of salesList) {
+    if (!sale) continue;
+    const rawQty = Math.max(0, Number(sale.qty ?? sale.quantity ?? 0) || 0);
+    const returnedQty = Math.min(rawQty, Math.max(0, Number(sale.returnedQty) || 0));
+    const qty = Math.max(0, rawQty - returnedQty);
+    const sellPrice = Math.max(0, Number(sale.sellPrice ?? sale.price ?? 0) || 0);
+    const buyPrice = Math.max(0, Number(sale.buyPrice ?? sale.costPrice ?? sale.cost ?? 0) || 0);
+
+    const saleTotal = qty * sellPrice;
+    const costTotal = qty * buyPrice;
+    const profit = saleTotal - costTotal;
+
+    totalSales += saleTotal;
+    totalCost += costTotal;
+    totalProfit += profit;
+    totalQty += qty;
+  }
+
+  const profitPercent = totalSales > 0 ? (totalProfit / totalSales) * 100 : 0;
+
+  return {
+    totalSales: totalSales.toFixed(2),
+    totalCost: totalCost.toFixed(2),
+    totalProfit: totalProfit.toFixed(2),
+    profitPercent: `${profitPercent.toFixed(1)}%`,
+    totalQty: Number(totalQty.toFixed(3)),
+    invoices: salesList.length
+  };
+}
+
+export const calculateSalesOnlyReport = calculateReport;
+
+/**
+ * Computes sales revenue, sold-item cost, profit, and profit margin percentage for a single product & sold quantity.
+ */
+export function getProductProfit(
+  product: ProductProfitInput,
+  qtySold: number
+): ProductProfitResult {
+  const qty = Math.max(0, Number(qtySold) || 0);
+  const sellPrice = Math.max(0, Number(product?.sellPrice ?? product?.price ?? 0) || 0);
+  const buyPrice = Math.max(0, Number(product?.buyPrice ?? product?.costPrice ?? product?.cost ?? 0) || 0);
+
+  const salesAmount = qty * sellPrice;
+  const costAmount = qty * buyPrice;
+  const profit = salesAmount - costAmount;
+  const percent = salesAmount > 0 ? (profit / salesAmount) * 100 : 0;
+
+  return {
+    sales: Number(salesAmount.toFixed(2)),
+    cost: Number(costAmount.toFixed(2)),
+    profit: Number(profit.toFixed(2)),
+    percent: `${percent.toFixed(1)}%`
+  };
+}
+
 export interface OrderItemBreakdown {
   productId: string;
   productName: string;

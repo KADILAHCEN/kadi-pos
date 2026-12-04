@@ -144,6 +144,8 @@ export const OrdersView: React.FC = () => {
     setTimeout(() => setPdfFeedback(null), 5000);
   };
 
+  const productCostMap = useMemo(() => buildProductCostMap(products), [products]);
+
   const filteredOrders = useMemo(
     () =>
       filterAndSortInvoices(orders, {
@@ -206,7 +208,6 @@ export const OrdersView: React.FC = () => {
       isAr ? 'الحالة' : 'Status'
     ];
 
-    const productCostMap = buildProductCostMap(products);
     const rows = filteredOrders.map((o) => {
       const itemsCount = o.items.reduce((sum, it) => sum + it.quantity, 0);
       const metrics = calculateOrderSalesMetrics(o, productCostMap);
@@ -527,7 +528,7 @@ export const OrdersView: React.FC = () => {
                       </td>
                       <td className="py-3 px-3">
                         {(() => {
-                          const rowProfit = calculateOrderSalesMetrics(o, buildProductCostMap(products)).profit;
+                          const rowProfit = calculateOrderSalesMetrics(o, productCostMap).profit;
                           return (
                             <span
                               className={`font-bold tabular-nums ${

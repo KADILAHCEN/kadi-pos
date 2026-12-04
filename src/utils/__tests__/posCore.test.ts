@@ -24,6 +24,8 @@ import {
   calculateOrderSalesMetrics,
   calculateOrderItemBreakdowns,
   calculateSalesReport,
+  calculateReport,
+  getProductProfit,
   calculateInventoryReport,
   classifyProductStock,
   normalizeOrderFinancials,
@@ -2092,6 +2094,79 @@ describe('Default empty catalog, open-invoice >10m alert, camera fallback, and s
     expect(breakdowns).toHaveLength(1);
     expect(breakdowns[0].productName).toBe('سلعة حرة');
     expect(breakdowns[0].profit).toBe(20);
+  });
+
+  it('computes strict sales-only profit via calculateReport and getProductProfit without unsold stock contamination', () => {
+    const testSales = [
+      { productId: 1, qty: 10, sellPrice: 20, buyPrice: 15 },
+      { productId: 2, qty: 5, sellPrice: 10, buyPrice: 8 }
+    ];
+
+    const report = calculateReport(testSales);
+    expect(report).toEqual({
+      totalSales: '250.00',
+      totalCost: '190.00',
+      totalProfit: '60.00',
+      profitPercent: '24.0%',
+      totalQty: 15,
+      invoices: 2
+    });
+
+    expect(calculateReport([])).toEqual({
+      totalSales: '0.00',
+      totalCost: '0.00',
+      totalProfit: '0.00',
+      profitPercent: '0.0%',
+      totalQty: 0,
+      invoices: 0
+    });
+
+    const singleProd = { id: 1, name: 'زيت', buyPrice: 15, sellPrice: 20, stock: 100 };
+    expect(getProductProfit(singleProd, 10)).toEqual({
+      sales: 200,
+      cost: 150,
+      profit: 50,
+      percent: '25.0%'
+    });
+    expect(getProductProfit(singleProd, 0)).toEqual({
+      sales: 0,
+      cost: 0,
+      profit: 0,
+      percent: '0.0%'
+    });
+
+    // Huge unsold inventory stock (stock: 500) must never inflate sold COGS or lower profit
+    const highStockCatalog: Product[] = [
+      makeProduct({ id: 'oil', name: 'زيت', price: 20, costPrice: 15, stock: 500 }),
+      makeProduct({ id: 'sugar', name: 'سكر', price: 10, costPrice: 8, stock: 800 })
+    ];
+    const soldOrder: Order = {
+      id: 'ord-sold-only',
+      orderNumber: '#KD-700',
+      date: new Date().toISOString(),
+      branchId: 'b1',
+      branchName: 'Main',
+      items: [
+        { productId: 'oil', productName: 'زيت', price: 20, costPrice: 15, quantity: 10, total: 200, discount: 0 },
+        { productId: 'sugar', productName: 'سكر', price: 10, costPrice: 8, quantity: 5, total: 50, discount: 0 }
+      ],
+      subtotal: 250,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: 250,
+      costTotal: 190,
+      profitTotal: 60,
+      paymentMethod: 'cash',
+      cashierName: 'Admin',
+      status: 'completed'
+    };
+    const salesSummary = calculateSalesReport([soldOrder], highStockCatalog);
+    expect(salesSummary.totalAmount).toBe(250);
+    expect(salesSummary.totalCost).toBe(190);
+    expect(salesSummary.totalProfit).toBe(60);
+    expect(salesSummary.profitRatio).toBe(24);
+    expect(salesSummary.totalItems).toBe(15);
+    expect(salesSummary.totalInvoices).toBe(1);
   });
 });
 

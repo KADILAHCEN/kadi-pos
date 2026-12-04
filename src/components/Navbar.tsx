@@ -33,7 +33,6 @@ import {
   ClipboardList,
   Sparkles,
   AlertTriangle,
-  Menu,
   VolumeX,
   Calendar,
   X,
@@ -255,14 +254,14 @@ export const Navbar: React.FC = () => {
     return (
       <>
         <header
-          className={`sticky top-0 z-30 h-9 px-2.5 flex items-center justify-between border-b transition-colors ${
+          className={`sticky top-0 z-30 h-11 sm:h-12 px-2.5 sm:px-3.5 flex items-center justify-between border-b transition-colors ${
             isEpicerieGold
               ? 'bg-[#FDFBF7] dark:bg-slate-900 border-[#D4AF37]/35'
               : 'bg-white/95 dark:bg-slate-900/95 border-slate-200/80 dark:border-slate-800/80'
           }`}
         >
-          {/* Left: Tiny ON / OFF icon (no text) + discreet desktop-only menu drawer */}
-          <div className="flex items-center gap-1.5 relative">
+          {/* Start: ON / OFF sync icon + Big Green K + kadi pos */}
+          <div className="flex items-center gap-1.5 sm:gap-2 relative">
             <button
               type="button"
               onClick={async () => {
@@ -298,7 +297,7 @@ export const Navbar: React.FC = () => {
                   ? isAr ? 'OFF — بدون أنترنت (يعمل محلياً)' : 'OFF — Offline (Local mode)'
                   : isAr ? 'OFF — المزامنة السحابية غير مفعلة' : 'OFF — Cloud sync not connected'
               }
-              className="relative w-7 h-7 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="relative w-7 h-7 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
             >
               {isSyncingNow || isSigningInGoogle ? (
                 <RefreshCw className="w-3.5 h-3.5 text-blue-500 animate-spin" />
@@ -337,14 +336,26 @@ export const Navbar: React.FC = () => {
               aria-expanded={showKPanel}
               aria-label={isAr ? 'ملخص المخزون والمبيعات والأرباح' : 'Inventory, Sales & Profit Summary'}
               title={isAr ? 'ملخص المخزون، المبيعات والأرباح' : 'Inventory, Sales & Profit Summary'}
-              className={`inline-flex w-7 h-7 rounded-lg items-center justify-center font-black text-xs transition-colors ${
+              className={`inline-flex items-center justify-center w-9 h-9 rounded-xl font-black text-2xl sm:text-[26px] leading-none transition-colors shrink-0 ${
                 showKPanel
-                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 ring-2 ring-emerald-500/40'
+                  : 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
               }`}
             >
-              <span className="lg:hidden">K</span>
-              <Menu className="hidden lg:block w-3.5 h-3.5" />
+              <span>K</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowNotificationsPopover(false);
+                setShowKPanel(false);
+                setCurrentTab('pos');
+              }}
+              dir="ltr"
+              className="whitespace-nowrap text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white font-sans leading-none select-none"
+            >
+              kadi <span className="text-emerald-600 dark:text-emerald-400">pos</span>
             </button>
 
             <KExecutivePanel
@@ -727,17 +738,13 @@ export const Navbar: React.FC = () => {
           aria-expanded={showKPanel}
           aria-label={isAr ? 'ملخص إدارة المخزون والمبلغ الإجمالي ونسبة الأرباح والأكثر مبيعاً' : 'Inventory, Total Sales, Profit & Best Sellers'}
           title={isAr ? 'إدارة المخزون، المبلغ الإجمالي، نسبة الأرباح والمنتوجات الأكثر مبيعاً' : 'Inventory, Total Sales, Profit % & Top Products'}
-          className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center font-extrabold text-sm sm:text-base shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 shrink-0 ${
-            isEpicerieGold
-              ? showKPanel
-                ? 'bg-[#D4AF37] text-[#0B3D2E] ring-2 ring-[#0B3D2E]'
-                : 'bg-[#0B3D2E] hover:bg-[#093225] text-[#D4AF37] border border-[#D4AF37]'
-              : showKPanel
-              ? 'bg-slate-900 dark:bg-emerald-500 text-white ring-2 ring-emerald-500/40'
-              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+          className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center font-black text-2xl sm:text-[26px] leading-none transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 shrink-0 ${
+            showKPanel
+              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 ring-2 ring-emerald-500/40'
+              : 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
           }`}
         >
-          {isEpicerieGold ? <span className="text-base leading-none">🧺</span> : 'K'}
+          <span>K</span>
         </button>
 
         <button
@@ -748,22 +755,11 @@ export const Navbar: React.FC = () => {
           }}
           className="flex items-center text-left rtl:text-right group focus:outline-none"
         >
-          {isEpicerieGold ? (
-            <div className="whitespace-nowrap px-2 py-0.5 rounded-lg bg-[#0B3D2E] border border-[#D4AF37]/80 shadow-2xs">
-              <div className="text-xs sm:text-sm font-black tracking-wider text-[#D4AF37] leading-tight">
-                KADI POS
-              </div>
-              <div className="text-[8px] sm:text-[9px] font-bold tracking-widest text-white/90 leading-none mt-0.5">
-                EPICERIE • البقالة
-              </div>
-            </div>
-          ) : (
-            <div className="whitespace-nowrap">
-              <span className="text-sm sm:text-base xl:text-lg font-bold tracking-tight text-slate-900 dark:text-white font-sans">
-                kadi <span className="text-emerald-600 dark:text-emerald-400">pos</span>
-              </span>
-            </div>
-          )}
+          <div className="whitespace-nowrap" dir="ltr">
+            <span className="text-base sm:text-lg xl:text-xl font-black tracking-tight text-slate-900 dark:text-white font-sans">
+              kadi <span className="text-emerald-600 dark:text-emerald-400">pos</span>
+            </span>
+          </div>
         </button>
 
         <KExecutivePanel

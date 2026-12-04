@@ -912,6 +912,7 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
 } {
   const { order, settings, currencySymbol, language } = input;
   const isAr = language === 'ar';
+  const isFr = language === 'fr';
 
   const items = Array.isArray(order?.items) ? order.items : [];
   const subtotal = Number(order?.subtotal ?? 0) || 0;
@@ -921,7 +922,33 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
   const grandTotal = Number(
     order?.grandTotal ?? subtotal - discountTotal + taxTotal + deliveryFee
   ) || 0;
-  const paymentLabel = String(order?.paymentMethod || 'cash').toUpperCase();
+  const rawMethod = String(order?.paymentMethod || 'cash');
+  const paymentLabel =
+    rawMethod === 'cash'
+      ? isAr
+        ? 'نقداً (كاش)'
+        : isFr
+        ? 'Espèces'
+        : 'Cash'
+      : rawMethod === 'card'
+      ? isAr
+        ? 'بطاقة بنكية'
+        : isFr
+        ? 'Carte bancaire'
+        : 'Card'
+      : rawMethod === 'credit'
+      ? isAr
+        ? 'بالكريدي (آجل)'
+        : isFr
+        ? 'Crédit'
+        : 'Credit'
+      : rawMethod === 'split'
+      ? isAr
+        ? 'دفع مجزأ'
+        : isFr
+        ? 'Paiement mixte'
+        : 'Split'
+      : rawMethod.toUpperCase();
   const orderNoLabel = String(order?.orderNumber || 'ORDER');
   const safeDate =
     order?.date && !isNaN(new Date(order.date).getTime()) ? new Date(order.date) : new Date();
@@ -929,7 +956,7 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
   const scale = 2;
   const width = 794;
   const rowsHeight = Math.max(1, items.length) * 32;
-  const height = Math.max(1123, 340 + rowsHeight + 280);
+  const height = Math.max(1123, 380 + rowsHeight + 300);
 
   const canvas = document.createElement('canvas');
   canvas.width = width * scale;
@@ -962,7 +989,7 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
   ) => {
     ctx.save();
     ctx.font = options?.font || '13px "Cairo", "Segoe UI", Tahoma, sans-serif';
-    ctx.fillStyle = options?.color || '#0f172a';
+    ctx.fillStyle = options?.color || '#000000';
     ctx.textAlign = options?.align || (isAr ? 'right' : 'left');
     ctx.direction = isAr ? 'rtl' : 'ltr';
     if (options?.maxWidth) {
@@ -973,12 +1000,14 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
     ctx.restore();
   };
 
-  // Top Header Banner
-  ctx.fillStyle = '#0f172a';
-  const hasTaxNo = Boolean(settings?.taxNumber?.trim());
+  // Top Header — 100% Pure White & Black
+  const hasTaxNo = Boolean(settings?.taxNumber?.trim() || settings?.commercialRegistration?.trim());
   const headerH = hasTaxNo ? 102 : 88;
-  ctx.fillStyle = '#0f172a';
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(padX, curY, contentW, headerH);
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(padX, curY, contentW, headerH);
 
   const invLogoSize = 54;
   const invLogoDrawn = drawStoreLogoBadge(
@@ -992,7 +1021,7 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
 
   drawText(settings?.storeName || 'Kadi POS', invTitleX, curY + 32, {
     font: 'bold 21px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#ffffff',
+    color: '#000000',
     maxWidth: 320
   });
 
@@ -1002,22 +1031,25 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
     curY + 56,
     {
       font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#cbd5e1',
+      color: '#000000',
       maxWidth: 350
     }
   );
 
   if (hasTaxNo) {
-    drawText(
-      settings!.taxNumber,
-      invTitleX,
-      curY + 78,
-      {
-        font: 'bold 10.5px monospace',
-        color: '#94a3b8',
-        maxWidth: 350
-      }
-    );
+    const taxCrLine = [
+      settings?.taxNumber?.trim() ? `${isAr ? 'الضريبي:' : 'Tax:'} ${settings.taxNumber.trim()}` : '',
+      settings?.commercialRegistration?.trim()
+        ? `${isAr ? 'السجل:' : 'CR:'} ${settings.commercialRegistration.trim()}`
+        : ''
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    drawText(taxCrLine, invTitleX, curY + 78, {
+      font: 'bold 10.5px monospace',
+      color: '#000000',
+      maxWidth: 350
+    });
   }
 
   drawText(
@@ -1028,7 +1060,7 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
     curY + 34,
     {
       font: 'bold 16px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#34d399',
+      color: '#000000',
       align: isAr ? 'left' : 'right'
     }
   );
@@ -1039,29 +1071,29 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
     curY + 58,
     {
       font: 'bold 12px monospace',
-      color: '#f8fafc',
+      color: '#000000',
       align: isAr ? 'left' : 'right'
     }
   );
 
-  curY += headerH + 18;
+  curY += headerH + 16;
 
   if ((settings?.showReceiptHeaderMsg ?? true) && settings?.receiptHeaderMsg?.trim()) {
-    drawText(settings.receiptHeaderMsg.trim(), width / 2, curY - 4, {
+    drawText(settings.receiptHeaderMsg.trim(), width / 2, curY + 4, {
       font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#047857',
+      color: '#000000',
       align: 'center',
       maxWidth: contentW - 20
     });
-    curY += 16;
+    curY += 20;
   }
 
-  // Invoice Metadata Strip
+  // Invoice Metadata Strip — Pure White & Black
   const hasDeliveryAddress = Boolean(order?.customerPhone || order?.customerAddress);
-  const metaH = hasDeliveryAddress ? 84 : 64;
-  ctx.fillStyle = '#f8fafc';
+  const metaH = hasDeliveryAddress ? 88 : 66;
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(padX, curY, contentW, metaH);
-  ctx.strokeStyle = '#e2e8f0';
+  ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1;
   ctx.strokeRect(padX, curY, contentW, metaH);
 
@@ -1073,20 +1105,20 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
     `${isAr ? 'التاريخ:' : 'Date:'} ${formattedDate}`,
     startEdge - (isAr ? 16 : -16),
     curY + 24,
-    { font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif', color: '#334155' }
+    { font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif', color: '#000000' }
   );
   drawText(
     `${isAr ? 'العميل:' : 'Customer:'} ${order?.customerName || (isAr ? 'عميل عام' : 'Walk-in')}`,
     startEdge - (isAr ? 16 : -16),
     curY + 46,
-    { font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif', color: '#0f172a' }
+    { font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif', color: '#000000' }
   );
   if (hasDeliveryAddress) {
     drawText(
-      `${order?.customerPhone ? `📞 ${order.customerPhone}` : ''}${order?.customerPhone && order?.customerAddress ? ' · ' : ''}${order?.customerAddress ? `📍 ${order.customerAddress}` : ''}`,
+      `${order?.customerPhone ? `${order.customerPhone}` : ''}${order?.customerPhone && order?.customerAddress ? ' · ' : ''}${order?.customerAddress ? `${order.customerAddress}` : ''}`,
       startEdge - (isAr ? 16 : -16),
       curY + 68,
-      { font: '10px "Cairo", "Segoe UI", Tahoma, sans-serif', color: '#475569', maxWidth: 440 }
+      { font: '10px "Cairo", "Segoe UI", Tahoma, sans-serif', color: '#000000', maxWidth: 440 }
     );
   }
 
@@ -1096,7 +1128,7 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
     curY + 24,
     {
       font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#334155',
+      color: '#000000',
       align: isAr ? 'left' : 'right'
     }
   );
@@ -1106,17 +1138,29 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
     curY + 46,
     {
       font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#059669',
+      color: '#000000',
+      align: isAr ? 'left' : 'right'
+    }
+  );
+  const totalQty = items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+  drawText(
+    `${isAr ? 'الأصناف / القطع:' : 'Items / Qty:'} ${items.length} / ${totalQty}`,
+    endEdge + (isAr ? 16 : -16),
+    curY + 68,
+    {
+      font: '10.5px "Cairo", "Segoe UI", Tahoma, sans-serif',
+      color: '#000000',
       align: isAr ? 'left' : 'right'
     }
   );
 
-  curY += metaH + 22;
+  curY += metaH + 20;
 
-  // Table Header
-  ctx.fillStyle = '#f1f5f9';
+  // Table Header — Pure White & Black
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(padX, curY, contentW, 34);
-  ctx.strokeStyle = '#cbd5e1';
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.5;
   ctx.strokeRect(padX, curY, contentW, 34);
 
   const cols = isAr
@@ -1137,43 +1181,44 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
         total: width - padX - 14
       };
 
-  drawText('#', cols.idx, curY + 21, { font: 'bold 11px monospace', color: '#475569', align: 'center' });
+  drawText('#', cols.idx, curY + 21, { font: 'bold 11px monospace', color: '#000000', align: 'center' });
   drawText(isAr ? 'المنتوج والوصف' : 'Product Description', cols.name, curY + 21, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#334155'
+    color: '#000000'
   });
   drawText(isAr ? 'الكمية' : 'Qty', cols.qty, curY + 21, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#334155',
+    color: '#000000',
     align: 'center'
   });
   drawText(isAr ? 'ثمن الوحدة' : 'Unit Price', cols.unit, curY + 21, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#334155',
+    color: '#000000',
     align: 'center'
   });
   drawText(isAr ? 'الخصم' : 'Disc.', cols.disc, curY + 21, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#334155',
+    color: '#000000',
     align: 'center'
   });
   drawText(isAr ? 'المجموع' : 'Total', cols.total, curY + 21, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#334155',
+    color: '#000000',
     align: isAr ? 'left' : 'right'
   });
 
   curY += 34;
 
-  // Table Rows
+  // Table Rows — Pure White & Black
   if (items.length === 0) {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(padX, curY, contentW, 36);
-    ctx.strokeStyle = '#e2e8f0';
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 0.75;
     ctx.strokeRect(padX, curY, contentW, 36);
     drawText(isAr ? 'لا توجد سلع مسجلة في الفاتورة' : 'No line items', width / 2, curY + 22, {
       font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#94a3b8',
+      color: '#000000',
       align: 'center'
     });
     curY += 36;
@@ -1185,9 +1230,9 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
       const disc = Number(it.discount ?? 0) || 0;
       const lineTotal = Number(it.total ?? unitPrice * qty - disc) || 0;
 
-      ctx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+      ctx.fillStyle = '#ffffff';
       ctx.fillRect(padX, curY, contentW, rowH);
-      ctx.strokeStyle = '#e2e8f0';
+      ctx.strokeStyle = '#000000';
       ctx.lineWidth = 0.75;
       ctx.strokeRect(padX, curY, contentW, rowH);
 
@@ -1195,32 +1240,32 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
 
       drawText(String(idx + 1), cols.idx, curY + 20, {
         font: 'bold 11px monospace',
-        color: '#64748b',
+        color: '#000000',
         align: 'center'
       });
       drawText(label || '-', cols.name, curY + 20, {
         font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-        color: '#0f172a',
+        color: '#000000',
         maxWidth: 270
       });
       drawText(String(qty), cols.qty, curY + 20, {
         font: 'bold 11px monospace',
-        color: '#0f172a',
+        color: '#000000',
         align: 'center'
       });
       drawText(`${unitPrice.toFixed(2)}`, cols.unit, curY + 20, {
         font: '11px monospace',
-        color: '#334155',
+        color: '#000000',
         align: 'center'
       });
       drawText(disc > 0 ? `-${disc.toFixed(2)}` : '-', cols.disc, curY + 20, {
         font: '11px monospace',
-        color: disc > 0 ? '#dc2626' : '#94a3b8',
+        color: '#000000',
         align: 'center'
       });
       drawText(`${lineTotal.toFixed(2)} ${currencySymbol}`, cols.total, curY + 20, {
         font: 'bold 11px monospace',
-        color: '#059669',
+        color: '#000000',
         align: isAr ? 'left' : 'right'
       });
 
@@ -1230,17 +1275,20 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
 
   curY += 24;
 
-  // Summary Totals Box
-  const sumW = 310;
+  // Summary Totals Box — Pure White & Black
+  const sumW = 320;
   const sumX = isAr ? padX : width - padX - sumW;
   const hasDelivery = deliveryFee > 0;
   const showTaxRow = settings?.showTaxOnInvoice === true;
-  const rowCount = 2 + (showTaxRow ? 1 : 0) + (hasDelivery ? 1 : 0);
-  const sumBoxH = 52 + rowCount * 22;
-  ctx.fillStyle = '#f8fafc';
+  const hasTendered = Boolean(order?.amountTendered && order.amountTendered > grandTotal);
+  const hasSplitBreakdown = rawMethod === 'split';
+  const rowCount =
+    2 + (showTaxRow ? 1 : 0) + (hasDelivery ? 1 : 0) + (hasTendered ? 2 : 0) + (hasSplitBreakdown ? 1 : 0);
+  const sumBoxH = 54 + rowCount * 22;
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(sumX, curY, sumW, sumBoxH);
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.5;
   ctx.strokeRect(sumX, curY, sumW, sumBoxH);
 
   const labelX = isAr ? sumX + sumW - 14 : sumX + 14;
@@ -1249,22 +1297,22 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
   let rowY = curY + 24;
   drawText(isAr ? 'المجموع الفرعي:' : 'Subtotal:', labelX, rowY, {
     font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#475569'
+    color: '#000000'
   });
   drawText(`${subtotal.toFixed(2)} ${currencySymbol}`, valX, rowY, {
     font: 'bold 11px monospace',
-    color: '#0f172a',
+    color: '#000000',
     align: isAr ? 'left' : 'right'
   });
 
   rowY += 22;
   drawText(isAr ? 'الخصم الإجمالي:' : 'Discount:', labelX, rowY, {
     font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#475569'
+    color: '#000000'
   });
   drawText(`-${discountTotal.toFixed(2)} ${currencySymbol}`, valX, rowY, {
     font: 'bold 11px monospace',
-    color: discountTotal > 0 ? '#dc2626' : '#64748b',
+    color: '#000000',
     align: isAr ? 'left' : 'right'
   });
 
@@ -1272,11 +1320,11 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
     rowY += 22;
     drawText(isAr ? 'الضريبة:' : 'VAT:', labelX, rowY, {
       font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#475569'
+      color: '#000000'
     });
     drawText(`${taxTotal.toFixed(2)} ${currencySymbol}`, valX, rowY, {
       font: 'bold 11px monospace',
-      color: '#0f172a',
+      color: '#000000',
       align: isAr ? 'left' : 'right'
     });
   }
@@ -1289,32 +1337,75 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
       rowY,
       {
         font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-        color: '#b45309'
+        color: '#000000'
       }
     );
     drawText(`+${deliveryFee.toFixed(2)} ${currencySymbol}`, valX, rowY, {
       font: 'bold 11px monospace',
-      color: '#b45309',
+      color: '#000000',
       align: isAr ? 'left' : 'right'
     });
   }
 
   const dividerY = rowY + 12;
-  ctx.strokeStyle = '#cbd5e1';
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(sumX + 12, dividerY);
   ctx.lineTo(sumX + sumW - 12, dividerY);
   ctx.stroke();
 
-  drawText(isAr ? 'المجموع النهائي:' : 'Grand Total:', labelX, dividerY + 22, {
+  let finalBlockY = dividerY + 22;
+  drawText(isAr ? 'المجموع النهائي:' : 'Grand Total:', labelX, finalBlockY, {
     font: 'bold 14px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#0f172a'
+    color: '#000000'
   });
-  drawText(`${grandTotal.toFixed(2)} ${currencySymbol}`, valX, dividerY + 22, {
+  drawText(`${grandTotal.toFixed(2)} ${currencySymbol}`, valX, finalBlockY, {
     font: 'bold 15px monospace',
-    color: '#059669',
+    color: '#000000',
     align: isAr ? 'left' : 'right'
   });
+
+  if (hasSplitBreakdown && order?.splitDetails) {
+    finalBlockY += 22;
+    drawText(isAr ? 'تفصيل الدفع:' : 'Split:', labelX, finalBlockY, {
+      font: '10.5px "Cairo", "Segoe UI", Tahoma, sans-serif',
+      color: '#000000'
+    });
+    drawText(
+      `${isAr ? 'كاش:' : 'Cash:'} ${(order.splitDetails.cash || 0).toFixed(2)} · ${isAr ? 'بطاقة:' : 'Card:'} ${((order.splitDetails.card || 0) + (order.splitDetails.applePay || 0)).toFixed(2)}`,
+      valX,
+      finalBlockY,
+      {
+        font: 'bold 10.5px monospace',
+        color: '#000000',
+        align: isAr ? 'left' : 'right'
+      }
+    );
+  }
+
+  if (hasTendered) {
+    finalBlockY += 22;
+    drawText(isAr ? 'المبلغ المستلم:' : 'Amount Received:', labelX, finalBlockY, {
+      font: '10.5px "Cairo", "Segoe UI", Tahoma, sans-serif',
+      color: '#000000'
+    });
+    drawText(`${(order?.amountTendered || 0).toFixed(2)} ${currencySymbol}`, valX, finalBlockY, {
+      font: 'bold 10.5px monospace',
+      color: '#000000',
+      align: isAr ? 'left' : 'right'
+    });
+    finalBlockY += 22;
+    drawText(isAr ? 'الباقي للزبون:' : 'Change Due:', labelX, finalBlockY, {
+      font: 'bold 10.5px "Cairo", "Segoe UI", Tahoma, sans-serif',
+      color: '#000000'
+    });
+    drawText(`${(order?.changeAmount || 0).toFixed(2)} ${currencySymbol}`, valX, finalBlockY, {
+      font: 'bold 10.5px monospace',
+      color: '#000000',
+      align: isAr ? 'left' : 'right'
+    });
+  }
 
   // Footer
   const footerY = height - 60;
@@ -1328,7 +1419,7 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
     footerY,
     {
       font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#64748b',
+      color: '#000000',
       align: 'center'
     }
   );
@@ -1584,9 +1675,12 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
     ctx.restore();
   };
 
-  // Store & Title Header
-  ctx.fillStyle = '#0f172a';
+  // Store & Title Header — 100% Pure White & Black
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(padX, curY, contentW, 88);
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(padX, curY, contentW, 88);
 
   const debtLogoSize = 54;
   const debtLogoDrawn = drawStoreLogoBadge(
@@ -1600,16 +1694,16 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
 
   drawText(settings.storeName || 'Kadi POS', debtTitleX, curY + 34, {
     font: 'bold 21px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#ffffff',
+    color: '#000000',
     maxWidth: 320
   });
   drawText(
-    `${settings.address || ''} · ${settings.phone || ''}`,
+    `${settings.address || ''}${settings.address && settings.phone ? ' · ' : ''}${settings.phone || ''}`,
     debtTitleX,
     curY + 58,
     {
       font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#cbd5e1',
+      color: '#000000',
       maxWidth: 320
     }
   );
@@ -1620,7 +1714,7 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
     curY + 34,
     {
       font: 'bold 16px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#fbbf24',
+      color: '#000000',
       align: isAr ? 'left' : 'right'
     }
   );
@@ -1634,23 +1728,23 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
     curY + 58,
     {
       font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#e2e8f0',
+      color: '#000000',
       align: isAr ? 'left' : 'right'
     }
   );
 
   curY += 106;
 
-  // Customer Info Card
-  ctx.fillStyle = '#fffbeb';
+  // Customer Info Card — Pure White & Black
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(padX, curY, contentW, 68);
-  ctx.strokeStyle = '#fde68a';
-  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1;
   ctx.strokeRect(padX, curY, contentW, 68);
 
   drawText(`${isAr ? 'الزبون:' : 'Customer:'} ${customer.name}`, startEdge - (isAr ? 16 : -16), curY + 26, {
     font: 'bold 14px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#0f172a'
+    color: '#000000'
   });
   drawText(
     `${isAr ? 'الهاتف:' : 'Phone:'} ${customer.phone}${customer.notes ? ` · ${customer.notes}` : ''}`,
@@ -1658,7 +1752,7 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
     curY + 48,
     {
       font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#475569',
+      color: '#000000',
       maxWidth: 420
     }
   );
@@ -1674,13 +1768,14 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
     endEdge + (isAr ? 16 : -16),
     curY + 24,
     {
-    font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#b45309',
-    align: isAr ? 'left' : 'right'
-  });
+      font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
+      color: '#000000',
+      align: isAr ? 'left' : 'right'
+    }
+  );
   drawText(`${remainingDebt.toFixed(2)} ${currencySymbol}`, endEdge + (isAr ? 16 : -16), curY + 50, {
     font: 'bold 18px monospace',
-    color: '#dc2626',
+    color: '#000000',
     align: isAr ? 'left' : 'right'
   });
 
@@ -1691,13 +1786,14 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
     isAr ? 'تفاصيل المشتريات والسلع على الحساب:' : 'Itemized Credit Purchases:',
     startEdge,
     curY,
-    { font: 'bold 13px "Cairo", "Segoe UI", Tahoma, sans-serif', color: '#0f172a' }
+    { font: 'bold 13px "Cairo", "Segoe UI", Tahoma, sans-serif', color: '#000000' }
   );
   curY += 12;
 
-  ctx.fillStyle = '#f1f5f9';
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(padX, curY, contentW, 32);
-  ctx.strokeStyle = '#cbd5e1';
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.5;
   ctx.strokeRect(padX, curY, contentW, 32);
 
   const cols = isAr
@@ -1718,38 +1814,38 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
         total: width - padX - 14
       };
 
-  drawText('#', cols.idx, curY + 20, { font: 'bold 11px monospace', color: '#475569', align: 'center' });
+  drawText('#', cols.idx, curY + 20, { font: 'bold 11px monospace', color: '#000000', align: 'center' });
   drawText(isAr ? 'المرجع' : 'Ref', cols.ref, curY + 20, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#334155',
+    color: '#000000',
     align: 'center'
   });
   drawText(isAr ? 'المنتوج / تفاصيل المشتريات' : 'Product / Details', cols.desc, curY + 20, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#334155'
+    color: '#000000'
   });
   drawText(isAr ? 'الكمية' : 'Qty', cols.qty, curY + 20, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#334155',
+    color: '#000000',
     align: 'center'
   });
   drawText(isAr ? 'ثمن الوحدة' : 'Unit', cols.unit, curY + 20, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#334155',
+    color: '#000000',
     align: 'center'
   });
   drawText(isAr ? 'المجموع' : 'Total', cols.total, curY + 20, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#334155',
+    color: '#000000',
     align: isAr ? 'left' : 'right'
   });
 
   curY += 32;
 
   purchaseItems.forEach((it, idx) => {
-    ctx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+    ctx.fillStyle = '#ffffff';
     ctx.fillRect(padX, curY, contentW, rowH);
-    ctx.strokeStyle = '#e2e8f0';
+    ctx.strokeStyle = '#000000';
     ctx.lineWidth = 0.75;
     ctx.strokeRect(padX, curY, contentW, rowH);
 
@@ -1760,33 +1856,33 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
 
     drawText(String(idx + 1), cols.idx, curY + 19, {
       font: 'bold 10px monospace',
-      color: '#64748b',
+      color: '#000000',
       align: 'center'
     });
     drawText(`${it.sourceLabel} (${shortDate})`, cols.ref, curY + 19, {
       font: '10px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#475569',
+      color: '#000000',
       align: 'center',
       maxWidth: 95
     });
     drawText(it.description, cols.desc, curY + 19, {
       font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#0f172a',
+      color: '#000000',
       maxWidth: 280
     });
     drawText(String(it.quantity), cols.qty, curY + 19, {
       font: 'bold 11px monospace',
-      color: '#0f172a',
+      color: '#000000',
       align: 'center'
     });
     drawText(`${it.unitPrice.toFixed(2)}`, cols.unit, curY + 19, {
       font: '11px monospace',
-      color: '#334155',
+      color: '#000000',
       align: 'center'
     });
     drawText(`${it.total.toFixed(2)} ${currencySymbol}`, cols.total, curY + 19, {
       font: 'bold 11px monospace',
-      color: '#0f172a',
+      color: '#000000',
       align: isAr ? 'left' : 'right'
     });
 
@@ -1798,14 +1894,14 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
     curY += 26;
     drawText(isAr ? 'الدفعات المسددة من الزبون:' : 'Recorded Payments:', startEdge, curY, {
       font: 'bold 13px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#059669'
+      color: '#000000'
     });
     curY += 12;
 
-    paymentItems.forEach((pay, idx) => {
-      ctx.fillStyle = idx % 2 === 0 ? '#ecfdf5' : '#f0fdf4';
+    paymentItems.forEach((pay) => {
+      ctx.fillStyle = '#ffffff';
       ctx.fillRect(padX, curY, contentW, rowH);
-      ctx.strokeStyle = '#a7f3d0';
+      ctx.strokeStyle = '#000000';
       ctx.lineWidth = 0.75;
       ctx.strokeRect(padX, curY, contentW, rowH);
 
@@ -1816,12 +1912,12 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
 
       drawText(`${dStr} · ${pay.notes}`, startEdge - (isAr ? 14 : -14), curY + 19, {
         font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-        color: '#065f46',
+        color: '#000000',
         maxWidth: 460
       });
       drawText(`-${pay.amount.toFixed(2)} ${currencySymbol}`, endEdge + (isAr ? 14 : -14), curY + 19, {
         font: 'bold 11px monospace',
-        color: '#059669',
+        color: '#000000',
         align: isAr ? 'left' : 'right'
       });
 
@@ -1831,13 +1927,13 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
 
   curY += 26;
 
-  // Totals Summary Box
+  // Totals Summary Box — Pure White & Black
   const sumW = 330;
   const sumX = isAr ? padX : width - padX - sumW;
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(sumX, curY, sumW, 108);
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.5;
   ctx.strokeRect(sumX, curY, sumW, 108);
 
   const labelX = isAr ? sumX + sumW - 14 : sumX + 14;
@@ -1845,25 +1941,26 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
 
   drawText(isAr ? 'إجمالي المشتريات بالكريدي:' : 'Total Credit Purchases:', labelX, curY + 24, {
     font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#475569'
+    color: '#000000'
   });
   drawText(`${totalPurchasesDebt.toFixed(2)} ${currencySymbol}`, valX, curY + 24, {
     font: 'bold 12px monospace',
-    color: '#0f172a',
+    color: '#000000',
     align: isAr ? 'left' : 'right'
   });
 
   drawText(isAr ? '(-) إجمالي الدفعات المسددة:' : '(-) Total Paid:', labelX, curY + 48, {
     font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#059669'
+    color: '#000000'
   });
   drawText(`-${totalPayments.toFixed(2)} ${currencySymbol}`, valX, curY + 48, {
     font: 'bold 12px monospace',
-    color: '#059669',
+    color: '#000000',
     align: isAr ? 'left' : 'right'
   });
 
-  ctx.strokeStyle = '#cbd5e1';
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(sumX + 12, curY + 64);
   ctx.lineTo(sumX + sumW - 12, curY + 64);
@@ -1871,11 +1968,11 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
 
   drawText(isAr ? 'الباقي المستحق بذمة الزبون:' : 'Net Remaining Debt:', labelX, curY + 90, {
     font: 'bold 13px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#0f172a'
+    color: '#000000'
   });
   drawText(`${remainingDebt.toFixed(2)} ${currencySymbol}`, valX, curY + 90, {
     font: 'bold 16px monospace',
-    color: '#dc2626',
+    color: '#000000',
     align: isAr ? 'left' : 'right'
   });
 
@@ -1888,7 +1985,7 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
   if (debtPdfFooter) {
     drawText(debtPdfFooter, width / 2, footerY, {
       font: '11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-      color: '#64748b',
+      color: '#000000',
       align: 'center'
     });
   }

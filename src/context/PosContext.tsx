@@ -2391,7 +2391,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const costTotal = Number(
       orderItems.reduce((sum, it) => sum + it.costPrice * it.quantity, 0).toFixed(2)
     );
-    const profitTotal = Number((grandTotal - costTotal).toFixed(2));
+    const profitTotal = Number((subtotal - costTotal).toFixed(2));
 
     // Resolve or auto-create customer when name/id is supplied
     let targetCust: Customer | undefined = params.customerId
@@ -7048,7 +7048,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const loyaltyDiscount = Number(Math.min(cartGrandTotal, pointsRedeemed * pointValue).toFixed(2));
     const finalGrandTotal = Number(Math.max(0, cartGrandTotal - loyaltyDiscount).toFixed(2));
     const finalDiscountTotal = Number((cartDiscountTotal + loyaltyDiscount).toFixed(2));
-    const finalProfitTotal = Number((finalGrandTotal - orderCostTotal).toFixed(2));
+    const netProductRevenue = Math.max(0, finalGrandTotal - cartTaxTotal);
+    const finalProfitTotal = Number((netProductRevenue - orderCostTotal).toFixed(2));
 
     // ZATCA TLV Base64 String for Simplified Tax Invoice
     const zatcaQr = generateZatcaTlvBase64(

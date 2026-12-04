@@ -118,18 +118,20 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
 
       const breakdowns = calculateOrderItemBreakdowns(o, productCostMap);
       breakdowns.forEach((b) => {
-        if (!b.productId || b.qty <= 0) return;
-        if (!productSalesMap[b.productId]) {
-          productSalesMap[b.productId] = {
-            name: b.productName,
+        const cleanName = (b.productName || '').trim();
+        const itemKey = b.productId || (cleanName ? `custom:${cleanName.toLowerCase()}` : '');
+        if (!itemKey || b.qty <= 0) return;
+        if (!productSalesMap[itemKey]) {
+          productSalesMap[itemKey] = {
+            name: cleanName || b.productId || (isAr ? 'منتوج مخصص' : 'Custom Item'),
             qty: 0,
             revenue: 0,
             profit: 0
           };
         }
-        productSalesMap[b.productId].qty += b.qty;
-        productSalesMap[b.productId].revenue += b.sales;
-        productSalesMap[b.productId].profit += b.profit;
+        productSalesMap[itemKey].qty += b.qty;
+        productSalesMap[itemKey].revenue += b.sales;
+        productSalesMap[itemKey].profit += b.profit;
       });
     });
 
@@ -197,6 +199,7 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
       taxes: Number(taxes.toFixed(2)),
       discounts: Number(discounts.toFixed(2)),
       ordersCount: salesReport.totalInvoices,
+      totalQty: salesReport.totalItems,
       aov: Number(aov.toFixed(2)),
       margin: Number(margin.toFixed(1)),
       paymentMethods,
@@ -365,22 +368,29 @@ export const DailySalesReportModal: React.FC<DailySalesReportModalProps> = ({
                   <div className="text-lg font-black font-mono text-emerald-700 mt-0.5">
                     {summary.revenue.toFixed(2)} {currencySymbol}
                   </div>
+                  <div className="text-[10px] font-semibold text-slate-500 font-mono">
+                    {isAr ? 'تكلفة المبيعات فقط:' : 'Sales Cost:'} {summary.cost.toFixed(2)}
+                  </div>
                 </div>
 
                 <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
                   <div className="text-[10px] font-bold text-slate-500 uppercase">{isAr ? 'ربح البيع (قبل المصاريف)' : 'Gross Profit'}</div>
                   <div className="text-lg font-black font-mono text-slate-900 mt-0.5">
-                    +{summary.profit.toFixed(2)} {currencySymbol}
+                    {summary.profit >= 0 ? '+' : ''}
+                    {summary.profit.toFixed(2)} {currencySymbol}
                   </div>
                   <div className="text-[10px] font-bold text-emerald-600">
-                    {summary.margin}% {isAr ? 'هامش' : 'margin'}
+                    {summary.margin.toFixed(1)}% {isAr ? 'نسبة الربح' : 'margin'}
                   </div>
                 </div>
 
                 <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
-                  <div className="text-[10px] font-bold text-slate-500 uppercase">{isAr ? 'عدد العمليات' : 'Transactions'}</div>
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">{isAr ? 'الفواتير والكمية' : 'Invoices & Sold Qty'}</div>
                   <div className="text-lg font-black font-mono text-slate-900 mt-0.5">
                     {summary.ordersCount} {isAr ? 'فاتورة' : 'orders'}
+                  </div>
+                  <div className="text-[10px] font-semibold text-slate-500 font-mono">
+                    {isAr ? 'الكمية المباعة:' : 'Sold Qty:'} {summary.totalQty}
                   </div>
                 </div>
 

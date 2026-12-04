@@ -118,6 +118,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
 
     return {
       completedCount: salesReport.totalInvoices,
+      totalSoldQty: salesReport.totalItems,
       totalGrossSales: salesReport.totalAmount,
       totalCost: salesReport.totalCost,
       totalProfit: salesReport.totalProfit,
@@ -202,6 +203,10 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
+                {metrics.totalSoldQty} {isAr ? 'قطعة مباعة' : 'sold'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
                 {metrics.totalProductsCount} {isAr ? 'صنف' : 'items'}
               </span>
             </div>
@@ -272,7 +277,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                   <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-300 ms-1">{currencySymbol}</span>
                 </div>
                 <div className="text-[10px] text-blue-700/80 dark:text-blue-300/80 mt-1 font-mono tabular-nums">
-                  {isAr ? 'تكلفة المبيعات:' : 'Sales Cost:'} {formatNum(metrics.totalCost)}
+                  {isAr ? 'تكلفة المبيعات فقط:' : 'Sales Cost Only:'} {formatNum(metrics.totalCost)}
                 </div>
               </div>
 
@@ -348,7 +353,8 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                   {metrics.profitMarginPct.toFixed(1)}%
                 </div>
                 <div className="text-[10px] text-slate-600 dark:text-slate-300 mt-1 font-mono tabular-nums">
-                  {isAr ? 'هامش المخزون:' : 'Stock Margin:'} {metrics.inventoryMarginPct.toFixed(1)}%
+                  {isAr ? 'الكمية المباعة:' : 'Sold Qty:'} {metrics.totalSoldQty} · {metrics.completedCount}{' '}
+                  {isAr ? 'فاتورة' : 'inv'}
                 </div>
               </div>
             </div>
@@ -717,7 +723,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {topSellingProducts.map((item, idx) => {
                       const marginNum = item.sales > 0 ? (item.profit / item.sales) * 100 : 0;
-                      const margin = marginNum.toFixed(0);
+                      const margin = marginNum.toFixed(1);
                       const profitColor =
                         item.profit < 0
                           ? 'text-rose-700 dark:text-rose-400'
