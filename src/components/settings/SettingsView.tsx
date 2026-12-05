@@ -3469,23 +3469,22 @@ export const SettingsView: React.FC = () => {
                   if (isExportingJson) return;
                   setIsExportingJson(true);
                   setImportError(null);
+                  setImportSuccess(null);
                   try {
                     const res = await exportDatabaseJson();
                     setImportSuccess(
-                      isAr
-                        ? `✅ تم تصدير النسخة الاحتياطية الشاملة في ملف واحد (${res.stats.productsCount} سلعة · ${res.stats.productImagesCount} صورة · ${res.stats.ordersCount} فاتورة · ${res.stats.creditTransactionsCount} عملية كريدي · ${res.stats.customersCount} زبون): ${res.filename}`
-                        : `✅ Exported complete backup file (${res.stats.productsCount} products · ${res.stats.productImagesCount} photos · ${res.stats.ordersCount} invoices · ${res.stats.creditTransactionsCount} credit entries): ${res.filename}`
+                      `✅ تم حفظ النسخة الاحتياطية بنجاح في التنزيلات (${res.stats.productsCount} منتج · ${res.stats.ordersCount} فاتورة) — ${res.filename}`
                     );
                     setTimeout(() => setImportSuccess(null), 8000);
                   } catch (err) {
                     setImportSuccess(null);
-                    setImportError(
-                      err instanceof Error
-                        ? err.message
-                        : isAr
-                        ? 'تعذر إنشاء ملف النسخة الاحتياطية الشاملة'
-                        : 'Failed to export backup file'
-                    );
+                    const rawMsg = err instanceof Error ? err.message : String(err || '');
+                    const arabicErr = !rawMsg
+                      ? 'تعذر حفظ ملف النسخة الاحتياطية في مجلد التنزيلات'
+                      : /[\u0600-\u06FF]/.test(rawMsg)
+                      ? rawMsg
+                      : `حدث خطأ أثناء حفظ النسخة الاحتياطية: ${rawMsg}`;
+                    setImportError(arabicErr);
                   } finally {
                     setIsExportingJson(false);
                   }
@@ -3500,8 +3499,8 @@ export const SettingsView: React.FC = () => {
                     <div className="text-sm font-black leading-tight">
                       {isExportingJson
                         ? isAr
-                          ? 'جاري تصدير الملف الشامل...'
-                          : 'Exporting complete backup...'
+                          ? 'جاري الحفظ في التنزيلات...'
+                          : 'جاري الحفظ في التنزيلات...'
                         : isAr
                         ? 'تصدير نسخة احتياطية'
                         : 'Export Complete Backup'}

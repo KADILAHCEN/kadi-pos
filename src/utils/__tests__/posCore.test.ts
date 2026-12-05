@@ -65,6 +65,7 @@ import {
 } from '../openInvoiceTimer';
 import { buildCameraConstraintCandidates } from '../fastBarcodeEngine';
 import { buildFecCsvData, FEC_CSV_HEADER, FEC_EXPORT_FILENAME } from '../fecExport';
+import { saveOrShareFileToDevice } from '../fileExport';
 import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings, Customer, CpuQuarterRecord } from '../../types';
 
 const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
@@ -2326,6 +2327,93 @@ describe('FEC 2026 accounting CSV export', () => {
     expect(result.totalDebit).toBe(3210.5);
   });
 });
+
+describe('Direct backup export to Downloads without Select action dialog', () => {
+  it('downloads KADI-POS-2026-12-05.json directly via Blob URL without invoking navigator.share', async () => {
+    const shareSpy = vi.fn().mockResolvedValue(undefined);
+    const prevNavigator = globalThis.navigator;
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+
+    const fakeLink = {
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click: vi.fn(),
+      parentNode: { removeChild: vi.fn() }
+    };
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { share: shareSpy, userAgent: 'Mozilla/5.0' },
+      configurable: true
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        createElement: vi.fn(() => fakeLink),
+        body: { appendChild: vi.fn() }
+      },
+      configurable: true
+    });
+    Object.defineProperty(globalThis, 'window', {
+      value: { setTimeout: vi.fn(() => 1) },
+      configurable: true
+    });
+
+    const createObjectUrlSpy = vi.fn(() => 'blob:mock-kadi-backup');
+    const revokeObjectUrlSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createObjectUrlSpy,
+      configurable: true
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: revokeObjectUrlSpy,
+      configurable: true
+    });
+
+    try {
+      const result = await saveOrShareFileToDevice({
+        content: JSON.stringify({ products: [], orders: [] }),
+        filename: 'KADI-POS-2026-12-05.json',
+        mimeType: 'application/json;charset=utf-8',
+        preferShareInApk: false,
+        dispatchReadyEvent: false,
+        directDownloadOnly: true
+      });
+
+      expect(shareSpy).not.toHaveBeenCalled();
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(fakeLink.href).toBe('blob:mock-kadi-backup');
+      expect(fakeLink.download).toBe('KADI-POS-2026-12-05.json');
+      expect(fakeLink.click).toHaveBeenCalledTimes(1);
+      expect(result.method).toBe('download');
+      expect(result.filename).toBe('KADI-POS-2026-12-05.json');
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', { value: prevNavigator, configurable: true });
+      Object.defineProperty(globalThis, 'document', { value: prevDocument, configurable: true });
+      Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
+    }
+  });
+
+  it('throws a clear Arabic error when direct download fails', async () => {
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: () => {
+        throw new Error('Disk full');
+      },
+      configurable: true
+    });
+
+    await expect(
+      saveOrShareFileToDevice({
+        content: '{}',
+        filename: 'KADI-POS-2026-12-05.json',
+        mimeType: 'application/json;charset=utf-8',
+        directDownloadOnly: true
+      })
+    ).rejects.toThrow('تعذر حفظ الملف في التنزيلات');
+  });
+});
+
 
 
 

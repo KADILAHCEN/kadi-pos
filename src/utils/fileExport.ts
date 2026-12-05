@@ -52,6 +52,7 @@ export async function saveOrShareFileToDevice(params: {
   title?: string;
   preferShareInApk?: boolean;
   dispatchReadyEvent?: boolean;
+  directDownloadOnly?: boolean;
 }): Promise<SaveFileResult> {
   const {
     content,
@@ -59,12 +60,40 @@ export async function saveOrShareFileToDevice(params: {
     mimeType,
     title,
     preferShareInApk = true,
-    dispatchReadyEvent = false
+    dispatchReadyEvent = false,
+    directDownloadOnly = false
   } = params;
 
   const blob =
     content instanceof Blob ? content : new Blob([content], { type: mimeType });
   const sizeBytes = blob.size;
+
+  if (directDownloadOnly) {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      throw new Error('المتصفح لا يدعم حفظ الملف مباشرة في مجلد التنزيلات');
+    }
+    let blobUrl = '';
+    try {
+      blobUrl = URL.createObjectURL(blob);
+      triggerAnchorDownload(blobUrl, filename, 15000);
+      return { method: 'download', filename, sizeBytes };
+    } catch (err) {
+      if (blobUrl) {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch {
+          // ignore revoke error
+        }
+      }
+      const detail = err instanceof Error ? err.message : '';
+      throw new Error(
+        detail
+          ? `تعذر حفظ الملف في التنزيلات: ${detail}`
+          : 'تعذر حفظ الملف في مجلد التنزيلات'
+      );
+    }
+  }
+
   const inNativeOrWebView = isCapacitorNativeOrWebView();
 
   // Inside Capacitor Android APK / WebView, native Web Share API delivers the file directly

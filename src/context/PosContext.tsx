@@ -8102,9 +8102,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const buildCompleteUnifiedBackupObject = async (): Promise<CompleteAppBackupPayload> => {
     const base = buildFullBackupObject();
+    const withTimeout = <T,>(promise: Promise<T>, fallback: T, ms = 2000): Promise<T> =>
+      Promise.race([
+        promise.catch(() => fallback),
+        new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))
+      ]);
+
     const [compressedOcrScans, diskVault] = await Promise.all([
-      loadCompressedOcrScansFromIndexedDB().catch(() => []),
-      loadProductImagesVault().catch(() => ({} as ProductImagesVault))
+      withTimeout(loadCompressedOcrScansFromIndexedDB(), []),
+      withTimeout(loadProductImagesVault(), {} as ProductImagesVault)
     ]);
 
     const mergedVault: ProductImagesVault = {
@@ -8125,16 +8131,25 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     filename: string;
     stats: CompleteBackupSummaryStats;
   }> => {
-    const nowIso = new Date().toISOString();
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const localDateYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const backup = await buildCompleteUnifiedBackupObject();
     const stats = computeCompleteBackupStats(backup);
-    const filename = `kadi_pos_backup_${nowIso.slice(0, 10)}.json`;
+    const filename = `KADI-POS-${localDateYMD}.json`;
+    let jsonContent = '';
+    try {
+      jsonContent = JSON.stringify(backup, null, 2);
+    } catch {
+      throw new Error('تعذر تجهيز ملف النسخة الاحتياطية بسبب كبر حجم البيانات');
+    }
     await saveOrShareFileToDevice({
-      content: JSON.stringify(backup, null, 2),
+      content: jsonContent,
       filename,
       mimeType: 'application/json;charset=utf-8',
-      title: `نسخة Kadi POS الشاملة - ${latestSettingsRef.current.storeName}`,
-      dispatchReadyEvent: true
+      preferShareInApk: false,
+      dispatchReadyEvent: false,
+      directDownloadOnly: true
     });
     updateSettings({ lastBackupAt: nowIso });
     if (latestSettingsRef.current.enableSoundEffects) playSound('success');
