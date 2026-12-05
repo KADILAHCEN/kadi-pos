@@ -7,6 +7,7 @@ import {
   filterAndSortInvoices
 } from '../../utils/posLedgerMath';
 import { getLocalTodayYMD } from '../../utils/expenses';
+import { resolveOrderPaymentStatus } from '../../utils/invoiceArchive';
 import { EditOrderModal } from './EditOrderModal';
 import { ReceiptModal } from '../pos/ReceiptModal';
 import {
@@ -235,7 +236,9 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
               </div>
             ) : (
               filteredInvoices.map((ord) => {
-                const isCredit = ord.paymentMethod === 'credit';
+                const pay = resolveOrderPaymentStatus(ord);
+                const isCredit = pay.status === 'credit';
+                const isPartial = pay.status === 'partial';
                 const isRefunded = ord.status === 'refunded';
                 const itemsCount = (ord.items || []).reduce((s, it) => s + (Number(it.quantity) || 0), 0);
                 const dateDisplay = extractInvoiceLocalDateYMD(ord.date);
@@ -266,16 +269,23 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
                         <span
                           className={`px-2 py-0.5 rounded-lg text-[10px] font-black uppercase ${
                             isCredit
+                              ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-400 border border-rose-300 dark:border-rose-700'
+                              : isPartial
                               ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
                               : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
                           }`}
                         >
                           {isCredit
                             ? isAr ? 'كريدي' : isFr ? 'Crédit' : 'Credit'
-                            : ord.paymentMethod === 'cash'
-                            ? isAr ? 'كاش' : 'Cash'
-                            : ord.paymentMethod}
+                            : isPartial
+                            ? isAr ? 'دفع جزئي' : isFr ? 'Partiel' : 'Partial'
+                            : isAr ? 'مدفوعة' : isFr ? 'Payée' : 'Paid'}
                         </span>
+                        {ord.isEdited && (
+                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                            {isAr ? 'تم التعديل' : isFr ? 'Modifiée' : 'Edited'}
+                          </span>
+                        )}
                         {isRefunded && (
                           <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
                             {isAr ? 'مسترجع' : isFr ? 'Remboursée' : 'Refunded'}
@@ -312,6 +322,8 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
                             isRefunded
                               ? 'line-through text-slate-400'
                               : isCredit
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : isPartial
                               ? 'text-amber-600 dark:text-amber-400'
                               : 'text-emerald-700 dark:text-emerald-400'
                           }`}

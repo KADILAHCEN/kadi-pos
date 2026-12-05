@@ -80,6 +80,16 @@ import {
   filterTransactionsByTab,
   filterUnpaidInvoices
 } from '../customerCreditFilter';
+import {
+  buildDayCalendar,
+  buildMonthSummaries,
+  buildYearSummaries,
+  combineLocalDateAndTimeToIso,
+  getDayInvoicesSortedMorningToNight,
+  parseCustomDateSearchQuery,
+  resolveOrderPaymentStatus,
+  searchInvoicesAndDays
+} from '../invoiceArchive';
 import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings, Customer, CpuQuarterRecord } from '../../types';
 
 const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
@@ -2642,12 +2652,165 @@ describe('Customer Credit History default debt filter & paid/unpaid status', () 
   });
 });
 
+describe('invoiceArchive hierarchical navigation, search, and payment status', () => {
+  const sampleOrders: Order[] = [
+    {
+      id: 'inv-night',
+      orderNumber: '#KD-1002',
+      date: combineLocalDateAndTimeToIso('2026-12-03', '21:15'),
+      branchId: 'b1',
+      branchName: 'Main',
+      items: [
+        {
+          productId: 'p1',
+          productName: 'سكر 2كغ',
+          price: 15,
+          costPrice: 10,
+          quantity: 2,
+          discount: 0,
+          total: 30
+        }
+      ],
+      subtotal: 30,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: 30,
+      costTotal: 20,
+      profitTotal: 10,
+      paymentMethod: 'credit',
+      paymentStatus: 'credit',
+      paidAmount: 0,
+      customerName: 'حسن',
+      cashierName: 'Admin',
+      status: 'completed'
+    },
+    {
+      id: 'inv-morning',
+      orderNumber: '#KD-1001',
+      date: combineLocalDateAndTimeToIso('2026-12-03', '08:30'),
+      branchId: 'b1',
+      branchName: 'Main',
+      items: [
+        {
+          productId: 'p2',
+          productName: 'شاي',
+          price: 25,
+          costPrice: 18,
+          quantity: 2,
+          discount: 0,
+          total: 50
+        }
+      ],
+      subtotal: 50,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: 50,
+      costTotal: 36,
+      profitTotal: 14,
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      paidAmount: 50,
+      customerName: 'فاطمة',
+      cashierName: 'Admin',
+      status: 'completed'
+    },
+    {
+      id: 'inv-partial',
+      orderNumber: '#KD-1003',
+      date: combineLocalDateAndTimeToIso('2026-12-03', '14:32'),
+      branchId: 'b1',
+      branchName: 'Main',
+      items: [
+        {
+          productId: 'p3',
+          productName: 'زيت 5 لتر',
+          price: 100,
+          costPrice: 80,
+          quantity: 1,
+          discount: 0,
+          total: 100
+        }
+      ],
+      subtotal: 100,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: 100,
+      costTotal: 80,
+      profitTotal: 20,
+      paymentMethod: 'split',
+      paymentStatus: 'partial',
+      paidAmount: 40,
+      customerName: 'يوسف',
+      cashierName: 'Admin',
+      status: 'completed',
+      isEdited: true
+    }
+  ];
 
+  it('builds Year > Month > Day summaries and marks active vs empty days', () => {
+    const years = buildYearSummaries(sampleOrders, undefined, 2026);
+    const y2026 = years.find((y) => y.year === 2026);
+    expect(y2026).toBeDefined();
+    expect(y2026!.invoiceCount).toBe(3);
+    expect(y2026!.totalSales).toBe(180);
+    expect(y2026!.totalProfit).toBe(44);
+    expect(y2026!.creditTotal).toBe(90); // 30 credit + 60 partial remaining
 
+    const months = buildMonthSummaries(sampleOrders, 2026);
+    expect(months).toHaveLength(12);
+    expect(months[11].nameAr).toBe('دجنبر');
+    expect(months[11].invoiceCount).toBe(3);
+    expect(months[0].invoiceCount).toBe(0);
 
+    const cal = buildDayCalendar(sampleOrders, 2026, 12);
+    expect(cal.days).toHaveLength(31);
+    const dec3 = cal.days.find((d) => d.day === 3)!;
+    const dec4 = cal.days.find((d) => d.day === 4)!;
+    expect(dec3.hasSales).toBe(true);
+    expect(dec3.totalSales).toBe(180);
+    expect(dec4.hasSales).toBe(false);
+    expect(dec4.totalSales).toBe(0);
+  });
 
+  it('sorts a day invoices chronologically from morning to night', () => {
+    const sorted = getDayInvoicesSortedMorningToNight(sampleOrders, '2026-12-03');
+    expect(sorted.map((o) => o.orderNumber)).toEqual(['#KD-1001', '#KD-1003', '#KD-1002']);
+  });
 
+  it('parses custom date queries (03/12/2026 and Wednesday 03/12/2026) and searches invoices', () => {
+    expect(parseCustomDateSearchQuery('03/12/2026')).toBe('2026-12-03');
+    expect(parseCustomDateSearchQuery('Wednesday 03/12/2026')).toBe('2026-12-03');
+    expect(parseCustomDateSearchQuery('الخميس 03/12/2026')).toBe('2026-12-03');
 
+    const byDate = searchInvoicesAndDays(sampleOrders, 'Wednesday 03/12/2026');
+    expect(byDate[0].type).toBe('day');
+    expect(byDate[0].ymd).toBe('2026-12-03');
+    expect(byDate[0].dayInvoiceCount).toBe(3);
 
+    const byNum = searchInvoicesAndDays(sampleOrders, '#KD-1003');
+    expect(byNum).toHaveLength(1);
+    expect(byNum[0].order?.customerName).toBe('يوسف');
 
+    const byCust = searchInvoicesAndDays(sampleOrders, 'فاطمة');
+    expect(byCust).toHaveLength(1);
+    expect(byCust[0].order?.orderNumber).toBe('#KD-1001');
+  });
 
+  it('resolves paid, credit, and partial payment statuses accurately', () => {
+    expect(resolveOrderPaymentStatus(sampleOrders[1])).toEqual({
+      status: 'paid',
+      paidAmount: 50,
+      remainingAmount: 0
+    });
+    expect(resolveOrderPaymentStatus(sampleOrders[0])).toEqual({
+      status: 'credit',
+      paidAmount: 0,
+      remainingAmount: 30
+    });
+    expect(resolveOrderPaymentStatus(sampleOrders[2])).toEqual({
+      status: 'partial',
+      paidAmount: 40,
+      remainingAmount: 60
+    });
+  });
+});

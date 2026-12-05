@@ -23,8 +23,15 @@ import {
   X,
   Search,
   Minus,
-  MessageCircle
+  MessageCircle,
+  Calendar
 } from 'lucide-react';
+import {
+  combineLocalDateAndTimeToIso,
+  formatYMDWithArabicDay,
+  toLocalDateYMD,
+  toLocalTimeHM
+} from '../../utils/invoiceArchive';
 
 type QuickUnit = 'piece' | 'kg' | 'liter';
 
@@ -70,6 +77,9 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
   const [newCustPhone, setNewCustPhone] = useState('');
   const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit'>('cash');
+  const [useCustomDate, setUseCustomDate] = useState(false);
+  const [customDateYmd, setCustomDateYmd] = useState(() => toLocalDateYMD());
+  const [customTimeHm, setCustomTimeHm] = useState(() => toLocalTimeHM());
 
   // Item entry state
   const [itemName, setItemName] = useState('');
@@ -448,6 +458,9 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
       customerName: cleanCust || undefined,
       customerPhone: selectedCustomerPhone,
       paymentMethod,
+      customDate: useCustomDate
+        ? combineLocalDateAndTimeToIso(customDateYmd, customTimeHm)
+        : undefined,
       items: draftItems.map((it) => ({
         name: it.name,
         price: it.price,
@@ -752,6 +765,45 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
               </button>
             </div>
           </div>
+        </div>
+
+        {/* Row 1b: تعديل التاريخ (اختياري) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80">
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <button
+              type="button"
+              onClick={() => setUseCustomDate((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border transition-colors ${
+                useCustomDate
+                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {isAr ? 'تعديل التاريخ' : 'Custom Date'}
+            </button>
+            {useCustomDate && (
+              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                {formatYMDWithArabicDay(customDateYmd)}
+              </span>
+            )}
+          </div>
+          {useCustomDate && (
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                value={customDateYmd}
+                onChange={(e) => setCustomDateYmd(e.target.value)}
+                className="px-2.5 py-1.5 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              />
+              <input
+                type="time"
+                value={customTimeHm}
+                onChange={(e) => setCustomTimeHm(e.target.value)}
+                className="px-2.5 py-1.5 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              />
+            </div>
+          )}
         </div>
 
         {/* Row 2: Add Item Form */}

@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
-import { getT } from '../../utils/translations';
 import { Order } from '../../types';
 import { ReceiptModal } from '../pos/ReceiptModal';
 import {
@@ -9,38 +8,67 @@ import {
 } from '../../utils/pdfReport';
 import { playSound } from '../../utils/audio';
 import {
-  Receipt,
-  Search,
-  Filter,
-  Printer,
-  RotateCcw,
-  CheckCircle2,
-  Clock,
-  Eye,
-  X,
-  Download,
-  FileText,
-  RefreshCw,
-  Database,
-  MessageCircle,
-  FileSpreadsheet,
-  ArrowLeftRight,
-  Landmark,
-  Plus,
-  Pencil,
-  Calendar
-} from 'lucide-react';
-import { exportOrdersToExcel, exportOrdersToPdf } from '../../utils/exportReports';
-import { ReturnExchangeModal } from './ReturnExchangeModal';
-import { EditOrderModal } from './EditOrderModal';
-import { AccountingTvaExportModal } from '../cpu/AccountingTvaExportModal';
-import { QuickManualInvoicePanel } from './QuickManualInvoicePanel';
+  ARABIC_MONTHS,
+  CALENDAR_WEEKDAY_HEADERS_AR,
+  buildDayCalendar,
+  buildMonthSummaries,
+  buildYearSummaries,
+  formatOrderTimeHM,
+  formatYMDToDisplayDMY,
+  formatYMDWithArabicDay,
+  getDayInvoicesSortedMorningToNight,
+  resolveOrderPaymentStatus,
+  searchInvoicesAndDays,
+  toLocalDateYMD
+} from '../../utils/invoiceArchive';
 import {
   buildProductCostMap,
   calculateOrderSalesMetrics,
-  filterAndSortInvoices
+  extractInvoiceLocalDateYMD
 } from '../../utils/posLedgerMath';
-import { saveOrShareFileToDevice } from '../../utils/fileExport';
+import { exportOrdersToExcel, exportOrdersToPdf } from '../../utils/exportReports';
+import { ReturnExchangeModal } from './ReturnExchangeModal';
+import { EditOrderModal } from './EditOrderModal';
+import { CreateInvoiceModal } from './CreateInvoiceModal';
+import { AccountingTvaExportModal } from '../cpu/AccountingTvaExportModal';
+import {
+  ArrowLeftRight,
+  Calendar,
+  CheckCircle2,
+  ChevronLeft,
+  Clock,
+  CreditCard,
+  Database,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  History,
+  Landmark,
+  MessageCircle,
+  Pencil,
+  PieChart,
+  Plus,
+  Printer,
+  Receipt,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Sparkles,
+  TrendingUp,
+  User,
+  X
+} from 'lucide-react';
+
+type ArchiveLevel = 'years' | 'months' | 'days' | 'day';
+type DayStatusFilter = 'all' | 'paid' | 'credit' | 'partial';
+
+const PAYMENT_METHOD_LABELS_AR: Record<string, string> = {
+  cash: 'نقداً (كاش)',
+  card: 'بطاقة بنكية',
+  apple_pay: 'تحويل / Apple Pay',
+  split: 'دفع مجزأ',
+  credit: 'كريدي'
+};
 
 export const OrdersView: React.FC = () => {
   const {
@@ -56,23 +84,142 @@ export const OrdersView: React.FC = () => {
     isSyncingOfflineSales,
     syncPendingOfflineSales
   } = usePos();
-  const t = getT(language);
-  const isAr = language === 'ar';
-  const isFr = language === 'fr';
+
+  const todayYmd = toLocalDateYMD();
+  const initialYear = Number(todayYmd.slice(0, 4)) || new Date().getFullYear();
+  const initialMonth = Number(todayYmd.slice(5, 7)) || new Date().getMonth() + 1;
+
+  const [viewLevel, setViewLevel] = useState<ArchiveLevel>('years');
+  const [selectedYear, setSelectedYear] = useState<number>(initialYear);
+  const [selectedMonth, setSelectedMonth] = useState<number>(initialMonth);
+  const [selectedDayYmd, setSelectedDayYmd] = useState<string>(todayYmd);
+  const [dayStatusFilter, setDayStatusFilter] = useState<DayStatusFilter>('all');
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterDate, setFilterDate] = useState('');
-  const [filterMethod, setFilterMethod] = useState<string>('all');
+  const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
+
   const [selectedReceipt, setSelectedReceipt] = useState<Order | null>(null);
-  const [receiptViewMode, setReceiptViewMode] = useState<'thermal' | 'detailed'>('thermal');
-  const [pdfFeedback, setPdfFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [receiptViewMode, setReceiptViewMode] = useState<'thermal' | 'detailed'>('detailed');
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [refundConfirmOrder, setRefundConfirmOrder] = useState<Order | null>(null);
   const [exchangeOrder, setExchangeOrder] = useState<Order | null>(null);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createInitialDayYmd, setCreateInitialDayYmd] = useState<string | undefined>(undefined);
   const [showAccountingExportModal, setShowAccountingExportModal] = useState(false);
-  const [showQuickInvoice, setShowQuickInvoice] = useState(true);
-  const [visibleOrdersLimit, setVisibleOrdersLimit] = useState<number>(40);
-  const ordersSentinelRef = useRef<HTMLDivElement | null>(null);
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+
+  const productCostMap = useMemo(() => buildProductCostMap(products), [products]);
+
+  const showToast = (ok: boolean, msg: string) => {
+    setFeedback({ ok, msg });
+    window.setTimeout(() => setFeedback(null), 4500);
+  };
+
+  // Level 1: Years summary
+  const yearSummaries = useMemo(
+    () => buildYearSummaries(orders, productCostMap, initialYear),
+    [orders, productCostMap, initialYear]
+  );
+
+  // Level 2: 12 Arabic months for selectedYear
+  const monthSummaries = useMemo(
+    () => buildMonthSummaries(orders, selectedYear, productCostMap),
+    [orders, selectedYear, productCostMap]
+  );
+
+  // Level 3: Calendar grid 1..31 for selectedYear + selectedMonth
+  const calendarGrid = useMemo(
+    () => buildDayCalendar(orders, selectedYear, selectedMonth, productCostMap),
+    [orders, selectedYear, selectedMonth, productCostMap]
+  );
+
+  // Level 4: Day invoices sorted chronologically from morning to night
+  const dayInvoices = useMemo(
+    () => getDayInvoicesSortedMorningToNight(orders, selectedDayYmd),
+    [orders, selectedDayYmd]
+  );
+
+  const filteredDayInvoices = useMemo(() => {
+    if (dayStatusFilter === 'all') return dayInvoices;
+    return dayInvoices.filter((ord) => resolveOrderPaymentStatus(ord).status === dayStatusFilter);
+  }, [dayInvoices, dayStatusFilter]);
+
+  const dayTotals = useMemo(() => {
+    let sales = 0;
+    let profit = 0;
+    let paidTotal = 0;
+    let creditTotal = 0;
+    let activeCount = 0;
+    let creditInvoicesCount = 0;
+    let partialInvoicesCount = 0;
+
+    for (const ord of dayInvoices) {
+      if (ord.status === 'refunded') continue;
+      activeCount += 1;
+      const metrics = calculateOrderSalesMetrics(ord, productCostMap);
+      const pay = resolveOrderPaymentStatus(ord);
+      sales += metrics.amount;
+      profit += metrics.profit;
+      paidTotal += pay.paidAmount;
+      creditTotal += pay.remainingAmount;
+      if (pay.status === 'credit') creditInvoicesCount += 1;
+      if (pay.status === 'partial') partialInvoicesCount += 1;
+    }
+
+    return {
+      sales: Number(sales.toFixed(2)),
+      profit: Number(profit.toFixed(2)),
+      paidTotal: Number(paidTotal.toFixed(2)),
+      creditTotal: Number(creditTotal.toFixed(2)),
+      activeCount,
+      creditInvoicesCount,
+      partialInvoicesCount
+    };
+  }, [dayInvoices, productCostMap]);
+
+  // Smart search results
+  const searchResults = useMemo(
+    () => searchInvoicesAndDays(orders, searchQuery, productCostMap),
+    [orders, searchQuery, productCostMap]
+  );
+
+  useEffect(() => {
+    if (!highlightedOrderId) return;
+    const timer = window.setTimeout(() => setHighlightedOrderId(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [highlightedOrderId]);
+
+  const navigateToDay = (ymd: string, focusOrderId?: string) => {
+    const [yStr, mStr] = ymd.split('-');
+    const y = Number(yStr);
+    const m = Number(mStr);
+    if (y && m) {
+      setSelectedYear(y);
+      setSelectedMonth(m);
+      setSelectedDayYmd(ymd);
+      setDayStatusFilter('all');
+      setViewLevel('day');
+      setHighlightedOrderId(focusOrderId || null);
+    }
+  };
+
+  const handleOpenYear = (year: number) => {
+    setSelectedYear(year);
+    setViewLevel('months');
+  };
+
+  const handleOpenMonth = (month: number) => {
+    setSelectedMonth(month);
+    setViewLevel('days');
+  };
+
+  const handleOpenDay = (ymd: string) => {
+    setSelectedDayYmd(ymd);
+    setDayStatusFilter('all');
+    setHighlightedOrderId(null);
+    setViewLevel('day');
+  };
 
   const handleDirectDownloadPdf = (order: Order) => {
     try {
@@ -83,23 +230,12 @@ export const OrdersView: React.FC = () => {
         language
       });
       if (settings.enableSoundEffects) playSound('success');
-      setPdfFeedback({
-        ok: true,
-        msg: isAr
-          ? `✅ تم تنزيل الفاتورة بصيغة PDF بنجاح: ${res.filename}`
-          : `✅ Invoice PDF downloaded: ${res.filename}`
-      });
+      showToast(true, `تم تنزيل الفاتورة بصيغة PDF بنجاح: ${res.filename}`);
     } catch (err) {
       if (settings.enableSoundEffects) playSound('error');
       const details = err instanceof Error ? err.message : '';
-      setPdfFeedback({
-        ok: false,
-        msg: isAr
-          ? `⚠️ تعذر تحميل ملف PDF للفاتورة ${order.orderNumber}${details ? ` (${details})` : ''}`
-          : `⚠️ Failed to download PDF for ${order.orderNumber}`
-      });
+      showToast(false, `تعذر تحميل ملف PDF للفاتورة ${order.orderNumber}${details ? ` (${details})` : ''}`);
     }
-    setTimeout(() => setPdfFeedback(null), 4000);
   };
 
   const handleDownloadPdfAndWhatsApp = async (order: Order) => {
@@ -116,625 +252,944 @@ export const OrdersView: React.FC = () => {
         customerPhoneOverride: resolvedPhone
       });
       if (settings.enableSoundEffects) playSound('success');
-      setPdfFeedback({
-        ok: true,
-        msg:
-          res.mode === 'native_file_share'
-            ? isAr
-              ? `✅ تم تنزيل ومشاركة الفاتورة PDF (${res.filename})`
-              : `✅ Shared Invoice PDF: ${res.filename}`
-            : res.phoneTargeted
-            ? isAr
-              ? `✅ تم تحميل الفاتورة PDF (${res.filename}) وفتح واتساب الزبون — أرفق الملف واضغط إرسال`
-              : `✅ Downloaded ${res.filename} & opened customer WhatsApp`
-            : isAr
-            ? `✅ تم تحميل الفاتورة PDF (${res.filename}) وفتح واتساب — اختر الزبون وأرفق الملف`
-            : `✅ Downloaded ${res.filename} & opened WhatsApp`
-      });
-    } catch (err) {
+      showToast(
+        true,
+        res.mode === 'native_file_share'
+          ? `تم تنزيل ومشاركة الفاتورة PDF (${res.filename})`
+          : `تم تحميل الفاتورة PDF (${res.filename}) وفتح واتساب`
+      );
+    } catch {
       if (settings.enableSoundEffects) playSound('error');
-      const details = err instanceof Error ? err.message : '';
-      setPdfFeedback({
-        ok: false,
-        msg: isAr
-          ? `⚠️ تعذر تحميل وإرسال PDF للفاتورة ${order.orderNumber}${details ? ` (${details})` : ''}`
-          : `⚠️ Failed to send PDF via WhatsApp for ${order.orderNumber}`
-      });
+      showToast(false, `تعذر إرسال الفاتورة ${order.orderNumber} عبر واتساب`);
     }
-    setTimeout(() => setPdfFeedback(null), 5000);
   };
 
-  const productCostMap = useMemo(() => buildProductCostMap(products), [products]);
+  const handleDownloadDayInvoicesPdf = () => {
+    if (dayInvoices.length === 0) {
+      showToast(false, 'لا توجد فواتير في هذا اليوم للتحميل أو الطباعة');
+      return;
+    }
+    try {
+      const filename = exportOrdersToPdf({
+        orders: dayInvoices,
+        products,
+        settings,
+        currencySymbol,
+        language,
+        filterSummary: formatYMDWithArabicDay(selectedDayYmd)
+      });
+      if (settings.enableSoundEffects) playSound('success');
+      showToast(true, `تم تحميل كشف فواتير اليوم بصيغة PDF: ${filename}`);
+    } catch {
+      if (settings.enableSoundEffects) playSound('error');
+      showToast(false, 'تعذر إنشاء ملف PDF لفواتير اليوم');
+    }
+  };
 
-  const filteredOrders = useMemo(
-    () =>
-      filterAndSortInvoices(orders, {
-        query: searchQuery,
-        date: filterDate,
-        paymentMethod: filterMethod
-      }),
-    [orders, filterMethod, searchQuery, filterDate]
-  );
+  const handleDownloadDayExcel = () => {
+    if (dayInvoices.length === 0) {
+      showToast(false, 'لا توجد فواتير في هذا اليوم للتصدير');
+      return;
+    }
+    const filename = exportOrdersToExcel(dayInvoices, currencySymbol, language, products);
+    if (settings.enableSoundEffects) playSound('success');
+    showToast(true, `تم تصدير فواتير اليوم إلى Excel: ${filename}`);
+  };
 
-  const displayedOrders = useMemo(
-    () => filteredOrders.slice(0, visibleOrdersLimit),
-    [filteredOrders, visibleOrdersLimit]
-  );
-
-  useEffect(() => {
-    setVisibleOrdersLimit(40);
-  }, [searchQuery, filterDate, filterMethod]);
-
-  useEffect(() => {
-    const el = ordersSentinelRef.current;
-    if (!el || visibleOrdersLimit >= filteredOrders.length) return;
-    if (typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisibleOrdersLimit((prev) => Math.min(filteredOrders.length, prev + 40));
-        }
-      },
-      { rootMargin: '200px' }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [visibleOrdersLimit, filteredOrders.length]);
-
-  const handleRefund = (order: Order) => {
-    setRefundConfirmOrder(order);
+  const handlePrintDay = () => {
+    if (dayInvoices.length === 0) {
+      showToast(false, 'لا توجد فواتير في هذا اليوم للطباعة');
+      return;
+    }
+    window.print();
   };
 
   const confirmRefundNow = () => {
     if (!refundConfirmOrder) return;
     refundOrder(refundConfirmOrder.id, true);
     if (settings.enableSoundEffects) playSound('click');
+    showToast(true, `تم استرجاع الفاتورة ${refundConfirmOrder.orderNumber} وإعادة السلع للمخزون`);
     setRefundConfirmOrder(null);
   };
 
-  const exportSalesCsv = () => {
-    const headers = [
-      isAr ? 'رقم الفاتورة' : 'Invoice Number',
-      isAr ? 'التاريخ والوقت' : 'Date Time',
-      isAr ? 'العميل' : 'Customer',
-      isAr ? 'طريقة الدفع' : 'Payment Method',
-      isAr ? 'عدد القطع' : 'Items Count',
-      isAr ? 'المجموع قبل الضريبة' : 'Subtotal',
-      isAr ? 'الخصم' : 'Discount',
-      isAr ? 'الضريبة' : 'Tax',
-      isAr ? 'المجموع النهائي' : 'Grand Total',
-      isAr ? 'التكلفة الإجمالية' : 'Total Cost',
-      isAr ? 'صافي الربح' : 'Net Profit',
-      isAr ? 'الحالة' : 'Status'
-    ];
-
-    const rows = filteredOrders.map((o) => {
-      const itemsCount = o.items.reduce((sum, it) => sum + it.quantity, 0);
-      const metrics = calculateOrderSalesMetrics(o, productCostMap);
-      return [
-        `"${o.orderNumber}"`,
-        `"${new Date(o.date).toLocaleString(isAr ? 'ar-MA' : 'fr-FR')}"`,
-        `"${(o.customerName || (isAr ? 'عميل عام' : 'Walk-in')).replace(/"/g, '""')}"`,
-        `"${o.paymentMethod}"`,
-        itemsCount,
-        o.subtotal.toFixed(2),
-        o.discountTotal.toFixed(2),
-        o.taxTotal.toFixed(2),
-        o.grandTotal.toFixed(2),
-        metrics.cost.toFixed(2),
-        metrics.profit.toFixed(2),
-        `"${o.status === 'refunded' ? (isAr ? 'مسترجع' : 'Refunded') : (isAr ? 'مكتمل' : 'Completed')}"`
-      ];
-    });
-
-    const csvContent =
-      '\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    void saveOrShareFileToDevice({
-      content: csvContent,
-      filename: `kadi_pos_sales_${new Date().toISOString().slice(0, 10)}.csv`,
-      mimeType: 'text/csv;charset=utf-8',
-      title: 'Kadi POS Sales CSV'
-    });
-  };
+  const selectedMonthInfo =
+    ARABIC_MONTHS.find((m) => m.month === selectedMonth) || ARABIC_MONTHS[0];
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-6">
-      {/* Header toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4 shrink-0">
-        <div>
-          <h2 className="text-xl font-black text-slate-900 dark:text-white">
-            {isAr ? '📂 الفواتير المحفوظة' : t.orders}
-          </h2>
-          <p className="text-xs text-slate-500">
-            {orders.length} {isAr ? 'فاتورة مسجلة' : 'invoices recorded'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Toggle Quick Manual Invoice Builder */}
-          <button
-            type="button"
-            onClick={() => setShowQuickInvoice((prev) => !prev)}
-            className={`px-3.5 py-2 text-xs font-black rounded-xl transition-colors flex items-center gap-1.5 shadow-xs shrink-0 ${
-              showQuickInvoice
-                ? 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700'
-                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-            }`}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>
-              {showQuickInvoice
-                ? isAr
-                  ? 'إخفاء الفاتورة السريعة'
-                  : 'Hide Quick Invoice'
-                : isAr
-                ? '🧾 فاتورة سريعة - المحال ديالي'
-                : '🧾 Quick Invoice'}
-            </span>
-          </button>
-          {/* Search */}
-          <div className="relative min-w-[200px]">
-            <Search className="absolute right-3 rtl:right-3 rtl:left-auto left-3 rtl:right-auto top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={isAr ? 'ابحث برقم الفاتورة أو العميل...' : isFr ? 'Chercher par client ou facture...' : 'Search invoice or customer...'}
-              className="w-full py-2 px-9 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl"
-            />
+    <div
+      dir="rtl"
+      className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-950 text-slate-100 p-3 sm:p-6 space-y-4"
+    >
+      {/* Top Bar: Title, Search, Quick Actions */}
+      <div className="rounded-3xl bg-slate-900 border border-slate-800 p-4 sm:p-5 space-y-4 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+              <Receipt className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-lg sm:text-xl font-black text-white truncate">
+                نظام الفواتير والأرشيف
+              </h2>
+              <p className="text-xs text-slate-400 tabular-nums">
+                {orders.length} فاتورة محفوظة · تصفح حسب السنة والشهر واليوم
+              </p>
+            </div>
           </div>
 
-          {/* Date filter */}
-          <div className="flex items-center gap-1">
-            <div className="relative">
-              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="date"
-                value={filterDate}
-                onChange={(e) => setFilterDate(e.target.value)}
-                aria-label={isAr ? 'تصفية بالتاريخ' : isFr ? 'Filtrer par date' : 'Filter by date'}
-                className="py-2 ps-8 pe-2 text-xs font-mono font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-700 dark:text-slate-200"
-              />
-            </div>
-            {filterDate && (
+          <div className="flex flex-wrap items-center gap-2">
+            {offlineSalesQueue.length > 0 && (
               <button
                 type="button"
-                onClick={() => setFilterDate('')}
-                className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100"
-                title={isAr ? 'مسح التاريخ' : 'Clear date'}
+                onClick={() => void syncPendingOfflineSales()}
+                disabled={!isOnline || isSyncingOfflineSales}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5"
               >
-                <X className="w-3.5 h-3.5" />
+                {isSyncingOfflineSales ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Database className="w-3.5 h-3.5" />
+                )}
+                <span>مزامنة ({offlineSalesQueue.length})</span>
               </button>
             )}
-          </div>
 
-          {/* Payment filter */}
-          <select
-            value={filterMethod}
-            onChange={(e) => setFilterMethod(e.target.value)}
-            className="py-2 px-3 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-700 dark:text-slate-300"
-          >
-            <option value="all">{isAr ? 'جميع وسائل الدفع' : 'All Payments'}</option>
-            <option value="cash">{t.cash}</option>
-            <option value="card">{t.card}</option>
-            <option value="apple_pay">{t.apple_pay}</option>
-            <option value="split">{t.split}</option>
-            <option value="credit">{t.credit}</option>
-          </select>
-
-          {/* Offline IndexedDB Sync Queue Trigger */}
-          {offlineSalesQueue.length > 0 && (
             <button
               type="button"
-              onClick={() => void syncPendingOfflineSales()}
-              disabled={!isOnline || isSyncingOfflineSales}
-              className="px-3.5 py-2 text-xs font-extrabold rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white transition-colors flex items-center gap-1.5 shadow-2xs shrink-0"
-              title={
-                isAr
-                  ? 'مزامنة المبيعات المحفوظة مؤقتاً في IndexedDB'
-                  : 'Sync queued IndexedDB offline sales'
-              }
+              onClick={() => navigateToDay(todayYmd)}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
             >
-              {isSyncingOfflineSales ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Database className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {isSyncingOfflineSales
-                  ? (isAr ? 'جاري المزامنة...' : 'Syncing...')
-                  : (isAr
-                    ? `مزامنة IndexedDB (${offlineSalesQueue.length})`
-                    : `Sync Offline (${offlineSalesQueue.length})`)}
-              </span>
+              <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+              <span>فواتير اليوم</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAccountingExportModal(true)}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-indigo-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
+            >
+              <Landmark className="w-3.5 h-3.5" />
+              <span>المحاسبة TVA</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setCreateInitialDayYmd(viewLevel === 'day' ? selectedDayYmd : todayYmd);
+                setShowCreateModal(true);
+              }}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>+ فاتورة جديدة</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Smart Search Bar */}
+        <div className="relative">
+          <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="ابحث برقم الفاتورة (#KD-...)، اسم الزبون، أو التاريخ مثل 03/12/2026 أو Wednesday 03/12/2026..."
+            className="w-full ps-10 pe-10 py-3 text-xs sm:text-sm bg-slate-950 border border-slate-700/80 rounded-2xl text-white placeholder:text-slate-500 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute end-3 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              aria-label="مسح البحث"
+            >
+              <X className="w-4 h-4" />
             </button>
           )}
-
-          {/* Export Excel (.xlsx) Button */}
-          <button
-            type="button"
-            onClick={() => {
-              const filename = exportOrdersToExcel(filteredOrders, currencySymbol, language, products);
-              if (settings.enableSoundEffects) playSound('success');
-              setPdfFeedback({
-                ok: true,
-                msg: isAr ? `✅ تم تصدير ملف إكسل: ${filename}` : `✅ Exported Excel: ${filename}`
-              });
-              setTimeout(() => setPdfFeedback(null), 4000);
-            }}
-            className="px-3.5 py-2 text-xs font-bold rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 transition-colors flex items-center gap-1.5 shadow-2xs shrink-0"
-            title={isAr ? 'تصدير سجل المبيعات كملف Excel (.xlsx)' : 'Export Sales to Excel'}
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>{isAr ? 'تصدير إكسل' : 'Excel'}</span>
-          </button>
-
-          {/* Export PDF Button */}
-          <button
-            type="button"
-            onClick={() => {
-              const filename = exportOrdersToPdf({
-                orders: filteredOrders,
-                products,
-                settings,
-                currencySymbol,
-                language,
-                filterSummary: filterMethod === 'all' ? undefined : filterMethod
-              });
-              if (settings.enableSoundEffects) playSound('success');
-              setPdfFeedback({
-                ok: true,
-                msg: isAr ? `✅ تم تحميل تقرير PDF: ${filename}` : `✅ Exported PDF: ${filename}`
-              });
-              setTimeout(() => setPdfFeedback(null), 4000);
-            }}
-            className="px-3.5 py-2 text-xs font-bold rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-blue-300 transition-colors flex items-center gap-1.5 shadow-2xs shrink-0"
-            title={isAr ? 'تصدير سجل المبيعات كملف PDF' : 'Export Sales to PDF'}
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>{isAr ? 'تصدير PDF' : 'PDF'}</span>
-          </button>
-
-          {/* Export CSV Button */}
-          <button
-            type="button"
-            onClick={exportSalesCsv}
-            className="px-3.5 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors flex items-center gap-1.5 shadow-2xs shrink-0"
-            title={isAr ? 'تصدير سجل المبيعات كملف CSV' : 'Export Sales to CSV'}
-          >
-            <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span>{isAr ? 'تصدير CSV' : 'Export CSV'}</span>
-          </button>
-
-          {/* Accounting TVA + ICE Export Modal Trigger */}
-          <button
-            type="button"
-            onClick={() => setShowAccountingExportModal(true)}
-            className="px-3.5 py-2 text-xs font-black rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 transition-colors flex items-center gap-1.5 shadow-2xs shrink-0 whitespace-nowrap"
-            title={isAr ? 'تصدير كشف المحاسبة والضريبة على القيمة المضافة TVA وفواتير ICE' : 'Export Accounting TVA & ICE Report'}
-          >
-            <Landmark className="w-3.5 h-3.5" />
-            <span>{isAr ? 'تصدير المحاسبة TVA' : 'Accounting TVA'}</span>
-          </button>
         </div>
+
+        {/* Interactive Breadcrumb: Year > Month > Day > Invoices */}
+        <nav
+          aria-label="مسار التنقل"
+          className="flex flex-wrap items-center gap-1.5 text-xs font-bold"
+        >
+          <button
+            type="button"
+            onClick={() => setViewLevel('years')}
+            className={`px-3 py-1.5 rounded-xl border transition-colors ${
+              viewLevel === 'years'
+                ? 'bg-emerald-600 border-emerald-500 text-white'
+                : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            السنوات
+          </button>
+
+          {viewLevel !== 'years' && (
+            <>
+              <ChevronLeft className="w-4 h-4 text-slate-500 shrink-0" />
+              <button
+                type="button"
+                onClick={() => setViewLevel('months')}
+                className={`px-3 py-1.5 rounded-xl border font-mono tabular-nums transition-colors ${
+                  viewLevel === 'months'
+                    ? 'bg-emerald-600 border-emerald-500 text-white'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {selectedYear}
+              </button>
+            </>
+          )}
+
+          {(viewLevel === 'days' || viewLevel === 'day') && (
+            <>
+              <ChevronLeft className="w-4 h-4 text-slate-500 shrink-0" />
+              <button
+                type="button"
+                onClick={() => setViewLevel('days')}
+                className={`px-3 py-1.5 rounded-xl border transition-colors ${
+                  viewLevel === 'days'
+                    ? 'bg-emerald-600 border-emerald-500 text-white'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {selectedMonthInfo.nameAr}
+              </button>
+            </>
+          )}
+
+          {viewLevel === 'day' && (
+            <>
+              <ChevronLeft className="w-4 h-4 text-slate-500 shrink-0" />
+              <span className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold tabular-nums">
+                {formatYMDWithArabicDay(selectedDayYmd)}
+              </span>
+            </>
+          )}
+        </nav>
       </div>
 
-      {pdfFeedback && (
+      {/* Feedback Toast */}
+      {feedback && (
         <div
-          className={`mb-3 px-4 py-2.5 rounded-xl text-xs font-bold border shrink-0 ${
-            pdfFeedback.ok
-              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
-              : 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+          className={`px-4 py-3 rounded-2xl text-xs font-bold border flex items-center justify-between gap-2 shrink-0 ${
+            feedback.ok
+              ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+              : 'bg-rose-950/60 border-rose-500/40 text-rose-200'
           }`}
         >
-          {pdfFeedback.msg}
+          <span>{feedback.msg}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-slate-400 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
-      {showQuickInvoice && (
-        <QuickManualInvoicePanel
-          onPrintThermal={(order) => {
-            setReceiptViewMode('thermal');
-            setSelectedReceipt(order);
-          }}
-          onClose={() => setShowQuickInvoice(false)}
-        />
-      )}
-
-      {/* Orders Table Container */}
-      <div className="flex-1 min-h-[340px] bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden flex flex-col">
-        <div className="flex-1 overflow-y-auto">
-          <table className="w-full text-left rtl:text-right border-collapse text-xs">
-            <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/80 backdrop-blur-xs text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-700">
-              <tr>
-                <th className="py-3.5 px-4">{t.invoice_no}</th>
-                <th className="py-3.5 px-4">{t.date_time}</th>
-                <th className="py-3.5 px-3">{t.customer_name}</th>
-                <th className="py-3.5 px-3">{isAr ? 'طريقة الدفع' : 'Method'}</th>
-                <th className="py-3.5 px-3">{isAr ? 'العناصر' : 'Items'}</th>
-                <th className="py-3.5 px-4 font-mono font-bold">{t.total_to_pay}</th>
-                <th className="py-3.5 px-3">{isAr ? 'الربح' : 'Profit'}</th>
-                <th className="py-3.5 px-4 text-center">{t.actions}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-900 dark:text-slate-100">
-              {filteredOrders.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
-                    <Receipt className="w-10 h-10 mx-auto mb-2 opacity-30" />
-                    <span>{isAr ? 'لا توجد فواتير مطابقة' : 'No matching invoices'}</span>
-                  </td>
-                </tr>
-              ) : (
-                displayedOrders.map((o) => {
-                  const isRefunded = o.status === 'refunded';
-                  const isPartiallyRefunded = o.status === 'partially_refunded';
-                  const totalItems = o.items.reduce((sum, it) => sum + it.quantity, 0);
-
-                  return (
-                    <tr
-                      key={o.id}
-                      onClick={() => setEditingOrder(o)}
-                      className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors cursor-pointer"
-                    >
-                      <td className="py-3 px-4 font-mono font-extrabold text-slate-900 dark:text-white">
-                        <div>{o.orderNumber}</div>
-                        {o.syncStatus === 'pending_sync' && (
-                          <div className="text-[10px] font-sans font-bold text-amber-600 dark:text-amber-400 mt-0.5">
-                            {isAr ? 'أوفلاين · في انتظار المزامنة (IndexedDB)' : 'Offline · Pending Sync'}
-                          </div>
-                        )}
-                        {o.syncStatus === 'syncing' && (
-                          <div className="text-[10px] font-sans font-bold text-blue-600 dark:text-blue-400 mt-0.5">
-                            {isAr ? 'جاري المزامنة...' : 'Syncing...'}
-                          </div>
-                        )}
-                        {o.createdOffline && o.syncStatus === 'synced' && (
-                          <div className="text-[10px] font-sans font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                            {isAr ? 'أوفلاين · تمت المزامنة' : 'Offline · Synced'}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-slate-500 font-mono text-[11px]">
-                        {new Date(o.date).toLocaleDateString()} {new Date(o.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </td>
-                      <td className="py-3 px-3">
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">
-                          {o.customerName || (isAr ? 'عميل عام' : 'Walk-in')}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3">
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-slate-800 uppercase">
-                          {o.paymentMethod}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-                        {totalItems} {isAr ? 'قطع' : 'items'}
-                      </td>
-                      <td className="py-3 px-4 font-mono font-black text-slate-900 dark:text-white tabular-nums">
-                        <span className={isRefunded ? 'line-through text-slate-400' : ''}>
-                          {o.grandTotal.toFixed(2)} {currencySymbol}
-                        </span>
-                        {isRefunded && (
-                          <span className="mr-1 text-[10px] text-rose-500 font-bold">
-                            ({isAr ? 'مسترجع' : 'Refunded'})
-                          </span>
-                        )}
-                        {isPartiallyRefunded && (
-                          <span className="mr-1 inline-block px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
-                            {isAr ? 'إرجاع / تبديل جزئي' : 'Partial Return/Exch'}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3">
-                        {(() => {
-                          const rowProfit = calculateOrderSalesMetrics(o, productCostMap).profit;
-                          return (
-                            <span
-                              className={`font-bold tabular-nums ${
-                                rowProfit >= 0
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-rose-600 dark:text-rose-400'
-                              }`}
-                            >
-                              {rowProfit >= 0 ? '+' : ''}
-                              {rowProfit.toFixed(2)}
-                            </span>
-                          );
-                        })()}
-                      </td>
-                      <td
-                        className="py-3 px-4 text-center"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="flex items-center justify-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleDirectDownloadPdf(o)}
-                            className="px-2 py-1 rounded-lg bg-slate-900 dark:bg-slate-700 hover:bg-emerald-600 dark:hover:bg-emerald-600 text-white transition-colors text-[11px] font-bold flex items-center gap-1"
-                            title={isAr ? 'تنزيل الفاتورة بصيغة PDF مباشرة' : 'Download Invoice PDF'}
-                          >
-                            <Download className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>PDF</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDownloadPdfAndWhatsApp(o)}
-                            className="px-2 py-1 rounded-lg bg-green-600 hover:bg-green-700 text-white transition-colors text-[11px] font-bold flex items-center gap-1"
-                            title={isAr ? 'تحميل الفاتورة PDF وبعثها في واتساب' : 'Download PDF & Send via WhatsApp'}
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'PDF + واتساب' : 'WA PDF'}</span>
-                          </button>
-                          <button
-                            onClick={() => {
-                              setReceiptViewMode('detailed');
-                              setSelectedReceipt(o);
-                            }}
-                            className="px-2 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors text-[11px] font-bold flex items-center gap-1"
-                            title={isAr ? 'فتح فاتورة مفصلة بالمنتوجات والثمن' : 'Detailed Itemized Invoice'}
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'فاتورة مفصلة' : 'Detailed'}</span>
-                          </button>
-                          <button
-                            onClick={() => {
-                              setReceiptViewMode('thermal');
-                              setSelectedReceipt(o);
-                            }}
-                            className="p-1.5 rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition-colors"
-                            title={isAr ? 'عرض الإيصال الحراري والباركود' : 'View thermal receipt & QR'}
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingOrder(o)}
-                            className="px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
-                            title={isAr ? 'تعديل الفاتورة (سلع، كمية، ثمن، تاريخ)' : isFr ? 'Modifier la facture' : 'Edit Invoice'}
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'تعديل' : isFr ? 'Modifier' : 'Edit'}</span>
-                          </button>
-                          <button
-                            onClick={() => {
-                              setReceiptViewMode('thermal');
-                              setSelectedReceipt(o);
-                            }}
-                            className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                            title={t.print_receipt}
-                          >
-                            <Printer className="w-4 h-4" />
-                          </button>
-                          {!isRefunded && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => setExchangeOrder(o)}
-                                className="px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 transition-colors text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
-                                title={isAr ? 'إرجاع جزئي أو استبدال سلع داخل الفاتورة' : 'Partial Return / Exchange'}
-                              >
-                                <ArrowLeftRight className="w-3.5 h-3.5" />
-                                <span>{isAr ? 'إرجاع / تبديل' : 'Return/Exch'}</span>
-                              </button>
-                              <button
-                                onClick={() => handleRefund(o)}
-                                className="p-1.5 rounded-lg text-slate-500 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
-                                title={isAr ? 'استرجاع الفاتورة بالكامل' : 'Full Refund'}
-                              >
-                                <RotateCcw className="w-4 h-4" />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-          {visibleOrdersLimit < filteredOrders.length && (
-            <div
-              ref={ordersSentinelRef}
-              className="p-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50/80 dark:bg-slate-900/80"
+      {/* Search Results Overlay Panel */}
+      {searchQuery.trim().length > 0 && (
+        <div className="rounded-3xl bg-slate-900 border border-emerald-500/30 p-4 space-y-3 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-black text-white flex items-center gap-2">
+              <Search className="w-4 h-4 text-emerald-400" />
+              <span>نتائج البحث ({searchResults.length}) — اضغط لفتح اليوم وفواتيره</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="text-xs font-bold text-slate-400 hover:text-white"
             >
-              <span className="text-slate-500 dark:text-slate-400 font-semibold">
-                {isAr
-                  ? `يُعرض ${displayedOrders.length} من أصل ${filteredOrders.length} فاتورة`
-                  : `Showing ${displayedOrders.length} of ${filteredOrders.length} invoices`}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setVisibleOrdersLimit((prev) => Math.min(filteredOrders.length, prev + 50))
-                  }
-                  className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-                >
-                  {isAr ? '+50 فاتورة أخرى' : '+50 More'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVisibleOrdersLimit(filteredOrders.length)}
-                  className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold"
-                >
-                  {isAr ? 'عرض الكل' : 'Show All'}
-                </button>
-              </div>
+              إغلاق البحث
+            </button>
+          </div>
+
+          {searchResults.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-400">
+              لا توجد فواتير أو تواريخ مطابقة لـ &ldquo;{searchQuery}&rdquo;
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[380px] overflow-y-auto">
+              {searchResults.map((res, idx) => {
+                if (res.type === 'day') {
+                  return (
+                    <button
+                      key={`day-${res.ymd}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        navigateToDay(res.ymd);
+                      }}
+                      className="md:col-span-2 p-3.5 rounded-2xl bg-emerald-950/40 border border-emerald-500/40 hover:bg-emerald-950/70 text-start flex flex-wrap items-center justify-between gap-2 transition-colors"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Calendar className="w-5 h-5 text-emerald-400 shrink-0" />
+                        <div>
+                          <div className="text-xs sm:text-sm font-black text-white">
+                            فتح يوم: {formatYMDWithArabicDay(res.ymd)}
+                          </div>
+                          <div className="text-[11px] text-emerald-300 tabular-nums">
+                            {res.dayInvoiceCount} فاتورة مسجلة في هذا اليوم
+                          </div>
+                        </div>
+                      </div>
+                      <span className="font-mono font-black text-sm text-emerald-400 tabular-nums">
+                        {(res.dayTotal || 0).toFixed(2)} {currencySymbol}
+                      </span>
+                    </button>
+                  );
+                }
+
+                const ord = res.order!;
+                const pay = resolveOrderPaymentStatus(ord);
+                return (
+                  <button
+                    key={`ord-${ord.id}`}
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      navigateToDay(res.ymd, ord.id);
+                    }}
+                    className="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 hover:border-emerald-500/50 text-start flex items-center justify-between gap-3 transition-colors"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-black text-xs text-white">
+                          {ord.orderNumber}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                            pay.status === 'credit'
+                              ? 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
+                              : pay.status === 'partial'
+                              ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                              : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                          }`}
+                        >
+                          {pay.status === 'credit'
+                            ? 'كريدي'
+                            : pay.status === 'partial'
+                            ? 'دفع جزئي'
+                            : 'مدفوعة'}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold text-slate-200 truncate">
+                        {ord.customerName || 'عميل عام'}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                        {formatYMDToDisplayDMY(res.ymd)} · {formatOrderTimeHM(ord.date)}
+                      </div>
+                    </div>
+                    <div className="text-end shrink-0">
+                      <div className="font-mono font-black text-sm text-white tabular-nums">
+                        {ord.grandTotal.toFixed(2)} {currencySymbol}
+                      </div>
+                      <div className="text-[10px] text-emerald-400 font-bold">فتح اليوم ←</div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
-      </div>
-
-      {/* View Receipt / Detailed Invoice Modal */}
-      {selectedReceipt && (
-        <ReceiptModal
-          order={selectedReceipt}
-          initialViewMode={receiptViewMode}
-          onClose={() => setSelectedReceipt(null)}
-        />
       )}
 
-      {/* Refund Confirmation Modal */}
-      {refundConfirmOrder && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs"
-          onClick={() => setRefundConfirmOrder(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in fade-in zoom-in-95 duration-150"
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-                <RotateCcw className="w-5 h-5" />
+      {/* VIEW 1: YEARS PAGE */}
+      {viewLevel === 'years' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {yearSummaries.map((yr) => (
+            <button
+              key={yr.year}
+              type="button"
+              onClick={() => handleOpenYear(yr.year)}
+              className="p-6 rounded-3xl bg-slate-900 border border-slate-800 hover:border-emerald-500/60 hover:bg-slate-900/90 text-start space-y-5 transition-all group shadow-lg"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-3xl sm:text-4xl font-black font-mono text-white tabular-nums">
+                  {yr.year}
+                </span>
+                <span className="px-3 py-1.5 rounded-xl bg-slate-800 group-hover:bg-emerald-600 text-slate-200 group-hover:text-white text-xs font-black tabular-nums transition-colors">
+                  {yr.invoiceCount} فاتورة
+                </span>
               </div>
-              <div>
-                <h3 className="font-extrabold text-sm text-slate-900 dark:text-white">
-                  {isAr ? 'استرجاع الفاتورة' : 'Refund Invoice'}
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                  {isAr
-                    ? `هل أنت متأكد من استرجاع الفاتورة ${refundConfirmOrder.orderNumber} (${refundConfirmOrder.grandTotal.toFixed(2)} ${currencySymbol}) وإعادة السلع إلى المخزون؟`
-                    : `Refund order ${refundConfirmOrder.orderNumber} (${refundConfirmOrder.grandTotal.toFixed(2)} ${currencySymbol}) and restore items to stock?`}
-                </p>
-              </div>
-            </div>
 
-            <div className="flex items-center justify-end gap-2 pt-1">
+              <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-800">
+                <div>
+                  <div className="text-[11px] font-bold text-slate-400">إجمالي المبيعات</div>
+                  <div className="text-lg font-black font-mono text-emerald-400 tabular-nums mt-0.5">
+                    {yr.totalSales.toFixed(2)} <span className="text-xs">{currencySymbol}</span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold text-slate-400">إجمالي الربح</div>
+                  <div className="text-lg font-black font-mono text-sky-400 tabular-nums mt-0.5">
+                    {yr.totalProfit.toFixed(2)} <span className="text-xs">{currencySymbol}</span>
+                  </div>
+                </div>
+              </div>
+
+              {yr.creditTotal > 0 && (
+                <div className="text-[11px] font-bold text-rose-400 flex items-center justify-between pt-1">
+                  <span>كريدي غير محصل:</span>
+                  <span className="font-mono tabular-nums">
+                    {yr.creditTotal.toFixed(2)} {currencySymbol}
+                  </span>
+                </div>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* VIEW 2: MONTHS PAGE (12 Arabic Months) */}
+      {viewLevel === 'months' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
+          {monthSummaries.map((m) => {
+            const hasActivity = m.invoiceCount > 0;
+            return (
               <button
+                key={m.month}
                 type="button"
-                onClick={() => setRefundConfirmOrder(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                onClick={() => handleOpenMonth(m.month)}
+                className={`p-4 sm:p-5 rounded-2xl border text-start space-y-3 transition-all ${
+                  hasActivity
+                    ? 'bg-slate-900 border-emerald-500/35 hover:border-emerald-400'
+                    : 'bg-slate-900/60 border-slate-800/80 hover:border-slate-700'
+                }`}
               >
-                {isAr ? 'إلغاء' : 'Cancel'}
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-base font-black text-white">{m.nameAr}</div>
+                    <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      {String(m.month).padStart(2, '0')} / {m.year}
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black tabular-nums ${
+                      hasActivity
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {m.invoiceCount} فاتورة
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800/80">
+                  <div>
+                    <div className="text-[10px] text-slate-400 font-bold">المبيعات</div>
+                    <div
+                      className={`text-sm font-black font-mono tabular-nums ${
+                        hasActivity ? 'text-emerald-400' : 'text-slate-500'
+                      }`}
+                    >
+                      {m.totalSales.toFixed(2)} {currencySymbol}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-400 font-bold">الربح</div>
+                    <div
+                      className={`text-sm font-black font-mono tabular-nums ${
+                        hasActivity ? 'text-sky-400' : 'text-slate-500'
+                      }`}
+                    >
+                      {m.totalProfit.toFixed(2)} {currencySymbol}
+                    </div>
+                  </div>
+                </div>
               </button>
-              <button
-                type="button"
-                onClick={confirmRefundNow}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-xs"
-              >
-                {isAr ? 'تأكيد الاسترجاع' : 'Confirm Refund'}
-              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* VIEW 3: DAYS PAGE (Calendar Grid 1 to 31: Green if has sales, Grey if empty) */}
+      {viewLevel === 'days' && (
+        <div className="rounded-3xl bg-slate-900 border border-slate-800 p-3 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm sm:text-base font-black text-white">
+              أيام شهر {selectedMonthInfo.nameAr} {selectedYear}
+            </h3>
+            <div className="flex items-center gap-3 text-[11px] font-bold">
+              <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                <span className="w-3 h-3 rounded-sm bg-emerald-600 border border-emerald-400" />
+                <span>أيام فيها مبيعات</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-slate-400">
+                <span className="w-3 h-3 rounded-sm bg-slate-800 border border-slate-700" />
+                <span>أيام فارغة</span>
+              </span>
             </div>
+          </div>
+
+          {/* Weekday Headers */}
+          <div className="grid grid-cols-7 gap-1.5 sm:gap-2 text-center">
+            {CALENDAR_WEEKDAY_HEADERS_AR.map((wd) => (
+              <div
+                key={wd}
+                className="py-1.5 text-[10px] sm:text-xs font-black text-slate-400 truncate"
+              >
+                {wd}
+              </div>
+            ))}
+          </div>
+
+          {/* Calendar Cells 1..31 */}
+          <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
+            {Array.from({ length: calendarGrid.leadingEmptySlots }).map((_, i) => (
+              <div
+                key={`empty-${i}`}
+                className="min-h-[68px] sm:min-h-[90px] rounded-2xl bg-slate-950/30 border border-slate-900"
+              />
+            ))}
+
+            {calendarGrid.days.map((cell) => {
+              const isToday = cell.ymd === todayYmd;
+              return (
+                <button
+                  key={cell.ymd}
+                  type="button"
+                  onClick={() => handleOpenDay(cell.ymd)}
+                  className={`min-h-[68px] sm:min-h-[92px] p-1.5 sm:p-2.5 rounded-2xl border text-start flex flex-col justify-between transition-all ${
+                    cell.hasSales
+                      ? 'bg-emerald-950/55 border-emerald-500/50 hover:bg-emerald-900/60 hover:border-emerald-400 text-white'
+                      : 'bg-slate-800/45 border-slate-700/60 hover:bg-slate-800/80 text-slate-400'
+                  } ${isToday ? 'ring-2 ring-sky-400/70' : ''}`}
+                >
+                  <div className="flex items-center justify-between gap-1 w-full">
+                    <span
+                      className={`text-xs sm:text-sm font-black font-mono tabular-nums ${
+                        cell.hasSales ? 'text-white' : 'text-slate-400'
+                      }`}
+                    >
+                      {cell.day}
+                    </span>
+                    {cell.hasSales && (
+                      <span className="hidden sm:inline-block px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px] font-black tabular-nums">
+                        {cell.invoiceCount}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="w-full space-y-0.5">
+                    {cell.hasSales ? (
+                      <>
+                        <div className="text-[10px] sm:text-xs font-mono font-black text-emerald-300 tabular-nums truncate">
+                          {cell.totalSales.toFixed(0)} {currencySymbol}
+                        </div>
+                        <div className="sm:hidden text-[9px] text-emerald-400/90 font-bold tabular-nums">
+                          {cell.invoiceCount} ف
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-[10px] font-mono text-slate-500 tabular-nums">0</div>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Item-Level Partial Return & Exchange Modal */}
-      <ReturnExchangeModal
-        order={exchangeOrder}
-        isOpen={!!exchangeOrder}
-        onClose={() => setExchangeOrder(null)}
-        onSuccess={(message) => {
-          if (settings.enableSoundEffects) playSound('success');
-          setPdfFeedback({ ok: true, msg: message });
-          setTimeout(() => setPdfFeedback(null), 4500);
+      {/* VIEW 4: DAY PAGE (Top Summary + Actions + Invoices Sorted Morning -> Night) */}
+      {viewLevel === 'day' && (
+        <div className="space-y-4">
+          {/* Top of Day Page */}
+          <div className="rounded-3xl bg-slate-900 border border-slate-800 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base sm:text-lg font-black text-white">
+                  فواتير {formatYMDWithArabicDay(selectedDayYmd)}
+                </h3>
+                <p className="text-xs text-slate-400">
+                  مرتبة زمنياً من الصباح إلى الليل · اضغط &ldquo;تعديل&rdquo; لتحديث أي فاتورة بدون حذف بياناتها
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadDayInvoicesPdf}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>تحميل فواتير اليوم PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadDayExcel}
+                  className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Excel</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handlePrintDay}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>طباعة اليوم</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateInitialDayYmd(selectedDayYmd);
+                    setShowCreateModal(true);
+                  }}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>+ فاتورة جديدة</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Day KPIs */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+                <div className="text-[11px] font-bold text-slate-400">مجموع اليوم</div>
+                <div className="text-lg sm:text-xl font-black font-mono text-emerald-400 tabular-nums mt-0.5">
+                  {dayTotals.sales.toFixed(2)} {currencySymbol}
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+                <div className="text-[11px] font-bold text-slate-400">عدد الفواتير</div>
+                <div className="text-lg sm:text-xl font-black font-mono text-white tabular-nums mt-0.5">
+                  {dayTotals.activeCount} فاتورة
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+                <div className="text-[11px] font-bold text-slate-400 flex items-center gap-1">
+                  <TrendingUp className="w-3.5 h-3.5 text-sky-400" />
+                  <span>الربح الصافي</span>
+                </div>
+                <div className="text-lg sm:text-xl font-black font-mono text-sky-400 tabular-nums mt-0.5">
+                  {dayTotals.profit.toFixed(2)} {currencySymbol}
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+                <div className="text-[11px] font-bold text-slate-400">الكريدي المسجل</div>
+                <div
+                  className={`text-lg sm:text-xl font-black font-mono tabular-nums mt-0.5 ${
+                    dayTotals.creditTotal > 0 ? 'text-rose-400' : 'text-slate-400'
+                  }`}
+                >
+                  {dayTotals.creditTotal.toFixed(2)} {currencySymbol}
+                </div>
+              </div>
+            </div>
+
+            {/* Status Filter Tabs */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {[
+                { id: 'all' as const, label: `الكل (${dayInvoices.length})` },
+                { id: 'paid' as const, label: 'مدفوعة' },
+                { id: 'credit' as const, label: `كريدي (${dayTotals.creditInvoicesCount})` },
+                { id: 'partial' as const, label: `دفع جزئي (${dayTotals.partialInvoicesCount})` }
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setDayStatusFilter(tab.id)}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-black border transition-colors ${
+                    dayStatusFilter === tab.id
+                      ? tab.id === 'credit'
+                        ? 'bg-rose-600 border-rose-500 text-white'
+                        : tab.id === 'partial'
+                        ? 'bg-amber-600 border-amber-500 text-white'
+                        : 'bg-emerald-600 border-emerald-500 text-white'
+                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Day Invoices Cards (Morning -> Night) */}
+          {filteredDayInvoices.length === 0 ? (
+            <div className="rounded-3xl bg-slate-900 border border-slate-800 py-14 px-4 text-center space-y-3">
+              <Receipt className="w-10 h-10 mx-auto text-slate-600" />
+              <div className="text-sm font-bold text-slate-300">
+                لا توجد فواتير في هذا اليوم
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateInitialDayYmd(selectedDayYmd);
+                  setShowCreateModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black"
+              >
+                <Plus className="w-4 h-4" />
+                <span>+ إنشاء فاتورة لهذا اليوم</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredDayInvoices.map((ord) => {
+                const pay = resolveOrderPaymentStatus(ord);
+                const isRefunded = ord.status === 'refunded';
+                const isHighlighted = highlightedOrderId === ord.id;
+                const itemsCount = ord.items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+                const timeHM = formatOrderTimeHM(ord.date);
+                const methodLabel =
+                  PAYMENT_METHOD_LABELS_AR[ord.paymentMethod] || ord.paymentMethod;
+                const editHistory = ord.editHistory || [];
+                const lastEdit = editHistory.length > 0 ? editHistory[editHistory.length - 1] : null;
+                const isHistoryExpanded = expandedHistoryId === ord.id;
+
+                return (
+                  <div
+                    key={ord.id}
+                    className={`rounded-3xl bg-slate-900 border p-4 sm:p-5 space-y-3 transition-all ${
+                      isHighlighted
+                        ? 'border-emerald-400 ring-2 ring-emerald-500/30'
+                        : pay.status === 'credit' && !isRefunded
+                        ? 'border-rose-500/40'
+                        : 'border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    {/* Card Top Row */}
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        {/* Line 1: Customer Name + Time + Invoice Number + Status */}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-sm sm:text-base font-black text-white">
+                            <User className="w-4 h-4 text-slate-400 shrink-0" />
+                            <span>{ord.customerName || 'عميل عام'}</span>
+                          </span>
+
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-slate-800 text-slate-200 font-mono text-xs font-bold tabular-nums">
+                            <Clock className="w-3 h-3 text-slate-400" />
+                            <span>{timeHM}</span>
+                          </span>
+
+                          <span className="font-mono font-black text-xs text-sky-300 bg-sky-500/10 border border-sky-500/25 px-2.5 py-0.5 rounded-lg">
+                            {ord.orderNumber}
+                          </span>
+
+                          {/* Payment Status Badge (always icon + text) */}
+                          {isRefunded ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 text-[11px] font-black">
+                              <RotateCcw className="w-3 h-3" />
+                              <span>مسترجعة</span>
+                            </span>
+                          ) : pay.status === 'credit' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-rose-600/20 border border-rose-500/50 text-rose-400 text-[11px] font-black">
+                              <CreditCard className="w-3 h-3" />
+                              <span>كريدي</span>
+                            </span>
+                          ) : pay.status === 'partial' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-black">
+                              <PieChart className="w-3 h-3" />
+                              <span>دفع جزئي</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-black">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>مدفوعة</span>
+                            </span>
+                          )}
+
+                          {ord.isEdited && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedHistoryId(isHistoryExpanded ? null : ord.id)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[11px] font-black hover:bg-amber-500/25"
+                              title="اضغط لعرض سجل التعديلات والمجموع القديم"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              <span>تم التعديل</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Line 2: Metadata (Payment method + items count + partial breakdown) */}
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
+                          <span>طريقة الدفع: <b className="text-slate-200">{methodLabel}</b></span>
+                          <span className="tabular-nums">عدد السلع: <b className="text-slate-200">{itemsCount}</b></span>
+                          {pay.status === 'partial' && !isRefunded && (
+                            <span className="tabular-nums text-amber-300 font-bold">
+                              مدفوع: {pay.paidAmount.toFixed(2)} · باقي كريدي:{' '}
+                              <span className="text-rose-400">{pay.remainingAmount.toFixed(2)} {currencySymbol}</span>
+                            </span>
+                          )}
+                          {lastEdit && (
+                            <span className="text-[11px] text-amber-300/90 tabular-nums">
+                              المجموع السابق المحفوظ: {lastEdit.previousTotal.toFixed(2)} {currencySymbol}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Items Preview */}
+                        {ord.items.length > 0 && (
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {ord.items.map((it) => `${it.productName} ×${it.quantity}`).join(' · ')}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Total Amount */}
+                      <div className="text-end shrink-0">
+                        <div className="text-[10px] font-bold text-slate-400">المجموع</div>
+                        <div
+                          className={`text-lg sm:text-xl font-black font-mono tabular-nums ${
+                            isRefunded
+                              ? 'line-through text-slate-500'
+                              : pay.status === 'credit'
+                              ? 'text-rose-400'
+                              : pay.status === 'partial'
+                              ? 'text-amber-300'
+                              : 'text-emerald-400'
+                          }`}
+                        >
+                          {ord.grandTotal.toFixed(2)} {currencySymbol}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Expandable Preserved Edit History */}
+                    {isHistoryExpanded && editHistory.length > 0 && (
+                      <div className="p-3 rounded-2xl bg-slate-950 border border-amber-500/30 space-y-1.5 text-[11px]">
+                        <div className="font-black text-amber-300 flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5" />
+                          <span>سجل التعديلات المحفوظ ({editHistory.length})</span>
+                        </div>
+                        {editHistory
+                          .slice()
+                          .reverse()
+                          .map((h) => (
+                            <div
+                              key={h.id}
+                              className="flex flex-wrap items-center justify-between gap-2 text-slate-300 border-t border-slate-800/80 pt-1.5"
+                            >
+                              <span className="tabular-nums">
+                                المجموع السابق: <b className="text-amber-300 font-mono">{h.previousTotal.toFixed(2)}</b>
+                                {' ← '}
+                                الجديد: <b className="text-emerald-400 font-mono">{h.newTotal.toFixed(2)} {currencySymbol}</b>
+                              </span>
+                              <span className="text-slate-400 font-mono tabular-nums">
+                                {formatYMDToDisplayDMY(toLocalDateYMD(h.editedAt))} {formatOrderTimeHM(h.editedAt)} · {h.editedBy}
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+
+                    {/* Action Buttons */}
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+                      <button
+                        type="button"
+                        onClick={() => setEditingOrder(ord)}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-black flex items-center gap-1.5 transition-colors"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>تعديل</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReceiptViewMode('detailed');
+                          setSelectedReceipt(ord);
+                        }}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-sky-400" />
+                        <span>عرض مفصل</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDirectDownloadPdf(ord)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>PDF</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadPdfAndWhatsApp(ord)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-700/80 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>واتساب</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReceiptViewMode('thermal');
+                          setSelectedReceipt(ord);
+                        }}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>طباعة</span>
+                      </button>
+
+                      {!isRefunded && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setExchangeOrder(ord)}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                          >
+                            <ArrowLeftRight className="w-3.5 h-3.5" />
+                            <span>إرجاع / تبديل</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setRefundConfirmOrder(ord)}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 text-xs font-bold flex items-center gap-1.5 ms-auto transition-colors"
+                            title="استرجاع كامل"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>استرجاع</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Modals */}
+      <CreateInvoiceModal
+        isOpen={showCreateModal}
+        initialDateYmd={createInitialDayYmd}
+        onClose={() => setShowCreateModal(false)}
+        onCreated={(created) => {
+          const targetDay = extractInvoiceLocalDateYMD(created.date) || todayYmd;
+          navigateToDay(targetDay, created.id);
+          showToast(
+            true,
+            `تم حفظ الفاتورة ${created.orderNumber} في ${formatYMDWithArabicDay(targetDay)}`
+          );
         }}
       />
 
-      {/* Full Post-Creation Invoice Editor */}
       <EditOrderModal
         order={editingOrder}
         isOpen={!!editingOrder}
@@ -743,19 +1198,75 @@ export const OrdersView: React.FC = () => {
           if (selectedReceipt?.id === updated.id) {
             setSelectedReceipt(updated);
           }
-          setPdfFeedback({
-            ok: true,
-            msg: isAr
-              ? `✅ تم تعديل وحفظ الفاتورة ${updated.orderNumber} (${updated.grandTotal.toFixed(2)} ${currencySymbol})`
-              : isFr
-              ? `✅ Facture ${updated.orderNumber} modifiée (${updated.grandTotal.toFixed(2)} ${currencySymbol})`
-              : `✅ Invoice ${updated.orderNumber} updated (${updated.grandTotal.toFixed(2)} ${currencySymbol})`
-          });
-          setTimeout(() => setPdfFeedback(null), 4500);
+          const newDay = extractInvoiceLocalDateYMD(updated.date) || selectedDayYmd;
+          navigateToDay(newDay, updated.id);
+          showToast(
+            true,
+            `تم تعديل الفاتورة ${updated.orderNumber} (${updated.grandTotal.toFixed(2)} ${currencySymbol}) — تم الحفظ في ${formatYMDWithArabicDay(newDay)}`
+          );
         }}
       />
 
-      {/* Accounting TVA & ICE Export Modal */}
+      {selectedReceipt && (
+        <ReceiptModal
+          order={selectedReceipt}
+          initialViewMode={receiptViewMode}
+          onClose={() => setSelectedReceipt(null)}
+        />
+      )}
+
+      {refundConfirmOrder && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={() => setRefundConfirmOrder(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-slate-900 text-slate-100 rounded-2xl p-5 shadow-2xl border border-slate-800 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0">
+                <RotateCcw className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-extrabold text-sm text-white">استرجاع الفاتورة</h3>
+                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                  هل أنت متأكد من استرجاع الفاتورة {refundConfirmOrder.orderNumber} ({refundConfirmOrder.grandTotal.toFixed(2)} {currencySymbol}) وإعادة السلع إلى المخزون؟
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRefundConfirmOrder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-700 text-xs font-bold text-slate-300 hover:bg-slate-800"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={confirmRefundNow}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold"
+              >
+                تأكيد الاسترجاع
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ReturnExchangeModal
+        order={exchangeOrder}
+        isOpen={!!exchangeOrder}
+        onClose={() => setExchangeOrder(null)}
+        onSuccess={(message) => {
+          if (settings.enableSoundEffects) playSound('success');
+          showToast(true, message);
+        }}
+      />
+
       <AccountingTvaExportModal
         isOpen={showAccountingExportModal}
         onClose={() => setShowAccountingExportModal(false)}

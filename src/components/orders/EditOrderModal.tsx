@@ -1,18 +1,39 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
-import { Order, OrderItem, PaymentMethod, Product, UnitType } from '../../types';
+import {
+  InvoicePaymentStatus,
+  Order,
+  OrderItem,
+  PaymentMethod,
+  Product,
+  UnitType
+} from '../../types';
 import {
   LOSS_SALE_ERROR_MSG,
   isPriceBelowCost,
   parseMoroccanNumber,
   sanitizeDecimalInput
 } from '../../utils/priceAlerts';
+import {
+  combineLocalDateAndTimeToIso,
+  formatOrderTimeHM,
+  formatYMDToDisplayDMY,
+  formatYMDWithArabicDay,
+  resolveOrderPaymentStatus,
+  toLocalDateYMD,
+  toLocalTimeHM
+} from '../../utils/invoiceArchive';
 import { playSound } from '../../utils/audio';
 import {
   AlertTriangle,
   Calendar,
   Check,
+  CheckCircle2,
+  Clock,
+  CreditCard,
   Edit3,
+  History,
+  PieChart,
   Plus,
   RefreshCw,
   Search,
@@ -41,15 +62,6 @@ interface EditableOrderLine {
   discount: number;
 }
 
-function toLocalDateTimeInputValue(isoString: string | undefined): string {
-  const date = isoString ? new Date(isoString) : new Date();
-  if (Number.isNaN(date.getTime())) {
-    return new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  }
-  const offsetMs = date.getTimezoneOffset() * 60000;
-  return new Date(date.getTime() - offsetMs).toISOString().slice(0, 16);
-}
-
 export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   order,
   isOpen,
@@ -68,14 +80,18 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
-  const [dateInput, setDateInput] = useState('');
+  const [dateYmd, setDateYmd] = useState('');
+  const [timeHm, setTimeHm] = useState('12:00');
+  const [paymentStatus, setPaymentStatus] = useState<InvoicePaymentStatus>('paid');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [paidAmountInput, setPaidAmountInput] = useState<string>('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
-  const [customCustomerName, setCustomCustomerName] = useState<string>('');
+  const [customerNameInput, setCustomerNameInput] = useState<string>('');
   const [discountInput, setDiscountInput] = useState<string>('0');
   const [taxInput, setTaxInput] = useState<string>('0');
   const [noteInput, setNoteInput] = useState<string>('');
   const [lines, setLines] = useState<EditableOrderLine[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
 
   // Replace-product inline picker
   const [replacingKey, setReplacingKey] = useState<string | null>(null);
@@ -100,13 +116,20 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !order) return;
-    setDateInput(toLocalDateTimeInputValue(order.date));
-    setPaymentMethod(order.paymentMethod);
+    const resolvedPay = resolveOrderPaymentStatus(order);
+    setDateYmd(toLocalDateYMD(order.date));
+    setTimeHm(toLocalTimeHM(order.date));
+    setPaymentStatus(resolvedPay.status);
+    setPaymentMethod(order.paymentMethod === 'credit' ? 'cash' : order.paymentMethod);
+    setPaidAmountInput(
+      resolvedPay.status === 'partial' ? String(resolvedPay.paidAmount) : String(order.grandTotal)
+    );
     setSelectedCustomerId(order.customerId || '');
-    setCustomCustomerName(order.customerId ? '' : order.customerName || '');
+    setCustomerNameInput(order.customerName || '');
     setDiscountInput(String(order.discountTotal || 0));
     setTaxInput(String(order.taxTotal || 0));
     setNoteInput(order.note || '');
+    setShowHistory(false);
     setLines(
       (order.items || []).map((it, idx) => {
         const catalogProd = productCostMap.get(it.productId);
@@ -207,7 +230,23 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
     };
   }, [lines, discountInput, taxInput]);
 
+  const resolvedPartialPaid = useMemo(() => {
+    if (paymentStatus === 'paid') return lineValidation.grandTotal;
+    if (paymentStatus === 'credit') return 0;
+    const parsed = parseMoroccanNumber(paidAmountInput);
+    if (!Number.isFinite(parsed) || parsed < 0) return 0;
+    return Number(Math.min(lineValidation.grandTotal, parsed).toFixed(2));
+  }, [paymentStatus, paidAmountInput, lineValidation.grandTotal]);
+
+  const remainingPartialDebt = Number(
+    Math.max(0, lineValidation.grandTotal - resolvedPartialPaid).toFixed(2)
+  );
+
   if (!isOpen || !order) return null;
+
+  const originalDateYmd = toLocalDateYMD(order.date);
+  const dateChanged = Boolean(dateYmd && dateYmd !== originalDateYmd);
+  const editHistoryList = [...(order.editHistory || [])].reverse();
 
   const handleUpdateLineField = (
     key: string,
@@ -348,22 +387,26 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
     const selectedCust = selectedCustomerId
       ? customers.find((c) => c.id === selectedCustomerId)
       : undefined;
-    const resolvedCustomerName = selectedCust
-      ? selectedCust.name
-      : customCustomerName.trim() || undefined;
+    const typedCustName = customerNameInput.trim();
+    const sameAsSelected = selectedCust && typedCustName === selectedCust.name.trim();
+    const resolvedCustomerId = sameAsSelected ? selectedCust.id : undefined;
+    const resolvedCustomerName = typedCustName || undefined;
 
-    if (paymentMethod === 'credit' && !selectedCust && !resolvedCustomerName) {
+    if ((paymentStatus === 'credit' || paymentStatus === 'partial') && !resolvedCustomerName) {
       setSubmitError(
         isAr
-          ? 'اختر الزبون عند تحويل الفاتورة إلى الكريدي'
+          ? 'اختر الزبون أو اكتب اسمه عند تحويل الفاتورة إلى الكريدي أو الدفع الجزئي'
           : isFr
-          ? 'Veuillez sélectionner un client pour une facture à crédit'
-          : 'Please choose a customer for credit invoice'
+          ? 'Veuillez saisir le client pour une facture à crédit'
+          : 'Please enter a customer name for credit or partial invoice'
       );
       return;
     }
 
-    const isoDate = dateInput ? new Date(dateInput).toISOString() : order.date;
+    const isoDate = dateYmd
+      ? combineLocalDateAndTimeToIso(dateYmd, timeHm)
+      : order.date;
+
     const finalItems: OrderItem[] = lineValidation.evaluated.map((row) => ({
       productId: row.productId,
       productName: row.productName,
@@ -377,13 +420,24 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
       total: row.lineTotal
     }));
 
+    const finalMethod: PaymentMethod =
+      paymentStatus === 'credit'
+        ? 'credit'
+        : paymentStatus === 'partial'
+        ? 'split'
+        : paymentMethod === 'credit'
+        ? 'cash'
+        : paymentMethod;
+
     const res = updateOrder(order.id, {
       date: isoDate,
       items: finalItems,
       discountTotal: lineValidation.discount,
       taxTotal: lineValidation.tax,
-      paymentMethod,
-      customerId: selectedCust ? selectedCust.id : undefined,
+      paymentMethod: finalMethod,
+      paymentStatus,
+      paidAmount: resolvedPartialPaid,
+      customerId: resolvedCustomerId,
       customerName: resolvedCustomerName,
       note: noteInput.trim() || undefined
     });
@@ -401,50 +455,70 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150"
+      dir="rtl"
+      className="fixed inset-0 z-[75] flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-150"
       onClick={onClose}
     >
       <form
         onSubmit={handleSave}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl max-h-[93vh] bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-4xl max-h-[94dvh] bg-slate-900 text-slate-100 rounded-3xl border border-slate-800 shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-5 py-4 border-b border-slate-800 bg-slate-900/95 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+            <div className="w-10 h-10 rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
               <Edit3 className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="font-black text-base text-slate-900 dark:text-white truncate">
-                {isAr
-                  ? `تعديل الفاتورة ${order.orderNumber}`
-                  : isFr
-                  ? `Modifier la facture ${order.orderNumber}`
-                  : `Edit Invoice ${order.orderNumber}`}
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isAr
-                  ? 'إضافة، حذف أو استبدال السلع وتغيير الكمية والثمن والتاريخ مع حماية ثمن الشراء'
-                  : isFr
-                  ? "Ajouter, supprimer ou remplacer des produits, changer quantité, prix et date (prix d'achat protégé)"
-                  : 'Add, remove or replace items, edit qty, price and invoice date'}
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-black text-base text-white truncate">
+                  {isAr
+                    ? `تعديل الفاتورة ${order.orderNumber}`
+                    : isFr
+                    ? `Modifier la facture ${order.orderNumber}`
+                    : `Edit Invoice ${order.orderNumber}`}
+                </h3>
+                {order.isEdited && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-black">
+                    تم التعديل
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 truncate">
+                يبقى رقم الفاتورة محفوظاً ({order.orderNumber}) ويُحفظ المجموع القديم في سجل التعديلات
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-9 h-9 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 flex items-center justify-center transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {editHistoryList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowHistory((v) => !v)}
+                className={`px-3 py-2 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 transition-colors ${
+                  showHistory
+                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>سجل التعديلات ({editHistoryList.length})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition-colors"
+              aria-label="إغلاق"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {/* Loss Sale Global Alert */}
           {(lineValidation.hasLossViolation || submitError) && (
             <div
               role="alert"
@@ -455,43 +529,89 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
             </div>
           )}
 
-          {/* Top Metadata: Own Date, Payment Method, Customer */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5 text-blue-600" />
-                <span>{isAr ? 'تاريخ ووقت الفاتورة' : isFr ? 'Date de la facture' : 'Invoice Date'}</span>
-              </label>
-              <input
-                type="datetime-local"
-                required
-                value={dateInput}
-                onChange={(e) => setDateInput(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-              />
+          {/* Preserved Edit History Panel */}
+          {showHistory && editHistoryList.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-amber-950/25 border border-amber-500/30 space-y-2">
+              <div className="text-xs font-black text-amber-300 flex items-center gap-1.5">
+                <History className="w-4 h-4" />
+                <span>التعديلات السابقة المحفوظة (لا يُحذف أي سجل)</span>
+              </div>
+              <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                {editHistoryList.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-slate-200 tabular-nums">
+                        المجموع القديم: <span className="text-amber-300 font-mono">{entry.previousTotal.toFixed(2)}</span>
+                        {' ← '}
+                        الجديد: <span className="text-emerald-400 font-mono">{entry.newTotal.toFixed(2)} {currencySymbol}</span>
+                      </div>
+                      <div className="text-slate-400">
+                        بواسطة {entry.editedBy || 'المدير'} · {formatYMDToDisplayDMY(toLocalDateYMD(entry.editedAt))} {formatOrderTimeHM(entry.editedAt)}
+                        {entry.previousDate !== entry.newDate && (
+                          <span className="text-sky-300 ms-2">
+                            (نُقلت من {formatYMDToDisplayDMY(toLocalDateYMD(entry.previousDate))} إلى {formatYMDToDisplayDMY(toLocalDateYMD(entry.newDate))})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Top Metadata: تعديل التاريخ + الزبون + حالة الدفع */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {/* تعديل التاريخ */}
+            <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-slate-200 flex items-center gap-1.5">
+                  <Calendar className="w-4 h-4 text-sky-400" />
+                  <span>تعديل التاريخ والوقت</span>
+                </span>
+                {dateChanged && (
+                  <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[10px] font-bold">
+                    ستنتقل الفاتورة لهذا اليوم
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-1">التاريخ</label>
+                  <input
+                    type="date"
+                    required
+                    value={dateYmd}
+                    onChange={(e) => setDateYmd(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs font-mono font-bold bg-slate-900 border border-slate-700 rounded-xl text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-1">الساعة</label>
+                  <div className="relative">
+                    <Clock className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="time"
+                      value={timeHm}
+                      onChange={(e) => setTimeHm(e.target.value)}
+                      className="w-full ps-8 pe-2.5 py-2 text-xs font-mono font-bold bg-slate-900 border border-slate-700 rounded-xl text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="text-[11px] font-bold text-slate-400 tabular-nums">
+                اليوم المحدد: <span className="text-sky-300">{formatYMDWithArabicDay(dateYmd)}</span>
+              </div>
             </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                {isAr ? 'طريقة الدفع' : isFr ? 'Mode de paiement' : 'Payment Method'}
-              </label>
-              <select
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                className="w-full px-3 py-2 text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-              >
-                <option value="cash">{isAr ? 'نقداً (كاش)' : isFr ? 'Espèces (Cash)' : 'Cash'}</option>
-                <option value="credit">{isAr ? 'كريدي (على الحساب)' : isFr ? 'Crédit' : 'Credit'}</option>
-                <option value="card">{isAr ? 'بطاقة بنكية' : isFr ? 'Carte bancaire' : 'Card'}</option>
-                <option value="apple_pay">Apple Pay / Mobile</option>
-                <option value="split">{isAr ? 'مختلط' : isFr ? 'Mixte' : 'Split'}</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 flex items-center gap-1">
-                <User className="w-3.5 h-3.5 text-emerald-600" />
-                <span>{isAr ? 'الزبون' : isFr ? 'Client' : 'Customer'}</span>
+            {/* الزبون */}
+            <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+              <label className="block text-xs font-black text-slate-200 flex items-center gap-1.5">
+                <User className="w-4 h-4 text-emerald-400" />
+                <span>الزبون (اختيار من القائمة أو تعديل الاسم)</span>
               </label>
               <select
                 value={selectedCustomerId}
@@ -500,47 +620,138 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                   setSelectedCustomerId(nextId);
                   if (nextId) {
                     const c = customers.find((item) => item.id === nextId);
-                    setCustomCustomerName(c ? c.name : '');
+                    if (c) setCustomerNameInput(c.name);
                   }
                 }}
-                className="w-full px-3 py-2 text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                className="w-full px-3 py-2 text-xs font-bold bg-slate-900 border border-slate-700 rounded-xl text-white"
               >
-                <option value="">
-                  {isAr ? 'عميل عام / اسم حر' : isFr ? 'Client comptoir / libre' : 'Walk-in / Custom'}
-                </option>
+                <option value="">زبون حر / عميل عام</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name} ({c.phone})
                   </option>
                 ))}
               </select>
-              {!selectedCustomerId && (
-                <input
-                  type="text"
-                  value={customCustomerName}
-                  onChange={(e) => setCustomCustomerName(e.target.value)}
-                  placeholder={isAr ? 'اسم الزبون (اختياري)...' : isFr ? 'Nom du client...' : 'Customer name...'}
-                  className="mt-1.5 w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
-                />
+              <input
+                type="text"
+                value={customerNameInput}
+                onChange={(e) => {
+                  setCustomerNameInput(e.target.value);
+                  if (selectedCustomerId) {
+                    const c = customers.find((item) => item.id === selectedCustomerId);
+                    if (c && e.target.value.trim() !== c.name.trim()) {
+                      setSelectedCustomerId('');
+                    }
+                  }
+                }}
+                placeholder="تعديل اسم الزبون..."
+                className="w-full px-3 py-2 text-xs font-semibold bg-slate-900 border border-slate-700 rounded-xl text-white placeholder:text-slate-500"
+              />
+            </div>
+          </div>
+
+          {/* Payment Status Selector (مدفوعة / كريدي / دفع جزئي) */}
+          <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-black text-slate-200">حالة الدفع</span>
+              {paymentStatus === 'paid' && (
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                  className="px-3 py-1.5 text-xs font-bold bg-slate-900 border border-slate-700 rounded-xl text-white"
+                >
+                  <option value="cash">نقداً (كاش)</option>
+                  <option value="card">بطاقة بنكية</option>
+                  <option value="apple_pay">تحويل / Apple Pay</option>
+                  <option value="split">مختلط</option>
+                </select>
               )}
             </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => setPaymentStatus('paid')}
+                className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 transition-colors ${
+                  paymentStatus === 'paid'
+                    ? 'bg-emerald-600 border-emerald-500 text-white'
+                    : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>مدفوعة</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPaymentStatus('credit')}
+                className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 transition-colors ${
+                  paymentStatus === 'credit'
+                    ? 'bg-rose-600 border-rose-500 text-white'
+                    : 'bg-slate-900 border-rose-900/60 text-rose-400 hover:bg-rose-950/40'
+                }`}
+              >
+                <CreditCard className="w-4 h-4 shrink-0" />
+                <span>كريدي</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPaymentStatus('partial');
+                  if (!paidAmountInput || Number(paidAmountInput) >= lineValidation.grandTotal) {
+                    setPaidAmountInput(String(Math.round(lineValidation.grandTotal / 2)));
+                  }
+                }}
+                className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 transition-colors ${
+                  paymentStatus === 'partial'
+                    ? 'bg-amber-600 border-amber-500 text-white'
+                    : 'bg-slate-900 border-amber-900/50 text-amber-300 hover:bg-amber-950/30'
+                }`}
+              >
+                <PieChart className="w-4 h-4 shrink-0" />
+                <span>دفع جزئي</span>
+              </button>
+            </div>
+
+            {paymentStatus === 'partial' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-800">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    المبلغ المدفوع ({currencySymbol})
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={paidAmountInput}
+                    onChange={(e) => setPaidAmountInput(sanitizeDecimalInput(e.target.value))}
+                    className="w-full px-3 py-2 text-xs font-mono font-black bg-slate-900 border border-amber-500/50 rounded-xl text-white"
+                  />
+                </div>
+                <div className="flex flex-col justify-center p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/30">
+                  <span className="text-[10px] font-bold text-rose-300">الباقي كريدي على الزبون</span>
+                  <span className="text-sm font-black font-mono text-rose-400 tabular-nums">
+                    {remainingPartialDebt.toFixed(2)} {currencySymbol}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Line Items List */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <h4 className="text-xs font-black text-slate-800 dark:text-slate-100">
-                {isAr
-                  ? `سلع الفاتورة (${lines.length})`
-                  : isFr
-                  ? `Produits de la facture (${lines.length})`
-                  : `Invoice Items (${lines.length})`}
+              <h4 className="text-xs font-black text-slate-200">
+                سلع الفاتورة ({lines.length})
               </h4>
+              <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                المجموع السابق: <span className="font-mono text-slate-200">{order.grandTotal.toFixed(2)} {currencySymbol}</span>
+              </span>
             </div>
 
             {lineValidation.evaluated.length === 0 ? (
-              <div className="p-6 text-center rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-400">
-                {isAr ? 'لا توجد سلع في الفاتورة — أضف سلعة أسفله' : isFr ? 'Aucun produit — ajoutez ci-dessous' : 'No items — add below'}
+              <div className="p-6 text-center rounded-2xl border border-dashed border-slate-700 text-xs text-slate-400">
+                لا توجد سلع في الفاتورة — أضف سلعة أسفله
               </div>
             ) : (
               <div className="space-y-2">
@@ -549,14 +760,13 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                     key={line.key}
                     className={`p-3 rounded-2xl border transition-colors ${
                       line.belowCost
-                        ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-400 dark:border-rose-700'
-                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                        ? 'bg-rose-950/40 border-rose-500/60'
+                        : 'bg-slate-950/60 border-slate-800'
                     }`}
                   >
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
-                      {/* Product Name + Replace button */}
                       <div className="md:col-span-4 min-w-0">
-                        <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
+                        <div className="font-bold text-xs sm:text-sm text-white truncate">
                           {line.productName}
                         </div>
                         <div className="flex flex-wrap items-center gap-2 mt-1">
@@ -566,45 +776,35 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                               setReplacingKey(replacingKey === line.key ? null : line.key);
                               setReplaceSearch('');
                             }}
-                            className="px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 text-[11px] font-bold inline-flex items-center gap-1"
+                            className="px-2 py-0.5 rounded-lg bg-sky-500/15 text-sky-300 hover:bg-sky-500/25 text-[11px] font-bold inline-flex items-center gap-1"
                           >
                             <RefreshCw className="w-3 h-3" />
-                            <span>
-                              {isAr ? 'استبدال بسلعة أخرى' : isFr ? 'Remplacer produit' : 'Replace'}
-                            </span>
+                            <span>استبدال بسلعة أخرى</span>
                           </button>
-                          <span className="text-[11px] font-mono font-bold text-slate-500">
+                          <span className="text-[11px] font-mono font-bold text-emerald-400 tabular-nums">
                             {line.lineTotal.toFixed(2)} {currencySymbol}
                           </span>
                         </div>
                       </div>
 
-                      {/* Quantity */}
                       <div className="md:col-span-2">
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                          {isAr ? 'الكمية' : isFr ? 'Quantité' : 'Qty'}
+                        <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
+                          الكمية
                         </label>
                         <input
                           type="text"
                           inputMode="decimal"
                           value={line.quantityInput}
                           onChange={(e) => handleUpdateLineField(line.key, 'quantityInput', e.target.value)}
-                          className={`w-full px-2.5 py-1.5 text-xs font-mono font-bold rounded-xl border bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white ${
-                            line.badQty
-                              ? 'border-rose-500'
-                              : 'border-slate-300 dark:border-slate-700'
+                          className={`w-full px-2.5 py-1.5 text-xs font-mono font-bold rounded-xl border bg-slate-900 text-white ${
+                            line.badQty ? 'border-rose-500' : 'border-slate-700'
                           }`}
                         />
                       </div>
 
-                      {/* Selling Price + Purchase Price Side-by-Side */}
                       <div className="md:col-span-5">
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                          {isAr
-                            ? `ثمن البيع (${currencySymbol})`
-                            : isFr
-                            ? `Prix de vente (${currencySymbol})`
-                            : `Sell Price (${currencySymbol})`}
+                        <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
+                          ثمن البيع ({currencySymbol})
                         </label>
                         <div className="flex items-center gap-2">
                           <input
@@ -612,26 +812,24 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                             inputMode="decimal"
                             value={line.priceInput}
                             onChange={(e) => handleUpdateLineField(line.key, 'priceInput', e.target.value)}
-                            className={`flex-1 min-w-[90px] px-2.5 py-1.5 text-xs font-mono font-black rounded-xl border bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white ${
+                            className={`flex-1 min-w-[90px] px-2.5 py-1.5 text-xs font-mono font-black rounded-xl border bg-slate-900 text-white ${
                               line.belowCost
-                                ? 'border-rose-600 ring-2 ring-rose-500/30 text-rose-700 dark:text-rose-300'
-                                : 'border-slate-300 dark:border-slate-700'
+                                ? 'border-rose-500 ring-2 ring-rose-500/30 text-rose-300'
+                                : 'border-slate-700'
                             }`}
                           />
-                          <span className="px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-[11px] font-extrabold font-mono whitespace-nowrap shrink-0">
-                            {isAr ? 'الشراء:' : isFr ? "Prix d'achat:" : 'Cost:'}{' '}
-                            {line.costPrice.toFixed(2)} {currencySymbol}
+                          <span className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[11px] font-extrabold font-mono whitespace-nowrap shrink-0 tabular-nums">
+                            الشراء: {line.costPrice.toFixed(2)} {currencySymbol}
                           </span>
                         </div>
                       </div>
 
-                      {/* Delete Line */}
                       <div className="md:col-span-1 flex justify-end">
                         <button
                           type="button"
                           onClick={() => handleRemoveLine(line.key)}
-                          className="p-2 rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
-                          title={isAr ? 'حذف السلعة' : isFr ? 'Supprimer' : 'Remove'}
+                          className="p-2 rounded-xl text-rose-400 hover:bg-rose-950/60 transition-colors"
+                          title="حذف السلعة"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -645,9 +843,8 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                       </div>
                     )}
 
-                    {/* Inline Replace Picker */}
                     {replacingKey === line.key && (
-                      <div className="mt-2.5 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-blue-200 dark:border-blue-800 space-y-2">
+                      <div className="mt-2.5 p-2.5 rounded-xl bg-slate-900 border border-sky-500/40 space-y-2">
                         <div className="flex items-center gap-2">
                           <div className="relative flex-1">
                             <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -655,32 +852,30 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                               type="text"
                               value={replaceSearch}
                               onChange={(e) => setReplaceSearch(e.target.value)}
-                              placeholder={
-                                isAr ? 'ابحث عن السلعة البديلة...' : isFr ? 'Chercher produit de remplacement...' : 'Search replacement product...'
-                              }
+                              placeholder="ابحث عن السلعة البديلة..."
                               autoFocus
-                              className="w-full ps-8 pe-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                              className="w-full ps-8 pe-3 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-white"
                             />
                           </div>
                           <button
                             type="button"
                             onClick={() => setReplacingKey(null)}
-                            className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700"
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:bg-slate-800"
                           >
-                            {isAr ? 'إغلاق' : 'Fermer'}
+                            إغلاق
                           </button>
                         </div>
-                        <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-700 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                        <div className="max-h-40 overflow-y-auto divide-y divide-slate-800 rounded-lg bg-slate-950 border border-slate-800">
                           {replaceCandidates.map((p) => (
                             <button
                               key={p.id}
                               type="button"
                               onClick={() => handleReplaceLineProduct(line.key, p)}
-                              className="w-full px-3 py-2 text-start hover:bg-blue-50 dark:hover:bg-blue-950/40 flex items-center justify-between gap-2 text-xs"
+                              className="w-full px-3 py-2 text-start hover:bg-slate-800 flex items-center justify-between gap-2 text-xs"
                             >
-                              <span className="font-bold text-slate-900 dark:text-white truncate">{p.name}</span>
-                              <span className="font-mono text-[11px] text-slate-500 shrink-0">
-                                {p.price.toFixed(2)} {currencySymbol} · {isAr ? 'شراء' : 'Achat'}: {(p.costPrice || 0).toFixed(2)}
+                              <span className="font-bold text-white truncate">{p.name}</span>
+                              <span className="font-mono text-[11px] text-slate-400 shrink-0 tabular-nums">
+                                {p.price.toFixed(2)} {currencySymbol} · شراء: {(p.costPrice || 0).toFixed(2)}
                               </span>
                             </button>
                           ))}
@@ -693,23 +888,17 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
             )}
           </div>
 
-          {/* Add Product Section */}
-          <div className="p-3.5 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/70 space-y-2.5">
-            <div className="text-xs font-black text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+          {/* Add Forgotten Product Section */}
+          <div className="p-3.5 rounded-2xl bg-emerald-950/20 border border-emerald-500/30 space-y-2.5">
+            <div className="text-xs font-black text-emerald-300 flex items-center gap-1.5">
               <Plus className="w-4 h-4" />
-              <span>
-                {isAr
-                  ? 'إضافة منتوج جديد إلى الفاتورة'
-                  : isFr
-                  ? 'Ajouter un produit à la facture'
-                  : 'Add product to invoice'}
-              </span>
+              <span>إضافة منتوج نسيته إلى الفاتورة</span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
               <div className="md:col-span-4 relative">
-                <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  {isAr ? 'المنتوج (من القائمة أو اسم حر)' : isFr ? 'Produit (catalogue ou libre)' : 'Product'}
+                <label className="block text-[10px] font-bold text-slate-400 mb-1">
+                  المنتوج (من القائمة أو اسم حر)
                 </label>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -724,12 +913,12 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                       setShowAddDropdown(true);
                       setAddRowError(null);
                     }}
-                    placeholder={isAr ? 'ابحث أو كتب اسم السلعة...' : isFr ? 'Chercher ou saisir...' : 'Search or type...'}
-                    className="w-full ps-8 pe-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                    placeholder="ابحث أو اكتب اسم السلعة..."
+                    className="w-full ps-8 pe-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-xl text-white"
                   />
                 </div>
                 {showAddDropdown && addCandidates.length > 0 && (
-                  <div className="absolute z-30 mt-1 w-full max-h-48 overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl divide-y divide-slate-100 dark:divide-slate-800">
+                  <div className="absolute z-30 mt-1 w-full max-h-48 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl shadow-2xl divide-y divide-slate-800">
                     {addCandidates.map((p) => (
                       <button
                         key={p.id}
@@ -738,10 +927,10 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                           e.preventDefault();
                           handlePickAddProduct(p);
                         }}
-                        className="w-full px-3 py-2 text-start hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center justify-between gap-2 text-xs"
+                        className="w-full px-3 py-2 text-start hover:bg-slate-800 flex items-center justify-between gap-2 text-xs"
                       >
-                        <span className="font-bold text-slate-900 dark:text-white truncate">{p.name}</span>
-                        <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                        <span className="font-bold text-white truncate">{p.name}</span>
+                        <span className="font-mono text-[11px] text-emerald-400 shrink-0 tabular-nums">
                           {p.price.toFixed(2)} {currencySymbol}
                         </span>
                       </button>
@@ -751,21 +940,19 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
               </div>
 
               <div className="md:col-span-2">
-                <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  {isAr ? 'الكمية' : isFr ? 'Qté' : 'Qty'}
-                </label>
+                <label className="block text-[10px] font-bold text-slate-400 mb-1">الكمية</label>
                 <input
                   type="text"
                   inputMode="decimal"
                   value={addQtyInput}
                   onChange={(e) => setAddQtyInput(sanitizeDecimalInput(e.target.value))}
-                  className="w-full px-2.5 py-2 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                  className="w-full px-2.5 py-2 text-xs font-mono font-bold bg-slate-900 border border-slate-700 rounded-xl text-white"
                 />
               </div>
 
               <div className="md:col-span-4">
-                <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  {isAr ? `ثمن البيع (${currencySymbol})` : isFr ? `Prix de vente (${currencySymbol})` : `Sell Price (${currencySymbol})`}
+                <label className="block text-[10px] font-bold text-slate-400 mb-1">
+                  ثمن البيع ({currencySymbol})
                 </label>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -777,15 +964,15 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                       setAddRowError(null);
                     }}
                     placeholder="0.00"
-                    className={`flex-1 min-w-[75px] px-2.5 py-2 text-xs font-mono font-black bg-white dark:bg-slate-900 border rounded-xl text-slate-900 dark:text-white ${
+                    className={`flex-1 min-w-[75px] px-2.5 py-2 text-xs font-mono font-black bg-slate-900 border rounded-xl text-white ${
                       isAddDraftBelowCost
-                        ? 'border-rose-600 ring-2 ring-rose-500/30 text-rose-700'
-                        : 'border-slate-300 dark:border-slate-700'
+                        ? 'border-rose-500 ring-2 ring-rose-500/30 text-rose-300'
+                        : 'border-slate-700'
                     }`}
                   />
                   {selectedNewProduct ? (
-                    <span className="px-2 py-2 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 text-[10px] font-extrabold font-mono whitespace-nowrap shrink-0">
-                      {isAr ? 'الشراء:' : isFr ? 'Achat:' : 'Cost:'} {(selectedNewProduct.costPrice || 0).toFixed(2)}
+                    <span className="px-2 py-2 rounded-xl bg-amber-500/15 text-amber-200 text-[10px] font-extrabold font-mono whitespace-nowrap shrink-0">
+                      الشراء: {(selectedNewProduct.costPrice || 0).toFixed(2)}
                     </span>
                   ) : (
                     <input
@@ -796,9 +983,9 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                         setAddCostInput(sanitizeDecimalInput(e.target.value));
                         setAddRowError(null);
                       }}
-                      placeholder={isFr ? "Prix d'achat" : isAr ? 'الشراء' : 'Cost'}
-                      title={isFr ? "Prix d'achat" : isAr ? 'ثمن الشراء' : 'Purchase price'}
-                      className="w-20 px-2 py-2 text-[11px] font-mono font-bold bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl text-amber-900 dark:text-amber-200"
+                      placeholder="الشراء"
+                      title="ثمن الشراء"
+                      className="w-20 px-2 py-2 text-[11px] font-mono font-bold bg-slate-900 border border-amber-500/40 rounded-xl text-amber-200"
                     />
                   )}
                 </div>
@@ -809,10 +996,10 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                   type="button"
                   onClick={handleAddLine}
                   disabled={isAddDraftBelowCost}
-                  className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-xs font-black flex items-center justify-center gap-1"
+                  className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs font-black flex items-center justify-center gap-1"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{isAr ? 'إضافة' : isFr ? 'Ajouter' : 'Add'}</span>
+                  <span>إضافة</span>
                 </button>
               </div>
             </div>
@@ -826,48 +1013,44 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
           </div>
 
           {/* Discount / Tax / Note / Totals */}
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
             <div>
-              <label className="block text-[10px] font-bold text-slate-500 mb-1">
-                {isAr ? `الخصم (${currencySymbol})` : isFr ? `Remise (${currencySymbol})` : 'Discount'}
+              <label className="block text-[10px] font-bold text-slate-400 mb-1">
+                الخصم ({currencySymbol})
               </label>
               <input
                 type="text"
                 inputMode="decimal"
                 value={discountInput}
                 onChange={(e) => setDiscountInput(sanitizeDecimalInput(e.target.value))}
-                className="w-full px-3 py-1.5 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className="w-full px-3 py-1.5 text-xs font-mono font-bold bg-slate-900 border border-slate-700 rounded-xl text-white"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold text-slate-500 mb-1">
-                {isAr ? `الضريبة (${currencySymbol})` : isFr ? `TVA (${currencySymbol})` : 'Tax'}
+              <label className="block text-[10px] font-bold text-slate-400 mb-1">
+                الضريبة ({currencySymbol})
               </label>
               <input
                 type="text"
                 inputMode="decimal"
                 value={taxInput}
                 onChange={(e) => setTaxInput(sanitizeDecimalInput(e.target.value))}
-                className="w-full px-3 py-1.5 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className="w-full px-3 py-1.5 text-xs font-mono font-bold bg-slate-900 border border-slate-700 rounded-xl text-white"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold text-slate-500 mb-1">
-                {isAr ? 'ملاحظة' : isFr ? 'Note' : 'Note'}
-              </label>
+              <label className="block text-[10px] font-bold text-slate-400 mb-1">ملاحظة</label>
               <input
                 type="text"
                 value={noteInput}
                 onChange={(e) => setNoteInput(e.target.value)}
                 placeholder="..."
-                className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className="w-full px-3 py-1.5 text-xs bg-slate-900 border border-slate-700 rounded-xl text-white"
               />
             </div>
             <div className="flex flex-col justify-center items-end">
-              <span className="text-[10px] font-bold text-slate-500">
-                {isAr ? 'المجموع النهائي:' : isFr ? 'Total facture :' : 'New Total:'}
-              </span>
-              <span className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
+              <span className="text-[10px] font-bold text-slate-400">المجموع الجديد:</span>
+              <span className="text-lg font-black font-mono text-emerald-400 tabular-nums">
                 {lineValidation.grandTotal.toFixed(2)} {currencySymbol}
               </span>
             </div>
@@ -875,23 +1058,21 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-end gap-2 shrink-0">
+        <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-900/95 flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-700 text-xs font-bold text-slate-300 hover:bg-slate-800"
           >
-            {isAr ? 'إلغاء' : isFr ? 'Annuler' : 'Cancel'}
+            إلغاء
           </button>
           <button
             type="submit"
             disabled={lineValidation.hasLossViolation || lineValidation.hasInvalidQty || lines.length === 0}
-            className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-black flex items-center gap-1.5 shadow-sm"
+            className="min-h-[42px] px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-xs font-black flex items-center gap-1.5 shadow-sm"
           >
             <Check className="w-4 h-4" />
-            <span>
-              {isAr ? 'حفظ تعديلات الفاتورة' : isFr ? 'Enregistrer la facture' : 'Save Invoice Changes'}
-            </span>
+            <span>حفظ تعديلات الفاتورة</span>
           </button>
         </div>
       </form>

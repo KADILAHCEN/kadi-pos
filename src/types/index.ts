@@ -219,6 +219,26 @@ export interface OrderExchangeRecord {
   note?: string;
 }
 
+export type InvoicePaymentStatus = 'paid' | 'credit' | 'partial';
+
+export interface OrderEditHistoryEntry {
+  id: string;
+  editedAt: string;
+  editedBy: string;
+  previousTotal: number;
+  newTotal: number;
+  previousDate: string;
+  newDate: string;
+  previousPaymentStatus: InvoicePaymentStatus;
+  newPaymentStatus: InvoicePaymentStatus;
+  previousPaidAmount?: number;
+  newPaidAmount?: number;
+  previousCustomerName?: string;
+  newCustomerName?: string;
+  previousItemsCount?: number;
+  newItemsCount?: number;
+}
+
 export interface Order {
   id: string;
   orderNumber: string; // e.g. #KD-1001
@@ -231,6 +251,8 @@ export interface Order {
   costTotal: number;
   profitTotal: number;
   paymentMethod: PaymentMethod;
+  paymentStatus?: InvoicePaymentStatus;
+  paidAmount?: number;
   splitDetails?: SplitPaymentDetail;
   amountTendered?: number;
   changeAmount?: number;
@@ -256,6 +278,9 @@ export interface Order {
   customerAddress?: string;
   isEmergencyOvertime?: boolean;
   emergencySessionId?: string;
+  isEdited?: boolean;
+  editedAt?: string;
+  editHistory?: OrderEditHistoryEntry[];
   updatedAt?: number; // Timestamp ms for Firestore conflict merge
 }
 

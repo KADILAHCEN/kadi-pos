@@ -17,12 +17,19 @@ import {
   BookOpen,
   Gift,
   MessageCircle,
-  AlertTriangle
+  AlertTriangle,
+  Calendar
 } from 'lucide-react';
 import {
   computeCumulativeLoyaltyPoints,
   computeCustomerVisitInsight
 } from '../../utils/customerInsights';
+import {
+  combineLocalDateAndTimeToIso,
+  formatYMDWithArabicDay,
+  toLocalDateYMD,
+  toLocalTimeHM
+} from '../../utils/invoiceArchive';
 
 interface CheckoutModalProps {
   onClose: () => void;
@@ -62,6 +69,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
   const [newCustName, setNewCustName] = useState<string>('');
   const [newCustPhone, setNewCustPhone] = useState<string>('');
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [useCustomDate, setUseCustomDate] = useState<boolean>(false);
+  const [customDateYmd, setCustomDateYmd] = useState<string>(() => toLocalDateYMD());
+  const [customTimeHm, setCustomTimeHm] = useState<string>(() => toLocalTimeHM());
 
   // Loyalty configuration & redemption state
   const loyaltyEnabled = settings.loyaltyEnabled !== false;
@@ -178,12 +188,23 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
       return;
     }
 
+    const checkoutOpts: {
+      pointsToRedeem?: number;
+      customDate?: string;
+    } = {};
+    if (clampedPointsToRedeem > 0) {
+      checkoutOpts.pointsToRedeem = clampedPointsToRedeem;
+    }
+    if (useCustomDate && customDateYmd) {
+      checkoutOpts.customDate = combineLocalDateAndTimeToIso(customDateYmd, customTimeHm);
+    }
+
     const completed = completeCheckout(
       method,
       splitDetails,
       method === 'cash' ? amountTendered : payableTotal,
       creditNote.trim() || undefined,
-      clampedPointsToRedeem > 0 ? { pointsToRedeem: clampedPointsToRedeem } : undefined
+      Object.keys(checkoutOpts).length > 0 ? checkoutOpts : undefined
     );
 
     if (completed) {
@@ -833,6 +854,47 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
               )}
             </div>
           )}
+
+          {/* تعديل التاريخ (اختياري) */}
+          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => setUseCustomDate((v) => !v)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border transition-colors ${
+                    useCustomDate
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {isAr ? 'تعديل التاريخ' : 'Custom Date'}
+                </button>
+              </div>
+              {useCustomDate && (
+                <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                  {formatYMDWithArabicDay(customDateYmd)}
+                </span>
+              )}
+            </div>
+            {useCustomDate && (
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="date"
+                  value={customDateYmd}
+                  onChange={(e) => setCustomDateYmd(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                />
+                <input
+                  type="time"
+                  value={customTimeHm}
+                  onChange={(e) => setCustomTimeHm(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                />
+              </div>
+            )}
+          </div>
 
           {/* Final Payment Button */}
           <button

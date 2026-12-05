@@ -43,8 +43,11 @@ import {
   ShopEarRequest,
   ConnectedDeviceInfo,
   FirestoreSyncState,
-  FirestoreSyncStatus
+  FirestoreSyncStatus,
+  InvoicePaymentStatus,
+  OrderEditHistoryEntry
 } from '../types';
+import { resolveOrderPaymentStatus } from '../utils/invoiceArchive';
 import {
   initialProducts,
   initialCategories,
@@ -367,7 +370,12 @@ interface PosContextType {
     splitDetails?: SplitPaymentDetail,
     amountTendered?: number,
     note?: string,
-    options?: { pointsToRedeem?: number }
+    options?: {
+      pointsToRedeem?: number;
+      customDate?: string;
+      paymentStatus?: InvoicePaymentStatus;
+      paidAmount?: number;
+    }
   ) => Order | null;
   recordVoiceSale: (params: {
     customerName: string;
@@ -394,7 +402,10 @@ interface PosContextType {
     customerId?: string;
     customerName?: string;
     customerPhone?: string;
-    paymentMethod: 'cash' | 'credit';
+    paymentMethod: PaymentMethod;
+    paymentStatus?: InvoicePaymentStatus;
+    paidAmount?: number;
+    customDate?: string;
     items: Array<{ name: string; price: number; quantity: number; unitType?: UnitType }>;
     taxRatePct: number;
     note?: string;
@@ -433,6 +444,8 @@ interface PosContextType {
       discountTotal?: number;
       taxTotal?: number;
       paymentMethod?: PaymentMethod;
+      paymentStatus?: InvoicePaymentStatus;
+      paidAmount?: number;
       customerId?: string;
       customerName?: string;
       note?: string;
@@ -2306,15 +2319,21 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     customerId?: string;
     customerName?: string;
     customerPhone?: string;
-    paymentMethod: 'cash' | 'credit';
+    paymentMethod: PaymentMethod;
+    paymentStatus?: InvoicePaymentStatus;
+    paidAmount?: number;
+    customDate?: string;
     items: Array<{ name: string; price: number; quantity: number; unitType?: UnitType }>;
     taxRatePct: number;
     note?: string;
   }): Order => {
     const cleanCustName = (params.customerName || '').trim();
     const cleanCustPhone = (params.customerPhone || '').trim();
-    const payMethod: PaymentMethod = params.paymentMethod === 'credit' ? 'credit' : 'cash';
-    const nowIso = new Date().toISOString();
+    const parsedCustomDate = params.customDate ? new Date(params.customDate) : null;
+    const nowIso =
+      parsedCustomDate && !Number.isNaN(parsedCustomDate.getTime())
+        ? parsedCustomDate.toISOString()
+        : new Date().toISOString();
     const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
 
     const validItems = params.items
@@ -2404,6 +2423,42 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     );
     const profitTotal = Number((subtotal - costTotal).toFixed(2));
 
+    let resolvedPaymentStatus: InvoicePaymentStatus;
+    let resolvedPaidAmount: number;
+    let unpaidDebt: number;
+    let payMethod: PaymentMethod;
+
+    if (params.paymentStatus === 'partial') {
+      resolvedPaidAmount = Number(
+        Math.min(grandTotal, Math.max(0, Number(params.paidAmount) || 0)).toFixed(2)
+      );
+      unpaidDebt = Number(Math.max(0, grandTotal - resolvedPaidAmount).toFixed(2));
+      if (unpaidDebt <= 0.005) {
+        resolvedPaymentStatus = 'paid';
+        resolvedPaidAmount = grandTotal;
+        unpaidDebt = 0;
+        payMethod = 'cash';
+      } else if (resolvedPaidAmount <= 0.005) {
+        resolvedPaymentStatus = 'credit';
+        resolvedPaidAmount = 0;
+        unpaidDebt = grandTotal;
+        payMethod = 'credit';
+      } else {
+        resolvedPaymentStatus = 'partial';
+        payMethod = 'split';
+      }
+    } else if (params.paymentStatus === 'credit' || (!params.paymentStatus && params.paymentMethod === 'credit')) {
+      resolvedPaymentStatus = 'credit';
+      resolvedPaidAmount = 0;
+      unpaidDebt = grandTotal;
+      payMethod = 'credit';
+    } else {
+      resolvedPaymentStatus = 'paid';
+      resolvedPaidAmount = grandTotal;
+      unpaidDebt = 0;
+      payMethod = 'cash';
+    }
+
     // Resolve or auto-create customer when name/id is supplied
     let targetCust: Customer | undefined = params.customerId
       ? customers.find((c) => c.id === params.customerId)
@@ -2429,7 +2484,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       if (!targetCust) {
         createdCustomer = true;
-        const newBal = payMethod === 'credit' ? grandTotal : 0;
+        const newBal = unpaidDebt;
         targetCust = {
           id: `cust-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
           name: cleanCustName || 'زبون',
@@ -2454,8 +2509,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       } else {
         const nextTotalSpent = Number((targetCust.totalSpent + grandTotal).toFixed(2));
         const nextBal =
-          payMethod === 'credit'
-            ? Number((targetCust.balance + grandTotal).toFixed(2))
+          unpaidDebt > 0
+            ? Number((targetCust.balance + unpaidDebt).toFixed(2))
             : targetCust.balance;
         const nextTier: Customer['tier'] =
           nextTotalSpent >= 3000 ? 'Platinum' : nextTotalSpent >= 1000 ? 'Gold' : targetCust.tier;
@@ -2504,7 +2559,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       costTotal,
       profitTotal,
       paymentMethod: payMethod,
-      amountTendered: payMethod === 'cash' ? grandTotal : 0,
+      paymentStatus: resolvedPaymentStatus,
+      paidAmount: resolvedPaidAmount,
+      amountTendered: resolvedPaidAmount,
       changeAmount: 0,
       cashierName: currentShift.cashierName || currentUser.name,
       customerId: targetCust?.id,
@@ -2550,8 +2607,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       void enqueueOfflineSale(queueItem);
     }
 
-    if (payMethod === 'credit' && targetCust) {
-      const prevBal = createdCustomer ? 0 : Number((targetCust.balance - grandTotal).toFixed(2));
+    if (unpaidDebt > 0 && targetCust) {
+      const prevBal = createdCustomer ? 0 : Number((targetCust.balance - unpaidDebt).toFixed(2));
       const itemsSummary = orderItems
         .map((it) => `${it.productName}${it.quantity !== 1 ? ` ×${it.quantity}` : ''}`)
         .join(' + ');
@@ -2560,9 +2617,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         customerId: targetCust.id,
         customerName: targetCust.name,
         type: 'debt',
-        amount: grandTotal,
+        amount: unpaidDebt,
         date: nowIso,
-        notes: `فاتورة يدوية #${orderNum}: ${itemsSummary}`,
+        notes:
+          resolvedPaymentStatus === 'partial'
+            ? `باقي فاتورة #${orderNum} (مدفوع ${resolvedPaidAmount.toFixed(2)}): ${itemsSummary}`
+            : `فاتورة يدوية #${orderNum}: ${itemsSummary}`,
         receiptNumber: orderNum,
         previousBalance: prevBal,
         newBalance: targetCust.balance,
@@ -7008,11 +7068,20 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     splitDetails?: SplitPaymentDetail,
     amountTendered?: number,
     note?: string,
-    options?: { pointsToRedeem?: number }
+    options?: {
+      pointsToRedeem?: number;
+      customDate?: string;
+      paymentStatus?: InvoicePaymentStatus;
+      paidAmount?: number;
+    }
   ): Order | null => {
     if (cart.length === 0) return null;
 
-    const orderDate = new Date().toISOString();
+    const parsedCustom = options?.customDate ? new Date(options.customDate) : null;
+    const orderDate =
+      parsedCustom && !Number.isNaN(parsedCustom.getTime())
+        ? parsedCustom.toISOString()
+        : new Date().toISOString();
     const orderNum = `#KD-${1000 + orders.length + 1}`;
 
     // Build order items
@@ -7094,6 +7163,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const isEmergencyOvertimeSale =
       currentShift.status === 'closed' && currentEmergencySession?.status === 'open';
 
+    const checkoutPaymentStatus: InvoicePaymentStatus =
+      options?.paymentStatus || (paymentMethod === 'credit' ? 'credit' : 'paid');
+    const checkoutPaidAmount =
+      checkoutPaymentStatus === 'credit'
+        ? 0
+        : checkoutPaymentStatus === 'partial'
+        ? Number(Math.min(finalGrandTotal, Math.max(0, Number(options?.paidAmount) || 0)).toFixed(2))
+        : finalGrandTotal;
+
     const checkoutNowMs = Date.now();
     const newOrder: Order = {
       id: `ord-${checkoutNowMs}`,
@@ -7109,6 +7187,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       costTotal: orderCostTotal,
       profitTotal: finalProfitTotal,
       paymentMethod,
+      paymentStatus: checkoutPaymentStatus,
+      paidAmount: checkoutPaidAmount,
       splitDetails,
       amountTendered: resolvedAmountTendered,
       changeAmount,
@@ -7265,6 +7345,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // 3. Update customer loyalty points & spend
+    const checkoutUnpaidDebt = Number(Math.max(0, finalGrandTotal - checkoutPaidAmount).toFixed(2));
     if (selectedCustomer) {
       setCustomers((prev) => {
         const nextCustomers = prev.map((c) => {
@@ -7276,8 +7357,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             if (newTotalSpent >= 3000) tier = 'Platinum';
             else if (newTotalSpent >= 1000) tier = 'Gold';
 
-            // If credit payment method, add to customer balance
-            const newBalance = paymentMethod === 'credit' ? c.balance + finalGrandTotal : c.balance;
+            // If credit or partial payment, add remaining unpaid debt to customer balance
+            const newBalance = checkoutUnpaidDebt > 0 ? c.balance + checkoutUnpaidDebt : c.balance;
 
             return {
               ...c,
@@ -7297,21 +7378,25 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         return nextCustomers;
       });
 
-      // Record credit ledger transaction if on-account purchase
-      if (paymentMethod === 'credit') {
+      // Record credit ledger transaction if on-account or partial credit purchase
+      if (checkoutUnpaidDebt > 0) {
         const prevBal = selectedCustomer.balance;
-        const newBal = Number((prevBal + finalGrandTotal).toFixed(2));
+        const newBal = Number((prevBal + checkoutUnpaidDebt).toFixed(2));
+        const partialNote =
+          checkoutPaymentStatus === 'partial'
+            ? ` · دفع جزئي (${checkoutPaidAmount.toFixed(2)} مدفوع)`
+            : '';
         const creditTx: CreditTransaction = {
           id: `cred-tx-${checkoutNowMs}`,
           customerId: selectedCustomer.id,
           customerName: selectedCustomer.name,
           type: 'debt',
-          amount: finalGrandTotal,
+          amount: checkoutUnpaidDebt,
           date: orderDate,
           notes:
             pointsRedeemed > 0
-              ? `مشتريات على الحساب (فاتورة #${orderNum} · خصم ${pointsRedeemed} نقطة)`
-              : `مشتريات على الحساب (فاتورة #${orderNum})`,
+              ? `مشتريات على الحساب (فاتورة #${orderNum} · خصم ${pointsRedeemed} نقطة${partialNote})`
+              : `مشتريات على الحساب (فاتورة #${orderNum}${partialNote})`,
           receiptNumber: orderNum,
           previousBalance: prevBal,
           newBalance: newBal,
@@ -7449,6 +7534,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       discountTotal?: number;
       taxTotal?: number;
       paymentMethod?: PaymentMethod;
+      paymentStatus?: InvoicePaymentStatus;
+      paidAmount?: number;
       customerId?: string;
       customerName?: string;
       note?: string;
@@ -7520,17 +7607,114 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       Math.max(0, subtotal - discountTotal + taxTotal + deliveryFee).toFixed(2)
     );
 
-    const nextPaymentMethod = payload.paymentMethod ?? existingOrder.paymentMethod;
-    const nextCustomerId =
+    const prevPaymentResolved = resolveOrderPaymentStatus(existingOrder);
+    let nextPaymentMethod = payload.paymentMethod ?? existingOrder.paymentMethod;
+    let finalPaymentStatus: InvoicePaymentStatus;
+    let nextPaidAmount: number;
+    let unpaidDebt: number;
+
+    if (payload.paymentStatus === 'partial') {
+      const candidatePaid =
+        payload.paidAmount !== undefined
+          ? Number(payload.paidAmount)
+          : existingOrder.paidAmount ?? prevPaymentResolved.paidAmount;
+      nextPaidAmount = Number(
+        Math.min(grandTotal, Math.max(0, Number.isFinite(candidatePaid) ? candidatePaid : 0)).toFixed(2)
+      );
+      unpaidDebt = Number(Math.max(0, grandTotal - nextPaidAmount).toFixed(2));
+      if (unpaidDebt <= 0.005) {
+        finalPaymentStatus = 'paid';
+        nextPaidAmount = grandTotal;
+        unpaidDebt = 0;
+        if (nextPaymentMethod === 'credit') nextPaymentMethod = 'cash';
+      } else if (nextPaidAmount <= 0.005) {
+        finalPaymentStatus = 'credit';
+        nextPaidAmount = 0;
+        unpaidDebt = grandTotal;
+        nextPaymentMethod = 'credit';
+      } else {
+        finalPaymentStatus = 'partial';
+        if (nextPaymentMethod === 'credit') nextPaymentMethod = 'split';
+      }
+    } else if (
+      payload.paymentStatus === 'credit' ||
+      (!payload.paymentStatus && nextPaymentMethod === 'credit')
+    ) {
+      finalPaymentStatus = 'credit';
+      nextPaidAmount = 0;
+      unpaidDebt = grandTotal;
+      nextPaymentMethod = 'credit';
+    } else {
+      finalPaymentStatus = 'paid';
+      nextPaidAmount = grandTotal;
+      unpaidDebt = 0;
+      if (nextPaymentMethod === 'credit') {
+        nextPaymentMethod = 'cash';
+      }
+    }
+
+    let nextCustomerId =
       payload.customerId !== undefined ? payload.customerId || undefined : existingOrder.customerId;
-    const resolvedCustomer = nextCustomerId
+    let resolvedCustomer = nextCustomerId
       ? customers.find((c) => c.id === nextCustomerId)
       : undefined;
+    const rawCustName =
+      payload.customerName !== undefined
+        ? payload.customerName.trim()
+        : existingOrder.customerName || '';
+
+    if (!resolvedCustomer && rawCustName && unpaidDebt > 0) {
+      const matched = matchEntityByName(customers, rawCustName);
+      if (matched) {
+        resolvedCustomer = matched;
+        nextCustomerId = matched.id;
+      } else {
+        const autoCust: Customer = {
+          id: `cust-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
+          name: rawCustName,
+          phone: existingOrder.customerPhone || '',
+          points: 0,
+          loyaltyCarrySpend: 0,
+          balance: 0,
+          tier: 'Silver',
+          totalSpent: 0,
+          ordersCount: 0,
+          createdAt: nextDate.split('T')[0],
+          lastVisit: nextDate,
+          notes: 'تم إنشاؤه عند تعديل الفاتورة',
+          updatedAt: nowMs
+        };
+        clearDeletedCustomerTombstone(autoCust.id);
+        setCustomers((prev) => {
+          const next = [autoCust, ...prev];
+          void saveCustomersToIndexedDB(next);
+          return next;
+        });
+        resolvedCustomer = autoCust;
+        nextCustomerId = autoCust.id;
+      }
+    }
+
     const nextCustomerName =
-      resolvedCustomer?.name ??
-      (payload.customerName !== undefined
-        ? payload.customerName.trim() || undefined
-        : existingOrder.customerName);
+      resolvedCustomer?.name ?? (rawCustName || undefined);
+
+    const historyEntry: OrderEditHistoryEntry = {
+      id: `edit-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+      editedAt: new Date(nowMs).toISOString(),
+      editedBy: currentUser.name,
+      previousTotal: existingOrder.grandTotal,
+      newTotal: grandTotal,
+      previousDate: existingOrder.date,
+      newDate: nextDate,
+      previousPaymentStatus: prevPaymentResolved.status,
+      newPaymentStatus: finalPaymentStatus,
+      previousPaidAmount: prevPaymentResolved.paidAmount,
+      newPaidAmount: nextPaidAmount,
+      previousCustomerName: existingOrder.customerName,
+      newCustomerName: nextCustomerName,
+      previousItemsCount: existingOrder.items.length,
+      newItemsCount: cleanItems.length
+    };
 
     const updatedOrder = normalizeOrderFinancials(
       {
@@ -7542,10 +7726,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         taxTotal,
         grandTotal,
         paymentMethod: nextPaymentMethod,
+        paymentStatus: finalPaymentStatus,
+        paidAmount: nextPaidAmount,
         customerId: nextCustomerId,
         customerName: nextCustomerName,
         customerPhone: resolvedCustomer?.phone ?? existingOrder.customerPhone,
         note: payload.note !== undefined ? payload.note : existingOrder.note,
+        isEdited: true,
+        editedAt: historyEntry.editedAt,
+        editHistory: [...(existingOrder.editHistory || []), historyEntry],
         updatedAt: nowMs
       },
       productCostMap
@@ -7620,14 +7809,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
 
-    // 2. Save updated order
+    // 2. Save updated order (preserving orderNumber & editHistory)
     setOrders((prev) => {
       const next = prev.map((o) => (o.id === orderId ? updatedOrder : o));
       void saveOrdersToIndexedDB(next);
       return next;
     });
 
-    // 3. Synchronize linked credit ledger & customer balances
+    // 3. Synchronize linked credit ledger & customer balances (supports Credit & Partial)
     const affectedCustomerIds = new Set<string>();
     if (existingOrder.customerId) affectedCustomerIds.add(existingOrder.customerId);
     if (nextCustomerId) affectedCustomerIds.add(nextCustomerId);
@@ -7640,15 +7829,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     let nextCreditTxs = [...creditTransactions];
     let ledgerChanged = false;
 
-    if (nextPaymentMethod === 'credit' && nextCustomerId) {
+    if (unpaidDebt > 0 && nextCustomerId) {
       if (linkedCreditTx) {
         nextCreditTxs = nextCreditTxs.map((tx) =>
           tx.id === linkedCreditTx.id
             ? {
                 ...tx,
-                customerId: nextCustomerId,
+                customerId: nextCustomerId!,
                 customerName: nextCustomerName || tx.customerName,
-                amount: updatedOrder.grandTotal,
+                amount: unpaidDebt,
                 date: nextDate,
                 items: cleanItems,
                 updatedAt: nowMs
@@ -7662,9 +7851,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           customerId: nextCustomerId,
           customerName: nextCustomerName || 'زبون',
           type: 'debt',
-          amount: updatedOrder.grandTotal,
+          amount: unpaidDebt,
           date: nextDate,
-          notes: `مشتريات على الحساب (فاتورة #${existingOrder.orderNumber})`,
+          notes:
+            finalPaymentStatus === 'partial'
+              ? `باقي فاتورة #${existingOrder.orderNumber} (مدفوع ${nextPaidAmount.toFixed(2)})`
+              : `مشتريات على الحساب (فاتورة #${existingOrder.orderNumber})`,
           receiptNumber: existingOrder.orderNumber,
           items: cleanItems,
           previousBalance: 0,
