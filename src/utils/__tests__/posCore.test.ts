@@ -66,6 +66,7 @@ import {
 import { buildCameraConstraintCandidates } from '../fastBarcodeEngine';
 import { buildFecCsvData, FEC_CSV_HEADER, FEC_EXPORT_FILENAME } from '../fecExport';
 import { saveOrShareFileToDevice } from '../fileExport';
+import { DEFAULT_DUES, markDueAsPaid, computeDueAndNetSummary } from '../duesLedger';
 import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings, Customer, CpuQuarterRecord } from '../../types';
 
 const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
@@ -2413,6 +2414,78 @@ describe('Direct backup export to Downloads without Select action dialog', () =>
     ).rejects.toThrow('تعذر حفظ الملف في التنزيلات');
   });
 });
+
+describe('Payment Dues (استحقاق الدفع - بلا كراء) & Daily Expenses net profit', () => {
+  it('starts with default 4 utility dues totaling 601 DH without rent and does not add to expenses when paid', () => {
+    expect(DEFAULT_DUES).toHaveLength(4);
+    expect(DEFAULT_DUES.map((d) => d.name)).toEqual(['الكهرباء', 'الماء', 'الإنترنت', 'التليفون']);
+    const initialSum = DEFAULT_DUES.reduce((s, d) => s + d.amount, 0);
+    expect(initialSum).toBe(601);
+
+    const expenses: Expense[] = [
+      {
+        id: 'exp-1',
+        name: 'مستلزمات',
+        amount: 50,
+        date: '2026-12-05',
+        category: 'other',
+        createdAt: '2026-12-05T10:00:00.000Z'
+      }
+    ];
+    const orders: Order[] = [
+      {
+        id: 'ord-1',
+        orderNumber: '#KD-1',
+        date: '2026-12-05T10:00:00.000Z',
+        branchId: 'b1',
+        branchName: 'Main',
+        items: [],
+        subtotal: 1000,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 1000,
+        costTotal: 600,
+        profitTotal: 400,
+        paymentMethod: 'cash',
+        cashierName: 'Admin',
+        status: 'completed'
+      }
+    ];
+    const supplierInvoices: SupplierInvoice[] = [
+      {
+        id: 'sup-inv-1',
+        supplierName: 'مورد 1',
+        invoiceNumber: 'INV-1',
+        date: '2026-12-05',
+        totalAmount: 200,
+        paidAmount: 200,
+        status: 'paid',
+        createdAt: '2026-12-05T10:00:00.000Z'
+      }
+    ];
+
+    const afterPayDues = markDueAsPaid(DEFAULT_DUES, '1'); // pay الكهرباء (306)
+    expect(afterPayDues.find((d) => d.id === '1')?.paid).toBe(true);
+    // Expenses array stays untouched
+    expect(expenses).toHaveLength(1);
+
+    const summary = computeDueAndNetSummary({
+      orders,
+      expenses,
+      supplierInvoices,
+      dues: afterPayDues
+    });
+
+    expect(summary.totalDues).toBe(601);
+    expect(summary.totalPaidDue).toBe(306);
+    expect(summary.dueRemaining).toBe(295); // 144 + 98 + 53
+    expect(summary.totalExp).toBe(50);
+    expect(summary.totalSup).toBe(200);
+    expect(summary.totalAll).toBe(556); // 50 + 200 + 306
+    expect(summary.netProfit).toBe(444); // 1000 - 556
+  });
+});
+
 
 
 
