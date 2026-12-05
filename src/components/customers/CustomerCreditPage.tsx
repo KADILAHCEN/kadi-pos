@@ -40,6 +40,13 @@ import { calculateSalesReport } from '../../utils/posLedgerMath';
 import { CreditItemsEditor } from './CreditItemsEditor';
 import { EditOrderModal } from '../orders/EditOrderModal';
 import { LOSS_SALE_ERROR_MSG, isPriceBelowCost } from '../../utils/priceAlerts';
+import {
+  CustomerCreditFilterTab,
+  computeCreditTransactionPaidStatusMap,
+  computeCustomerOrderPaidStatusMap,
+  filterTransactionsByTab,
+  filterUnpaidInvoices
+} from '../../utils/customerCreditFilter';
 
 interface CustomerCreditPageProps {
   customer: Customer;
@@ -163,11 +170,11 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
   const [customItems, setCustomItems] = useState<OrderItem[]>([]);
   const [customEntryError, setCustomEntryError] = useState<string | null>(null);
 
-  // History filtering & Activity Log tab
-  const [txFilter, setTxFilter] = useState<'all' | 'debt' | 'payment' | 'invoices' | 'activity'>('all');
+  // History filtering & Activity Log tab (default always starts with unpaid 'debt' - تقييد دين)
+  const [txFilter, setTxFilter] = useState<CustomerCreditFilterTab>('debt');
   const [txSearch, setTxSearch] = useState('');
 
-  // Sync edit fields when switching customer via dropdown
+  // Sync edit fields & reset filter to 'debt' whenever opening/switching customer page
   React.useEffect(() => {
     setEditName(customer.name);
     setEditPhone(customer.phone);
@@ -184,6 +191,8 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     setPayNotes('');
     setActionBanner(null);
     setShowProfit(false);
+    setTxFilter('debt');
+    setTxSearch('');
   }, [customer.id, customer.name, customer.phone, customer.email, customer.creditLimit, customer.notes]);
 
   const stats = useMemo(() => {
@@ -225,28 +234,46 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     };
   }, [transactions, customerOrders, products, customer.balance, customer.creditLimit]);
 
+  const txStatusMap = useMemo(
+    () => computeCreditTransactionPaidStatusMap(transactions, customer.balance),
+    [transactions, customer.balance]
+  );
+
+  const orderStatusMap = useMemo(
+    () => computeCustomerOrderPaidStatusMap(customerOrders, transactions, txStatusMap, customer.balance),
+    [customerOrders, transactions, txStatusMap, customer.balance]
+  );
+
+  const unpaidDebtCount = useMemo(
+    () => filterTransactionsByTab(transactions, txStatusMap, 'debt').length,
+    [transactions, txStatusMap]
+  );
+
+  const unpaidInvoicesCount = useMemo(
+    () => filterUnpaidInvoices(customerOrders, orderStatusMap).length,
+    [customerOrders, orderStatusMap]
+  );
+
   const filteredTransactions = useMemo(() => {
     const q = txSearch.trim().toLowerCase();
-    return transactions.filter((tx) => {
-      if (txFilter === 'debt' && tx.type !== 'debt') return false;
-      if (txFilter === 'payment' && tx.type !== 'payment') return false;
+    return filterTransactionsByTab(transactions, txStatusMap, txFilter).filter((tx) => {
       if (!q) return true;
       const inNotes = (tx.notes || '').toLowerCase().includes(q);
       const inReceipt = (tx.receiptNumber || '').toLowerCase().includes(q);
       const inActor = (tx.recordedBy || '').toLowerCase().includes(q);
       return inNotes || inReceipt || inActor;
     });
-  }, [transactions, txFilter, txSearch]);
+  }, [transactions, txStatusMap, txFilter, txSearch]);
 
   const filteredOrders = useMemo(() => {
     const q = txSearch.trim().toLowerCase();
-    return customerOrders.filter((ord) => {
+    return filterUnpaidInvoices(customerOrders, orderStatusMap).filter((ord) => {
       if (!q) return true;
       const inNum = ord.orderNumber.toLowerCase().includes(q);
       const inItems = ord.items.some((i) => i.productName.toLowerCase().includes(q));
       return inNum || inItems;
     });
-  }, [customerOrders, txSearch]);
+  }, [customerOrders, orderStatusMap, txSearch]);
 
   // Customer Activity Log Metrics (سجل النشاط وسلوك الزبون)
   const activityBehavior = useMemo(() => {
@@ -1190,14 +1217,11 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
             )}
 
             {/* Filter Segmented Tabs */}
-            <div className="flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
               {[
-                { id: 'all' as const, label: isAr ? `الكل (${transactions.length})` : `All (${transactions.length})` },
                 {
                   id: 'debt' as const,
-                  label: isAr
-                    ? `تقييد دين (${transactions.filter((t) => t.type === 'debt').length})`
-                    : `Debts (${transactions.filter((t) => t.type === 'debt').length})`
+                  label: isAr ? `تقييد دين (${unpaidDebtCount})` : `Debts (${unpaidDebtCount})`
                 },
                 {
                   id: 'payment' as const,
@@ -1207,10 +1231,9 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                 },
                 {
                   id: 'invoices' as const,
-                  label: isAr
-                    ? `فواتير السلع (${customerOrders.length})`
-                    : `Invoices (${customerOrders.length})`
+                  label: isAr ? `فواتير السلع (${unpaidInvoicesCount})` : `Invoices (${unpaidInvoicesCount})`
                 },
+                { id: 'all' as const, label: isAr ? `الكل (${transactions.length})` : `All (${transactions.length})` },
                 {
                   id: 'activity' as const,
                   label: isAr ? 'سجل النشاط' : 'Activity Log'
@@ -1219,10 +1242,11 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                 <button
                   key={tab.id}
                   type="button"
+                  data-filter={tab.id}
                   onClick={() => setTxFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                  className={`filter-btn px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
                     txFilter === tab.id
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                      ? 'active bg-[#1e293b] dark:bg-emerald-600 text-white shadow-2xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
@@ -1388,6 +1412,21 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                         >
                           {ord.paymentMethod === 'credit' ? (isAr ? 'كريدي' : 'Credit') : ord.paymentMethod}
                         </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                            orderStatusMap.get(ord.id) === 'paid'
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                              : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                          }`}
+                        >
+                          {orderStatusMap.get(ord.id) === 'paid'
+                            ? isAr
+                              ? 'تخلص ✅'
+                              : 'Paid ✅'
+                            : isAr
+                            ? 'باقي'
+                            : 'Unpaid'}
+                        </span>
                       </div>
                       <div className="text-[11px] text-slate-400 font-mono mt-0.5">
                         {new Date(ord.date).toLocaleString(isAr ? 'ar-MA' : 'en-US', {
@@ -1490,20 +1529,39 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                         })}
                       </td>
                       <td className="py-3.5 px-3.5 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold ${
-                            isDebt
-                              ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300'
-                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300'
-                          }`}
-                        >
-                          {isDebt ? (
-                            <ArrowUpRight className="w-3.5 h-3.5" />
-                          ) : (
-                            <ArrowDownRight className="w-3.5 h-3.5" />
+                        <div className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold ${
+                              isDebt
+                                ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300'
+                                : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300'
+                            }`}
+                          >
+                            {isDebt ? (
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            ) : (
+                              <ArrowDownRight className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isDebt ? (isAr ? 'تقييد دين' : 'Debt') : (isAr ? 'خلاص / دفع' : 'Payment')}</span>
+                          </span>
+                          {isDebt && (
+                            <span
+                              className={`text-[11px] font-bold ${
+                                txStatusMap.get(tx.id) === 'paid'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {txStatusMap.get(tx.id) === 'paid'
+                                ? isAr
+                                  ? 'تخلص ✅'
+                                  : 'Paid ✅'
+                                : isAr
+                                ? 'باقي'
+                                : 'Unpaid'}
+                            </span>
                           )}
-                          <span>{isDebt ? (isAr ? 'تقييد دين' : 'Debt') : (isAr ? 'خلاص / دفع' : 'Payment')}</span>
-                        </span>
+                        </div>
                       </td>
                       <td className="py-3.5 px-3.5 max-w-xs">
                         <div className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-relaxed">

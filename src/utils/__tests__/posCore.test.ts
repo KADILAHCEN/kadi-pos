@@ -67,6 +67,12 @@ import { buildCameraConstraintCandidates } from '../fastBarcodeEngine';
 import { buildFecCsvData, FEC_CSV_HEADER, FEC_EXPORT_FILENAME } from '../fecExport';
 import { saveOrShareFileToDevice } from '../fileExport';
 import { DEFAULT_DUES, markDueAsPaid, computeDueAndNetSummary } from '../duesLedger';
+import {
+  computeCreditTransactionPaidStatusMap,
+  computeCustomerOrderPaidStatusMap,
+  filterTransactionsByTab,
+  filterUnpaidInvoices
+} from '../customerCreditFilter';
 import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings, Customer, CpuQuarterRecord } from '../../types';
 
 const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
@@ -2485,6 +2491,122 @@ describe('Payment Dues (استحقاق الدفع - بلا كراء) & Daily Exp
     expect(summary.netProfit).toBe(444); // 1000 - 556
   });
 });
+
+describe('Customer Credit History default debt filter & paid/unpaid status', () => {
+  it('filters debt tab to unpaid debts only, invoices tab to unpaid credit invoices only, and preserves payments/all', () => {
+    const txs: CreditTransaction[] = [
+      {
+        id: 'tx-debt-new',
+        customerId: 'cust-1',
+        customerName: 'كريم',
+        type: 'debt',
+        amount: 150,
+        date: '2026-12-05T10:00:00.000Z',
+        receiptNumber: '#KD-202',
+        previousBalance: 100,
+        newBalance: 150
+      },
+      {
+        id: 'tx-pay-1',
+        customerId: 'cust-1',
+        customerName: 'كريم',
+        type: 'payment',
+        amount: 100,
+        date: '2026-12-03T10:00:00.000Z',
+        previousBalance: 100,
+        newBalance: 0
+      },
+      {
+        id: 'tx-debt-old',
+        customerId: 'cust-1',
+        customerName: 'كريم',
+        type: 'debt',
+        amount: 100,
+        date: '2026-12-01T10:00:00.000Z',
+        receiptNumber: '#KD-201',
+        previousBalance: 0,
+        newBalance: 100
+      }
+    ];
+
+    const orders: Order[] = [
+      {
+        id: 'ord-cash',
+        orderNumber: '#KD-203',
+        date: '2026-12-05T11:00:00.000Z',
+        branchId: 'b1',
+        branchName: 'Main',
+        items: [],
+        subtotal: 80,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 80,
+        costTotal: 50,
+        profitTotal: 30,
+        paymentMethod: 'cash',
+        cashierName: 'Admin',
+        status: 'completed'
+      },
+      {
+        id: 'ord-credit-unpaid',
+        orderNumber: '#KD-202',
+        date: '2026-12-05T10:00:00.000Z',
+        branchId: 'b1',
+        branchName: 'Main',
+        items: [],
+        subtotal: 150,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 150,
+        costTotal: 100,
+        profitTotal: 50,
+        paymentMethod: 'credit',
+        cashierName: 'Admin',
+        status: 'completed'
+      },
+      {
+        id: 'ord-credit-paid',
+        orderNumber: '#KD-201',
+        date: '2026-12-01T10:00:00.000Z',
+        branchId: 'b1',
+        branchName: 'Main',
+        items: [],
+        subtotal: 100,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 100,
+        costTotal: 70,
+        profitTotal: 30,
+        paymentMethod: 'credit',
+        cashierName: 'Admin',
+        status: 'completed'
+      }
+    ];
+
+    const txStatusMap = computeCreditTransactionPaidStatusMap(txs, 150);
+    expect(txStatusMap.get('tx-debt-new')).toBe('unpaid');
+    expect(txStatusMap.get('tx-debt-old')).toBe('paid');
+    expect(txStatusMap.get('tx-pay-1')).toBe('paid');
+
+    const debtOnly = filterTransactionsByTab(txs, txStatusMap, 'debt');
+    expect(debtOnly.map((t) => t.id)).toEqual(['tx-debt-new']);
+
+    const paymentsOnly = filterTransactionsByTab(txs, txStatusMap, 'payment');
+    expect(paymentsOnly.map((t) => t.id)).toEqual(['tx-pay-1']);
+
+    const allEntries = filterTransactionsByTab(txs, txStatusMap, 'all');
+    expect(allEntries).toHaveLength(3);
+
+    const orderStatusMap = computeCustomerOrderPaidStatusMap(orders, txs, txStatusMap, 150);
+    expect(orderStatusMap.get('ord-cash')).toBe('paid');
+    expect(orderStatusMap.get('ord-credit-paid')).toBe('paid');
+    expect(orderStatusMap.get('ord-credit-unpaid')).toBe('unpaid');
+
+    const unpaidInvoices = filterUnpaidInvoices(orders, orderStatusMap);
+    expect(unpaidInvoices.map((o) => o.id)).toEqual(['ord-credit-unpaid']);
+  });
+});
+
 
 
 
