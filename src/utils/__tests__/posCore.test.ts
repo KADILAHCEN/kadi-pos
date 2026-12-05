@@ -66,7 +66,14 @@ import {
 import { buildCameraConstraintCandidates } from '../fastBarcodeEngine';
 import { buildFecCsvData, FEC_CSV_HEADER, FEC_EXPORT_FILENAME } from '../fecExport';
 import { saveOrShareFileToDevice } from '../fileExport';
-import { DEFAULT_DUES, markDueAsPaid, computeDueAndNetSummary } from '../duesLedger';
+import {
+  DEFAULT_DUES,
+  DUES_STORAGE_KEY,
+  buildMonthlyBillsFromDues,
+  computeDueAndNetSummary,
+  loadSavedDues,
+  markDueAsPaid
+} from '../duesLedger';
 import {
   computeCreditTransactionPaidStatusMap,
   computeCustomerOrderPaidStatusMap,
@@ -2421,12 +2428,35 @@ describe('Direct backup export to Downloads without Select action dialog', () =>
   });
 });
 
-describe('Payment Dues (استحقاق الدفع - بلا كراء) & Daily Expenses net profit', () => {
-  it('starts with default 4 utility dues totaling 601 DH without rent and does not add to expenses when paid', () => {
-    expect(DEFAULT_DUES).toHaveLength(4);
-    expect(DEFAULT_DUES.map((d) => d.name)).toEqual(['الكهرباء', 'الماء', 'الإنترنت', 'التليفون']);
-    const initialSum = DEFAULT_DUES.reduce((s, d) => s + d.amount, 0);
-    expect(initialSum).toBe(601);
+describe('Payment Dues (D = []) & Section 8 Monthly Bills synchronization', () => {
+  it('starts empty by default (D = []) and renders Section 8 empty with total 0', () => {
+    localStorage.clear();
+    expect(DEFAULT_DUES).toEqual([]);
+    expect(loadSavedDues()).toEqual([]);
+
+    // Also clears untouched legacy auto-seeded 4 utility rows if present
+    localStorage.setItem(
+      DUES_STORAGE_KEY,
+      JSON.stringify([
+        { id: '1', name: 'الكهرباء', amount: 306, date: '2026-12-15', paid: false },
+        { id: '2', name: 'الماء', amount: 144, date: '2026-12-18', paid: false },
+        { id: '3', name: 'الإنترنت', amount: 98, date: '2026-12-20', paid: false },
+        { id: '4', name: 'التليفون', amount: 53, date: '2026-12-25', paid: false }
+      ])
+    );
+    expect(loadSavedDues()).toEqual([]);
+
+    const emptyBills = buildMonthlyBillsFromDues([]);
+    expect(emptyBills.rows).toEqual([]);
+    expect(emptyBills.totalBillsToPay).toBe(0);
+    expect(emptyBills.totalBillsAll).toBe(0);
+  });
+
+  it('uses user-entered dues across both ExpensesView and Section 8 without adding paid dues to expenses', () => {
+    const userDues = [
+      { id: 'u-1', name: 'الكهرباء', amount: 306, date: '2026-12-15', paid: false },
+      { id: 'u-2', name: 'الماء', amount: 144, date: '2026-12-18', paid: false }
+    ];
 
     const expenses: Expense[] = [
       {
@@ -2470,10 +2500,15 @@ describe('Payment Dues (استحقاق الدفع - بلا كراء) & Daily Exp
       }
     ];
 
-    const afterPayDues = markDueAsPaid(DEFAULT_DUES, '1'); // pay الكهرباء (306)
-    expect(afterPayDues.find((d) => d.id === '1')?.paid).toBe(true);
+    const afterPayDues = markDueAsPaid(userDues, 'u-1');
+    expect(afterPayDues.find((d) => d.id === 'u-1')?.paid).toBe(true);
     // Expenses array stays untouched
     expect(expenses).toHaveLength(1);
+
+    const section8 = buildMonthlyBillsFromDues(afterPayDues);
+    expect(section8.rows).toHaveLength(2);
+    expect(section8.totalBillsToPay).toBe(144);
+    expect(section8.totalBillsAll).toBe(450);
 
     const summary = computeDueAndNetSummary({
       orders,
@@ -2482,9 +2517,9 @@ describe('Payment Dues (استحقاق الدفع - بلا كراء) & Daily Exp
       dues: afterPayDues
     });
 
-    expect(summary.totalDues).toBe(601);
+    expect(summary.totalDues).toBe(450);
     expect(summary.totalPaidDue).toBe(306);
-    expect(summary.dueRemaining).toBe(295); // 144 + 98 + 53
+    expect(summary.dueRemaining).toBe(144);
     expect(summary.totalExp).toBe(50);
     expect(summary.totalSup).toBe(200);
     expect(summary.totalAll).toBe(556); // 50 + 200 + 306

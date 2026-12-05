@@ -10,27 +10,37 @@ export interface DueItem {
 
 export const DUES_STORAGE_KEY = 'kadi_pos_dues_v1';
 
-export const DEFAULT_DUES: DueItem[] = [
-  { id: '1', name: 'الكهرباء', amount: 306, date: '2026-12-15', paid: false },
-  { id: '2', name: 'الماء', amount: 144, date: '2026-12-18', paid: false },
-  { id: '3', name: 'الإنترنت', amount: 98, date: '2026-12-20', paid: false },
-  { id: '4', name: 'التليفون', amount: 53, date: '2026-12-25', paid: false }
-];
+// Empty by default: user controls all dues manually (D = [])
+export const DEFAULT_DUES: DueItem[] = [];
+
+const LEGACY_AUTO_DUES_SIGNATURES = new Set([
+  '1:الكهرباء:306:2026-12-15:false',
+  '2:الماء:144:2026-12-18:false',
+  '3:الإنترنت:98:2026-12-20:false',
+  '4:التليفون:53:2026-12-25:false'
+]);
+
+function isUntouchedLegacyAutoSeed(items: DueItem[]): boolean {
+  if (items.length !== 4) return false;
+  return items.every((it) =>
+    LEGACY_AUTO_DUES_SIGNATURES.has(`${it.id}:${it.name}:${it.amount}:${it.date}:${it.paid}`)
+  );
+}
 
 export function loadSavedDues(): DueItem[] {
   try {
     if (typeof localStorage === 'undefined') {
-      return DEFAULT_DUES.map((d) => ({ ...d }));
+      return [];
     }
     const raw = localStorage.getItem(DUES_STORAGE_KEY);
     if (!raw) {
-      return DEFAULT_DUES.map((d) => ({ ...d }));
+      return [];
     }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) {
-      return DEFAULT_DUES.map((d) => ({ ...d }));
+      return [];
     }
-    return parsed
+    const normalized = parsed
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
       .map((item, idx) => ({
         id: String(item.id ?? idx + 1),
@@ -39,15 +49,26 @@ export function loadSavedDues(): DueItem[] {
         date: typeof item.date === 'string' && item.date.trim() ? item.date.trim() : '2026-12-05',
         paid: Boolean(item.paid)
       }));
+
+    if (isUntouchedLegacyAutoSeed(normalized)) {
+      localStorage.setItem(DUES_STORAGE_KEY, JSON.stringify([]));
+      return [];
+    }
+
+    return normalized;
   } catch {
-    return DEFAULT_DUES.map((d) => ({ ...d }));
+    return [];
   }
 }
 
 export function saveDuesToStorage(dues: DueItem[]): void {
   try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(DUES_STORAGE_KEY, JSON.stringify(dues));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DUES_STORAGE_KEY, JSON.stringify(dues));
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kadi:dues-updated'));
+    }
   } catch {
     // ignore storage quota errors
   }
@@ -58,6 +79,43 @@ export function saveDuesToStorage(dues: DueItem[]): void {
  */
 export function markDueAsPaid(dues: DueItem[], id: string): DueItem[] {
   return dues.map((d) => (d.id === id ? { ...d, paid: true } : d));
+}
+
+export interface MonthlyDueBillRow {
+  name: string;
+  amount: number;
+  dueDate: string;
+  paid: boolean;
+}
+
+export function buildMonthlyBillsFromDues(dues: DueItem[]): {
+  rows: MonthlyDueBillRow[];
+  totalBillsToPay: number;
+  totalBillsAll: number;
+} {
+  const rows: MonthlyDueBillRow[] = dues.map((d) => ({
+    name: d.name,
+    amount: Number((Number(d.amount) || 0).toFixed(2)),
+    dueDate: d.date,
+    paid: Boolean(d.paid)
+  }));
+
+  const totalBillsToPay = Number(
+    rows
+      .filter((r) => !r.paid)
+      .reduce((s, r) => s + r.amount, 0)
+      .toFixed(2)
+  );
+
+  const totalBillsAll = Number(
+    rows.reduce((s, r) => s + r.amount, 0).toFixed(2)
+  );
+
+  return {
+    rows,
+    totalBillsToPay,
+    totalBillsAll
+  };
 }
 
 export interface DueAndNetSummary {

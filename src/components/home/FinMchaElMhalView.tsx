@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AppTabId, usePos } from '../../context/PosContext';
 import { computeExpenseMetrics, getLocalTodayYMD } from '../../utils/expenses';
 import {
@@ -6,10 +6,15 @@ import {
   calculateOrderSalesMetrics,
   calculateSalesReport
 } from '../../utils/posLedgerMath';
-import { buildBourseSnapshot, DEFAULT_DAILY_FIXED_EXPENSES } from '../../utils/bourseEngine';
+import { buildBourseSnapshot } from '../../utils/bourseEngine';
 import {
-  exportFinMchaElMhalPdf,
-  FinMchaElMhalPdfBillLine
+  DUES_STORAGE_KEY,
+  DueItem,
+  buildMonthlyBillsFromDues,
+  loadSavedDues
+} from '../../utils/duesLedger';
+import {
+  exportFinMchaElMhalPdf
 } from '../../utils/exportReports';
 import { playSound } from '../../utils/audio';
 import {
@@ -65,7 +70,6 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
     currentShift,
     cpuRecords,
     cpuSettings,
-    supplierInvoices,
     zakatSummary,
     settings,
     currencySymbol,
@@ -79,6 +83,20 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [editingVisitors, setEditingVisitors] = useState(false);
   const [visitorsDraft, setVisitorsDraft] = useState('');
+  const [dues, setDues] = useState<DueItem[]>(() => loadSavedDues());
+
+  useEffect(() => {
+    const syncDues = () => setDues(loadSavedDues());
+    const handleStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === DUES_STORAGE_KEY) syncDues();
+    };
+    window.addEventListener('kadi:dues-updated', syncDues);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('kadi:dues-updated', syncDues);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
 
   const go = (tab: AppTabId) => {
     if (onNavigate) {
@@ -288,91 +306,15 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
     };
   }, [cpuRecords, cpuSettings, orders, monthPrefix]);
 
-  // 8. الاشتراكات والفواتير — Rent, Electricity, Water, Internet, Phone + Due dates
+  // 8. الاشتراكات والفواتير هاد الشهر — نفس القائمة ديال الفوق فقط (D = [])
   const monthlyBillsSummary = useMemo(() => {
-    const fixed = {
-      ...DEFAULT_DAILY_FIXED_EXPENSES,
-      ...(settings.dailyFixedExpenses || {})
-    };
-
-    const thisMonthExpenses = expenses.filter(
-      (e) => e.date && e.date.slice(0, 7) === monthPrefix
-    );
-
-    const findLoggedAmount = (keywords: string[], fallbackCategory?: string): number => {
-      const matches = thisMonthExpenses.filter((e) => {
-        const lower = (e.name || '').toLowerCase();
-        if (keywords.some((k) => lower.includes(k))) return true;
-        if (fallbackCategory && e.category === fallbackCategory && keywords.length === 0) return true;
-        return false;
-      });
-      return matches.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-    };
-
-    const rentLogged =
-      findLoggedAmount(['كراء', 'الكراء', 'loyer', 'rent']) ||
-      thisMonthExpenses
-        .filter((e) => e.category === 'rent')
-        .reduce((s, e) => s + (Number(e.amount) || 0), 0);
-    const elecLogged = findLoggedAmount(['ضو', 'الضو', 'كهرباء', 'electric', 'onee', 'lydec', 'redal', 'amend']);
-    const waterLogged = findLoggedAmount(['ماء', 'الماء', 'eau', 'water']);
-    const internetLogged = findLoggedAmount(['انترنت', 'إنترنت', 'wifi', 'fiber', 'internet', 'adsl']);
-    const phoneLogged = findLoggedAmount(['تليفون', 'هاتف', 'التليفون', 'phone', 'iam', 'inwi', 'orange', 'اتصالات']);
-
-    const rentEst = Math.max(0, Number(fixed.rentPerDay) || 50) * 30;
-    const utilitiesDaily = Math.max(0, Number(fixed.electricityPerDay) || 15);
-    const elecEst = Math.round(utilitiesDaily * 0.68 * 30);
-    const waterEst = Math.round(utilitiesDaily * 0.32 * 30);
-    const netDaily = Math.max(0, Number(fixed.internetPerDay) || 5);
-    const internetEst = Math.round(netDaily * 0.65 * 30);
-    const phoneEst = Math.max(30, Math.round(netDaily * 0.35 * 30));
-
-    const rows: FinMchaElMhalPdfBillLine[] = [
-      {
-        name: 'الكراء',
-        amount: Number((rentLogged > 0 ? rentLogged : rentEst).toFixed(2)),
-        dueDate: `${monthPrefix}-01`,
-        paid: rentLogged > 0
-      },
-      {
-        name: 'الضو',
-        amount: Number((elecLogged > 0 ? elecLogged : elecEst).toFixed(2)),
-        dueDate: `${monthPrefix}-15`,
-        paid: elecLogged > 0
-      },
-      {
-        name: 'الماء',
-        amount: Number((waterLogged > 0 ? waterLogged : waterEst).toFixed(2)),
-        dueDate: `${monthPrefix}-18`,
-        paid: waterLogged > 0
-      },
-      {
-        name: 'الإنترنت',
-        amount: Number((internetLogged > 0 ? internetLogged : internetEst).toFixed(2)),
-        dueDate: `${monthPrefix}-20`,
-        paid: internetLogged > 0
-      },
-      {
-        name: 'التليفون',
-        amount: Number((phoneLogged > 0 ? phoneLogged : phoneEst).toFixed(2)),
-        dueDate: `${monthPrefix}-25`,
-        paid: phoneLogged > 0
-      }
-    ];
-
-    const unpaidSuppliersCount = supplierInvoices.filter((inv) => inv.status !== 'paid').length;
-    const totalBillsToPay = rows
-      .filter((r) => !r.paid)
-      .reduce((s, r) => s + r.amount, 0);
-    const totalBillsAll = rows.reduce((s, r) => s + r.amount, 0);
-
+    const { rows, totalBillsToPay, totalBillsAll } = buildMonthlyBillsFromDues(dues);
     return {
       rows,
-      totalBillsToPay: Number(totalBillsToPay.toFixed(2)),
-      totalBillsAll: Number(totalBillsAll.toFixed(2)),
-      unpaidSuppliersCount
+      totalBillsToPay,
+      totalBillsAll
     };
-  }, [settings.dailyFixedExpenses, expenses, supplierInvoices, monthPrefix]);
+  }, [dues]);
 
   // Build PDF Action
   const handlePrintPdf = () => {
@@ -1037,10 +979,10 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
             </div>
           </button>
 
-          {/* 8. الاشتراكات والفواتير (Rent, Electricity, Water, Internet, Phone + Due Date -> Go to الفواتير / orders) */}
+          {/* 8. الاشتراكات والفواتير هاد الشهر — نفس قائمة D فقط */}
           <button
             type="button"
-            onClick={() => go('orders')}
+            onClick={() => go('expenses')}
             className="lg:col-span-4 text-start rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500 p-5 transition-colors flex flex-col justify-between gap-3"
           >
             <div className="flex items-center justify-between gap-2 w-full pb-2.5 border-b border-slate-100 dark:border-slate-800">
@@ -1051,45 +993,48 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
                     8. الاشتراكات والفواتير هاد الشهر
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                    للدفع: {fmtMoney(monthlyBillsSummary.totalBillsToPay)} {currencySymbol}
-                    {monthlyBillsSummary.unpaidSuppliersCount > 0
-                      ? ` · ${monthlyBillsSummary.unpaidSuppliersCount} فواتير موردين`
-                      : ''}
+                    المجموع: {fmtMoney(monthlyBillsSummary.totalBillsToPay)} {currencySymbol}
                   </div>
                 </div>
               </div>
               <span className="text-xs font-bold text-teal-600 dark:text-teal-400 flex items-center gap-1 whitespace-nowrap">
-                <span>الفواتير</span>
+                <span>استحقاق الدفع</span>
                 <ArrowLeft className="w-3.5 h-3.5" />
               </span>
             </div>
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800 w-full flex-1">
-              {monthlyBillsSummary.rows.map((bill) => (
-                <div key={bill.name} className="py-2.5 flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-bold text-slate-900 dark:text-white">{bill.name}</span>
-                    <span className="text-[11px] text-slate-400 font-mono tabular-nums flex items-center gap-1">
-                      <Calendar className="w-3 h-3" />
-                      {bill.dueDate}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
-                    <span className="font-black text-slate-900 dark:text-white">
-                      {bill.amount.toFixed(0)} {currencySymbol}
-                    </span>
-                    <span
-                      className={`text-[11px] font-bold ${
-                        bill.paid
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-amber-600 dark:text-amber-400'
-                      }`}
-                    >
-                      {bill.paid ? 'مخلص' : 'للدفع'}
-                    </span>
-                  </div>
+              {monthlyBillsSummary.rows.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  القائمة فارغة — المجموع 0
                 </div>
-              ))}
+              ) : (
+                monthlyBillsSummary.rows.map((bill, idx) => (
+                  <div key={`${bill.name}-${bill.dueDate}-${idx}`} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-bold text-slate-900 dark:text-white">{bill.name}</span>
+                      <span className="text-[11px] text-slate-400 font-mono tabular-nums flex items-center gap-1">
+                        <Calendar className="w-3 h-3" />
+                        {bill.dueDate}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
+                      <span className="font-black text-slate-900 dark:text-white">
+                        {bill.amount.toFixed(0)} {currencySymbol}
+                      </span>
+                      <span
+                        className={`text-[11px] font-bold ${
+                          bill.paid
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {bill.paid ? 'مخلص' : 'للدفع'}
+                      </span>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </button>
         </div>
