@@ -12,6 +12,7 @@ import {
   getQuarterLabel
 } from '../../utils/cpuTax';
 import { generateAndDownloadCpuTaxPdf } from '../../utils/pdfReport';
+import { exportFecCsvFile } from '../../utils/fecExport';
 import { playSound } from '../../utils/audio';
 import { calculateSalesReport } from '../../utils/posLedgerMath';
 import {
@@ -72,6 +73,7 @@ export const CpuTaxView: React.FC = () => {
   const {
     orders,
     expenses,
+    supplierInvoices,
     products,
     settings,
     currencySymbol,
@@ -836,6 +838,22 @@ export const CpuTaxView: React.FC = () => {
     showToast(isAr ? `📄 تم تحميل تقرير PDF: ${res.filename}` : `Downloaded PDF: ${res.filename}`);
   };
 
+  const handleExportFec = async () => {
+    const res = await exportFecCsvFile({
+      orders,
+      expenses,
+      supplierInvoices,
+      cpuRecords
+    });
+    if (!res.exported) {
+      if (settings.enableSoundEffects) playSound('error');
+      showToast('ماكاين حتى بيع باش تصدرو', false, true);
+      return;
+    }
+    if (settings.enableSoundEffects) playSound('success');
+    showToast('تم تصدير ملف FEC بنجاح ✅');
+  };
+
   const handleGlobalRetirementToggle = () => {
     const next = !formRetirementEnabled;
     setFormRetirementEnabled(next);
@@ -959,6 +977,15 @@ export const CpuTaxView: React.FC = () => {
           >
             <FileSpreadsheet className="w-4 h-4" />
             <span>{isAr ? 'تصدير المحاسبة (TVA + ICE)' : 'Accounting Export (TVA + ICE)'}</span>
+          </button>
+
+          {/* FEC Export Button */}
+          <button
+            type="button"
+            onClick={() => void handleExportFec()}
+            className="px-4 py-2 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-black flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap"
+          >
+            <span>📁 تصدير FEC</span>
           </button>
 
           {/* PDF Export Button */}

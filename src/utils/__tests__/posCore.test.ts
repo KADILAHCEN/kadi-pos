@@ -64,7 +64,8 @@ import {
   syncOpenInvoiceTimer
 } from '../openInvoiceTimer';
 import { buildCameraConstraintCandidates } from '../fastBarcodeEngine';
-import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings, Customer } from '../../types';
+import { buildFecCsvData, FEC_CSV_HEADER, FEC_EXPORT_FILENAME } from '../fecExport';
+import { Product, Shift, SupplierInvoice, CreditTransaction, Expense, Order, StoreSettings, Customer, CpuQuarterRecord } from '../../types';
 
 const makeProduct = (overrides: Partial<Product> & { id: string; name: string }): Product => ({
   nameEn: overrides.name,
@@ -2169,6 +2170,163 @@ describe('Default empty catalog, open-invoice >10m alert, camera fallback, and s
     expect(salesSummary.totalInvoices).toBe(1);
   });
 });
+
+describe('FEC 2026 accounting CSV export', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('returns hasSales=false when there are no sales in orders or localStorage ventes', () => {
+    const res = buildFecCsvData({
+      orders: [],
+      expenses: [
+        {
+          id: 'exp-only-1',
+          name: 'كهرباء',
+          category: 'electricity',
+          amount: 120,
+          date: '2026-03-10',
+          createdAt: '2026-03-10T10:00:00.000Z'
+        }
+      ],
+      includeLocalStorageFallback: true
+    });
+
+    expect(res.hasSales).toBe(false);
+    expect(res.csvContent).toBe('');
+    expect(res.rows).toHaveLength(0);
+    expect(FEC_EXPORT_FILENAME).toBe('FEC_2026.csv');
+  });
+
+  it('generates balanced FEC_2026.csv from orders, localStorage ventes/depenses, invoices, and CPU/AMO/Retirement', () => {
+    localStorage.setItem(
+      'ventes',
+      JSON.stringify([
+        { id: 'v-ls-1', numero: 'V-2026-01', date: '2026-04-12T10:30:00.000Z', total: 249 }
+      ])
+    );
+    localStorage.setItem(
+      'depenses',
+      JSON.stringify([
+        { id: 'd-ls-1', libelle: 'ماء وكهرباء', date: '2026-04-13', montant: 100.5 }
+      ])
+    );
+
+    const appOrder: Order = {
+      id: 'ord-fec-1',
+      orderNumber: '#KD-901',
+      date: '2026-04-11T15:00:00.000Z',
+      branchId: 'b1',
+      branchName: 'Main',
+      items: [],
+      subtotal: 150,
+      discountTotal: 0,
+      taxTotal: 0,
+      grandTotal: 150,
+      costTotal: 100,
+      profitTotal: 50,
+      paymentMethod: 'cash',
+      cashierName: 'Admin',
+      status: 'completed'
+    };
+
+    const appExpense: Expense = {
+      id: 'exp-app-1',
+      name: 'كراء المحل',
+      category: 'rent',
+      amount: 1200,
+      date: '2026-04-01',
+      createdAt: '2026-04-01T08:00:00.000Z'
+    };
+
+    const invoice: SupplierInvoice = {
+      id: 'inv-fec-1',
+      invoiceNumber: 'FAC-100',
+      supplierName: 'الموزع الرسمي',
+      date: '2026-04-05',
+      totalAmount: 500,
+      paidAmount: 500,
+      status: 'paid',
+      createdAt: '2026-04-05T09:00:00.000Z'
+    };
+
+    const cpuRecord: CpuQuarterRecord = {
+      id: '2026-Q1',
+      year: 2026,
+      quarter: 'Q1',
+      turnover: 40000,
+      calculatedTax: 240,
+      monthlyAmo: 100,
+      quarterlyAmo: 300,
+      retirementEnabled: true,
+      monthlyRetirement: 157,
+      quarterlyRetirement: 471,
+      totalDue: 1011,
+      status: 'paid',
+      dueDate: '2026-04-30',
+      paidAt: '2026-04-20',
+      retirementDaysCredited: 90
+    };
+
+    const result = buildFecCsvData({
+      orders: [appOrder],
+      expenses: [appExpense],
+      supplierInvoices: [invoice],
+      cpuRecords: [cpuRecord],
+      includeLocalStorageFallback: true
+    });
+
+    expect(result.hasSales).toBe(true);
+    expect(result.salesCount).toBe(2);
+    expect(result.expensesCount).toBe(2);
+    expect(result.invoicesCount).toBe(1);
+    expect(result.cpuCount).toBe(1);
+
+    const lines = result.csvContent.split('\r\n');
+    expect(lines[0]).toBe(
+      'JournalCode;EcritureNum;EcritureDate;CompteNum;CompteLib;PieceRef;PieceDate;EcritureLib;Debit;Credit'
+    );
+    expect(lines[0]).toBe(FEC_CSV_HEADER);
+
+    // Every line uses dot decimal format and YYYY-MM-DD dates
+    for (const row of result.rows) {
+      expect(row.ecritureDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(row.pieceDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(row.debit).toMatch(/^\d+\.\d{2}$/);
+      expect(row.credit).toMatch(/^\d+\.\d{2}$/);
+    }
+
+    // Sales: 4111 Clients (Debit) / 7111 Ventes (Credit), including 249.00 from localStorage['ventes']
+    const lsSaleDebit = result.rows.find((r) => r.pieceRef === 'V-2026-01' && r.compteNum === '4111');
+    const lsSaleCredit = result.rows.find((r) => r.pieceRef === 'V-2026-01' && r.compteNum === '7111');
+    expect(lsSaleDebit?.debit).toBe('249.00');
+    expect(lsSaleDebit?.credit).toBe('0.00');
+    expect(lsSaleCredit?.debit).toBe('0.00');
+    expect(lsSaleCredit?.credit).toBe('249.00');
+
+    // Expenses: 6171 Charges (Debit) / 5300 Caisse (Credit)
+    const expDebit = result.rows.find((r) => r.pieceRef === 'd-ls-1' && r.compteNum === '6171');
+    const expCredit = result.rows.find((r) => r.pieceRef === 'd-ls-1' && r.compteNum === '5300');
+    expect(expDebit?.debit).toBe('100.50');
+    expect(expCredit?.credit).toBe('100.50');
+
+    // CPU (6171 / 4461), AMO (6174 / 4462), Retirement (6175 / 4463)
+    expect(result.rows.find((r) => r.compteNum === '6171' && r.ecritureLib === 'CPU 2026-Q1')?.debit).toBe('240.00');
+    expect(result.rows.find((r) => r.compteNum === '4461' && r.ecritureLib === 'CPU 2026-Q1')?.credit).toBe('240.00');
+    expect(result.rows.find((r) => r.compteNum === '6174' && r.ecritureLib === 'AMO 2026-Q1')?.debit).toBe('300.00');
+    expect(result.rows.find((r) => r.compteNum === '4462' && r.ecritureLib === 'AMO 2026-Q1')?.credit).toBe('300.00');
+    expect(result.rows.find((r) => r.compteNum === '6175' && r.ecritureLib === 'Retraite 2026-Q1')?.debit).toBe('471.00');
+    expect(result.rows.find((r) => r.compteNum === '4463' && r.ecritureLib === 'Retraite 2026-Q1')?.credit).toBe('471.00');
+
+    // Total Debit MUST equal Total Credit
+    const sumDebit = result.rows.reduce((s, r) => s + Number(r.debit), 0);
+    const sumCredit = result.rows.reduce((s, r) => s + Number(r.credit), 0);
+    expect(Number(sumDebit.toFixed(2))).toBe(Number(sumCredit.toFixed(2)));
+    expect(result.totalDebit).toBe(result.totalCredit);
+    expect(result.totalDebit).toBe(3210.5);
+  });
+});
+
 
 
 
