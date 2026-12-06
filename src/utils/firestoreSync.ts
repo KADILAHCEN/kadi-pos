@@ -48,6 +48,7 @@ const PENDING_SYNC_ACTIVITY_KEY = 'kadi_pos_cloud_pending_activity';
 const DELETED_PRODUCTS_TOMBSTONE_KEY = 'kadi_pos_deleted_products_v1';
 const DELETED_CUSTOMERS_TOMBSTONE_KEY = 'kadi_pos_deleted_customers_v1';
 const DELETED_CREDIT_TX_TOMBSTONE_KEY = 'kadi_pos_deleted_credit_tx_v1';
+const DELETED_ORDERS_TOMBSTONE_KEY = 'kadi_pos_deleted_orders_v1';
 const KNOWN_CLOUD_PRODUCT_IDS_KEY = 'kadi_pos_known_cloud_product_ids_v1';
 
 export function isValidStoreDocIdString(id: string): boolean {
@@ -104,6 +105,7 @@ export interface MergeStoreOptions {
   locallyDeleted?: DeletedProductTombstones;
   locallyDeletedCustomers?: Record<string, number>;
   locallyDeletedCreditTxs?: Record<string, number>;
+  locallyDeletedOrders?: Record<string, number>;
 }
 
 export interface LocalStoreSyncPayload {
@@ -558,11 +560,70 @@ export function clearDeletedCreditTxTombstone(txId?: string): void {
   clearIdTombstone(DELETED_CREDIT_TX_TOMBSTONE_KEY, txId);
 }
 
+const ORDER_TOMBSTONE_TTL_MS = 35 * 24 * 60 * 60 * 1000;
+
+export function loadDeletedOrderTombstones(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(DELETED_ORDERS_TOMBSTONE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const cutoff = Date.now() - ORDER_TOMBSTONE_TTL_MS;
+    const out: Record<string, number> = {};
+    Object.entries(parsed).forEach(([id, ts]) => {
+      if (typeof ts === 'number' && ts >= cutoff) {
+        out[id] = ts;
+      }
+    });
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function recordDeletedOrderTombstones(orderIds: string[]): Record<string, number> {
+  const current = loadDeletedOrderTombstones();
+  const now = Date.now();
+  for (const id of orderIds) {
+    if (id) current[id] = now;
+  }
+  const trimmed = Object.fromEntries(
+    Object.entries(current)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5000)
+  );
+  safeLocalStorageSet(DELETED_ORDERS_TOMBSTONE_KEY, JSON.stringify(trimmed));
+  return trimmed;
+}
+
+export function clearDeletedOrderTombstones(orderIds?: string[]): void {
+  if (!orderIds || orderIds.length === 0) {
+    try {
+      localStorage.removeItem(DELETED_ORDERS_TOMBSTONE_KEY);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  const current = loadDeletedOrderTombstones();
+  let changed = false;
+  for (const id of orderIds) {
+    if (id && id in current) {
+      delete current[id];
+      changed = true;
+    }
+  }
+  if (changed) {
+    safeLocalStorageSet(DELETED_ORDERS_TOMBSTONE_KEY, JSON.stringify(current));
+  }
+}
+
 export function clearAllDeletionTombstones(): void {
   try {
     localStorage.removeItem(DELETED_PRODUCTS_TOMBSTONE_KEY);
     localStorage.removeItem(DELETED_CUSTOMERS_TOMBSTONE_KEY);
     localStorage.removeItem(DELETED_CREDIT_TX_TOMBSTONE_KEY);
+    localStorage.removeItem(DELETED_ORDERS_TOMBSTONE_KEY);
   } catch {
     // ignore
   }
@@ -977,18 +1038,29 @@ export function mergePosStoreData(
     mergedProductsMap.set(lp.id, lp);
   });
 
-  // 2. Merge Sales Orders by ID
+  // 2. Merge Sales Orders by ID (respecting local order deletion tombstones)
+  const deletedOrders = options?.locallyDeletedOrders ?? loadDeletedOrderTombstones();
   const mergedSalesMap = new Map<string, Order>();
-  local.sales.forEach((o) => mergedSalesMap.set(o.id, o));
+  local.sales.forEach((o) => {
+    const delTs = deletedOrders[o.id] || 0;
+    const itemTs = getItemTimestamp(o) || local.lastUpdated || 0;
+    if (delTs > 0 && delTs >= itemTs) return;
+    mergedSalesMap.set(o.id, o);
+  });
 
   remote.sales.forEach((ro) => {
+    const delTs = deletedOrders[ro.id] || 0;
+    const remoteItemTs = getItemTimestamp(ro) || remote.lastUpdated || 0;
+    if (delTs > 0 && delTs >= remoteItemTs) {
+      return;
+    }
     const lo = mergedSalesMap.get(ro.id);
     if (!lo) {
       mergedSalesMap.set(ro.id, ro);
       return;
     }
     const localTs = getItemTimestamp(lo) || local.lastUpdated || 0;
-    const remoteTs = getItemTimestamp(ro) || remote.lastUpdated || 0;
+    const remoteTs = remoteItemTs;
     const winner = remoteTs > localTs ? ro : remoteTs < localTs ? lo : remoteIsNewerStore ? ro : lo;
     if (
       (lo.status !== 'completed' || ro.status !== 'completed') &&
@@ -1601,7 +1673,8 @@ export async function pushMergedStoreToFirestore(params: {
               previouslySyncedProductIds: knownCloudIds,
               locallyDeleted: loadDeletedProductTombstones(),
               locallyDeletedCustomers: loadDeletedCustomerTombstones(),
-              locallyDeletedCreditTxs: loadDeletedCreditTxTombstones()
+              locallyDeletedCreditTxs: loadDeletedCreditTxTombstones(),
+              locallyDeletedOrders: loadDeletedOrderTombstones()
             })
           : localPayload;
 

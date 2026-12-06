@@ -30,6 +30,8 @@ import { exportOrdersToExcel, exportOrdersToPdf } from '../../utils/exportReport
 import { ReturnExchangeModal } from './ReturnExchangeModal';
 import { EditOrderModal } from './EditOrderModal';
 import { CreateInvoiceModal } from './CreateInvoiceModal';
+import { ClearAllInvoicesModal } from './ClearAllInvoicesModal';
+import { InvoicesTrashModal } from './InvoicesTrashModal';
 import { AccountingTvaExportModal } from '../cpu/AccountingTvaExportModal';
 import {
   ArrowLeftRight,
@@ -54,6 +56,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Trash2,
   TrendingUp,
   User,
   X
@@ -82,7 +85,8 @@ export const OrdersView: React.FC = () => {
     isOnline,
     offlineSalesQueue,
     isSyncingOfflineSales,
-    syncPendingOfflineSales
+    syncPendingOfflineSales,
+    invoicesTrashState
   } = usePos();
 
   const todayYmd = toLocalDateYMD();
@@ -107,7 +111,14 @@ export const OrdersView: React.FC = () => {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createInitialDayYmd, setCreateInitialDayYmd] = useState<string | undefined>(undefined);
   const [showAccountingExportModal, setShowAccountingExportModal] = useState(false);
+  const [showClearAllInvoicesModal, setShowClearAllInvoicesModal] = useState(false);
+  const [showTrashModal, setShowTrashModal] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+
+  const trashedCount = useMemo(
+    () => invoicesTrashState.batches.reduce((sum, b) => sum + b.orders.length, 0),
+    [invoicesTrashState.batches]
+  );
 
   const productCostMap = useMemo(() => buildProductCostMap(products), [products]);
 
@@ -370,6 +381,24 @@ export const OrdersView: React.FC = () => {
             >
               <Landmark className="w-3.5 h-3.5" />
               <span>المحاسبة TVA</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowTrashModal(true)}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>سلة المهملات{trashedCount > 0 ? ` (${trashedCount})` : ''}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowClearAllInvoicesModal(true)}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/35 text-rose-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+              <span>مسح جميع الفواتير</span>
             </button>
 
             <button
@@ -1271,6 +1300,20 @@ export const OrdersView: React.FC = () => {
         isOpen={showAccountingExportModal}
         onClose={() => setShowAccountingExportModal(false)}
       />
+
+      {showClearAllInvoicesModal && (
+        <ClearAllInvoicesModal
+          onClose={() => setShowClearAllInvoicesModal(false)}
+          onSuccess={(message) => showToast(true, message)}
+        />
+      )}
+
+      {showTrashModal && (
+        <InvoicesTrashModal
+          onClose={() => setShowTrashModal(false)}
+          onSuccess={(message) => showToast(true, message)}
+        />
+      )}
     </div>
   );
 };

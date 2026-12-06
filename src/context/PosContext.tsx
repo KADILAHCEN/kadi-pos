@@ -193,13 +193,16 @@ import {
   loadMonthlyArchiveFromFirestore,
   loadDeletedCustomerTombstones,
   loadDeletedCreditTxTombstones,
+  loadDeletedOrderTombstones,
   mergePosStoreData,
   pushMergedStoreToFirestore,
   recordDeletedProductTombstone,
   recordDeletedCustomerTombstone,
   recordDeletedCreditTxTombstone,
+  recordDeletedOrderTombstones,
   clearDeletedCustomerTombstone,
   clearDeletedCreditTxTombstone,
+  clearDeletedOrderTombstones,
   clearAllDeletionTombstones,
   resolveActiveStoreDocId,
   saveKnownCloudProductIds,
@@ -210,6 +213,17 @@ import {
   subscribeStoreSyncDoc,
   updateDeviceRegistryOnly
 } from '../utils/firestoreSync';
+import {
+  InvoicesTrashState,
+  computeOutstandingCreditSummary,
+  createTrashBatch,
+  generateNextInvoiceNumber,
+  loadInvoicesTrashStateFromStorage,
+  loadInvoicesTrashStateSync,
+  purgeExpiredTrashBatches,
+  restoreTrashBatchOrders,
+  saveInvoicesTrashStateToStorage
+} from '../utils/invoicesTrash';
 import { hashPosPin, toCloudSyncedStaffUser, verifyPosPin } from '../utils/pinSecurity';
 import { getWorkspaceAccessToken, uploadJsonBackupToGoogleDrive } from '../utils/googleWorkspace';
 import { loadRemiseBoxData, RemiseBoxData, saveRemiseBoxData } from '../utils/remiseVault';
@@ -460,6 +474,22 @@ interface PosContextType {
   }) => { success: boolean; message: string; netDifference?: number };
   lastCompletedOrder: Order | null;
   setLastCompletedOrder: (order: Order | null) => void;
+  invoicesTrashState: InvoicesTrashState;
+  clearAllInvoicesToTrash: (params: {
+    pin: string;
+    confirmationWord: string;
+  }) => Promise<{
+    success: boolean;
+    message: string;
+    backupFilename?: string;
+    trashedCount?: number;
+  }>;
+  restoreInvoicesFromTrash: (batchId?: string) => {
+    success: boolean;
+    message: string;
+    restoredCount?: number;
+  };
+  purgeExpiredInvoicesTrashNow: () => void;
 
   // Held Tickets
   heldTickets: HeldTicket[];
@@ -2181,7 +2211,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     adjustTodayVisitors(1);
 
     // 3. Record completed Order with all spoken items
-    const orderNum = `#KD-${1000 + orders.length + 1}`;
+    const orderNum = allocateNextInvoiceNumber();
     const itemCost = Number(
       resolvedItems
         .reduce((sum, it) => sum + Math.max(0, Number(it.product.costPrice) || 0) * it.qty, 0)
@@ -2347,7 +2377,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     // Match existing catalog products when exact name exists (for cost/stock tracking) without polluting catalog
     let workingProducts = [...products];
-    const orderNum = `#KD-${1000 + orders.length + 1}`;
+    const orderNum = allocateNextInvoiceNumber();
     const newMovements: StockMovement[] = [];
 
     const orderItems: OrderItem[] = validItems.map((it, idx) => {
@@ -2675,7 +2705,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
     const payMethod: PaymentMethod = params.paymentMethod === 'credit' ? 'credit' : 'cash';
     const qty = Math.max(0.001, Number(Number(params.quantityInBaseUnit || 1).toFixed(3)));
-    const orderNum = `#KD-${1000 + orders.length + 1}`;
+    const orderNum = allocateNextInvoiceNumber();
 
     let targetProduct: Product;
     let createdProduct = false;
@@ -4636,6 +4666,62 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const ordersHydratedRef = useRef(false);
   const [ordersHydrated, setOrdersHydrated] = useState(false);
 
+  // 30-day Invoices Trash Bin state ("سلة المهملات")
+  const [invoicesTrashState, setInvoicesTrashState] = useState<InvoicesTrashState>(() =>
+    loadInvoicesTrashStateSync()
+  );
+  const latestTrashStateRef = useRef<InvoicesTrashState>(invoicesTrashState);
+  latestTrashStateRef.current = invoicesTrashState;
+
+  const purgeExpiredInvoicesTrashNow = useCallback(() => {
+    const { nextState, purgedCount, purgedOrdersCount } = purgeExpiredTrashBatches(
+      latestTrashStateRef.current,
+      Date.now()
+    );
+    if (purgedCount > 0) {
+      latestTrashStateRef.current = nextState;
+      setInvoicesTrashState(nextState);
+      void saveInvoicesTrashStateToStorage(nextState);
+      addActivityLog({
+        category: 'system',
+        title: 'مسح نهائي تلقائي لسلة مهملات الفواتير (بعد 30 يوماً)',
+        description: `تم حذف ${purgedOrdersCount} فاتورة منتهية الصلاحية من السلة نهائياً، وسيبدأ ترقيم الفواتير الجديدة من 1 (#KD-1).`,
+        actor: 'النظام التلقائي',
+        actorRole: 'manager',
+        severity: 'warning'
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void loadInvoicesTrashStateFromStorage().then((loaded) => {
+      if (!active) return;
+      latestTrashStateRef.current = loaded;
+      setInvoicesTrashState(loaded);
+    });
+    const timer = window.setInterval(() => {
+      purgeExpiredInvoicesTrashNow();
+    }, 60 * 60 * 1000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [purgeExpiredInvoicesTrashNow]);
+
+  const allocateNextInvoiceNumber = (): string => {
+    const { nextState, purgedCount } = purgeExpiredTrashBatches(
+      latestTrashStateRef.current,
+      Date.now()
+    );
+    if (purgedCount > 0) {
+      latestTrashStateRef.current = nextState;
+      setInvoicesTrashState(nextState);
+      void saveInvoicesTrashStateToStorage(nextState);
+    }
+    return generateNextInvoiceNumber(orders, nextState, Date.now());
+  };
+
   // Offline Mode & IndexedDB Offline Sales Sync Queue State
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -6101,7 +6187,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     const orderDate = new Date().toISOString();
-    const orderNum = `#KD-${1000 + orders.length + 1}`;
+    const orderNum = allocateNextInvoiceNumber();
 
     const orderItems = target.items.map((it) => {
       const catalogProd = products.find((p) => p.id === it.productId);
@@ -7082,7 +7168,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       parsedCustom && !Number.isNaN(parsedCustom.getTime())
         ? parsedCustom.toISOString()
         : new Date().toISOString();
-    const orderNum = `#KD-${1000 + orders.length + 1}`;
+    const orderNum = allocateNextInvoiceNumber();
 
     // Build order items
     const orderItems = cart.map((item) => {
@@ -8346,6 +8432,216 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     updateSettings({ lastBackupAt: nowIso });
     if (latestSettingsRef.current.enableSoundEffects) playSound('success');
     return { filename, stats };
+  };
+
+  const clearAllInvoicesToTrash: PosContextType['clearAllInvoicesToTrash'] = async ({
+    pin,
+    confirmationWord
+  }) => {
+    const currentOrders = latestOrdersRef.current;
+    const currentCustomers = latestCustomersRef.current;
+    const currentCreditTxs = latestCreditTxRef.current;
+
+    if (currentOrders.length === 0) {
+      return {
+        success: false,
+        message: 'لا توجد فواتير حالية لمسحها.'
+      };
+    }
+
+    const creditSummary = computeOutstandingCreditSummary(currentOrders, currentCustomers);
+    if (creditSummary.hasAnyCredit) {
+      return {
+        success: false,
+        message: `لا يمكن مسح الفواتير لأن الكريدي ليس صفراً (${creditSummary.totalOutstandingCredit.toFixed(
+          2
+        )} ${settings.currencySymbol}). هذا الإجراء يستعمل فقط قبل بدء العمل أو عند تفويت المحل حيث الكريدي 0.`
+      };
+    }
+
+    if (!verifyManagerPin(pin)) {
+      if (settings.enableSoundEffects) playSound('error');
+      return {
+        success: false,
+        message: 'الرمز السري للمدير (PIN) غير صحيح.'
+      };
+    }
+
+    if (confirmationWord.trim() !== 'مسح') {
+      return {
+        success: false,
+        message: 'يرجى كتابة كلمة "مسح" بالضبط للتأكيد.'
+      };
+    }
+
+    // Mandatory single backup file saved directly to device BEFORE clearing
+    let backupFilename = '';
+    try {
+      const backupResult = await exportDatabaseJson();
+      backupFilename = backupResult.filename;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'تعذر حفظ ملف النسخة الاحتياطية';
+      return {
+        success: false,
+        message: `تم إلغاء المسح لأن حفظ ملف النسخة الاحتياطية في الهاتف فشل: ${errMsg}`
+      };
+    }
+
+    const nowMs = Date.now();
+    const newBatch = createTrashBatch({
+      orders: currentOrders,
+      customers: currentCustomers,
+      creditTransactions: currentCreditTxs,
+      backupFilename,
+      nowMs
+    });
+
+    const { nextState: cleanedState } = purgeExpiredTrashBatches(latestTrashStateRef.current, nowMs);
+    const nextTrashState: InvoicesTrashState = {
+      batches: [newBatch, ...cleanedState.batches],
+      sequenceStartFromOne: false
+    };
+
+    latestTrashStateRef.current = nextTrashState;
+    setInvoicesTrashState(nextTrashState);
+    await saveInvoicesTrashStateToStorage(nextTrashState);
+
+    // Record deletion tombstones so Firestore sync doesn't resurrect cleared invoices
+    recordDeletedOrderTombstones(currentOrders.map((o) => o.id));
+
+    // Clear active orders ONLY (never touch products, categories, or product images)
+    latestOrdersRef.current = [];
+    setOrders([]);
+    setLastCompletedOrder(null);
+    safeLocalStorageSet('kadi_pos_orders', JSON.stringify([]));
+    void saveOrdersToIndexedDB([]);
+
+    setOfflineSalesQueue([]);
+    offlineQueueRef.current = [];
+    void clearOfflineSalesQueue();
+
+    addActivityLog({
+      category: 'system',
+      title: `نقل جميع الفواتير (${newBatch.ordersCount} فاتورة) إلى سلة المهملات`,
+      description: `تم حفظ نسخة احتياطية (${backupFilename}) ونقل ${newBatch.ordersCount} فاتورة إلى سلة المهملات لمدة 30 يوماً (المنتجات لم تُمس).`,
+      actor: currentUser.name,
+      actorRole: currentUser.role,
+      amount: newBatch.totalAmount,
+      severity: 'warning'
+    });
+
+    if (settings.enableSoundEffects) playSound('success');
+    return {
+      success: true,
+      message: `تم حفظ النسخة الاحتياطية (${backupFilename}) ونقل ${newBatch.ordersCount} فاتورة إلى سلة المهملات لمدة 30 يوماً.`,
+      backupFilename,
+      trashedCount: newBatch.ordersCount
+    };
+  };
+
+  const restoreInvoicesFromTrash: PosContextType['restoreInvoicesFromTrash'] = (batchId) => {
+    const nowMs = Date.now();
+    const { nextState: activeTrash } = purgeExpiredTrashBatches(latestTrashStateRef.current, nowMs);
+    const targetBatches = batchId
+      ? activeTrash.batches.filter((b) => b.id === batchId)
+      : activeTrash.batches;
+
+    if (targetBatches.length === 0) {
+      latestTrashStateRef.current = activeTrash;
+      setInvoicesTrashState(activeTrash);
+      void saveInvoicesTrashStateToStorage(activeTrash);
+      return {
+        success: false,
+        message: 'سلة المهملات فارغة أو انتهت مدة 30 يوماً.'
+      };
+    }
+
+    let workingOrders = [...latestOrdersRef.current];
+    const restoredOrderIds: string[] = [];
+    const restoredTxMap = new Map<string, CreditTransaction>();
+    latestCreditTxRef.current.forEach((tx) => restoredTxMap.set(tx.id, tx));
+    const snapshotBalances = new Map<string, number>();
+
+    let restoredCount = 0;
+    for (const batch of targetBatches) {
+      restoredCount += batch.orders.length;
+      batch.orders.forEach((o) => restoredOrderIds.push(o.id));
+      workingOrders = restoreTrashBatchOrders(workingOrders, batch, nowMs);
+      (batch.creditTransactionsSnapshot || []).forEach((tx) => {
+        if (!restoredTxMap.has(tx.id)) {
+          restoredTxMap.set(tx.id, { ...tx, updatedAt: Math.max(nowMs, Number(tx.updatedAt) || 0) });
+        }
+      });
+      (batch.customerBalancesSnapshot || []).forEach((snap) => {
+        if (snap.balance > 0) {
+          const prev = snapshotBalances.get(snap.customerId) ?? 0;
+          if (snap.balance > prev) snapshotBalances.set(snap.customerId, snap.balance);
+        }
+      });
+    }
+
+    clearDeletedOrderTombstones(restoredOrderIds);
+
+    const normalizedOrders = normalizeOrdersList(workingOrders, latestProductsRef.current);
+    latestOrdersRef.current = normalizedOrders;
+    setOrders(normalizedOrders);
+    safeLocalStorageSet('kadi_pos_orders', JSON.stringify(normalizedOrders.slice(0, 200)));
+    void saveOrdersToIndexedDB(normalizedOrders);
+
+    if (restoredTxMap.size > latestCreditTxRef.current.length) {
+      const nextTxs = Array.from(restoredTxMap.values()).sort(
+        (a, b) => Date.parse(b.date || '') - Date.parse(a.date || '')
+      );
+      clearDeletedCreditTxTombstone();
+      latestCreditTxRef.current = nextTxs;
+      setCreditTransactions(nextTxs);
+      void saveCreditTransactionsToIndexedDB(nextTxs);
+    }
+
+    if (snapshotBalances.size > 0) {
+      setCustomers((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          const snapBal = snapshotBalances.get(c.id);
+          if (snapBal !== undefined && snapBal > (Number(c.balance) || 0)) {
+            changed = true;
+            return { ...c, balance: snapBal, updatedAt: nowMs };
+          }
+          return c;
+        });
+        if (changed) {
+          latestCustomersRef.current = next;
+          void saveCustomersToIndexedDB(next);
+        }
+        return changed ? next : prev;
+      });
+    }
+
+    const targetIds = new Set(targetBatches.map((b) => b.id));
+    const remainingBatches = activeTrash.batches.filter((b) => !targetIds.has(b.id));
+    const nextTrashState: InvoicesTrashState = {
+      batches: remainingBatches,
+      sequenceStartFromOne: false
+    };
+    latestTrashStateRef.current = nextTrashState;
+    setInvoicesTrashState(nextTrashState);
+    void saveInvoicesTrashStateToStorage(nextTrashState);
+
+    addActivityLog({
+      category: 'system',
+      title: `استرجاع ${restoredCount} فاتورة من سلة المهملات`,
+      description: 'تمت استعادة الفواتير بنفس أرقامها ومبالغها وتفاصيل الكريدي.',
+      actor: currentUser.name,
+      actorRole: currentUser.role,
+      severity: 'info'
+    });
+
+    if (settings.enableSoundEffects) playSound('success');
+    return {
+      success: true,
+      message: `تم استرجاع ${restoredCount} فاتورة بنفس أرقامها ومبالغها والكريدي بنجاح.`,
+      restoredCount
+    };
   };
 
   const exportCompleteAllInOneBackupFile = async (): Promise<{
@@ -9800,7 +10096,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           previouslySyncedProductIds: prevKnownIds,
           locallyDeleted: loadDeletedProductTombstones(),
           locallyDeletedCustomers: loadDeletedCustomerTombstones(),
-          locallyDeletedCreditTxs: loadDeletedCreditTxTombstones()
+          locallyDeletedCreditTxs: loadDeletedCreditTxTombstones(),
+          locallyDeletedOrders: loadDeletedOrderTombstones()
         });
 
         const hydratedMergedProducts = hydrateProductsWithImageVault(
@@ -11342,6 +11639,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         processReturnAndExchange,
         lastCompletedOrder,
         setLastCompletedOrder,
+        invoicesTrashState,
+        clearAllInvoicesToTrash,
+        restoreInvoicesFromTrash,
+        purgeExpiredInvoicesTrashNow,
         heldTickets,
         holdCurrentTicket,
         restoreHeldTicket,

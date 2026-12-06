@@ -64,6 +64,8 @@ import { ActivityLogSection } from './ActivityLogSection';
 import { GoogleWorkspaceSyncSection } from './GoogleWorkspaceSyncSection';
 import { TabCustomizationSection } from './TabCustomizationSection';
 import { ConnectedDevicesSection } from './ConnectedDevicesSection';
+import { ClearAllInvoicesModal } from '../orders/ClearAllInvoicesModal';
+import { InvoicesTrashModal } from '../orders/InvoicesTrashModal';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -85,6 +87,7 @@ export const SettingsView: React.FC = () => {
     products,
     categories,
     remoteOrders,
+    invoicesTrashState,
     language,
     users,
     addUser,
@@ -171,6 +174,8 @@ export const SettingsView: React.FC = () => {
   );
   const [printerToast, setPrinterToast] = useState<string | null>(null);
   const [showImportProductsModal, setShowImportProductsModal] = useState(false);
+  const [showClearAllInvoicesModal, setShowClearAllInvoicesModal] = useState(false);
+  const [showInvoicesTrashModal, setShowInvoicesTrashModal] = useState(false);
 
   useEffect(() => {
     return bluetoothPrinter.subscribe(setBtPrinterState);
@@ -3839,6 +3844,29 @@ export const SettingsView: React.FC = () => {
                 <RefreshCw className="w-4 h-4" />
                 <span>{t.reset_demo}</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setShowClearAllInvoicesModal(true)}
+                className="px-4 py-2.5 text-xs font-bold rounded-xl border border-rose-300 dark:border-rose-800/80 bg-rose-100/80 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 hover:bg-rose-200/70 transition-colors flex items-center gap-2 shadow-2xs"
+              >
+                <Trash2 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                <span>{isAr ? 'مسح جميع الفواتير' : 'Clear All Invoices'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowInvoicesTrashModal(true)}
+                className="px-4 py-2.5 text-xs font-bold rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 transition-colors flex items-center gap-2 shadow-2xs"
+              >
+                <Trash2 className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <span>
+                  {isAr ? 'سلة المهملات (30 يوم)' : 'Invoices Trash (30d)'}
+                  {invoicesTrashState.batches.length > 0
+                    ? ` (${invoicesTrashState.batches.reduce((s, b) => s + b.orders.length, 0)})`
+                    : ''}
+                </span>
+              </button>
             </div>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -4392,6 +4420,28 @@ export const SettingsView: React.FC = () => {
         </div>
       )}
         </>
+      )}
+
+      {showClearAllInvoicesModal && (
+        <ClearAllInvoicesModal
+          onClose={() => setShowClearAllInvoicesModal(false)}
+          onSuccess={(message) => {
+            setImportError(null);
+            setImportSuccess(message);
+            setTimeout(() => setImportSuccess(null), 6000);
+          }}
+        />
+      )}
+
+      {showInvoicesTrashModal && (
+        <InvoicesTrashModal
+          onClose={() => setShowInvoicesTrashModal(false)}
+          onSuccess={(message) => {
+            setImportError(null);
+            setImportSuccess(message);
+            setTimeout(() => setImportSuccess(null), 6000);
+          }}
+        />
       )}
     </div>
   );

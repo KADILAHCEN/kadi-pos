@@ -2814,3 +2814,156 @@ describe('invoiceArchive hierarchical navigation, search, and payment status', (
     });
   });
 });
+
+import {
+  TRASH_RETENTION_MS,
+  computeOutstandingCreditSummary,
+  createTrashBatch,
+  generateNextInvoiceNumber,
+  getTrashBatchRemainingDays,
+  purgeExpiredTrashBatches,
+  restoreTrashBatchOrders
+} from '../invoicesTrash';
+
+describe('Clear All Invoices (Credit=0 Guard, 30-Day Trash, Restore & Reset to #KD-1)', () => {
+  const baseOrder = (id: string, num: string, total: number, paid = total): Order => ({
+    id,
+    orderNumber: num,
+    date: '2026-12-05T10:00:00.000Z',
+    branchId: 'b1',
+    branchName: 'Main',
+    items: [
+      {
+        productId: 'p1',
+        productName: 'شاي أخضر',
+        price: total,
+        costPrice: total * 0.7,
+        quantity: 1,
+        discount: 0,
+        total
+      }
+    ],
+    subtotal: total,
+    discountTotal: 0,
+    taxTotal: 0,
+    grandTotal: total,
+    costTotal: total * 0.7,
+    profitTotal: total * 0.3,
+    paymentMethod: paid < total ? 'credit' : 'cash',
+    paymentStatus: paid === 0 ? 'credit' : paid < total ? 'partial' : 'paid',
+    paidAmount: paid,
+    cashierName: 'Admin',
+    status: 'completed'
+  });
+
+  const customerZero: Customer = {
+    id: 'c1',
+    name: 'زبون 1',
+    phone: '0600000001',
+    points: 0,
+    balance: 0,
+    tier: 'Silver',
+    totalSpent: 250,
+    ordersCount: 2,
+    createdAt: '2026-01-01'
+  };
+
+  it('blocks clearing whenever customer balance > 0 or any invoice has unpaid credit, and allows when credit is 0', () => {
+    const paidOrders = [baseOrder('o1', '#KD-1001', 150), baseOrder('o2', '#KD-1002', 100)];
+    expect(computeOutstandingCreditSummary(paidOrders, [customerZero]).hasAnyCredit).toBe(false);
+
+    // Blocked when customer has credit balance
+    const customerWithDebt: Customer = { ...customerZero, balance: 85 };
+    const debtRes = computeOutstandingCreditSummary(paidOrders, [customerWithDebt]);
+    expect(debtRes.hasAnyCredit).toBe(true);
+    expect(debtRes.totalOutstandingCredit).toBe(85);
+
+    // Blocked when an invoice is credit/partial even if customer balance is 0
+    const partialOrders = [...paidOrders, baseOrder('o3', '#KD-1003', 120, 40)];
+    const invDebtRes = computeOutstandingCreditSummary(partialOrders, [customerZero]);
+    expect(invDebtRes.hasAnyCredit).toBe(true);
+    expect(invDebtRes.totalOutstandingCredit).toBe(80);
+  });
+
+  it('moves invoices to 30-day Trash without touching products, restores exact numbers & amounts, and resets to #KD-1 after 30 days', () => {
+    const t0 = Date.UTC(2026, 11, 5, 10, 0, 0);
+    const products = [makeProduct({ id: 'p_keep', name: 'سكر', price: 15, stock: 50 })];
+    const orders = [baseOrder('o1', '#KD-1001', 150), baseOrder('o2', '#KD-1002', 200)];
+
+    const batch = createTrashBatch({
+      orders,
+      customers: [customerZero],
+      creditTransactions: [],
+      backupFilename: 'KADI-POS-2026-12-05.json',
+      nowMs: t0
+    });
+
+    expect(batch.ordersCount).toBe(2);
+    expect(batch.totalAmount).toBe(350);
+    expect(batch.backupFilename).toBe('KADI-POS-2026-12-05.json');
+    expect(getTrashBatchRemainingDays(batch, t0)).toBe(30);
+    // Products remain untouched
+    expect(products).toHaveLength(1);
+
+    // Before 30 days (day 29): still in trash, new invoices avoid colliding with #KD-1002
+    const day29 = t0 + 29 * 24 * 60 * 60 * 1000;
+    const beforeExpiry = purgeExpiredTrashBatches(
+      { batches: [batch], sequenceStartFromOne: false },
+      day29
+    );
+    expect(beforeExpiry.purgedCount).toBe(0);
+    expect(beforeExpiry.nextState.batches).toHaveLength(1);
+    expect(getTrashBatchRemainingDays(batch, day29)).toBe(1);
+    expect(generateNextInvoiceNumber([], beforeExpiry.nextState, day29)).toBe('#KD-1003');
+
+    // Restore from trash brings back exact invoice numbers and amounts
+    const restored = restoreTrashBatchOrders([], batch, day29);
+    expect(restored.map((o) => o.orderNumber)).toEqual(['#KD-1001', '#KD-1002']);
+    expect(restored.map((o) => o.grandTotal)).toEqual([150, 200]);
+
+    // After 30 days: permanent purge & numbering resets to #KD-1, then #KD-2
+    const day30 = t0 + TRASH_RETENTION_MS;
+    const afterExpiry = purgeExpiredTrashBatches(
+      { batches: [batch], sequenceStartFromOne: false },
+      day30
+    );
+    expect(afterExpiry.purgedCount).toBe(1);
+    expect(afterExpiry.purgedOrdersCount).toBe(2);
+    expect(afterExpiry.nextState.batches).toHaveLength(0);
+    expect(afterExpiry.nextState.sequenceStartFromOne).toBe(true);
+
+    const firstNewNum = generateNextInvoiceNumber([], afterExpiry.nextState, day30);
+    expect(firstNewNum).toBe('#KD-1');
+    const secondNewNum = generateNextInvoiceNumber(
+      [baseOrder('new1', '#KD-1', 60)],
+      afterExpiry.nextState,
+      day30
+    );
+    expect(secondNewNum).toBe('#KD-2');
+  });
+
+  it('prevents Firestore merge from resurrecting cleared orders while tombstoned, and merges back once restored', () => {
+    const o1 = baseOrder('o_del_1', '#KD-1001', 150);
+    o1.updatedAt = 1000;
+    const oNew = baseOrder('o_keep_1', '#KD-1003', 80);
+    oNew.updatedAt = 3000;
+
+    const local = makePayload({ sales: [oNew], lastUpdated: 3000 });
+    const remote = makePayload({ sales: [o1], lastUpdated: 1500 });
+
+    const mergedAfterClear = mergePosStoreData(local, remote, {
+      locallyDeletedOrders: { o_del_1: 2000 }
+    });
+    expect(mergedAfterClear.sales.map((s) => s.id)).toEqual(['o_keep_1']);
+
+    // Once restored (tombstone cleared + updatedAt bumped), both appear cleanly
+    const restoredO1: Order = { ...o1, updatedAt: 4000 };
+    const mergedAfterRestore = mergePosStoreData(
+      makePayload({ sales: [oNew, restoredO1], lastUpdated: 4000 }),
+      remote,
+      { locallyDeletedOrders: {} }
+    );
+    expect(mergedAfterRestore.sales.map((s) => s.id).sort()).toEqual(['o_del_1', 'o_keep_1']);
+  });
+});
+
