@@ -50,10 +50,20 @@ import {
 } from '../imageUtils';
 import {
   computeDiffIdsToDelete,
+  LEGACY_PRODUCTS_DB_NAME,
   mergeProductListsNonDestructively,
   PRODUCTS_DB_NAME,
   PRODUCTS_DB_STORES
 } from '../productsDb';
+import {
+  formatSupabaseSyncError,
+  mapProductToSupabaseRow,
+  mapSupabaseRowToProduct,
+  mergeLocalAndSupabaseProducts,
+  resetSupabaseSyncStateForTests,
+  SUPABASE_AUTO_SYNC_INTERVAL_MS,
+  SUPABASE_PRODUCTS_TABLE
+} from '../supabaseSync';
 import { buildBourseSnapshot } from '../bourseEngine';
 import { parseScaleBarcode } from '../scaleBarcode';
 import {
@@ -3017,9 +3027,10 @@ describe('Offline-First Product Image Vault & 300x300 <100KB Compression Budget'
   });
 });
 
-describe('Dedicated productsDB IndexedDB Persistence & Anti-Vanishing Merge Protection', () => {
-  it('defines dedicated IndexedDB database named productsDB with products, images, and meta stores', () => {
-    expect(PRODUCTS_DB_NAME).toBe('productsDB');
+describe('Dedicated kadi_db IndexedDB Persistence & Anti-Vanishing Merge Protection', () => {
+  it('defines dedicated IndexedDB database named kadi_db with products, images, and meta stores plus legacy fallback', () => {
+    expect(PRODUCTS_DB_NAME).toBe('kadi_db');
+    expect(LEGACY_PRODUCTS_DB_NAME).toBe('productsDB');
     expect(PRODUCTS_DB_STORES.PRODUCTS).toBe('products');
     expect(PRODUCTS_DB_STORES.IMAGES).toBe('images');
     expect(PRODUCTS_DB_STORES.META).toBe('meta');
@@ -3106,6 +3117,127 @@ describe('Dedicated productsDB IndexedDB Persistence & Anti-Vanishing Merge Prot
     expect(mergedCompacted.products.some((p) => p.id === 'p_compacted_out')).toBe(true);
   });
 });
+
+describe('Supabase kadi_products Sync, 30s Auto-Sync, Base64 Images & Soft Deletes (deleted=true)', () => {
+  beforeEach(() => {
+    resetSupabaseSyncStateForTests();
+  });
+
+  it('targets kadi_products with a 30-second auto-sync interval and round-trips Base64 images & soft deletes', () => {
+    expect(SUPABASE_PRODUCTS_TABLE).toBe('kadi_products');
+    expect(SUPABASE_AUTO_SYNC_INTERVAL_MS).toBe(30_000);
+
+    const prod = makeProduct({
+      id: 'supa_p1',
+      name: 'زيت العود',
+      price: 85,
+      costPrice: 70,
+      stock: 12,
+      image: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+      updatedAt: 1733500000000
+    });
+
+    const row = mapProductToSupabaseRow(prod, { deleted: false });
+    expect(row.id).toBe('supa_p1');
+    expect(row.name).toBe('زيت العود');
+    expect(row.price).toBe(85);
+    expect(row.cost_price).toBe(70);
+    expect(row.image).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+    expect(row.deleted).toBe(false);
+
+    const parsed = mapSupabaseRowToProduct(row);
+    expect(parsed.deleted).toBe(false);
+    expect(parsed.product?.id).toBe('supa_p1');
+    expect(parsed.product?.costPrice).toBe(70);
+    expect(parsed.product?.image).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+
+    const deletedRow = mapProductToSupabaseRow(prod, { deleted: true });
+    expect(deletedRow.deleted).toBe(true);
+    const parsedDeleted = mapSupabaseRowToProduct(deletedRow);
+    expect(parsedDeleted.deleted).toBe(true);
+  });
+
+  it('enforces deleted=true soft deletes bidirectionally and preserves newer edits & Base64 images during sync', () => {
+    const localKeep = makeProduct({
+      id: 'p_keep',
+      name: 'حليب سنطرال',
+      price: 4.5,
+      image: 'data:image/jpeg;base64,/9j/LOCAL_COMPRESSED',
+      updatedAt: 2000
+    });
+    const localOfflineNew = makeProduct({
+      id: 'p_local_new',
+      name: 'أتاي بلدي',
+      price: 18,
+      updatedAt: 3000
+    });
+    const localStaleDeletedRemotely = makeProduct({
+      id: 'p_rem_deleted',
+      name: 'منتج محذوف عن بعد',
+      price: 10,
+      updatedAt: 1000
+    });
+
+    const remoteRows = [
+      {
+        id: 'p_keep',
+        name: 'حليب سنطرال',
+        price: 5.0,
+        cost_price: 4.0,
+        stock: 20,
+        deleted: false,
+        updated_at: 4000
+      },
+      {
+        id: 'p_rem_deleted',
+        name: 'منتج محذوف عن بعد',
+        price: 10,
+        deleted: true,
+        updated_at: 2500
+      },
+      {
+        id: 'p_local_deleted',
+        name: 'منتج محذوف محلياً',
+        price: 12,
+        deleted: false,
+        updated_at: 1500
+      },
+      {
+        id: 'p_remote_only',
+        name: 'قهوة أسترا',
+        price: 22,
+        deleted: false,
+        updated_at: 3500
+      }
+    ];
+
+    const merged = mergeLocalAndSupabaseProducts({
+      localProducts: [localKeep, localOfflineNew, localStaleDeletedRemotely],
+      remoteRows,
+      localDeletedMap: {
+        p_local_deleted: { id: 'p_local_deleted', deletedAt: 2800, name: 'منتج محذوف محلياً', price: 12 }
+      }
+    });
+
+    expect(merged.mergedProducts.map((p) => p.id).sort()).toEqual([
+      'p_keep',
+      'p_local_new',
+      'p_remote_only'
+    ]);
+    // Remote deleted=true triggers local removal
+    expect(merged.newlyDeletedIds).toEqual(['p_rem_deleted']);
+    // Local deletion pushes deleted=true to Supabase because remote row was active & older
+    expect(merged.deletedToPush.map((d) => d.id)).toEqual(['p_local_deleted']);
+    // Newer remote price won while preserving local compressed Base64 photo, and local offline item is pushed
+    const mergedKeep = merged.mergedProducts.find((p) => p.id === 'p_keep');
+    expect(mergedKeep?.price).toBe(5.0);
+    expect(mergedKeep?.image).toBe('data:image/jpeg;base64,/9j/LOCAL_COMPRESSED');
+    expect(merged.productsToPush.map((p) => p.id).sort()).toEqual(['p_keep', 'p_local_new']);
+
+    expect(formatSupabaseSyncError('PGRST205: Could not find the table', true)).toContain('kadi_products');
+  });
+});
+
 
 
 

@@ -112,6 +112,8 @@ export const SettingsView: React.FC = () => {
     verifyMahalPin,
     updateMahalPin,
     cloudSyncState,
+    supabaseSyncState,
+    syncSupabaseNow,
     isOnline
   } = usePos();
 
@@ -3553,6 +3555,47 @@ export const SettingsView: React.FC = () => {
                   className="hidden"
                 />
               </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                disabled={supabaseSyncState.isSyncing}
+                onClick={async () => {
+                  setImportError(null);
+                  setImportSuccess(null);
+                  const res = await syncSupabaseNow();
+                  if (res.success) {
+                    setImportSuccess(`✅ ${res.message}`);
+                    setTimeout(() => setImportSuccess(null), 6000);
+                  } else {
+                    setImportError(res.error || res.message);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-black rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 transition-colors flex items-center gap-2 shadow-2xs disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 shrink-0 ${supabaseSyncState.isSyncing ? 'animate-spin' : ''}`}
+                />
+                <span>
+                  {supabaseSyncState.isSyncing
+                    ? isAr
+                      ? 'جاري المزامنة مع Supabase...'
+                      : 'Syncing with Supabase...'
+                    : isAr
+                    ? 'مزامنة الآن (Supabase)'
+                    : 'Sync Now (Supabase)'}
+                </span>
+              </button>
+              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                {supabaseSyncState.lastSyncedAt
+                  ? isAr
+                    ? `آخر مزامنة تلقائية (kadi_db ⇄ Supabase كل 30ث): ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString('ar-MA')}`
+                    : `Last sync (every 30s): ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString()}`
+                  : isAr
+                  ? 'حفظ محلي في kadi_db + مزامنة تلقائية كل 30 ثانية'
+                  : 'Saved in kadi_db + auto-sync every 30s'}
+              </span>
             </div>
 
             {importSuccess && (

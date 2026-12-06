@@ -1,11 +1,12 @@
 /**
- * Dedicated Offline-First IndexedDB Database: `productsDB`
- * Single source of truth for ALL catalog products and compressed (<= 300x300) offline images.
+ * Dedicated Offline-First IndexedDB Database: `kadi_db`
+ * Single source of truth for ALL catalog products, soft-delete tombstones,
+ * and compressed (<= 300x300) Base64 offline images.
  *
  * Guarantees:
  * - Zero dependency on browser Cache Storage or localStorage for products/images.
  * - Serialized atomic diff transactions (never calls `store.clear()` mid-save).
- * - Automatic non-destructive migration from legacy storage on first run.
+ * - Automatic non-destructive migration from legacy `productsDB` and `kadi_pos_indexed_db`.
  */
 
 import type { Product } from '../types';
@@ -17,7 +18,8 @@ import {
   MAX_PRODUCT_IMAGE_DIM
 } from './imageUtils';
 
-export const PRODUCTS_DB_NAME = 'productsDB';
+export const PRODUCTS_DB_NAME = 'kadi_db';
+export const LEGACY_PRODUCTS_DB_NAME = 'productsDB';
 export const PRODUCTS_DB_VERSION = 1;
 
 export const PRODUCTS_DB_STORES = {
@@ -28,8 +30,23 @@ export const PRODUCTS_DB_STORES = {
 
 export const PRODUCTS_DB_META_KEYS = {
   MIGRATED_V1: 'products_migrated_v1',
-  INITIALIZED_V1: 'products_initialized_v1'
+  MIGRATED_KADI_DB_V1: 'kadi_db_migrated_from_productsdb_v1',
+  INITIALIZED_V1: 'products_initialized_v1',
+  DELETED_TOMBSTONES_V1: 'deleted_product_tombstones_v1'
 } as const;
+
+export interface DeletedProductSnapshot {
+  id: string;
+  deletedAt: number;
+  name?: string;
+  barcode?: string;
+  price?: number;
+  costPrice?: number;
+  stock?: number;
+  categoryId?: string;
+  unitType?: Product['unitType'];
+  sku?: string;
+}
 
 export interface ProductsDBImageEntry {
   image?: string;
@@ -475,3 +492,143 @@ export async function flushProductsDBWrites(): Promise<void> {
 export function isRemoteProductImage(src?: string | null): boolean {
   return isHttpUrl(src);
 }
+
+const DELETED_SNAPSHOTS_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
+export async function loadDeletedProductSnapshotsFromKadiDB(): Promise<
+  Record<string, DeletedProductSnapshot>
+> {
+  const raw = await getProductsDBMeta<Record<string, DeletedProductSnapshot>>(
+    PRODUCTS_DB_META_KEYS.DELETED_TOMBSTONES_V1
+  );
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const cutoff = Date.now() - DELETED_SNAPSHOTS_TTL_MS;
+  const cleaned: Record<string, DeletedProductSnapshot> = {};
+  for (const [id, rec] of Object.entries(raw)) {
+    if (!id || !rec || typeof rec !== 'object') continue;
+    const deletedAt = Number(rec.deletedAt) || 0;
+    if (deletedAt > 0 && deletedAt >= cutoff) {
+      cleaned[id] = { ...rec, id, deletedAt };
+    }
+  }
+  return cleaned;
+}
+
+export async function recordDeletedProductSnapshotInKadiDB(
+  product: Partial<Product> & { id: string },
+  deletedAt: number = Date.now()
+): Promise<Record<string, DeletedProductSnapshot>> {
+  const current = await loadDeletedProductSnapshotsFromKadiDB();
+  current[product.id] = {
+    id: product.id,
+    deletedAt,
+    ...(product.name ? { name: product.name } : {}),
+    ...(product.barcode ? { barcode: product.barcode } : {}),
+    ...(typeof product.price === 'number' ? { price: product.price } : {}),
+    ...(typeof product.costPrice === 'number' ? { costPrice: product.costPrice } : {}),
+    ...(typeof product.stock === 'number' ? { stock: product.stock } : {}),
+    ...(product.categoryId ? { categoryId: product.categoryId } : {}),
+    ...(product.unitType ? { unitType: product.unitType } : {}),
+    ...(product.sku ? { sku: product.sku } : {})
+  };
+  const entries = Object.entries(current)
+    .sort((a, b) => b[1].deletedAt - a[1].deletedAt)
+    .slice(0, 1000);
+  const next = Object.fromEntries(entries);
+  await setProductsDBMeta(PRODUCTS_DB_META_KEYS.DELETED_TOMBSTONES_V1, next);
+  return next;
+}
+
+export async function clearDeletedProductSnapshotFromKadiDB(productId: string): Promise<void> {
+  if (!productId) return;
+  const current = await loadDeletedProductSnapshotsFromKadiDB();
+  if (productId in current) {
+    delete current[productId];
+    await setProductsDBMeta(PRODUCTS_DB_META_KEYS.DELETED_TOMBSTONES_V1, current);
+  }
+}
+
+/**
+ * Safely reads products & images from the legacy `productsDB` IndexedDB database
+ * (only if it already exists) so upgrading to `kadi_db` preserves every product and photo.
+ */
+export async function loadLegacyProductsDBSnapshot(): Promise<{
+  products: Product[];
+  vault: Record<string, ProductsDBImageEntry>;
+}> {
+  if (typeof window === 'undefined' || !window.indexedDB) {
+    return { products: [], vault: {} };
+  }
+  try {
+    if (typeof window.indexedDB.databases === 'function') {
+      const dbs = await window.indexedDB.databases();
+      const exists = dbs.some((d) => d.name === LEGACY_PRODUCTS_DB_NAME);
+      if (!exists) return { products: [], vault: {} };
+    }
+    const legacyDb = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = window.indexedDB.open(LEGACY_PRODUCTS_DB_NAME);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      const storeNames = Array.from(legacyDb.objectStoreNames);
+      const hasProducts = storeNames.includes(PRODUCTS_DB_STORES.PRODUCTS);
+      const hasImages = storeNames.includes(PRODUCTS_DB_STORES.IMAGES);
+      if (!hasProducts && !hasImages) {
+        return { products: [], vault: {} };
+      }
+      return await new Promise<{
+        products: Product[];
+        vault: Record<string, ProductsDBImageEntry>;
+      }>((resolve) => {
+        const readStores = [
+          ...(hasProducts ? [PRODUCTS_DB_STORES.PRODUCTS] : []),
+          ...(hasImages ? [PRODUCTS_DB_STORES.IMAGES] : [])
+        ];
+        const tx = legacyDb.transaction(readStores, 'readonly');
+        let products: Product[] = [];
+        const vault: Record<string, ProductsDBImageEntry> = {};
+
+        if (hasProducts) {
+          const pReq = tx.objectStore(PRODUCTS_DB_STORES.PRODUCTS).getAll();
+          pReq.onsuccess = () => {
+            if (Array.isArray(pReq.result)) {
+              products = pReq.result.filter(
+                (it): it is Product => Boolean(it && typeof it === 'object' && typeof it.id === 'string')
+              );
+            }
+          };
+        }
+
+        if (hasImages) {
+          const iReq = tx.objectStore(PRODUCTS_DB_STORES.IMAGES).getAll();
+          iReq.onsuccess = () => {
+            if (Array.isArray(iReq.result)) {
+              for (const row of iReq.result as ProductsDBImageRecord[]) {
+                if (!row || typeof row !== 'object') continue;
+                const productId =
+                  row.productId ||
+                  (typeof row.key === 'string' && row.key.startsWith('prod:') ? row.key.slice(5) : '');
+                if (!productId) continue;
+                const img = row.image ? resolveProductImageUrl(row.image) : undefined;
+                vault[productId] = {
+                  image: img || undefined,
+                  updatedAt: Number(row.updatedAt) || 0,
+                  deletedAt: row.deletedAt ? Number(row.deletedAt) : undefined
+                };
+              }
+            }
+          };
+        }
+
+        tx.oncomplete = () => resolve({ products, vault });
+        tx.onerror = () => resolve({ products: [], vault: {} });
+      });
+    } finally {
+      legacyDb.close();
+    }
+  } catch {
+    return { products: [], vault: {} };
+  }
+}
+

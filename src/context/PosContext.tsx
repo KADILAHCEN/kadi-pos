@@ -118,7 +118,18 @@ import {
   isAppBootstrappedInIDB,
   markAppBootstrappedInIDB
 } from '../utils/storage';
-import { flushProductsDBWrites } from '../utils/productsDb';
+import {
+  clearDeletedProductSnapshotFromKadiDB,
+  flushProductsDBWrites,
+  loadDeletedProductSnapshotsFromKadiDB,
+  recordDeletedProductSnapshotInKadiDB
+} from '../utils/productsDb';
+import {
+  isSupabaseConfigured,
+  pushDeletedProductToSupabase,
+  SUPABASE_AUTO_SYNC_INTERVAL_MS,
+  syncProductsWithSupabase
+} from '../utils/supabaseSync';
 import {
   isAppBootstrappedSync,
   markAppBootstrappedSync,
@@ -251,6 +262,16 @@ import {
   normalizeBackupProductsList,
   restoreLocalBackupExtras
 } from '../utils/completeBackup';
+
+export interface SupabaseSyncState {
+  configured: boolean;
+  isSyncing: boolean;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  lastSummary: string | null;
+  pushedCount: number;
+  pulledCount: number;
+}
 
 export type AppTabId =
   | 'store_map'
@@ -713,6 +734,12 @@ interface PosContextType {
   cloudSyncEnabled: boolean;
   setCloudSyncEnabled: (enabled: boolean) => void;
   cloudSyncState: FirestoreSyncState;
+  supabaseSyncState: SupabaseSyncState;
+  syncSupabaseNow: (options?: { silent?: boolean }) => Promise<{
+    success: boolean;
+    message: string;
+    error?: string;
+  }>;
   signInCloudSync: () => Promise<{ success: boolean; redirected?: boolean; error?: string }>;
   signOutCloudSync: () => Promise<void>;
   forceCloudSyncNow: (activityLabel?: string) => Promise<{ success: boolean; error?: string }>;
@@ -2039,6 +2066,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       updatedAt: nowTs
     };
     clearDeletedProductTombstone(newProduct.id, newProduct.barcode);
+    void clearDeletedProductSnapshotFromKadiDB(newProduct.id);
     if (cachedImmediateImage) {
       const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
         { productId: newProduct.id, image: cachedImmediateImage, updatedAt: nowTs }
@@ -3215,7 +3243,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const deleteProduct = (id: string) => {
     const target = latestProductsRef.current.find((p) => p.id === id);
+    const deletedAt = Date.now();
     recordDeletedProductTombstone(id, target?.barcode);
+    const tombstoneSnapshot = {
+      id,
+      deletedAt,
+      name: target?.name || id,
+      barcode: target?.barcode,
+      price: target?.price,
+      costPrice: target?.costPrice,
+      stock: target?.stock,
+      categoryId: target?.categoryId,
+      unitType: target?.unitType,
+      sku: target?.sku
+    };
+    void recordDeletedProductSnapshotInKadiDB(tombstoneSnapshot, deletedAt);
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void pushDeletedProductToSupabase(tombstoneSnapshot);
+    }
     if (id in productImagesVaultRef.current) {
       const nextVault = { ...productImagesVaultRef.current };
       delete nextVault[id];
@@ -11216,6 +11261,215 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     [pushCurrentStoreToCloud]
   );
 
+  const [supabaseSyncState, setSupabaseSyncState] = useState<SupabaseSyncState>(() => ({
+    configured: isSupabaseConfigured(),
+    isSyncing: false,
+    lastSyncedAt: null,
+    lastError: null,
+    lastSummary: null,
+    pushedCount: 0,
+    pulledCount: 0
+  }));
+  const supabaseSyncInFlightRef = useRef<Promise<{
+    success: boolean;
+    message: string;
+    error?: string;
+  }> | null>(null);
+  const skipNextSupabaseAutoPushRef = useRef(false);
+
+  const syncSupabaseNow = useCallback(
+    async (options?: {
+      silent?: boolean;
+    }): Promise<{ success: boolean; message: string; error?: string }> => {
+      if (supabaseSyncInFlightRef.current) {
+        return supabaseSyncInFlightRef.current;
+      }
+
+      const task = (async (): Promise<{
+        success: boolean;
+        message: string;
+        error?: string;
+      }> => {
+        const configured = isSupabaseConfigured();
+        if (!configured) {
+          const msg = 'إعدادات Supabase غير مكتملة في البيئة';
+          setSupabaseSyncState((prev) => ({
+            ...prev,
+            configured: false,
+            isSyncing: false,
+            lastError: msg
+          }));
+          return { success: false, message: msg, error: msg };
+        }
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          const msg = 'لا يوجد اتصال بالإنترنت — تم الحفظ محلياً في قاعدة kadi_db';
+          if (!options?.silent) {
+            setSupabaseSyncState((prev) => ({
+              ...prev,
+              isSyncing: false,
+              lastError: msg
+            }));
+          }
+          return { success: false, message: msg, error: msg };
+        }
+
+        setSupabaseSyncState((prev) => ({
+          ...prev,
+          configured: true,
+          isSyncing: true,
+          ...(options?.silent ? {} : { lastError: null })
+        }));
+
+        try {
+          const [kadiSnapshots, lsTombstones] = await Promise.all([
+            loadDeletedProductSnapshotsFromKadiDB(),
+            Promise.resolve(loadDeletedProductTombstones())
+          ]);
+
+          const combinedDeletedMap: Record<
+            string,
+            number | { id: string; deletedAt: number; name?: string; price?: number }
+          > = { ...lsTombstones.byId };
+          for (const [id, snap] of Object.entries(kadiSnapshots)) {
+            const existingTs =
+              typeof combinedDeletedMap[id] === 'number'
+                ? (combinedDeletedMap[id] as number)
+                : 0;
+            if (snap.deletedAt >= existingTs) {
+              combinedDeletedMap[id] = snap;
+            }
+          }
+
+          const res = await syncProductsWithSupabase({
+            localProducts: latestProductsRef.current,
+            localDeletedMap: combinedDeletedMap
+          });
+
+          // Honor remote soft deletes (`deleted = true`) locally
+          for (const deletedId of res.newlyDeletedIds) {
+            const oldProd = latestProductsRef.current.find((p) => p.id === deletedId);
+            recordDeletedProductTombstone(deletedId, oldProd?.barcode);
+            void recordDeletedProductSnapshotInKadiDB(
+              oldProd || { id: deletedId },
+              Date.now()
+            );
+          }
+
+          for (const restoredId of res.clearedLocalDeletedIds) {
+            clearDeletedProductTombstone(restoredId);
+            void clearDeletedProductSnapshotFromKadiDB(restoredId);
+          }
+
+          // Hydrate & save merged catalog into `kadi_db` + React state when changed
+          const nextHydrated = hydrateProductsWithImageVault(
+            res.mergedProducts,
+            productImagesVaultRef.current
+          );
+          const currentProds = latestProductsRef.current;
+          const catalogChanged =
+            nextHydrated.length !== currentProds.length ||
+            nextHydrated.some((p, idx) => {
+              const cur = currentProds[idx];
+              return (
+                !cur ||
+                cur.id !== p.id ||
+                (Number(cur.updatedAt) || 0) !== (Number(p.updatedAt) || 0) ||
+                cur.price !== p.price ||
+                cur.stock !== p.stock ||
+                cur.name !== p.name ||
+                cur.image !== p.image
+              );
+            });
+
+          if (catalogChanged || res.newlyDeletedIds.length > 0) {
+            skipNextSupabaseAutoPushRef.current = true;
+            syncProductsIntoVault(nextHydrated);
+            persistProductsNow(nextHydrated);
+            setProducts(nextHydrated);
+          }
+
+          if (res.success) {
+            const summary = `تمت المزامنة: ↑ ${res.pushedCount} منتج · 🗑 ${res.deletedPushedCount} حذف · ↓ ${res.pulledCount} من Supabase`;
+            setSupabaseSyncState({
+              configured: true,
+              isSyncing: false,
+              lastSyncedAt: res.syncedAt,
+              lastError: null,
+              lastSummary: summary,
+              pushedCount: res.pushedCount,
+              pulledCount: res.pulledCount
+            });
+            return { success: true, message: summary };
+          } else {
+            const errMsg = res.error || 'تعذرت المزامنة مع Supabase';
+            setSupabaseSyncState((prev) => ({
+              ...prev,
+              configured: true,
+              isSyncing: false,
+              lastError: errMsg
+            }));
+            return { success: false, message: errMsg, error: errMsg };
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err || 'Sync failed');
+          setSupabaseSyncState((prev) => ({
+            ...prev,
+            configured: true,
+            isSyncing: false,
+            lastError: errMsg
+          }));
+          return { success: false, message: errMsg, error: errMsg };
+        } finally {
+          supabaseSyncInFlightRef.current = null;
+        }
+      })();
+
+      supabaseSyncInFlightRef.current = task;
+      return task;
+    },
+    []
+  );
+
+  // Automatic Supabase sync: initial hydrate sync + strict 30-second interval + online reconnect
+  useEffect(() => {
+    if (!productsHydrated || !isSupabaseConfigured()) return;
+
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void syncSupabaseNow({ silent: true });
+    }
+
+    const intervalId = window.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void syncSupabaseNow({ silent: true });
+    }, SUPABASE_AUTO_SYNC_INTERVAL_MS);
+
+    const handleReconnect = () => {
+      void syncSupabaseNow({ silent: true });
+    };
+    window.addEventListener('online', handleReconnect);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', handleReconnect);
+    };
+  }, [productsHydrated, syncSupabaseNow]);
+
+  // Quick debounced push when local catalog changes while online
+  useEffect(() => {
+    if (!productsHydrated || !isSupabaseConfigured()) return;
+    if (skipNextSupabaseAutoPushRef.current) {
+      skipNextSupabaseAutoPushRef.current = false;
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const timer = window.setTimeout(() => {
+      void syncSupabaseNow({ silent: true });
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [products, productsHydrated, syncSupabaseNow]);
+
   const renameCurrentDevice = useCallback(
     async (newName: string): Promise<void> => {
       const saved = saveStoredDeviceName(newName);
@@ -11868,6 +12122,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         cloudSyncEnabled,
         setCloudSyncEnabled,
         cloudSyncState,
+        supabaseSyncState,
+        syncSupabaseNow,
         signInCloudSync,
         signOutCloudSync,
         forceCloudSyncNow,

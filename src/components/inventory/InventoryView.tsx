@@ -34,7 +34,8 @@ import {
   PackageX,
   Barcode,
   PackageOpen,
-  Smartphone
+  Smartphone,
+  RefreshCw
 } from 'lucide-react';
 import { AddCategoryModal } from './AddCategoryModal';
 import { BulkUpdateModal } from './BulkUpdateModal';
@@ -157,6 +158,9 @@ export const InventoryView: React.FC = () => {
     settings,
     setCurrentTab,
     exportDatabaseJson,
+    restoreCompleteBackupFile,
+    supabaseSyncState,
+    syncSupabaseNow,
     currencySymbol,
     language
   } = usePos();
@@ -239,6 +243,7 @@ export const InventoryView: React.FC = () => {
   const [unpackUnitsPerBox, setUnpackUnitsPerBox] = useState<string>('');
   const [selectedProductForAdjust, setSelectedProductForAdjust] = useState<Product | null>(null);
   const [productToast, setProductToast] = useState<string | null>(null);
+  const [isRestoringInventoryBackup, setIsRestoringInventoryBackup] = useState(false);
   const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
   const [showMobileTools, setShowMobileTools] = useState(false);
   const [priceLabelQueueIds, setPriceLabelQueueIds] = useState<string[]>(() => loadPriceLabelQueue());
@@ -1171,17 +1176,115 @@ export const InventoryView: React.FC = () => {
 
             <button
               type="button"
+              disabled={supabaseSyncState.isSyncing}
+              onClick={async () => {
+                const res = await syncSupabaseNow();
+                setProductToast(
+                  res.success
+                    ? `✅ ${res.message}`
+                    : `⚠️ ${res.error || res.message}`
+                );
+                setTimeout(() => setProductToast(null), 4500);
+              }}
+              className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-2xs shrink-0 whitespace-nowrap disabled:opacity-60"
+              title={
+                supabaseSyncState.lastSyncedAt
+                  ? isAr
+                    ? `مزامنة فورية مع Supabase kadi_products (آخر مزامنة: ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString('ar-MA')})`
+                    : `Sync now with Supabase kadi_products (Last: ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString()})`
+                  : isAr
+                  ? 'مزامنة فورية للسلع والصور مع Supabase (تعمل تلقائياً كل 30 ثانية)'
+                  : 'Sync products & photos with Supabase now'
+              }
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${supabaseSyncState.isSyncing ? 'animate-spin' : ''}`}
+              />
+              <span className="truncate">
+                {supabaseSyncState.isSyncing
+                  ? isAr
+                    ? 'جاري المزامنة...'
+                    : 'Syncing...'
+                  : isAr
+                  ? 'مزامنة الآن'
+                  : 'Sync Now'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={async () => {
                 await exportDatabaseJson();
-                setProductToast(isAr ? '💾 تم تحميل النسخة الاحتياطية JSON بنجاح' : '💾 JSON backup downloaded');
+                setProductToast(isAr ? '💾 تم تصدير النسخة الاحتياطية بنجاح' : '💾 Backup exported');
                 setTimeout(() => setProductToast(null), 3200);
               }}
               className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-2xs shrink-0 whitespace-nowrap"
-              title={isAr ? 'تحميل نسخة احتياطية كاملة لجميع البيانات والسلع' : 'Download full JSON backup'}
+              title={isAr ? 'تصدير نسخة احتياطية كاملة لجميع السلع والبيانات' : 'Export full JSON backup'}
             >
               <Download className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{isAr ? 'تحميل نسخة احتياطية' : 'Download Backup'}</span>
+              <span className="truncate">{isAr ? 'تصدير نسخة' : 'Export Backup'}</span>
             </button>
+
+            <label
+              className={`px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-2xs shrink-0 whitespace-nowrap cursor-pointer ${
+                isRestoringInventoryBackup ? 'opacity-60 pointer-events-none' : ''
+              }`}
+              title={isAr ? 'استرجاع نسخة احتياطية كاملة (JSON أو HTML)' : 'Restore backup file (JSON or HTML)'}
+            >
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {isRestoringInventoryBackup
+                  ? isAr
+                    ? 'جاري الاسترجاع...'
+                    : 'Restoring...'
+                  : isAr
+                  ? 'استرجاع نسخة'
+                  : 'Restore Backup'}
+              </span>
+              <input
+                type="file"
+                accept=".json,.html,application/json,text/html,*/*"
+                disabled={isRestoringInventoryBackup}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file || isRestoringInventoryBackup) return;
+                  setIsRestoringInventoryBackup(true);
+                  try {
+                    const text =
+                      typeof file.text === 'function'
+                        ? await file.text()
+                        : await new Promise<string>((resolve, reject) => {
+                            const reader = new FileReader();
+                            reader.onload = (evt) => resolve(String(evt.target?.result || ''));
+                            reader.onerror = () => reject(reader.error || new Error('Read failed'));
+                            reader.readAsText(file);
+                          });
+                    const res = await restoreCompleteBackupFile(text);
+                    if (res.success) {
+                      setProductToast(
+                        isAr
+                          ? `✅ تم استرجاع النسخة (${res.stats?.productsCount ?? 0} منتج)`
+                          : `✅ Backup restored (${res.stats?.productsCount ?? 0} products)`
+                      );
+                      void syncSupabaseNow({ silent: true });
+                    } else {
+                      setProductToast(
+                        `⚠️ ${res.error || (isAr ? 'ملف النسخة غير صالح' : 'Invalid backup file')}`
+                      );
+                    }
+                  } catch {
+                    setProductToast(
+                      isAr ? '⚠️ تعذر قراءة ملف النسخة الاحتياطية' : '⚠️ Failed to read backup file'
+                    );
+                  } finally {
+                    setIsRestoringInventoryBackup(false);
+                    setTimeout(() => setProductToast(null), 4500);
+                  }
+                }}
+                className="hidden"
+              />
+            </label>
 
             {selectedProductIds.size > 0 && (
               <button

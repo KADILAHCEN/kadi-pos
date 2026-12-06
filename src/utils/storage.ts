@@ -22,6 +22,7 @@ import {
   getUrlImageStoreKey,
   loadAllProductsFromProductsDB,
   loadImageVaultFromProductsDB,
+  loadLegacyProductsDBSnapshot,
   mergeProductListsNonDestructively,
   PRODUCTS_DB_META_KEYS,
   PRODUCTS_DB_STORES,
@@ -453,7 +454,9 @@ export async function loadProductsFromIndexedDB(): Promise<Product[] | null> {
 export async function migrateLegacyProductsIntoProductsDB(params?: {
   legacyBackupProducts?: Product[];
 }): Promise<{ products: Product[] | null; vault: ProductImagesVault; migratedNow: boolean }> {
-  const alreadyMigrated = await getProductsDBMeta<boolean>(PRODUCTS_DB_META_KEYS.MIGRATED_V1);
+  const alreadyMigrated = await getProductsDBMeta<boolean>(
+    PRODUCTS_DB_META_KEYS.MIGRATED_KADI_DB_V1
+  );
   const currentVault = await loadProductImagesVault();
 
   if (alreadyMigrated) {
@@ -465,10 +468,23 @@ export async function migrateLegacyProductsIntoProductsDB(params?: {
     };
   }
 
-  const [productsDbRows, legacyIdbRows] = await Promise.all([
+  const [productsDbRows, legacyIdbRows, priorProductsDbSnapshot] = await Promise.all([
     loadAllProductsFromProductsDB(),
-    loadList<Product>(STORES.PRODUCTS)
+    loadList<Product>(STORES.PRODUCTS),
+    loadLegacyProductsDBSnapshot()
   ]);
+
+  let mergedVault: ProductImagesVault = { ...currentVault };
+  if (priorProductsDbSnapshot.vault && Object.keys(priorProductsDbSnapshot.vault).length > 0) {
+    for (const [prodId, entry] of Object.entries(priorProductsDbSnapshot.vault)) {
+      const existing = mergedVault[prodId];
+      if (!existing || (entry.updatedAt || 0) > (existing.updatedAt || 0)) {
+        mergedVault[prodId] = entry;
+      }
+    }
+    await saveImageVaultToProductsDB(mergedVault);
+    primeProductImageMemoryCache(mergedVault);
+  }
 
   let lsLegacyProducts: Product[] = [];
   try {
@@ -494,6 +510,9 @@ export async function migrateLegacyProductsIntoProductsDB(params?: {
     : [];
 
   let combined: Product[] = Array.isArray(productsDbRows) ? [...productsDbRows] : [];
+  if (priorProductsDbSnapshot.products.length > 0) {
+    combined = mergeProductListsNonDestructively(combined, priorProductsDbSnapshot.products);
+  }
   if (legacyIdbRows && legacyIdbRows.length > 0) {
     combined = mergeProductListsNonDestructively(combined, legacyIdbRows);
   }
@@ -504,12 +523,13 @@ export async function migrateLegacyProductsIntoProductsDB(params?: {
     combined = mergeProductListsNonDestructively(combined, backupLegacyProducts);
   }
 
-  const hydratedCombined = hydrateProductsWithImageVault(combined, currentVault);
+  const hydratedCombined = hydrateProductsWithImageVault(combined, mergedVault);
 
   if (hydratedCombined.length > 0 || productsDbRows !== null) {
     const savedOk = await saveAllProductsToProductsDB(hydratedCombined);
     if (savedOk) {
       await setProductsDBMeta(PRODUCTS_DB_META_KEYS.MIGRATED_V1, true);
+      await setProductsDBMeta(PRODUCTS_DB_META_KEYS.MIGRATED_KADI_DB_V1, true);
       try {
         if (typeof localStorage !== 'undefined') {
           localStorage.removeItem('kadi_pos_products_v3');
@@ -520,16 +540,17 @@ export async function migrateLegacyProductsIntoProductsDB(params?: {
     }
     return {
       products: hydratedCombined,
-      vault: currentVault,
+      vault: mergedVault,
       migratedNow: true
     };
   }
 
   // Nothing existed anywhere (brand-new device)
   await setProductsDBMeta(PRODUCTS_DB_META_KEYS.MIGRATED_V1, true);
+  await setProductsDBMeta(PRODUCTS_DB_META_KEYS.MIGRATED_KADI_DB_V1, true);
   return {
     products: null,
-    vault: currentVault,
+    vault: mergedVault,
     migratedNow: true
   };
 }
