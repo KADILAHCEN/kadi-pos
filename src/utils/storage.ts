@@ -13,6 +13,24 @@ import {
   MAX_PRODUCT_IMAGE_DIM
 } from './imageUtils';
 import {
+  clearProductsDB,
+  computeDiffIdsToDelete,
+  getProductImageRecordFromProductsDB,
+  getProductImageStoreKey,
+  getProductsDB,
+  getProductsDBMeta,
+  getUrlImageStoreKey,
+  loadAllProductsFromProductsDB,
+  loadImageVaultFromProductsDB,
+  mergeProductListsNonDestructively,
+  PRODUCTS_DB_META_KEYS,
+  PRODUCTS_DB_STORES,
+  putProductImageRecordInProductsDB,
+  saveAllProductsToProductsDB,
+  saveImageVaultToProductsDB,
+  setProductsDBMeta
+} from './productsDb';
+import {
   Product,
   Category,
   Order,
@@ -115,13 +133,17 @@ export function getDB(): Promise<IDBDatabase> {
 const storeWriteQueues = new Map<string, Promise<boolean>>();
 
 /**
- * Save array of entities with 'id' to an object store (clears & batch writes in 1 transaction),
- * strictly serialized per storeName so rapid consecutive writes never overwrite newer state.
+ * Save array of entities with 'id' to an object store atomically (diff delete + put in 1 transaction),
+ * strictly serialized per storeName so rapid consecutive writes never overwrite newer state
+ * and never wipe the store with clear() before writes complete.
  */
 export function saveList<T extends { id: string }>(
   storeName: string,
   items: T[]
 ): Promise<boolean> {
+  const snapshot = Array.isArray(items)
+    ? items.filter((it): it is T => Boolean(it && typeof it === 'object' && typeof it.id === 'string' && it.id))
+    : [];
   const prev = storeWriteQueues.get(storeName) ?? Promise.resolve(true);
   const run = prev
     .catch(() => true)
@@ -132,16 +154,26 @@ export function saveList<T extends { id: string }>(
           const transaction = db.transaction([storeName], 'readwrite');
           const store = transaction.objectStore(storeName);
 
-          store.clear();
-          for (const item of items) {
-            store.put(item);
-          }
+          const keysReq = store.getAllKeys();
+          keysReq.onsuccess = () => {
+            const existingKeys = Array.isArray(keysReq.result)
+              ? keysReq.result.map((k) => String(k))
+              : [];
+            const idsToDelete = computeDiffIdsToDelete(existingKeys, snapshot);
+            for (const staleId of idsToDelete) {
+              store.delete(staleId);
+            }
+            for (const item of snapshot) {
+              store.put(item);
+            }
+          };
 
           transaction.oncomplete = () => resolve(true);
           transaction.onerror = () => {
             console.error(`Error saving to store ${storeName}:`, transaction.error);
             reject(transaction.error);
           };
+          transaction.onabort = () => reject(transaction.error || new Error('Transaction aborted'));
         });
       } catch (err) {
         console.warn(`IndexedDB saveList failed for ${storeName}:`, err);
@@ -267,18 +299,18 @@ export function safeLocalStorageGet<T>(key: string, fallback: T): T {
  */
 export async function migrateFromLocalStorage(): Promise<boolean> {
   try {
-    const db = await getDB();
-    const existingProducts = await loadList<Product>(STORES.PRODUCTS);
+    await getDB();
+    const existingProducts = await loadProductsFromIndexedDB();
 
-    // If products already exist in IndexedDB, migration is complete
+    // If products already exist in productsDB, migration is complete
     if (existingProducts && existingProducts.length > 0) {
       return true;
     }
 
-    // Attempt migration from legacy localStorage keys
+    // Attempt migration from legacy localStorage keys into productsDB
     const lsProducts = safeLocalStorageGet<Product[]>('kadi_pos_products_v3', []);
     if (lsProducts.length > 0) {
-      await saveList(STORES.PRODUCTS, lsProducts);
+      await saveAllProductsToProductsDB(lsProducts);
     }
 
     const lsCategories = safeLocalStorageGet<Category[]>('kadi_pos_categories_v3', []);
@@ -375,6 +407,7 @@ export async function getStorageEstimate(): Promise<{
  */
 export async function clearIndexedDB(): Promise<boolean> {
   try {
+    await clearProductsDB();
     const db = await getDB();
     const storeNames = Array.from(db.objectStoreNames);
     return new Promise((resolve, reject) => {
@@ -396,11 +429,109 @@ export async function clearIndexedDB(): Promise<boolean> {
 }
 
 export async function saveProductsToIndexedDB(products: Product[]): Promise<boolean> {
-  return saveList(STORES.PRODUCTS, products);
+  return saveAllProductsToProductsDB(products);
 }
 
 export async function loadProductsFromIndexedDB(): Promise<Product[] | null> {
-  return loadList<Product>(STORES.PRODUCTS);
+  const fromProductsDb = await loadAllProductsFromProductsDB();
+  if (fromProductsDb !== null) {
+    return fromProductsDb;
+  }
+  const legacyRows = await loadList<Product>(STORES.PRODUCTS);
+  if (legacyRows && legacyRows.length > 0) {
+    await saveAllProductsToProductsDB(legacyRows);
+    return legacyRows;
+  }
+  return null;
+}
+
+/**
+ * Migrates any legacy products & product images from old IndexedDB (`kadi_pos_indexed_db`)
+ * and legacy localStorage (`kadi_pos_products_v3` / `localCloudBackup`) into dedicated `productsDB`.
+ * Runs safely once and preserves all existing items and inline compressed images.
+ */
+export async function migrateLegacyProductsIntoProductsDB(params?: {
+  legacyBackupProducts?: Product[];
+}): Promise<{ products: Product[] | null; vault: ProductImagesVault; migratedNow: boolean }> {
+  const alreadyMigrated = await getProductsDBMeta<boolean>(PRODUCTS_DB_META_KEYS.MIGRATED_V1);
+  const currentVault = await loadProductImagesVault();
+
+  if (alreadyMigrated) {
+    const existing = await loadAllProductsFromProductsDB();
+    return {
+      products: existing,
+      vault: currentVault,
+      migratedNow: false
+    };
+  }
+
+  const [productsDbRows, legacyIdbRows] = await Promise.all([
+    loadAllProductsFromProductsDB(),
+    loadList<Product>(STORES.PRODUCTS)
+  ]);
+
+  let lsLegacyProducts: Product[] = [];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem('kadi_pos_products_v3');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          lsLegacyProducts = parsed.filter(
+            (p): p is Product => Boolean(p && typeof p === 'object' && typeof p.id === 'string' && p.id)
+          );
+        }
+      }
+    }
+  } catch {
+    lsLegacyProducts = [];
+  }
+
+  const backupLegacyProducts = Array.isArray(params?.legacyBackupProducts)
+    ? params.legacyBackupProducts.filter(
+        (p): p is Product => Boolean(p && typeof p === 'object' && typeof p.id === 'string' && p.id)
+      )
+    : [];
+
+  let combined: Product[] = Array.isArray(productsDbRows) ? [...productsDbRows] : [];
+  if (legacyIdbRows && legacyIdbRows.length > 0) {
+    combined = mergeProductListsNonDestructively(combined, legacyIdbRows);
+  }
+  if (lsLegacyProducts.length > 0) {
+    combined = mergeProductListsNonDestructively(combined, lsLegacyProducts);
+  }
+  if (combined.length === 0 && backupLegacyProducts.length > 0) {
+    combined = mergeProductListsNonDestructively(combined, backupLegacyProducts);
+  }
+
+  const hydratedCombined = hydrateProductsWithImageVault(combined, currentVault);
+
+  if (hydratedCombined.length > 0 || productsDbRows !== null) {
+    const savedOk = await saveAllProductsToProductsDB(hydratedCombined);
+    if (savedOk) {
+      await setProductsDBMeta(PRODUCTS_DB_META_KEYS.MIGRATED_V1, true);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem('kadi_pos_products_v3');
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return {
+      products: hydratedCombined,
+      vault: currentVault,
+      migratedNow: true
+    };
+  }
+
+  // Nothing existed anywhere (brand-new device)
+  await setProductsDBMeta(PRODUCTS_DB_META_KEYS.MIGRATED_V1, true);
+  return {
+    products: null,
+    vault: currentVault,
+    migratedNow: true
+  };
 }
 
 export async function saveOrdersToIndexedDB(orders: Order[]): Promise<boolean> {
@@ -798,21 +929,33 @@ export async function loadCachedProductImageFromIDB(
 
   const cleanSrc = resolveProductImageUrl(srcUrl);
 
-  // 1. Check URL cache in IndexedDB KEYVAL first (works for any product/category/lookup URL)
+  // 1. Check URL cache inside `productsDB` first (then migrate legacy keyval fallback if found)
   if (cleanSrc && isRemoteHttpImage(cleanSrc)) {
     try {
-      const cachedByUrl = await getKeyVal<string>(getUrlCacheKey(cleanSrc));
-      if (cachedByUrl && isInlineDataImage(cachedByUrl)) {
-        memoryImagesByUrl.set(cleanSrc, cachedByUrl);
-        if (productId) memoryProductImagesById.set(productId, cachedByUrl);
-        return cachedByUrl;
+      const rec = await getProductImageRecordFromProductsDB(getUrlImageStoreKey(cleanSrc));
+      if (rec?.image && isInlineDataImage(rec.image)) {
+        memoryImagesByUrl.set(cleanSrc, rec.image);
+        if (productId) memoryProductImagesById.set(productId, rec.image);
+        return rec.image;
+      }
+      const legacyUrlImg = await getKeyVal<string>(getUrlCacheKey(cleanSrc));
+      if (legacyUrlImg && isInlineDataImage(legacyUrlImg)) {
+        memoryImagesByUrl.set(cleanSrc, legacyUrlImg);
+        if (productId) memoryProductImagesById.set(productId, legacyUrlImg);
+        void putProductImageRecordInProductsDB({
+          key: getUrlImageStoreKey(cleanSrc),
+          sourceUrl: cleanSrc,
+          image: legacyUrlImg,
+          updatedAt: Date.now()
+        });
+        return legacyUrlImg;
       }
     } catch {
       // ignore IndexedDB lookup failure
     }
   }
 
-  // 2. Check ProductImagesVault in IndexedDB KEYVAL by productId
+  // 2. Check `productsDB.images` (vault) & `productsDB.products` by productId
   if (productId) {
     try {
       const vault = await loadProductImagesVault();
@@ -827,6 +970,30 @@ export async function loadCachedProductImageFromIDB(
           }
           return vaultImg;
         }
+      }
+
+      // Direct fallback to product record in `productsDB.products`
+      const db = await getProductsDB();
+      const prodImg = await new Promise<string | null>((resolve) => {
+        try {
+          const tx = db.transaction([PRODUCTS_DB_STORES.PRODUCTS], 'readonly');
+          const req = tx.objectStore(PRODUCTS_DB_STORES.PRODUCTS).get(productId);
+          req.onsuccess = () => {
+            const prod = req.result as Product | undefined;
+            const img = resolveProductImageUrl(prod?.image);
+            resolve(isInlineDataImage(img) ? img : null);
+          };
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+      if (prodImg) {
+        memoryProductImagesById.set(productId, prodImg);
+        if (cleanSrc && isRemoteHttpImage(cleanSrc)) {
+          memoryImagesByUrl.set(cleanSrc, prodImg);
+        }
+        return prodImg;
       }
     } catch {
       // ignore
@@ -845,10 +1012,12 @@ export async function saveCachedProductImageToIDB(params: {
   let finalDataUrl = (params.dataUrl || '').trim();
   if (!finalDataUrl) return '';
 
-  // Ensure <= 300x300 and < 100KB whenever possible
+  // Ensure <= 300x300 and < 100KB whenever running with DOM canvas available
   if (
     isInlineDataImage(finalDataUrl) &&
-    estimateDataUrlBytes(finalDataUrl) > MAX_PRODUCT_IMAGE_BYTES
+    typeof document !== 'undefined' &&
+    (estimateDataUrlBytes(finalDataUrl) > MAX_PRODUCT_IMAGE_BYTES ||
+      !finalDataUrl.startsWith('data:image/jpeg'))
   ) {
     try {
       const compressed = await compressImageDataUrl(
@@ -866,11 +1035,17 @@ export async function saveCachedProductImageToIDB(params: {
     }
   }
 
+  const nowTs = params.updatedAt || Date.now();
   const cleanSrc = resolveProductImageUrl(params.sourceUrl);
   if (cleanSrc && isRemoteHttpImage(cleanSrc) && isInlineDataImage(finalDataUrl)) {
     memoryImagesByUrl.set(cleanSrc, finalDataUrl);
     try {
-      await setKeyVal(getUrlCacheKey(cleanSrc), finalDataUrl);
+      await putProductImageRecordInProductsDB({
+        key: getUrlImageStoreKey(cleanSrc),
+        sourceUrl: cleanSrc,
+        image: finalDataUrl,
+        updatedAt: nowTs
+      });
     } catch {
       // non-fatal
     }
@@ -883,7 +1058,7 @@ export async function saveCachedProductImageToIDB(params: {
         {
           productId: params.productId,
           image: finalDataUrl,
-          updatedAt: params.updatedAt || Date.now()
+          updatedAt: nowTs
         }
       ]);
     } catch {
@@ -981,18 +1156,34 @@ export async function ensureProductImageCachedOffline(params: {
 
 export async function loadProductImagesVault(): Promise<ProductImagesVault> {
   try {
-    const raw = await getKeyVal<ProductImagesVault>(PRODUCT_IMAGES_VAULT_KEY);
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-    const sanitized: ProductImagesVault = {};
-    for (const [productId, entry] of Object.entries(raw)) {
-      if (!productId || !entry || typeof entry !== 'object') continue;
-      const img = typeof entry.image === 'string' ? resolveProductImageUrl(entry.image) : undefined;
-      sanitized[productId] = {
-        image: img || undefined,
-        updatedAt: Number(entry.updatedAt) || 0,
-        deletedAt: entry.deletedAt ? Number(entry.deletedAt) : undefined
-      };
+    // 1. Read from dedicated `productsDB.images` first
+    const dbVault = await loadImageVaultFromProductsDB();
+    const sanitized: ProductImagesVault = { ...dbVault };
+
+    // 2. Merge any legacy vault entries from old `kadi_pos_indexed_db` once if needed
+    const legacyRaw = await getKeyVal<ProductImagesVault>(PRODUCT_IMAGES_VAULT_KEY);
+    let legacyMerged = false;
+    if (legacyRaw && typeof legacyRaw === 'object' && !Array.isArray(legacyRaw)) {
+      for (const [productId, entry] of Object.entries(legacyRaw)) {
+        if (!productId || !entry || typeof entry !== 'object') continue;
+        const img = typeof entry.image === 'string' ? resolveProductImageUrl(entry.image) : undefined;
+        const ts = Number(entry.updatedAt) || 0;
+        const existing = sanitized[productId];
+        if (!existing || ts > existing.updatedAt) {
+          sanitized[productId] = {
+            image: img || undefined,
+            updatedAt: ts,
+            deletedAt: entry.deletedAt ? Number(entry.deletedAt) : undefined
+          };
+          legacyMerged = true;
+        }
+      }
     }
+
+    if (legacyMerged) {
+      void saveImageVaultToProductsDB(sanitized);
+    }
+
     primeProductImageMemoryCache(sanitized);
     return sanitized;
   } catch {
@@ -1006,7 +1197,7 @@ export function saveProductImagesVault(vault: ProductImagesVault): Promise<boole
     .catch(() => true)
     .then(async () => {
       try {
-        return await setKeyVal(PRODUCT_IMAGES_VAULT_KEY, vault);
+        return await saveImageVaultToProductsDB(vault);
       } catch {
         return false;
       }

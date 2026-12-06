@@ -48,6 +48,12 @@ import {
   MAX_PRODUCT_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_DIM
 } from '../imageUtils';
+import {
+  computeDiffIdsToDelete,
+  mergeProductListsNonDestructively,
+  PRODUCTS_DB_NAME,
+  PRODUCTS_DB_STORES
+} from '../productsDb';
 import { buildBourseSnapshot } from '../bourseEngine';
 import { parseScaleBarcode } from '../scaleBarcode';
 import {
@@ -3010,5 +3016,96 @@ describe('Offline-First Product Image Vault & 300x300 <100KB Compression Budget'
     );
   });
 });
+
+describe('Dedicated productsDB IndexedDB Persistence & Anti-Vanishing Merge Protection', () => {
+  it('defines dedicated IndexedDB database named productsDB with products, images, and meta stores', () => {
+    expect(PRODUCTS_DB_NAME).toBe('productsDB');
+    expect(PRODUCTS_DB_STORES.PRODUCTS).toBe('products');
+    expect(PRODUCTS_DB_STORES.IMAGES).toBe('images');
+    expect(PRODUCTS_DB_STORES.META).toBe('meta');
+  });
+
+  it('computes differential deletions without clearing existing productsDB records', () => {
+    const existingIds = ['p1', 'p2', 'p3'];
+    const nextProducts = [
+      makeProduct({ id: 'p1', name: 'حليب' }),
+      makeProduct({ id: 'p3', name: 'زيت' }),
+      makeProduct({ id: 'p4', name: 'سكر' })
+    ];
+    expect(computeDiffIdsToDelete(existingIds, nextProducts)).toEqual(['p2']);
+  });
+
+  it('merges migrated product lists non-destructively while preserving inline offline photos', () => {
+    const primary = [
+      makeProduct({
+        id: 'p1',
+        name: 'أتاي',
+        price: 15,
+        image: 'https://example.com/tea.jpg',
+        updatedAt: 2000
+      })
+    ];
+    const legacy = [
+      makeProduct({
+        id: 'p1',
+        name: 'أتاي',
+        price: 14,
+        image: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+        updatedAt: 1000
+      }),
+      makeProduct({
+        id: 'p2',
+        name: 'كوسكوس',
+        price: 12,
+        updatedAt: 1500
+      })
+    ];
+
+    const merged = mergeProductListsNonDestructively(primary, legacy);
+    expect(merged).toHaveLength(2);
+    const p1 = merged.find((p) => p.id === 'p1');
+    const p2 = merged.find((p) => p.id === 'p2');
+    expect(p1?.price).toBe(15);
+    expect(p1?.image).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+    expect(p2?.name).toBe('كوسكوس');
+  });
+
+  it('never deletes local unsynced products during Firestore merge even when remote.lastUpdated is newer or catalog is compacted', () => {
+    const pExisting = makeProduct({ id: 'p_existing', name: 'سكر', updatedAt: 1000 });
+    const pOfflineNew = makeProduct({
+      id: 'p_offline_new',
+      name: 'قهوة جديدة',
+      image: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+      updatedAt: 1500
+    });
+
+    const local = makePayload({
+      products: [pExisting, pOfflineNew],
+      lastUpdated: 1500
+    });
+    const remote = makePayload({
+      products: [pExisting],
+      lastUpdated: 9000 // Another device updated shift/orders while offline product wasn't pushed yet
+    });
+
+    const merged = mergePosStoreData(local, remote, {
+      previouslySyncedProductIds: new Set(['p_existing'])
+    });
+    expect(merged.products.map((p) => p.id).sort()).toEqual(['p_existing', 'p_offline_new']);
+
+    // Also preserves products when remote catalog reached compaction cap (>= 200 items)
+    const largeRemoteCatalog = Array.from({ length: 205 }, (_, i) =>
+      makeProduct({ id: `rem_${i}`, name: `منتج ${i}`, updatedAt: 5000 })
+    );
+    const pCompactedOut = makeProduct({ id: 'p_compacted_out', name: 'منتج قديم محفوظ محلياً', updatedAt: 500 });
+    const mergedCompacted = mergePosStoreData(
+      makePayload({ products: [...largeRemoteCatalog.slice(0, 50), pCompactedOut], lastUpdated: 6000 }),
+      makePayload({ products: largeRemoteCatalog, lastUpdated: 7000 }),
+      { previouslySyncedProductIds: new Set(['p_compacted_out']) }
+    );
+    expect(mergedCompacted.products.some((p) => p.id === 'p_compacted_out')).toBe(true);
+  });
+});
+
 
 

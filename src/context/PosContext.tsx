@@ -67,7 +67,7 @@ import { enqueuePriceLabelProducts } from '../utils/priceLabelQueue';
 import { clearOpenInvoiceTimer, syncOpenInvoiceTimer } from '../utils/openInvoiceTimer';
 import {
   saveProductsToIndexedDB,
-  loadProductsFromIndexedDB,
+  migrateLegacyProductsIntoProductsDB,
   saveOrdersToIndexedDB,
   loadOrdersFromIndexedDB,
   enqueueOfflineSale,
@@ -118,12 +118,12 @@ import {
   isAppBootstrappedInIDB,
   markAppBootstrappedInIDB
 } from '../utils/storage';
+import { flushProductsDBWrites } from '../utils/productsDb';
 import {
   isAppBootstrappedSync,
   markAppBootstrappedSync,
   isCloudSyncEnabledInStorage,
   setCloudSyncEnabledInStorage,
-  saveProductsMirrorToLocalStorage,
   readLocalArrayIfPresent,
   shouldRunCloudSync,
   hasStoreInitFlagSync,
@@ -1508,10 +1508,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return false;
   };
 
-  // Products & Categories — Offline-First: read strictly from local storage without resurrecting defaults
-  const [products, setProducts] = useState<Product[]>(
-    () => readLocalArrayIfPresent<Product>('kadi_pos_products_v3') ?? []
-  );
+  // Products — Offline-First: loaded strictly from IndexedDB (`productsDB`), never from Cache or localStorage
+  const [products, setProducts] = useState<Product[]>([]);
 
   const [categories, setCategories] = useState<Category[]>(
     () => readLocalArrayIfPresent<Category>('kadi_pos_categories_v3') ?? []
@@ -1543,7 +1541,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const persistProductsNow = (nextProducts: Product[]) => {
     latestProductsRef.current = nextProducts;
-    saveProductsMirrorToLocalStorage(nextProducts);
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
     void saveProductsToIndexedDB(nextProducts);
   };
 
@@ -1586,7 +1584,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
 
     if (
-      cleanSrc.startsWith('data:image/') &&
+      cleanSrc.startsWith('data:image/jpeg') &&
       estimateDataUrlBytes(cleanSrc) <= MAX_PRODUCT_IMAGE_BYTES
     ) {
       applyLocalImageToStore(cleanSrc);
@@ -1622,42 +1620,49 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     let cancelled = false;
 
+    const preloadedLsCloudBackup = loadLocalCloudBackup();
+
     Promise.all([
-      loadProductsFromIndexedDB(),
-      loadProductImagesVault(),
+      loadCloudBackupFromIDB<LocalStoreSyncPayload>(),
       loadCategoriesFromIndexedDB(),
       loadOrdersFromIndexedDB(),
       loadOfflineSalesQueue(),
       loadCustomersFromIndexedDB(),
       loadCreditTransactionsFromIndexedDB(),
       loadStockMovementsFromIndexedDB(),
-      isAppBootstrappedInIDB(),
-      loadCloudBackupFromIDB<LocalStoreSyncPayload>()
-    ]).then(
-      ([
-        dbProducts,
-        loadedVault,
+      isAppBootstrappedInIDB()
+    ])
+      .then(async ([
+        idbBackup,
         dbCats,
         dbOrders,
         dbQueue,
         dbCustomers,
         dbTxs,
         dbMoves,
-        idbBootstrapped,
-        idbBackup
+        idbBootstrapped
       ]) => {
         if (cancelled) return;
 
+        const migrationResult = await migrateLegacyProductsIntoProductsDB({
+          legacyBackupProducts:
+            (preloadedLsCloudBackup?.products && preloadedLsCloudBackup.products.length > 0
+              ? preloadedLsCloudBackup.products
+              : idbBackup?.products) || []
+        });
+        if (cancelled) return;
+
+        const dbProducts = migrationResult.products;
+        const loadedVault = migrationResult.vault;
         productImagesVaultRef.current = loadedVault;
 
-        const lsProducts = readLocalArrayIfPresent<Product>('kadi_pos_products_v3');
         const lsCategories = readLocalArrayIfPresent<Category>('kadi_pos_categories_v3');
         const lsOrders = readLocalArrayIfPresent<Order>('kadi_pos_orders');
         const lsCustomers = readLocalArrayIfPresent<Customer>('kadi_pos_customers');
         const lsCreditTxs = readLocalArrayIfPresent<CreditTransaction>('kadi_pos_credit_transactions_v1');
         const lsMoves = readLocalArrayIfPresent<StockMovement>('kadi_pos_stock_movements_v3');
         const lsLogs = readLocalArrayIfPresent<ActivityLogItem>('kadi_pos_activity_logs');
-        const localCloudBackup = loadLocalCloudBackup() || idbBackup;
+        const localCloudBackup = idbBackup || preloadedLsCloudBackup;
 
         const hasAnyIDBData =
           (dbProducts !== null && dbProducts.length > 0) ||
@@ -1704,7 +1709,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           setStockMovements([]);
           setActivityLogs(initialActivityLogs);
 
-          saveProductsMirrorToLocalStorage(seededProducts);
           safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(initialCategories));
           safeLocalStorageSet('kadi_pos_orders', JSON.stringify([]));
           safeLocalStorageSet('kadi_pos_customers', JSON.stringify(initialCustomers));
@@ -1732,17 +1736,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           void saveStockMovementsToIndexedDB([]);
           void markAppBootstrappedInIDB();
         } else {
-          // Existing user or cleared catalog: preserve local state (including 0 items)
+          // Existing user or cleared catalog: preserve local state from `productsDB` (including 0 items)
           markAppBootstrappedSync();
           void markAppBootstrappedInIDB();
 
           let resolvedProducts: Product[] = [];
           if (dbProducts !== null && dbProducts.length > 0) {
             resolvedProducts = dbProducts;
-          } else if (lsProducts !== null) {
-            resolvedProducts = lsProducts;
           } else if (
-            !hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products) &&
+            dbProducts === null &&
             localCloudBackup?.products &&
             localCloudBackup.products.length > 0
           ) {
@@ -1765,7 +1767,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             }
           }
           setProducts(hydratedProducts);
-          saveProductsMirrorToLocalStorage(hydratedProducts);
+          markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
           if (
             dbProducts === null ||
             hydratedProducts !== resolvedProducts ||
@@ -1774,21 +1776,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             void saveProductsToIndexedDB(hydratedProducts);
           }
 
-          // Upgrade any products with external URLs / oversized images into <=300x300 <100KB IndexedDB copies
+          // Upgrade any products with external URLs / oversized or uncompressed images into <=300x300 <100KB `productsDB` copies
           void (async () => {
             const pendingUpgrade = hydratedProducts.filter(
               (p) =>
                 p.image &&
                 (/^https?:\/\//i.test(p.image) ||
                   (p.image.startsWith('data:image/') &&
-                    estimateDataUrlBytes(p.image) > MAX_PRODUCT_IMAGE_BYTES))
+                    (!p.image.startsWith('data:image/jpeg') ||
+                      estimateDataUrlBytes(p.image) > MAX_PRODUCT_IMAGE_BYTES)))
             );
             for (const prod of pendingUpgrade) {
               if (cancelled) break;
               const cachedFromIdb = await loadCachedProductImageFromIDB(prod.id, prod.image);
               if (cachedFromIdb && cachedFromIdb !== prod.image) {
                 scheduleProductImageOfflineCache(prod.id, cachedFromIdb, prod.updatedAt);
-              } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+              } else if (
+                prod.image?.startsWith('data:image/') ||
+                typeof navigator === 'undefined' ||
+                navigator.onLine !== false
+              ) {
                 scheduleProductImageOfflineCache(prod.id, prod.image, prod.updatedAt);
               }
             }
@@ -1931,8 +1938,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   useEffect(() => {
     if (!productsHydratedRef.current) return;
+    markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
     void saveProductsToIndexedDB(products);
-    saveProductsMirrorToLocalStorage(products);
   }, [products]);
 
   useEffect(() => {
@@ -8821,8 +8828,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       latestProductsRef.current = restoredProducts;
       setProducts(restoredProducts);
+      markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
       idbWrites.push(saveProductsToIndexedDB(restoredProducts));
-      saveProductsMirrorToLocalStorage(restoredProducts);
     }
 
     let restoredCategories = latestCategoriesRef.current;
@@ -10215,7 +10222,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         saveLocalCloudBackup(mergedWithVault);
         void saveCloudBackupToIDB(mergedWithVault);
         if (!meta.fromCache) {
-          saveKnownCloudProductIds(hydratedMergedProducts.map((p) => p.id));
+          saveKnownCloudProductIds(remoteDoc.products.map((p) => p.id));
         }
 
         // Compare if merged data introduces updates not yet reflected in local React state
@@ -11089,7 +11096,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const p = buildCurrentLocalPayload();
         saveLocalCloudBackup(p);
         void saveCloudBackupToIDB(p);
-        void saveProductsToIndexedDB(latestProductsRef.current);
+        if (productsHydratedRef.current) {
+          void saveProductsToIndexedDB(latestProductsRef.current);
+          void flushProductsDBWrites();
+        }
         void saveOrdersToIndexedDB(latestOrdersRef.current);
         void saveCustomersToIndexedDB(latestCustomersRef.current);
         void saveCreditTransactionsToIndexedDB(latestCreditTxRef.current);

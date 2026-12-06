@@ -1,4 +1,5 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { flushProductsDBWrites } from './productsDb';
 
 declare const __APP_BUILD_TIME__: string | undefined;
 declare const __APP_VERSION__: string | undefined;
@@ -755,6 +756,7 @@ export async function applyPendingPwaUpdate(): Promise<void> {
     activateWaitingServiceWorker(pendingWaitingWorker);
     return;
   }
+  await flushProductsDBWrites();
   if (typeof window !== 'undefined' && !isNativeCapacitorRuntime()) {
     window.location.reload();
   }
@@ -804,9 +806,11 @@ export function initPwaAutoUpdater(): void {
     reloadScheduled = true;
     markAutoReloadPerformed();
     emitState({ status: 'updated', dismissed: false, updateSource: 'sw' });
-    window.setTimeout(() => {
-      window.location.reload();
-    }, 450);
+    void flushProductsDBWrites().finally(() => {
+      window.setTimeout(() => {
+        window.location.reload();
+      }, 450);
+    });
   });
 
   // Attach listeners both immediately and once the Service Worker finishes registering after load
@@ -895,6 +899,7 @@ export async function forceRepairAndReloadPwa(): Promise<void> {
   emitState({ status: 'updating', dismissed: false });
 
   try {
+    await flushProductsDBWrites();
     if ('caches' in window) {
       const cacheKeys = await caches.keys();
       await Promise.all(cacheKeys.map((key) => caches.delete(key)));

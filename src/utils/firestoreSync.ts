@@ -301,8 +301,10 @@ export function sanitizeSettingsForFirestore(
 
 export function saveLocalCloudBackup(payload: LocalStoreSyncPayload): void {
   try {
+    // Products & product images live exclusively in dedicated IndexedDB `productsDB`
+    // (never duplicated in localStorage or Cache where quota/eviction drops items).
     const compact: LocalStoreSyncPayload = {
-      products: payload.products.slice(0, 2500),
+      products: [],
       sales: payload.sales.slice(0, 600),
       cash: {
         currentShift: payload.cash.currentShift,
@@ -1016,6 +1018,11 @@ export function mergePosStoreData(
     );
   });
 
+  // Preserve local products safely: NEVER drop a local product because of
+  // timestamp lag or Firestore 780KB compaction truncation.
+  const remoteWasPotentiallyCompacted =
+    remote.products.length >= 200 || remote.products.length === 0;
+
   local.products.forEach((lp) => {
     if (mergedProductsMap.has(lp.id) || remoteProductMap.has(lp.id)) return;
 
@@ -1026,12 +1033,13 @@ export function mergePosStoreData(
     );
     if (localDelTs > 0) return;
 
-    if (knownCloudIds && knownCloudIds.has(lp.id)) {
-      return;
-    }
-
     const lpTs = lp.updatedAt || 0;
-    if (lpTs > 0 && (remote.lastUpdated || 0) > lpTs && knownCloudIds && knownCloudIds.size > 0) {
+    if (
+      !remoteWasPotentiallyCompacted &&
+      knownCloudIds &&
+      knownCloudIds.has(lp.id) &&
+      (lpTs === 0 || (remote.lastUpdated || 0) >= lpTs)
+    ) {
       return;
     }
 
