@@ -21,16 +21,24 @@ import {
   getProductsDBMeta,
   getUrlImageStoreKey,
   loadAllProductsFromProductsDB,
+  loadDeletedProductSnapshotsFromKadiDB,
   loadImageVaultFromProductsDB,
   loadLegacyProductsDBSnapshot,
   mergeProductListsNonDestructively,
   PRODUCTS_DB_META_KEYS,
   PRODUCTS_DB_STORES,
   putProductImageRecordInProductsDB,
+  recordDeletedProductSnapshotInKadiDB,
   saveAllProductsToProductsDB,
   saveImageVaultToProductsDB,
   setProductsDBMeta
 } from './productsDb';
+import {
+  isLegacyDefaultDemoProduct,
+  isProductDeletedByTombstones,
+  mergeProductTombstones,
+  type MinimalDeletedProductTombstoneMap
+} from './defaultProductsCleanup';
 import {
   Product,
   Category,
@@ -451,6 +459,30 @@ export async function loadProductsFromIndexedDB(): Promise<Product[] | null> {
  * and legacy localStorage (`kadi_pos_products_v3` / `localCloudBackup`) into dedicated `productsDB`.
  * Runs safely once and preserves all existing items and inline compressed images.
  */
+function readLocalDeletedProductTombstonesSafe(): MinimalDeletedProductTombstoneMap {
+  try {
+    if (typeof localStorage === 'undefined') return { byId: {}, byBarcode: {} };
+    const raw = localStorage.getItem('kadi_pos_deleted_products_v1');
+    if (!raw) return { byId: {}, byBarcode: {} };
+    const parsed = JSON.parse(raw) as Partial<MinimalDeletedProductTombstoneMap>;
+    const byId: Record<string, number> = {};
+    const byBarcode: Record<string, number> = {};
+    if (parsed.byId && typeof parsed.byId === 'object') {
+      Object.entries(parsed.byId).forEach(([k, v]) => {
+        if (typeof v === 'number' && v > 0) byId[k] = v;
+      });
+    }
+    if (parsed.byBarcode && typeof parsed.byBarcode === 'object') {
+      Object.entries(parsed.byBarcode).forEach(([k, v]) => {
+        if (typeof v === 'number' && v > 0) byBarcode[k] = v;
+      });
+    }
+    return { byId, byBarcode };
+  } catch {
+    return { byId: {}, byBarcode: {} };
+  }
+}
+
 export async function migrateLegacyProductsIntoProductsDB(params?: {
   legacyBackupProducts?: Product[];
 }): Promise<{ products: Product[] | null; vault: ProductImagesVault; migratedNow: boolean }> {
@@ -468,11 +500,18 @@ export async function migrateLegacyProductsIntoProductsDB(params?: {
     };
   }
 
-  const [productsDbRows, legacyIdbRows, priorProductsDbSnapshot] = await Promise.all([
-    loadAllProductsFromProductsDB(),
-    loadList<Product>(STORES.PRODUCTS),
-    loadLegacyProductsDBSnapshot()
-  ]);
+  const [productsDbRows, legacyIdbRows, priorProductsDbSnapshot, kadiDeletedSnapshots] =
+    await Promise.all([
+      loadAllProductsFromProductsDB(),
+      loadList<Product>(STORES.PRODUCTS),
+      loadLegacyProductsDBSnapshot(),
+      loadDeletedProductSnapshotsFromKadiDB()
+    ]);
+
+  const combinedTombstones = mergeProductTombstones(
+    readLocalDeletedProductTombstonesSafe(),
+    kadiDeletedSnapshots
+  );
 
   let mergedVault: ProductImagesVault = { ...currentVault };
   if (priorProductsDbSnapshot.vault && Object.keys(priorProductsDbSnapshot.vault).length > 0) {
@@ -523,7 +562,19 @@ export async function migrateLegacyProductsIntoProductsDB(params?: {
     combined = mergeProductListsNonDestructively(combined, backupLegacyProducts);
   }
 
-  const hydratedCombined = hydrateProductsWithImageVault(combined, mergedVault);
+  const filteredCombined: Product[] = [];
+  for (const prod of combined) {
+    if (isLegacyDefaultDemoProduct(prod)) {
+      void recordDeletedProductSnapshotInKadiDB(prod, Date.now());
+      continue;
+    }
+    if (isProductDeletedByTombstones(prod, combinedTombstones)) {
+      continue;
+    }
+    filteredCombined.push(prod);
+  }
+
+  const hydratedCombined = hydrateProductsWithImageVault(filteredCombined, mergedVault);
 
   if (hydratedCombined.length > 0 || productsDbRows !== null) {
     const savedOk = await saveAllProductsToProductsDB(hydratedCombined);

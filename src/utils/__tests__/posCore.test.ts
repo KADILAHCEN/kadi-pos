@@ -64,6 +64,13 @@ import {
   SUPABASE_AUTO_SYNC_INTERVAL_MS,
   SUPABASE_PRODUCTS_TABLE
 } from '../supabaseSync';
+import {
+  isLegacyDefaultDemoProduct,
+  isProductDeletedByTombstones,
+  mergeProductTombstones,
+  splitOutLegacyDefaultDemoProducts
+} from '../defaultProductsCleanup';
+import { generate2000MoroccanProducts } from '../catalogGenerator';
 import { buildBourseSnapshot } from '../bourseEngine';
 import { parseScaleBarcode } from '../scaleBarcode';
 import {
@@ -3235,6 +3242,94 @@ describe('Supabase kadi_products Sync, 30s Auto-Sync, Base64 Images & Soft Delet
     expect(merged.productsToPush.map((p) => p.id).sort()).toEqual(['p_keep', 'p_local_new']);
 
     expect(formatSupabaseSyncError('PGRST205: Could not find the table', true)).toContain('kadi_products');
+  });
+});
+
+describe('Default Demo Product Removal, Non-Resurrection After Deletion & Firestore User Product Protection', () => {
+  it('removes default demo products completely from initial seed and catalog generator', () => {
+    expect(initialProducts).toEqual([]);
+    expect(generate2000MoroccanProducts(2000)).toEqual([]);
+  });
+
+  it('strictly identifies only the two unwanted default demo items without touching real user products', () => {
+    expect(isLegacyDefaultDemoProduct({ name: 'حليب سنترال معقم طازج UHT' })).toBe(true);
+    expect(isLegacyDefaultDemoProduct({ name: 'حليب سنطرال معقم طازج UHT (1L)' })).toBe(true);
+    expect(isLegacyDefaultDemoProduct({ name: 'زيت زيتون بكر ممتاز وادي سوس' })).toBe(true);
+    expect(isLegacyDefaultDemoProduct({ name: 'زيت زيتون واد سوس بكر ممتاز (1 لتر)' })).toBe(true);
+
+    // Real user products with similar brand words MUST remain untouched
+    expect(isLegacyDefaultDemoProduct({ name: 'حليب سنطرال 1 لتر' })).toBe(false);
+    expect(isLegacyDefaultDemoProduct({ name: 'حليب سنترال نصف دسم' })).toBe(false);
+    expect(isLegacyDefaultDemoProduct({ name: 'زيت زيتون بلدي حر' })).toBe(false);
+    expect(isLegacyDefaultDemoProduct({ name: 'زيت زيتون وادي سوس 5 لتر' })).toBe(false);
+    expect(isLegacyDefaultDemoProduct({ name: 'أتاي السبع 200غ' })).toBe(false);
+  });
+
+  it('strips the two unwanted default items from Firestore without deleting real products or resurrecting deleted ones on heartbeat', () => {
+    const realProd1 = makeProduct({ id: 'user-p1', name: 'حليب سنطرال 1 لتر', price: 8, updatedAt: 1000 });
+    const realProd2 = makeProduct({ id: 'user-p2', name: 'زيت زيتون بلدي 2 لتر', price: 170, updatedAt: 1000 });
+    const userDeletedProd = makeProduct({ id: 'user-deleted-1', name: 'بسكويت قديم', price: 3 }); // No item-level updatedAt in legacy doc!
+    const demoMilk = makeProduct({ id: 'prod-demo-milk', name: 'حليب سنترال معقم طازج UHT', price: 10 });
+    const demoOil = makeProduct({ id: 'prod-demo-oil', name: 'زيت زيتون بكر ممتاز وادي سوس', price: 85 });
+
+    const remoteFromFirestore = makePayload({
+      products: [realProd1, realProd2, userDeletedProd, demoMilk, demoOil],
+      lastUpdated: 9_999_999 // Subsequent sale/shift/heartbeat bumped store lastUpdated AFTER deletion!
+    });
+
+    const localAfterUserDeleted = makePayload({
+      products: [realProd1, realProd2],
+      lastUpdated: 5_000
+    });
+
+    // Tombstone stored in kadi_db even if localStorage was cleared
+    const kadiDeletedSnapshots = {
+      'user-deleted-1': { id: 'user-deleted-1', deletedAt: 4_000 }
+    };
+
+    const merged = mergePosStoreData(localAfterUserDeleted, remoteFromFirestore, {
+      locallyDeleted: { byId: {}, byBarcode: {} },
+      kadiDeletedSnapshots
+    });
+
+    // Only real user products survive; both default demo items and user-deleted product stay deleted
+    expect(merged.products.map((p) => p.id).sort()).toEqual(['user-p1', 'user-p2']);
+
+    // Check split & combined tombstone helpers
+    const split = splitOutLegacyDefaultDemoProducts([realProd1, demoMilk, demoOil, realProd2]);
+    expect(split.clean.map((p) => p.id)).toEqual(['user-p1', 'user-p2']);
+    expect(split.removed.map((p) => p.id)).toEqual(['prod-demo-milk', 'prod-demo-oil']);
+
+    const combinedTombs = mergeProductTombstones({ byId: {}, byBarcode: {} }, kadiDeletedSnapshots);
+    expect(isProductDeletedByTombstones(userDeletedProd, combinedTombs)).toBe(true);
+    expect(isProductDeletedByTombstones(realProd1, combinedTombs)).toBe(false);
+  });
+
+  it('purges default demo items from Supabase remote rows with deleted=true while preserving real products', () => {
+    const realProd = makeProduct({ id: 'user-real-1', name: 'سكر نمر 2كغ', price: 14, updatedAt: 5000 });
+    const merged = mergeLocalAndSupabaseProducts({
+      localProducts: [realProd],
+      remoteRows: [
+        {
+          id: 'sup-demo-1',
+          name: 'حليب سنترال معقم طازج UHT',
+          price: 9.5,
+          deleted: false,
+          updated_at: 9000
+        },
+        {
+          id: 'sup-demo-2',
+          name: 'زيت زيتون بكر ممتاز وادي سوس',
+          price: 85,
+          deleted: false,
+          updated_at: 9000
+        }
+      ]
+    });
+
+    expect(merged.mergedProducts.map((p) => p.id)).toEqual(['user-real-1']);
+    expect(merged.deletedToPush.map((d) => d.id).sort()).toEqual(['sup-demo-1', 'sup-demo-2']);
+    expect(merged.newlyDeletedIds.sort()).toEqual(['sup-demo-1', 'sup-demo-2']);
   });
 });
 

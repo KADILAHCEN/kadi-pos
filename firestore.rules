@@ -484,6 +484,55 @@ service cloud.firestore {
         && existing().ownerUid == request.auth.uid;
     }
 
+    function isValidPublicCatalog(data) {
+      return data.keys().hasAll([
+          'storeName',
+          'currency',
+          'categories',
+          'products',
+          'isPublished',
+          'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'storeName',
+          'storeAddress',
+          'storePhone',
+          'currency',
+          'categories',
+          'products',
+          'isPublished',
+          'sourceDocId',
+          'sourceLastUpdated',
+          'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.storeName is string
+        && data.storeName.size() > 0
+        && data.storeName.size() <= 160
+        && (!('storeAddress' in data) || (data.storeAddress is string && data.storeAddress.size() <= 240))
+        && (!('storePhone' in data) || (data.storePhone is string && data.storePhone.size() <= 40))
+        && data.currency is string
+        && data.currency.size() > 0
+        && data.currency.size() <= 16
+        && data.categories is list
+        && data.categories.size() <= 200
+        && (data.categories.size() == 0 || data.categories[0] is map)
+        && data.products is list
+        && data.products.size() <= 2500
+        && (data.products.size() == 0 || data.products[0] is map)
+        && data.isPublished is bool
+        && (!('sourceDocId' in data) || (data.sourceDocId is string && data.sourceDocId.size() <= 128))
+        && (!('sourceLastUpdated' in data) || (data.sourceLastUpdated is number && data.sourceLastUpdated >= 0))
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Scanned purchase invoices (Google Drive File ID + form metadata linked to user's account)
     match /invoice_scans/{scanId} {
       allow get: if isVerifiedUser()
@@ -522,6 +571,49 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(scanId)
         && existing().userId == request.auth.uid;
+    }
+
+    // Public Storefront Catalog synced from Kadi POS (products: name, image, price, stock, unitType, category)
+    match /public_catalog/{catalogId} {
+      allow get: if isValidId(catalogId)
+        && (
+          resource == null
+          || existing().isPublished == true
+          || (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+        );
+
+      allow list: if existing().isPublished == true
+        || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(catalogId)
+        && isValidPublicCatalog(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(catalogId)
+        && isValidPublicCatalog(incoming())
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'storeName',
+          'storeAddress',
+          'storePhone',
+          'currency',
+          'categories',
+          'products',
+          'isPublished',
+          'sourceDocId',
+          'sourceLastUpdated',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(catalogId)
+        && existing().ownerUid == request.auth.uid;
     }
   }
 }

@@ -20,6 +20,7 @@ import {
   MAX_PRODUCT_IMAGE_DIM
 } from './imageUtils';
 import { resolveProductImageUrl } from './productImages';
+import { isLegacyDefaultDemoProduct } from './defaultProductsCleanup';
 
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_AUTO_SYNC_INTERVAL_MS = 30_000;
@@ -316,7 +317,7 @@ export function mergeLocalAndSupabaseProducts(params: {
 } {
   const localMap = new Map<string, Product>();
   for (const prod of params.localProducts) {
-    if (prod && typeof prod === 'object' && prod.id) {
+    if (prod && typeof prod === 'object' && prod.id && !isLegacyDefaultDemoProduct(prod)) {
       localMap.set(prod.id, prod);
     }
   }
@@ -335,11 +336,27 @@ export function mergeLocalAndSupabaseProducts(params: {
 
   const remoteActive = new Map<string, Product>();
   const remoteDeleted = new Map<string, number>();
+  const legacyDemoToSoftDelete = new Map<string, DeletedProductSnapshot>();
 
   for (const raw of params.remoteRows) {
     const parsed = mapSupabaseRowToProduct(raw);
     const id = String(raw?.id ?? parsed.product?.id ?? '').trim();
     if (!id) continue;
+
+    if (parsed.product && isLegacyDefaultDemoProduct(parsed.product)) {
+      if (!parsed.deleted) {
+        legacyDemoToSoftDelete.set(id, {
+          id,
+          deletedAt: Date.now(),
+          name: parsed.product.name,
+          barcode: parsed.product.barcode
+        });
+      }
+      remoteActive.delete(id);
+      remoteDeleted.set(id, Date.now());
+      continue;
+    }
+
     if (parsed.deleted) {
       const prevDelTs = remoteDeleted.get(id) ?? 0;
       if (parsed.updatedAt >= prevDelTs) {
@@ -364,11 +381,15 @@ export function mergeLocalAndSupabaseProducts(params: {
 
   const mergedProducts: Product[] = [];
   const productsToPush: Product[] = [];
-  const deletedToPush: DeletedProductSnapshot[] = [];
-  const newlyDeletedIds: string[] = [];
+  const deletedToPush: DeletedProductSnapshot[] = Array.from(legacyDemoToSoftDelete.values());
+  const newlyDeletedIds: string[] = Array.from(legacyDemoToSoftDelete.keys());
   const clearedLocalDeletedIds: string[] = [];
 
   for (const id of allIds) {
+    if (legacyDemoToSoftDelete.has(id)) {
+      continue;
+    }
+
     const localProd = localMap.get(id);
     const localDel = localDeleted.get(id);
     const remProd = remoteActive.get(id);

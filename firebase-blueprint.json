@@ -392,6 +392,82 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PublicCatalog": {
+      "title": "PublicCatalog",
+      "description": "Publicly readable storefront catalog snapshot synced from Kadi POS containing only showcase products (name, image, price, stock quantity, unitType, categoryId) without private POS sales, customer PII, or cost prices.",
+      "type": "object",
+      "properties": {
+        "storeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Public storefront display name."
+        },
+        "storeAddress": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional public storefront address."
+        },
+        "storePhone": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional store WhatsApp/contact phone."
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Currency symbol or code displayed on prices (e.g. MAD, د.م)."
+        },
+        "categories": {
+          "type": "array",
+          "description": "Public categories list (max 200)."
+        },
+        "products": {
+          "type": "array",
+          "description": "Public storefront products with id, name, nameEn, categoryId, price, stock, unitType, image, color (max 2500)."
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Whether the catalog is visible to public website visitors."
+        },
+        "sourceDocId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Source kadi_pos document ID."
+        },
+        "sourceLastUpdated": {
+          "type": "number",
+          "description": "Epoch ms timestamp of the source Kadi POS store state."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase UID of the store owner."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server last-updated timestamp."
+        }
+      },
+      "required": [
+        "storeName",
+        "currency",
+        "categories",
+        "products",
+        "isPublished",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -418,6 +494,12 @@
         "$ref": "#/entities/InvoiceScan"
       },
       "description": "Scanned purchase invoice metadata linking the returned Google Drive File ID with invoice number, vendor name, date, and the authenticated user's account."
+    },
+    "/public_catalog/{catalogId}": {
+      "schema": {
+        "$ref": "#/entities/PublicCatalog"
+      },
+      "description": "Publicly readable storefront catalog synchronized by the merchant from Kadi POS for the standalone website."
     }
   }
 }

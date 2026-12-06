@@ -1,0 +1,505 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Unsubscribe,
+  where
+} from 'firebase/firestore';
+import { User } from 'firebase/auth';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  StorefrontCatalog,
+  StorefrontCategory,
+  StorefrontProduct,
+  StorefrontUnitType
+} from './types';
+import { isLegacyDefaultDemoProduct } from '../utils/defaultProductsCleanup';
+
+const KADI_POS_COLLECTION = 'kadi_pos';
+const PUBLIC_CATALOG_COLLECTION = 'public_catalog';
+const DEFAULT_PUBLIC_CATALOG_ID = 'main';
+
+const CURRENCY_LABELS: Record<string, string> = {
+  MAD: 'د.م',
+  SAR: 'ر.س',
+  AED: 'د.إ',
+  KWD: 'د.ك',
+  USD: '$',
+  EUR: '€'
+};
+
+export function resolveCurrencyLabel(rawCurrency?: string): string {
+  const code = (rawCurrency || '').trim().toUpperCase();
+  if (!code) return 'د.م';
+  return CURRENCY_LABELS[code] || rawCurrency!.trim().slice(0, 16);
+}
+
+export function formatUnitLabel(unit?: StorefrontUnitType): string {
+  switch (unit) {
+    case 'kg':
+      return 'كغ';
+    case 'gram':
+      return 'غ';
+    case 'liter':
+      return 'لتر';
+    case 'box':
+      return 'كرتون';
+    case 'piece':
+    default:
+      return 'حبة';
+  }
+}
+
+export function isValidFirestoreId(id: string): boolean {
+  return /^[a-zA-Z0-9_\-]{1,128}$/.test((id || '').trim());
+}
+
+function sanitizeUnitType(raw: unknown): StorefrontUnitType {
+  if (raw === 'kg' || raw === 'gram' || raw === 'liter' || raw === 'box' || raw === 'piece') {
+    return raw;
+  }
+  return 'piece';
+}
+
+function mapRawProducts(rawProducts: unknown): StorefrontProduct[] {
+  if (!Array.isArray(rawProducts)) return [];
+  const out: StorefrontProduct[] = [];
+
+  for (const item of rawProducts.slice(0, 2500)) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Record<string, unknown>;
+    const id = typeof p.id === 'string' ? p.id.trim().slice(0, 128) : '';
+    const name = typeof p.name === 'string' ? p.name.trim().slice(0, 160) : '';
+    const nameEn = typeof p.nameEn === 'string' ? p.nameEn.trim().slice(0, 160) : '';
+    if (!id || !name || isLegacyDefaultDemoProduct({ name, nameEn })) continue;
+
+    const priceNum = Number(p.price);
+    const stockNum = Number(p.stock);
+    const imageStr = typeof p.image === 'string' ? p.image.trim() : undefined;
+
+    const variants = Array.isArray(p.variants)
+      ? p.variants
+          .slice(0, 20)
+          .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === 'object'))
+          .map((v) => ({
+            id: typeof v.id === 'string' ? v.id.slice(0, 80) : '',
+            name: typeof v.name === 'string' ? v.name.slice(0, 100) : '',
+            price: Number.isFinite(Number(v.price)) ? Number(v.price) : 0,
+            stock: Number.isFinite(Number(v.stock)) ? Number(v.stock) : 0
+          }))
+          .filter((v) => v.id && v.name)
+      : undefined;
+
+    out.push({
+      id,
+      name,
+      ...(typeof p.nameEn === 'string' && p.nameEn.trim()
+        ? { nameEn: p.nameEn.trim().slice(0, 160) }
+        : {}),
+      categoryId:
+        typeof p.categoryId === 'string' && p.categoryId.trim()
+          ? p.categoryId.trim().slice(0, 128)
+          : 'general',
+      price: Number.isFinite(priceNum) && priceNum >= 0 ? Number(priceNum.toFixed(2)) : 0,
+      stock: Number.isFinite(stockNum) ? Number(stockNum.toFixed(3)) : 0,
+      unitType: sanitizeUnitType(p.unitType),
+      ...(imageStr && imageStr.length <= 200000 ? { image: imageStr } : {}),
+      ...(typeof p.color === 'string' && p.color.trim() ? { color: p.color.trim().slice(0, 32) } : {}),
+      ...(variants && variants.length > 0 ? { variants } : {}),
+      ...(Number.isFinite(Number(p.updatedAt)) ? { updatedAt: Number(p.updatedAt) } : {})
+    });
+  }
+
+  return out;
+}
+
+function mapRawCategories(rawCategories: unknown): StorefrontCategory[] {
+  if (!Array.isArray(rawCategories)) return [];
+  const out: StorefrontCategory[] = [];
+
+  for (const item of rawCategories.slice(0, 200)) {
+    if (!item || typeof item !== 'object') continue;
+    const c = item as Record<string, unknown>;
+    const id = typeof c.id === 'string' ? c.id.trim().slice(0, 128) : '';
+    const name = typeof c.name === 'string' ? c.name.trim().slice(0, 120) : '';
+    if (!id || !name) continue;
+    out.push({
+      id,
+      name,
+      ...(typeof c.nameEn === 'string' && c.nameEn.trim()
+        ? { nameEn: c.nameEn.trim().slice(0, 120) }
+        : {}),
+      ...(typeof c.color === 'string' && c.color.trim() ? { color: c.color.trim().slice(0, 32) } : {})
+    });
+  }
+
+  return out;
+}
+
+function parseKadiPosStoreToCatalog(
+  docId: string,
+  data: Record<string, unknown>
+): StorefrontCatalog {
+  const settings =
+    data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)
+      ? (data.settings as Record<string, unknown>)
+      : {};
+
+  const storeName =
+    typeof settings.storeName === 'string' && settings.storeName.trim()
+      ? settings.storeName.trim().slice(0, 160)
+      : 'متجر كادي';
+
+  const storeAddress =
+    typeof settings.storeAddress === 'string' && settings.storeAddress.trim()
+      ? settings.storeAddress.trim().slice(0, 240)
+      : undefined;
+
+  const storePhone =
+    typeof settings.storePhone === 'string' && settings.storePhone.trim()
+      ? settings.storePhone.trim().slice(0, 40)
+      : undefined;
+
+  return {
+    catalogId: docId,
+    storeName,
+    ...(storeAddress ? { storeAddress } : {}),
+    ...(storePhone ? { storePhone } : {}),
+    currency: resolveCurrencyLabel(typeof settings.currency === 'string' ? settings.currency : undefined),
+    categories: mapRawCategories(data.categories),
+    products: mapRawProducts(data.products),
+    sourceDocId: docId,
+    sourceLastUpdated: Number.isFinite(Number(data.lastUpdated)) ? Number(data.lastUpdated) : 0,
+    isPublished: true,
+    ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : undefined
+  };
+}
+
+function parsePublicCatalogDoc(
+  catalogId: string,
+  data: Record<string, unknown>
+): StorefrontCatalog {
+  return {
+    catalogId,
+    storeName:
+      typeof data.storeName === 'string' && data.storeName.trim()
+        ? data.storeName.trim().slice(0, 160)
+        : 'متجر كادي',
+    ...(typeof data.storeAddress === 'string' && data.storeAddress.trim()
+      ? { storeAddress: data.storeAddress.trim().slice(0, 240) }
+      : {}),
+    ...(typeof data.storePhone === 'string' && data.storePhone.trim()
+      ? { storePhone: data.storePhone.trim().slice(0, 40) }
+      : {}),
+    currency:
+      typeof data.currency === 'string' && data.currency.trim()
+        ? resolveCurrencyLabel(data.currency)
+        : 'د.م',
+    categories: mapRawCategories(data.categories),
+    products: mapRawProducts(data.products),
+    sourceDocId: typeof data.sourceDocId === 'string' ? data.sourceDocId : catalogId,
+    sourceLastUpdated: Number.isFinite(Number(data.sourceLastUpdated))
+      ? Number(data.sourceLastUpdated)
+      : 0,
+    isPublished: data.isPublished !== false,
+    ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : undefined
+  };
+}
+
+/**
+ * Subscribe to the merchant's live Kadi POS store document in Firestore when signed in.
+ * Checks `kadi_pos/store_<uid>` first, then queries owned stores, then `kadi_pos/store` fallback.
+ */
+export async function resolveOwnerKadiPosDocId(user: User): Promise<string | null> {
+  const perUserId = `store_${user.uid}`;
+  if (isValidFirestoreId(perUserId)) {
+    const perUserPath = `${KADI_POS_COLLECTION}/${perUserId}`;
+    try {
+      const snap = await getDoc(doc(db, KADI_POS_COLLECTION, perUserId));
+      if (snap.exists()) {
+        return perUserId;
+      }
+    } catch (error) {
+      // Only throw hard permission error if it's not a missing doc
+      const code = (error as { code?: string })?.code || '';
+      if (code && code !== 'not-found' && code !== 'permission-denied') {
+        handleFirestoreError(error, OperationType.GET, perUserPath);
+      }
+    }
+  }
+
+  // Query owned documents in kadi_pos (bounded)
+  const listPath = KADI_POS_COLLECTION;
+  try {
+    const q = query(
+      collection(db, KADI_POS_COLLECTION),
+      where('ownerUid', '==', user.uid),
+      limit(5)
+    );
+    const snaps = await getDocs(q);
+    if (!snaps.empty) {
+      return snaps.docs[0].id;
+    }
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    if (code && code !== 'permission-denied') {
+      handleFirestoreError(error, OperationType.LIST, listPath);
+    }
+  }
+
+  // Fallback to legacy shared `kadi_pos/store` if this user is an operator
+  const legacyPath = `${KADI_POS_COLLECTION}/store`;
+  try {
+    const legacySnap = await getDoc(doc(db, KADI_POS_COLLECTION, 'store'));
+    if (legacySnap.exists()) {
+      return 'store';
+    }
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    if (code && code !== 'permission-denied' && code !== 'not-found') {
+      handleFirestoreError(error, OperationType.GET, legacyPath);
+    }
+  }
+
+  return null;
+}
+
+export function subscribeOwnerKadiPosCatalog(
+  docId: string,
+  onData: (catalog: StorefrontCatalog | null) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const cleanId = isValidFirestoreId(docId) ? docId : 'store';
+  const targetPath = `${KADI_POS_COLLECTION}/${cleanId}`;
+  const docRef = doc(db, KADI_POS_COLLECTION, cleanId);
+
+  return onSnapshot(
+    docRef,
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData(null);
+        return;
+      }
+      const catalog = parseKadiPosStoreToCatalog(
+        snapshot.id,
+        snapshot.data() as Record<string, unknown>
+      );
+      onData(catalog);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, targetPath);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(error)));
+      }
+    }
+  );
+}
+
+/**
+ * Fetch the publicly published storefront catalog from Firestore (`public_catalog`).
+ * Works for any website visitor without requiring login.
+ */
+export async function fetchPublicStorefrontCatalog(
+  requestedCatalogId?: string | null
+): Promise<StorefrontCatalog | null> {
+  const candidateId =
+    requestedCatalogId && isValidFirestoreId(requestedCatalogId)
+      ? requestedCatalogId.trim()
+      : DEFAULT_PUBLIC_CATALOG_ID;
+
+  const targetPath = `${PUBLIC_CATALOG_COLLECTION}/${candidateId}`;
+  try {
+    const directSnap = await getDoc(doc(db, PUBLIC_CATALOG_COLLECTION, candidateId));
+    if (directSnap.exists()) {
+      const parsed = parsePublicCatalogDoc(
+        directSnap.id,
+        directSnap.data() as Record<string, unknown>
+      );
+      if (parsed.isPublished) {
+        return parsed;
+      }
+    }
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    if (code !== 'permission-denied' && code !== 'not-found') {
+      handleFirestoreError(error, OperationType.GET, targetPath);
+    }
+  }
+
+  // Fallback: query latest published catalog (bounded to 1)
+  try {
+    const q = query(
+      collection(db, PUBLIC_CATALOG_COLLECTION),
+      where('isPublished', '==', true),
+      limit(1)
+    );
+    const listSnap = await getDocs(q);
+    if (!listSnap.empty) {
+      const first = listSnap.docs[0];
+      return parsePublicCatalogDoc(first.id, first.data() as Record<string, unknown>);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, PUBLIC_CATALOG_COLLECTION);
+  }
+
+  return null;
+}
+
+export function subscribePublicStorefrontCatalog(
+  catalogId: string,
+  onData: (catalog: StorefrontCatalog | null) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const cleanId = isValidFirestoreId(catalogId) ? catalogId : DEFAULT_PUBLIC_CATALOG_ID;
+  const targetPath = `${PUBLIC_CATALOG_COLLECTION}/${cleanId}`;
+  return onSnapshot(
+    doc(db, PUBLIC_CATALOG_COLLECTION, cleanId),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData(null);
+        return;
+      }
+      const parsed = parsePublicCatalogDoc(
+        snapshot.id,
+        snapshot.data() as Record<string, unknown>
+      );
+      onData(parsed);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, targetPath);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(error)));
+      }
+    }
+  );
+}
+
+/**
+ * Compact products if large base64 data URIs push payload near Firestore's 1MB document limit.
+ */
+function compactCatalogProductsForPublish(products: StorefrontProduct[]): StorefrontProduct[] {
+  const sanitized = products
+    .filter((p) => !isLegacyDefaultDemoProduct(p))
+    .slice(0, 2500)
+    .map((p) => {
+    const out: Record<string, unknown> = {
+      id: p.id,
+      name: p.name.slice(0, 160),
+      categoryId: p.categoryId.slice(0, 128),
+      price: Number.isFinite(p.price) ? Number(p.price.toFixed(2)) : 0,
+      stock: Number.isFinite(p.stock) ? Number(p.stock.toFixed(3)) : 0,
+      unitType: p.unitType
+    };
+    if (p.nameEn) out.nameEn = p.nameEn.slice(0, 160);
+    if (p.color) out.color = p.color.slice(0, 32);
+    if (p.variants && p.variants.length > 0) out.variants = p.variants;
+    if (typeof p.updatedAt === 'number') out.updatedAt = p.updatedAt;
+    if (p.image) out.image = p.image;
+    return out as unknown as StorefrontProduct;
+  });
+
+  const approxBytes = JSON.stringify(sanitized).length;
+  if (approxBytes <= 820_000) {
+    return sanitized;
+  }
+
+  // Strip large inline data URIs if document nears 1MB cap while keeping URL images
+  return sanitized.map((p) => {
+    if (p.image && p.image.startsWith('data:') && p.image.length > 2500) {
+      const { image: _dropped, ...rest } = p;
+      return rest;
+    }
+    return p;
+  });
+}
+
+/**
+ * Publish sanitized storefront products (photo, price, quantity, categories, store info)
+ * into `/public_catalog/{catalogId}` so public website visitors can browse them from Firestore.
+ */
+export async function publishCatalogSnapshot(params: {
+  user: User;
+  catalog: StorefrontCatalog;
+  catalogId?: string;
+}): Promise<string> {
+  const targetId =
+    params.catalogId && isValidFirestoreId(params.catalogId)
+      ? params.catalogId
+      : DEFAULT_PUBLIC_CATALOG_ID;
+  const targetPath = `${PUBLIC_CATALOG_COLLECTION}/${targetId}`;
+  const docRef = doc(db, PUBLIC_CATALOG_COLLECTION, targetId);
+
+  const compactProducts = compactCatalogProductsForPublish(params.catalog.products);
+  const compactCategories = params.catalog.categories.slice(0, 200).map((c) => ({
+    id: c.id.slice(0, 128),
+    name: c.name.slice(0, 120),
+    ...(c.nameEn ? { nameEn: c.nameEn.slice(0, 120) } : {}),
+    ...(c.color ? { color: c.color.slice(0, 32) } : {})
+  }));
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Record<string, unknown>;
+      // Only update if owned by this user; otherwise write to owner-scoped doc ID
+      if (existingData.ownerUid && existingData.ownerUid !== params.user.uid) {
+        const scopedId = `store_${params.user.uid}`;
+        return publishCatalogSnapshot({ ...params, catalogId: scopedId });
+      }
+
+      const updatePayload: Record<string, unknown> = {
+        storeName: (params.catalog.storeName || 'متجر كادي').slice(0, 160),
+        currency: (params.catalog.currency || 'د.م').slice(0, 16),
+        categories: compactCategories,
+        products: compactProducts,
+        isPublished: true,
+        sourceDocId: params.catalog.sourceDocId.slice(0, 128),
+        sourceLastUpdated: params.catalog.sourceLastUpdated || Date.now(),
+        ownerUid: existingData.ownerUid,
+        createdAt: existingData.createdAt,
+        updatedAt: serverTimestamp()
+      };
+      if (params.catalog.storeAddress) {
+        updatePayload.storeAddress = params.catalog.storeAddress.slice(0, 240);
+      }
+      if (params.catalog.storePhone) {
+        updatePayload.storePhone = params.catalog.storePhone.slice(0, 40);
+      }
+
+      await setDoc(docRef, updatePayload, { merge: false });
+      return targetId;
+    }
+
+    const createPayload: Record<string, unknown> = {
+      storeName: (params.catalog.storeName || 'متجر كادي').slice(0, 160),
+      currency: (params.catalog.currency || 'د.م').slice(0, 16),
+      categories: compactCategories,
+      products: compactProducts,
+      isPublished: true,
+      sourceDocId: params.catalog.sourceDocId.slice(0, 128),
+      sourceLastUpdated: params.catalog.sourceLastUpdated || Date.now(),
+      ownerUid: params.user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (params.catalog.storeAddress) {
+      createPayload.storeAddress = params.catalog.storeAddress.slice(0, 240);
+    }
+    if (params.catalog.storePhone) {
+      createPayload.storePhone = params.catalog.storePhone.slice(0, 40);
+    }
+
+    await setDoc(docRef, createPayload);
+    return targetId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, targetPath);
+  }
+}

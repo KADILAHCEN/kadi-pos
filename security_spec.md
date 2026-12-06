@@ -46,3 +46,8 @@
 - `/kadi_pos/{docId}/archives/{archiveId}` stores monthly archive snapshots (`monthKey` matching `YYYY-MM`, `sales <= 1500`, `expenses <= 600`, `supplierInvoices <= 500`, `shifts <= 150`).
 - Single-doc reads (`get`) on `/archives/{archiveId}` require the Master Gate (`isStoreOperator(storeParent(docId))`); `list` is strictly scoped by `existing().ownerUid == request.auth.uid`; writes (`create`, `update`, `delete`) require `isStoreOwner(storeParent(docId))` with immutable `ownerUid` and `archivedAt == request.time` / `updatedAt == request.time`.
 
+## 6. Public Storefront Catalog (`/public_catalog/{catalogId}`) Invariants & Threat Checks
+- `/public_catalog/{catalogId}` stores ONLY public storefront showcase fields (`storeName`, `storeAddress`, `storePhone`, `currency`, `categories <= 200`, `products <= 2500`, `isPublished`, `sourceDocId`, `sourceLastUpdated`, `ownerUid`, `createdAt`, `updatedAt`) with zero customer PII, sales, cash, cost prices, or staff credentials.
+- Public visitors may read (`get` / `list`) ONLY documents where `isPublished == true`; unpublished drafts are readable exclusively by the verified owner (`existing().ownerUid == request.auth.uid`).
+- All writes (`create`, `update`, `delete`) require a verified Google account (`request.auth.token.email_verified == true`), `isValidId(catalogId)`, strict `hasAll` + `hasOnly` validation (`isValidPublicCatalog`), immutable `ownerUid` and `createdAt`, and server timestamp verification (`request.time`).
+- Adversarial payloads rejected (`PERMISSION_DENIED`): unauthenticated write, spoofing `ownerUid`, updating another merchant's catalog, ghost field injection (`isAdmin: true`), oversized product/category arrays, or querying unpublished catalogs as an unauthenticated visitor.

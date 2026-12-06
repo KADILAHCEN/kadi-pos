@@ -493,7 +493,7 @@ export function isRemoteProductImage(src?: string | null): boolean {
   return isHttpUrl(src);
 }
 
-const DELETED_SNAPSHOTS_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const DELETED_SNAPSHOTS_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 
 export async function loadDeletedProductSnapshotsFromKadiDB(): Promise<
   Record<string, DeletedProductSnapshot>
@@ -533,7 +533,7 @@ export async function recordDeletedProductSnapshotInKadiDB(
   };
   const entries = Object.entries(current)
     .sort((a, b) => b[1].deletedAt - a[1].deletedAt)
-    .slice(0, 1000);
+    .slice(0, 2500);
   const next = Object.fromEntries(entries);
   await setProductsDBMeta(PRODUCTS_DB_META_KEYS.DELETED_TOMBSTONES_V1, next);
   return next;

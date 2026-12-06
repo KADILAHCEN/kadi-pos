@@ -1,0 +1,48 @@
+export type StorefrontUnitType = 'piece' | 'kg' | 'gram' | 'liter' | 'box';
+
+export interface StorefrontVariant {
+  id: string;
+  name: string;
+  price: number;
+  stock: number;
+}
+
+export interface StorefrontProduct {
+  id: string;
+  name: string;
+  nameEn?: string;
+  categoryId: string;
+  price: number;
+  stock: number;
+  unitType: StorefrontUnitType;
+  image?: string;
+  color?: string;
+  variants?: StorefrontVariant[];
+  updatedAt?: number;
+}
+
+export interface StorefrontCategory {
+  id: string;
+  name: string;
+  nameEn?: string;
+  color?: string;
+}
+
+export interface StorefrontCatalog {
+  catalogId: string;
+  storeName: string;
+  storeAddress?: string;
+  storePhone?: string;
+  currency: string;
+  categories: StorefrontCategory[];
+  products: StorefrontProduct[];
+  sourceDocId: string;
+  sourceLastUpdated: number;
+  isPublished: boolean;
+  ownerUid?: string;
+}
+
+export interface CartSelectionItem {
+  product: StorefrontProduct;
+  quantity: number;
+}

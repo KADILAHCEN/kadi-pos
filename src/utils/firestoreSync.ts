@@ -35,6 +35,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { safeLocalStorageSet } from './storage';
 import { RemiseBoxData, RemiseHistoryEntry, RemiseWallet } from './remiseVault';
+import { isLegacyDefaultDemoProduct, mergeProductTombstones } from './defaultProductsCleanup';
 
 export const FIRESTORE_COLLECTION = 'kadi_pos';
 export const FIRESTORE_STORE_DOC_ID = 'store';
@@ -103,6 +104,7 @@ export interface DeletedProductTombstones {
 export interface MergeStoreOptions {
   previouslySyncedProductIds?: Set<string>;
   locallyDeleted?: DeletedProductTombstones;
+  kadiDeletedSnapshots?: Record<string, { id: string; deletedAt: number; barcode?: string }>;
   locallyDeletedCustomers?: Record<string, number>;
   locallyDeletedCreditTxs?: Record<string, number>;
   locallyDeletedOrders?: Record<string, number>;
@@ -426,13 +428,14 @@ export function clearPendingCloudSyncFlag(): void {
 }
 
 const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const PRODUCT_TOMBSTONE_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 
 export function loadDeletedProductTombstones(): DeletedProductTombstones {
   try {
     const raw = localStorage.getItem(DELETED_PRODUCTS_TOMBSTONE_KEY);
     if (!raw) return { byId: {}, byBarcode: {} };
     const parsed = JSON.parse(raw) as Partial<DeletedProductTombstones>;
-    const cutoff = Date.now() - TOMBSTONE_TTL_MS;
+    const cutoff = Date.now() - PRODUCT_TOMBSTONE_TTL_MS;
     const byId: Record<string, number> = {};
     const byBarcode: Record<string, number> = {};
 
@@ -467,7 +470,7 @@ export function recordDeletedProductTombstone(
   }
 
   const trimMap = (rec: Record<string, number>): Record<string, number> => {
-    const entries = Object.entries(rec).sort((a, b) => b[1] - a[1]).slice(0, 500);
+    const entries = Object.entries(rec).sort((a, b) => b[1] - a[1]).slice(0, 2500);
     return Object.fromEntries(entries);
   };
 
@@ -980,25 +983,41 @@ export function mergePosStoreData(
   options?: MergeStoreOptions
 ): LocalStoreSyncPayload {
   const remoteIsNewerStore = (remote.lastUpdated || 0) >= (local.lastUpdated || 0);
-  const tombstones = options?.locallyDeleted ?? loadDeletedProductTombstones();
+  const baseTombstones = options?.locallyDeleted ?? loadDeletedProductTombstones();
+  const tombstones = options?.kadiDeletedSnapshots
+    ? mergeProductTombstones(baseTombstones, options.kadiDeletedSnapshots)
+    : baseTombstones;
   const knownCloudIds = options?.previouslySyncedProductIds;
 
-  // 1. Merge Products by ID (respecting both local deletions & remote deletions)
+  // 1. Merge Products by ID (respecting both local deletions, remote deletions & legacy demo purge)
   const localProductMap = new Map<string, Product>();
-  local.products.forEach((p) => localProductMap.set(p.id, p));
+  local.products.forEach((p) => {
+    if (!isLegacyDefaultDemoProduct(p)) {
+      localProductMap.set(p.id, p);
+    }
+  });
 
   const remoteProductMap = new Map<string, Product>();
-  remote.products.forEach((p) => remoteProductMap.set(p.id, p));
+  remote.products.forEach((p) => {
+    if (!isLegacyDefaultDemoProduct(p)) {
+      remoteProductMap.set(p.id, p);
+    }
+  });
 
   const mergedProductsMap = new Map<string, Product>();
 
   remote.products.forEach((rp) => {
+    if (isLegacyDefaultDemoProduct(rp)) {
+      return;
+    }
     const cleanBc = (rp.barcode || '').trim().toLowerCase();
     const localDelTs = Math.max(
       tombstones.byId[rp.id] || 0,
       cleanBc ? tombstones.byBarcode[cleanBc] || 0 : 0
     );
-    const remoteItemTs = rp.updatedAt || remote.lastUpdated || 0;
+    // Use ONLY item-level updatedAt for deletion comparison; never let a sale/shift heartbeat
+    // bumping remote.lastUpdated resurrect a deleted product!
+    const remoteItemTs = Number(rp.updatedAt) || 0;
     if (localDelTs > 0 && localDelTs >= remoteItemTs) {
       return;
     }
@@ -1024,6 +1043,7 @@ export function mergePosStoreData(
     remote.products.length >= 200 || remote.products.length === 0;
 
   local.products.forEach((lp) => {
+    if (isLegacyDefaultDemoProduct(lp)) return;
     if (mergedProductsMap.has(lp.id) || remoteProductMap.has(lp.id)) return;
 
     const cleanBc = (lp.barcode || '').trim().toLowerCase();
@@ -1638,6 +1658,7 @@ export async function pushMergedStoreToFirestore(params: {
   online?: boolean;
   storeDocId?: string;
   overwriteRemoteStore?: boolean;
+  kadiDeletedSnapshots?: Record<string, { id: string; deletedAt: number; barcode?: string }>;
 }): Promise<FirestoreStoreDocument> {
   const {
     user,
@@ -1649,7 +1670,8 @@ export async function pushMergedStoreToFirestore(params: {
     activityLabel,
     online = true,
     storeDocId,
-    overwriteRemoteStore = false
+    overwriteRemoteStore = false,
+    kadiDeletedSnapshots
   } = params;
 
   const targetDocId =
@@ -1680,11 +1702,15 @@ export async function pushMergedStoreToFirestore(params: {
           ? mergePosStoreData(localPayload, baseRemote, {
               previouslySyncedProductIds: knownCloudIds,
               locallyDeleted: loadDeletedProductTombstones(),
+              kadiDeletedSnapshots,
               locallyDeletedCustomers: loadDeletedCustomerTombstones(),
               locallyDeletedCreditTxs: loadDeletedCreditTxTombstones(),
               locallyDeletedOrders: loadDeletedOrderTombstones()
             })
-          : localPayload;
+          : {
+              ...localPayload,
+              products: localPayload.products.filter((p) => !isLegacyDefaultDemoProduct(p))
+            };
 
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
