@@ -1187,6 +1187,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
                   <div className="relative aspect-4/3 w-full rounded-xl overflow-hidden mb-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-100 dark:border-slate-800">
                     <ProductImageThumb
                       src={prod.image}
+                      productId={prod.id}
                       alt={prod.name}
                       color={prod.color || '#059669'}
                       fallbackIcon={<Tag className="w-6 h-6 opacity-75" />}

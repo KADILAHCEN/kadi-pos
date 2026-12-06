@@ -110,6 +110,10 @@ import {
   applyVaultRemovalInMemory,
   purgeProductImageFromVault,
   hydrateProductsWithImageVault,
+  ensureProductImageCachedOffline,
+  getMemoryCachedProductImage,
+  loadCachedProductImageFromIDB,
+  primeProductImageMemoryCache,
   ProductImagesVault,
   isAppBootstrappedInIDB,
   markAppBootstrappedInIDB
@@ -127,6 +131,7 @@ import {
   STORE_INIT_FLAG_KEYS
 } from '../utils/offlineFirst';
 import { getProductImageFingerprint, normalizeProductImageSrc } from '../utils/productImages';
+import { estimateDataUrlBytes, MAX_PRODUCT_IMAGE_BYTES } from '../utils/imageUtils';
 import { getExpenseCategoryLabel, getLocalTodayYMD } from '../utils/expenses';
 import { addBatchFefo, deductStockFefo } from '../utils/fefoBatches';
 import { matchEntityByName } from '../utils/darijaVoiceParser';
@@ -1542,6 +1547,69 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     void saveProductsToIndexedDB(nextProducts);
   };
 
+  const cachingProductIdsRef = useRef<Set<string>>(new Set());
+
+  const scheduleProductImageOfflineCache = (
+    productId: string,
+    rawSrc?: string,
+    updatedAt?: number
+  ) => {
+    const cleanSrc = normalizeProductImageSrc(rawSrc);
+    if (!productId || !cleanSrc) return;
+
+    const applyLocalImageToStore = (localDataUrl: string) => {
+      if (!localDataUrl || !localDataUrl.startsWith('data:image/')) return;
+      const vaultEntry = productImagesVaultRef.current[productId];
+      if (vaultEntry?.deletedAt && (!updatedAt || vaultEntry.deletedAt >= updatedAt)) {
+        return;
+      }
+      const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
+        { productId, image: localDataUrl, updatedAt: updatedAt || Date.now() }
+      ]);
+      if (changed) {
+        productImagesVaultRef.current = nextVault;
+        void saveProductImagesVault(nextVault);
+      }
+      setProducts((prev) => {
+        let modified = false;
+        const next = prev.map((p) => {
+          if (p.id !== productId) return p;
+          if (p.image === localDataUrl) return p;
+          if (!p.image) return p; // Respect if user subsequently deleted image
+          modified = true;
+          return { ...p, image: localDataUrl };
+        });
+        if (!modified) return prev;
+        persistProductsNow(next);
+        return next;
+      });
+    };
+
+    if (
+      cleanSrc.startsWith('data:image/') &&
+      estimateDataUrlBytes(cleanSrc) <= MAX_PRODUCT_IMAGE_BYTES
+    ) {
+      applyLocalImageToStore(cleanSrc);
+      return;
+    }
+    if (cachingProductIdsRef.current.has(productId)) return;
+    cachingProductIdsRef.current.add(productId);
+
+    void ensureProductImageCachedOffline({
+      productId,
+      src: cleanSrc,
+      updatedAt
+    })
+      .then((localDataUrl) => {
+        if (localDataUrl) {
+          applyLocalImageToStore(localDataUrl);
+        }
+      })
+      .finally(() => {
+        cachingProductIdsRef.current.delete(productId);
+      });
+  };
+
   useEffect(() => {
     // Request OS persistent storage so phone/Android doesn't evict IndexedDB under pressure
     void requestPersistentStorage();
@@ -1681,6 +1749,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             resolvedProducts = localCloudBackup.products;
           }
           const hydratedProducts = hydrateProductsWithImageVault(resolvedProducts, loadedVault);
+          primeProductImageMemoryCache(loadedVault);
           const vaultEntries = hydratedProducts
             .filter((p) => Boolean(p && p.id && p.image))
             .map((p) => ({
@@ -1697,9 +1766,33 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           }
           setProducts(hydratedProducts);
           saveProductsMirrorToLocalStorage(hydratedProducts);
-          if (dbProducts === null || (hydratedProducts.length > 0 && dbProducts.length === 0)) {
+          if (
+            dbProducts === null ||
+            hydratedProducts !== resolvedProducts ||
+            (hydratedProducts.length > 0 && dbProducts.length === 0)
+          ) {
             void saveProductsToIndexedDB(hydratedProducts);
           }
+
+          // Upgrade any products with external URLs / oversized images into <=300x300 <100KB IndexedDB copies
+          void (async () => {
+            const pendingUpgrade = hydratedProducts.filter(
+              (p) =>
+                p.image &&
+                (/^https?:\/\//i.test(p.image) ||
+                  (p.image.startsWith('data:image/') &&
+                    estimateDataUrlBytes(p.image) > MAX_PRODUCT_IMAGE_BYTES))
+            );
+            for (const prod of pendingUpgrade) {
+              if (cancelled) break;
+              const cachedFromIdb = await loadCachedProductImageFromIDB(prod.id, prod.image);
+              if (cachedFromIdb && cachedFromIdb !== prod.image) {
+                scheduleProductImageOfflineCache(prod.id, cachedFromIdb, prod.updatedAt);
+              } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+                scheduleProductImageOfflineCache(prod.id, prod.image, prod.updatedAt);
+              }
+            }
+          })();
 
           let resolvedCats: Category[] = [];
           if (dbCats !== null && dbCats.length > 0) {
@@ -1928,22 +2021,27 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
     const nowTs = Date.now();
-    const normalizedImage = normalizeProductImageSrc(productData.image);
+    const rawNormalizedImage = normalizeProductImageSrc(productData.image);
+    const cachedImmediateImage = rawNormalizedImage
+      ? getMemoryCachedProductImage(undefined, rawNormalizedImage) || rawNormalizedImage
+      : undefined;
     const newProduct: Product = {
       ...productData,
-      image: normalizedImage,
+      image: cachedImmediateImage,
       id: `prod-${nowTs}`,
       updatedAt: nowTs
     };
     clearDeletedProductTombstone(newProduct.id, newProduct.barcode);
-    if (normalizedImage) {
+    if (cachedImmediateImage) {
       const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
-        { productId: newProduct.id, image: normalizedImage, updatedAt: nowTs }
+        { productId: newProduct.id, image: cachedImmediateImage, updatedAt: nowTs }
       ]);
       if (changed) {
         productImagesVaultRef.current = nextVault;
         void saveProductImagesVault(nextVault);
       }
+      // Download/compress <= 300x300 < 100KB and persist locally in IndexedDB
+      scheduleProductImageOfflineCache(newProduct.id, cachedImmediateImage, nowTs);
     }
     setProducts((prev) => {
       const next = [newProduct, ...prev];
@@ -1961,8 +2059,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const prevProd = products.find((p) => p.id === id);
     const nowTs = Date.now();
     const hasExplicitImageField = Object.prototype.hasOwnProperty.call(updated, 'image');
-    const normalizedUpdatedImage = hasExplicitImageField
+    const rawUpdatedImage = hasExplicitImageField
       ? normalizeProductImageSrc(updated.image)
+      : undefined;
+    const normalizedUpdatedImage = rawUpdatedImage
+      ? getMemoryCachedProductImage(id, rawUpdatedImage) || rawUpdatedImage
       : undefined;
 
     if (hasExplicitImageField) {
@@ -1974,6 +2075,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           productImagesVaultRef.current = nextVault;
           void saveProductImagesVault(nextVault);
         }
+        scheduleProductImageOfflineCache(id, normalizedUpdatedImage, nowTs);
       } else {
         const nextVault = applyVaultRemovalInMemory(productImagesVaultRef.current, id, nowTs);
         productImagesVaultRef.current = nextVault;

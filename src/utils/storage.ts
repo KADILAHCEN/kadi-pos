@@ -6,6 +6,13 @@
 
 import { resolveProductImageUrl } from './productImages';
 import {
+  compressImageDataUrl,
+  estimateDataUrlBytes,
+  fetchAndCompressImageToDataUrl,
+  MAX_PRODUCT_IMAGE_BYTES,
+  MAX_PRODUCT_IMAGE_DIM
+} from './imageUtils';
+import {
   Product,
   Category,
   Order,
@@ -736,6 +743,241 @@ export interface ProductImageVaultEntry {
 export type ProductImagesVault = Record<string, ProductImageVaultEntry>;
 
 const PRODUCT_IMAGES_VAULT_KEY = 'kadi_pos_product_images_vault_v1';
+const PRODUCT_IMAGE_URL_CACHE_PREFIX = 'kadi_pos_img_url_v1:';
+
+const memoryProductImagesById = new Map<string, string>();
+const memoryImagesByUrl = new Map<string, string>();
+let vaultWriteQueue: Promise<boolean> = Promise.resolve(true);
+
+function isInlineDataImage(src?: string | null): boolean {
+  return typeof src === 'string' && src.trim().startsWith('data:image/');
+}
+
+function isRemoteHttpImage(src?: string | null): boolean {
+  return typeof src === 'string' && /^https?:\/\//i.test(src.trim());
+}
+
+function getUrlCacheKey(url: string): string {
+  return `${PRODUCT_IMAGE_URL_CACHE_PREFIX}${url.trim()}`;
+}
+
+export function primeProductImageMemoryCache(vault: ProductImagesVault): void {
+  for (const [productId, entry] of Object.entries(vault)) {
+    if (!productId || !entry) continue;
+    if (entry.deletedAt && (!entry.updatedAt || entry.deletedAt >= entry.updatedAt)) {
+      memoryProductImagesById.delete(productId);
+      continue;
+    }
+    const img = resolveProductImageUrl(entry.image);
+    if (isInlineDataImage(img)) {
+      memoryProductImagesById.set(productId, img);
+    }
+  }
+}
+
+export function getMemoryCachedProductImage(productId?: string, srcUrl?: string): string | null {
+  if (productId) {
+    const byId = memoryProductImagesById.get(productId);
+    if (byId && isInlineDataImage(byId)) return byId;
+  }
+  const cleanSrc = resolveProductImageUrl(srcUrl);
+  if (cleanSrc) {
+    if (isInlineDataImage(cleanSrc)) return cleanSrc;
+    const byUrl = memoryImagesByUrl.get(cleanSrc);
+    if (byUrl && isInlineDataImage(byUrl)) return byUrl;
+  }
+  return null;
+}
+
+export async function loadCachedProductImageFromIDB(
+  productId?: string,
+  srcUrl?: string
+): Promise<string | null> {
+  const memHit = getMemoryCachedProductImage(productId, srcUrl);
+  if (memHit) return memHit;
+
+  const cleanSrc = resolveProductImageUrl(srcUrl);
+
+  // 1. Check URL cache in IndexedDB KEYVAL first (works for any product/category/lookup URL)
+  if (cleanSrc && isRemoteHttpImage(cleanSrc)) {
+    try {
+      const cachedByUrl = await getKeyVal<string>(getUrlCacheKey(cleanSrc));
+      if (cachedByUrl && isInlineDataImage(cachedByUrl)) {
+        memoryImagesByUrl.set(cleanSrc, cachedByUrl);
+        if (productId) memoryProductImagesById.set(productId, cachedByUrl);
+        return cachedByUrl;
+      }
+    } catch {
+      // ignore IndexedDB lookup failure
+    }
+  }
+
+  // 2. Check ProductImagesVault in IndexedDB KEYVAL by productId
+  if (productId) {
+    try {
+      const vault = await loadProductImagesVault();
+      primeProductImageMemoryCache(vault);
+      const entry = vault[productId];
+      if (entry && (!entry.deletedAt || entry.updatedAt > entry.deletedAt)) {
+        const vaultImg = resolveProductImageUrl(entry.image);
+        if (isInlineDataImage(vaultImg)) {
+          memoryProductImagesById.set(productId, vaultImg);
+          if (cleanSrc && isRemoteHttpImage(cleanSrc)) {
+            memoryImagesByUrl.set(cleanSrc, vaultImg);
+          }
+          return vaultImg;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return null;
+}
+
+export async function saveCachedProductImageToIDB(params: {
+  productId?: string;
+  sourceUrl?: string;
+  dataUrl: string;
+  updatedAt?: number;
+}): Promise<string> {
+  let finalDataUrl = (params.dataUrl || '').trim();
+  if (!finalDataUrl) return '';
+
+  // Ensure <= 300x300 and < 100KB whenever possible
+  if (
+    isInlineDataImage(finalDataUrl) &&
+    estimateDataUrlBytes(finalDataUrl) > MAX_PRODUCT_IMAGE_BYTES
+  ) {
+    try {
+      const compressed = await compressImageDataUrl(
+        finalDataUrl,
+        MAX_PRODUCT_IMAGE_DIM,
+        MAX_PRODUCT_IMAGE_DIM,
+        0.65,
+        MAX_PRODUCT_IMAGE_BYTES
+      );
+      if (compressed && isInlineDataImage(compressed)) {
+        finalDataUrl = compressed;
+      }
+    } catch {
+      // keep existing dataUrl
+    }
+  }
+
+  const cleanSrc = resolveProductImageUrl(params.sourceUrl);
+  if (cleanSrc && isRemoteHttpImage(cleanSrc) && isInlineDataImage(finalDataUrl)) {
+    memoryImagesByUrl.set(cleanSrc, finalDataUrl);
+    try {
+      await setKeyVal(getUrlCacheKey(cleanSrc), finalDataUrl);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  if (params.productId && isInlineDataImage(finalDataUrl)) {
+    memoryProductImagesById.set(params.productId, finalDataUrl);
+    try {
+      await upsertProductImagesInVault([
+        {
+          productId: params.productId,
+          image: finalDataUrl,
+          updatedAt: params.updatedAt || Date.now()
+        }
+      ]);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  return finalDataUrl;
+}
+
+const inFlightEnsureImageCache = new Map<string, Promise<string | null>>();
+
+/**
+ * Offline-first image resolver & phone cache:
+ * 1. Always checks IndexedDB (phone storage) first.
+ * 2. Only fetches from the internet if NOT present in IndexedDB and device is online.
+ * 3. Compresses fetched/local images to max 300x300 & < 100KB and saves them to IndexedDB.
+ */
+export async function ensureProductImageCachedOffline(params: {
+  productId?: string;
+  src: string;
+  updatedAt?: number;
+}): Promise<string | null> {
+  const cleanSrc = resolveProductImageUrl(params.src);
+  if (!cleanSrc) return null;
+
+  // 1. Check IndexedDB first
+  const idbHit = await loadCachedProductImageFromIDB(params.productId, cleanSrc);
+  if (idbHit && estimateDataUrlBytes(idbHit) <= MAX_PRODUCT_IMAGE_BYTES) {
+    return idbHit;
+  }
+
+  // 2. If already an inline data image (or blob URL), compress <= 300x300 < 100KB & persist in IndexedDB
+  if (isInlineDataImage(cleanSrc) || cleanSrc.startsWith('blob:')) {
+    try {
+      const compressed = await compressImageDataUrl(
+        cleanSrc,
+        MAX_PRODUCT_IMAGE_DIM,
+        MAX_PRODUCT_IMAGE_DIM,
+        0.65,
+        MAX_PRODUCT_IMAGE_BYTES
+      );
+      const saved = await saveCachedProductImageToIDB({
+        productId: params.productId,
+        dataUrl: compressed || cleanSrc,
+        updatedAt: params.updatedAt
+      });
+      return saved || cleanSrc;
+    } catch {
+      if (isInlineDataImage(cleanSrc)) {
+        return saveCachedProductImageToIDB({
+          productId: params.productId,
+          dataUrl: cleanSrc,
+          updatedAt: params.updatedAt
+        });
+      }
+      return null;
+    }
+  }
+
+  // 3. Only hit network when image is missing from IndexedDB & device is online
+  if (!isRemoteHttpImage(cleanSrc) && !cleanSrc.startsWith('/')) {
+    return null;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && isRemoteHttpImage(cleanSrc)) {
+    return null;
+  }
+
+  const dedupeKey = `${params.productId || ''}|${cleanSrc}`;
+  const existingTask = inFlightEnsureImageCache.get(dedupeKey);
+  if (existingTask) return existingTask;
+
+  const task = (async (): Promise<string | null> => {
+    const compressedDataUrl = await fetchAndCompressImageToDataUrl(
+      cleanSrc,
+      MAX_PRODUCT_IMAGE_DIM,
+      MAX_PRODUCT_IMAGE_BYTES
+    );
+    if (!compressedDataUrl || !isInlineDataImage(compressedDataUrl)) {
+      return null;
+    }
+    return saveCachedProductImageToIDB({
+      productId: params.productId,
+      sourceUrl: cleanSrc,
+      dataUrl: compressedDataUrl,
+      updatedAt: params.updatedAt
+    });
+  })().finally(() => {
+    inFlightEnsureImageCache.delete(dedupeKey);
+  });
+
+  inFlightEnsureImageCache.set(dedupeKey, task);
+  return task;
+}
 
 export async function loadProductImagesVault(): Promise<ProductImagesVault> {
   try {
@@ -751,18 +993,26 @@ export async function loadProductImagesVault(): Promise<ProductImagesVault> {
         deletedAt: entry.deletedAt ? Number(entry.deletedAt) : undefined
       };
     }
+    primeProductImageMemoryCache(sanitized);
     return sanitized;
   } catch {
     return {};
   }
 }
 
-export async function saveProductImagesVault(vault: ProductImagesVault): Promise<boolean> {
-  try {
-    return await setKeyVal(PRODUCT_IMAGES_VAULT_KEY, vault);
-  } catch {
-    return false;
-  }
+export function saveProductImagesVault(vault: ProductImagesVault): Promise<boolean> {
+  primeProductImageMemoryCache(vault);
+  const run = vaultWriteQueue
+    .catch(() => true)
+    .then(async () => {
+      try {
+        return await setKeyVal(PRODUCT_IMAGES_VAULT_KEY, vault);
+      } catch {
+        return false;
+      }
+    });
+  vaultWriteQueue = run;
+  return run;
 }
 
 export function applyVaultUpsertInMemory(
@@ -781,11 +1031,18 @@ export function applyVaultUpsertInMemory(
       // Honor a newer intentional deletion
       continue;
     }
+    // Never overwrite an already-saved offline data:image/ copy with an uncached remote http(s) URL
+    if (prev && isInlineDataImage(prev.image) && isRemoteHttpImage(resolved)) {
+      continue;
+    }
     if (!prev || prev.image !== resolved || prev.deletedAt) {
       nextVault[item.productId] = {
         image: resolved,
         updatedAt: ts
       };
+      if (isInlineDataImage(resolved)) {
+        memoryProductImagesById.set(item.productId, resolved);
+      }
       changed = true;
     }
   }
@@ -810,6 +1067,7 @@ export function applyVaultRemovalInMemory(
   removedAt: number = Date.now()
 ): ProductImagesVault {
   if (!productId) return vault;
+  memoryProductImagesById.delete(productId);
   return {
     ...vault,
     [productId]: {
@@ -836,6 +1094,7 @@ export async function purgeProductImageFromVault(
   existingVault?: ProductImagesVault
 ): Promise<ProductImagesVault> {
   if (!productId) return existingVault ?? {};
+  memoryProductImagesById.delete(productId);
   const base = existingVault ?? (await loadProductImagesVault());
   if (!(productId in base)) return base;
   const nextVault = { ...base };
@@ -847,11 +1106,13 @@ export async function purgeProductImageFromVault(
 /**
  * Hydrates products from the dedicated vault strictly by product.id and resolves
  * any legacy persisted asset paths into bundled Vite URLs.
+ * Prefers offline IndexedDB data:image copies over external http(s) URLs.
  */
 export function hydrateProductsWithImageVault(
   products: Product[],
   vault: ProductImagesVault
 ): Product[] {
+  primeProductImageMemoryCache(vault);
   let anyChanged = false;
   const next = products.map((p) => {
     const resolvedOwn = resolveProductImageUrl(p.image);
@@ -868,6 +1129,17 @@ export function hydrateProductsWithImageVault(
       return p;
     }
 
+    const vaultImg =
+      entry?.image && (!entry.deletedAt || entry.updatedAt > entry.deletedAt)
+        ? resolveProductImageUrl(entry.image)
+        : '';
+
+    // Always prefer local offline IndexedDB data:image over an external http(s) URL
+    if (isInlineDataImage(vaultImg) && isRemoteHttpImage(resolvedOwn)) {
+      anyChanged = true;
+      return { ...p, image: vaultImg };
+    }
+
     if (resolvedOwn) {
       if (resolvedOwn !== p.image) {
         anyChanged = true;
@@ -876,12 +1148,9 @@ export function hydrateProductsWithImageVault(
       return p;
     }
 
-    if (entry?.image && (!entry.deletedAt || entry.updatedAt > entry.deletedAt)) {
-      const resolvedVaultImg = resolveProductImageUrl(entry.image);
-      if (resolvedVaultImg) {
-        anyChanged = true;
-        return { ...p, image: resolvedVaultImg };
-      }
+    if (vaultImg) {
+      anyChanged = true;
+      return { ...p, image: vaultImg };
     }
 
     if (p.image) {

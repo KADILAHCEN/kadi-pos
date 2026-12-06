@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Check, ImagePlus, Upload, X, RefreshCw } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
+import {
+  compressImageDataUrl,
+  compressImageFile,
+  MAX_PRODUCT_IMAGE_BYTES,
+  MAX_PRODUCT_IMAGE_DIM
+} from '../../utils/imageUtils';
 
 interface VoiceCameraModalProps {
   isOpen: boolean;
@@ -82,10 +88,10 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
     };
   }, [isOpen, capturedDataUrl, isAr]);
 
-  const handleCaptureFrame = () => {
+  const handleCaptureFrame = async () => {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return;
-    const maxDim = 320;
+    const maxDim = MAX_PRODUCT_IMAGE_DIM;
     const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
     const w = Math.max(1, Math.round(video.videoWidth * scale));
     const h = Math.max(1, Math.round(video.videoHeight * scale));
@@ -94,8 +100,18 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
     canvas.height = h;
     const ctx = canvas.getContext('2d');
     if (ctx) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
       ctx.drawImage(video, 0, 0, w, h);
-      setCapturedDataUrl(canvas.toDataURL('image/jpeg', 0.84));
+      const rawDataUrl = canvas.toDataURL('image/jpeg', 0.68);
+      const safeDataUrl = await compressImageDataUrl(
+        rawDataUrl,
+        MAX_PRODUCT_IMAGE_DIM,
+        MAX_PRODUCT_IMAGE_DIM,
+        0.65,
+        MAX_PRODUCT_IMAGE_BYTES
+      ).catch(() => rawDataUrl);
+      setCapturedDataUrl(safeDataUrl);
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
@@ -103,29 +119,35 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
     }
   };
 
-  const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 320;
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, w, h);
-          setCapturedDataUrl(canvas.toDataURL('image/jpeg', 0.84));
+    try {
+      const compressed = await compressImageFile(
+        file,
+        MAX_PRODUCT_IMAGE_DIM,
+        MAX_PRODUCT_IMAGE_DIM,
+        0.65,
+        MAX_PRODUCT_IMAGE_BYTES
+      );
+      setCapturedDataUrl(compressed);
+    } catch {
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const result = reader.result as string;
+        if (result) {
+          const safe = await compressImageDataUrl(
+            result,
+            MAX_PRODUCT_IMAGE_DIM,
+            MAX_PRODUCT_IMAGE_DIM,
+            0.65,
+            MAX_PRODUCT_IMAGE_BYTES
+          ).catch(() => result);
+          setCapturedDataUrl(safe);
         }
       };
-      img.src = reader.result as string;
-    };
-    reader.readAsDataURL(file);
+      reader.readAsDataURL(file);
+    }
   };
 
   const handleSavePhoto = () => {

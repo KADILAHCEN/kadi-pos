@@ -720,6 +720,7 @@ export const StocktakePanel: React.FC = () => {
                           <div className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0">
                             <ProductImageThumb
                               src={p.image}
+                              productId={p.id}
                               alt={p.name}
                               color={p.color || '#64748b'}
                               fallbackText={p.name.slice(0, 2)}

@@ -25,7 +25,12 @@ import {
   Trash2
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
-import { compressImageFile } from '../../utils/imageUtils';
+import {
+  compressImageDataUrl,
+  compressImageFile,
+  MAX_PRODUCT_IMAGE_BYTES,
+  MAX_PRODUCT_IMAGE_DIM
+} from '../../utils/imageUtils';
 import { ProductCameraModal } from './ProductCameraModal';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ShelfLabelPrintModal } from '../inventory/ShelfLabelPrintModal';
@@ -41,6 +46,11 @@ import {
 import { RetailProductSearchSelect } from './RetailProductSearchSelect';
 import { resolveProductImageUrl } from '../../utils/productImages';
 import { ProductImageThumb } from './ProductImageThumb';
+import {
+  ensureProductImageCachedOffline,
+  getMemoryCachedProductImage,
+  loadCachedProductImageFromIDB
+} from '../../utils/storage';
 
 interface EditProductModalProps {
   product: Product | null;
@@ -128,9 +138,10 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setNewBatchExpiry('');
     setNewBatchLot('');
     const resolvedImg = resolveProductImageUrl(product.image);
-    setImage(resolvedImg);
+    const immediateImg = getMemoryCachedProductImage(product.id, resolvedImg) || resolvedImg;
+    setImage(immediateImg);
     setColor(product.color || '#059669');
-    setRepType(resolvedImg ? 'image' : 'color');
+    setRepType(immediateImg ? 'image' : 'color');
     setScalePlu(product.scalePlu || '');
     setBoxChildProductId(product.boxChildProductId || '');
     setUnitsPerBox(product.unitsPerBox ? String(product.unitsPerBox) : '');
@@ -141,6 +152,21 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setIsProcessingImage(false);
     setIsLookingUpBarcode(false);
     setBarcodeLookupNote(null);
+
+    let active = true;
+    void loadCachedProductImageFromIDB(product.id, resolvedImg).then((idbImg) => {
+      if (!active || !idbImg) return;
+      setImage((curr) => {
+        if (!curr || /^https?:\/\//i.test(curr)) {
+          setRepType('image');
+          return idbImg;
+        }
+        return curr;
+      });
+    });
+    return () => {
+      active = false;
+    };
   }, [isOpen, product, categories]);
 
   const handleLookupBarcode = async (targetCode?: string, forceFillName = false) => {
@@ -177,11 +203,25 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
           ? 'من الذاكرة أوفلاين'
           : 'Offline Cache'
         : res.sourceLabel || 'OpenFacts';
+      const cachedImg = res.imageUrl
+        ? getMemoryCachedProductImage(product?.id, res.imageUrl) || res.imageUrl
+        : undefined;
       setBarcodeLookupNote({
         type: 'found',
         text: isAr ? `لقيتو (${srcTag}): ${res.name}` : `Found (${srcTag}): ${res.name}`,
-        imageUrl: res.imageUrl || undefined
+        imageUrl: cachedImg
       });
+      if (res.imageUrl && !res.imageUrl.startsWith('data:image/')) {
+        void ensureProductImageCachedOffline({ productId: product?.id, src: res.imageUrl }).then(
+          (localDataUrl) => {
+            if (localDataUrl) {
+              setBarcodeLookupNote((prev) =>
+                prev && prev.imageUrl === res.imageUrl ? { ...prev, imageUrl: localDataUrl } : prev
+              );
+            }
+          }
+        );
+      }
       if (settings.enableSoundEffects) playSound('beep');
       return;
     }
@@ -246,16 +286,29 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
     try {
       setIsProcessingImage(true);
-      const dataUrl = await compressImageFile(file, 300, 300, 0.6);
+      const dataUrl = await compressImageFile(
+        file,
+        MAX_PRODUCT_IMAGE_DIM,
+        MAX_PRODUCT_IMAGE_DIM,
+        0.65,
+        MAX_PRODUCT_IMAGE_BYTES
+      );
       setImage(dataUrl);
       setRepType('image');
       playSound('beep');
     } catch {
       const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
-        if (dataUrl) {
-          setImage(dataUrl);
+      reader.onload = async (event) => {
+        const rawUrl = event.target?.result as string;
+        if (rawUrl) {
+          const safeUrl = await compressImageDataUrl(
+            rawUrl,
+            MAX_PRODUCT_IMAGE_DIM,
+            MAX_PRODUCT_IMAGE_DIM,
+            0.6,
+            MAX_PRODUCT_IMAGE_BYTES
+          ).catch(() => rawUrl);
+          setImage(safeUrl);
           setRepType('image');
           playSound('beep');
         }
@@ -305,7 +358,10 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       stock: safeStock,
       barcode: barcode.trim(),
       sku: sku.trim(),
-      image: repType === 'image' && image ? resolveProductImageUrl(image) : undefined,
+      image:
+        repType === 'image' && image
+          ? getMemoryCachedProductImage(product.id, image) || resolveProductImageUrl(image)
+          : undefined,
       color: color,
       batches: sortedBatches.length > 0 ? sortedBatches : undefined,
       expiryDate: earliestBatchExpiry || (expiryDate ? expiryDate : undefined),
@@ -453,9 +509,22 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          if (!barcodeLookupNote.imageUrl) return;
-                          setImage(barcodeLookupNote.imageUrl);
+                          const targetUrl = barcodeLookupNote.imageUrl;
+                          if (!targetUrl) return;
+                          const localReady =
+                            getMemoryCachedProductImage(product.id, targetUrl) || targetUrl;
+                          setImage(localReady);
                           setRepType('image');
+                          if (!localReady.startsWith('data:image/')) {
+                            void ensureProductImageCachedOffline({
+                              productId: product.id,
+                              src: targetUrl
+                            }).then((localDataUrl) => {
+                              if (localDataUrl) {
+                                setImage(localDataUrl);
+                              }
+                            });
+                          }
                         }}
                         className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10px] font-black shrink-0"
                       >
@@ -1003,6 +1072,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                   <div className="relative w-20 h-20 rounded-2xl overflow-hidden bg-slate-200 dark:bg-slate-700 shrink-0 border border-slate-300 dark:border-slate-700">
                     <ProductImageThumb
                       src={image}
+                      productId={product.id}
                       alt={name || 'Preview'}
                       color={color}
                       fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}

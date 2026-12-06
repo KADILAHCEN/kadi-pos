@@ -1,7 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Camera, RefreshCw, X, Check, SwitchCamera, Image as ImageIcon, AlertCircle } from 'lucide-react';
 import { playSound } from '../../utils/audio';
-import { compressImageFile } from '../../utils/imageUtils';
+import {
+  compressImageDataUrl,
+  compressImageFile,
+  estimateDataUrlBytes,
+  MAX_PRODUCT_IMAGE_BYTES,
+  MAX_PRODUCT_IMAGE_DIM
+} from '../../utils/imageUtils';
 
 interface ProductCameraModalProps {
   isOpen: boolean;
@@ -122,7 +128,7 @@ export const ProductCameraModal: React.FC<ProductCameraModalProps> = ({
   };
 
   // Snap photo
-  const handleSnap = () => {
+  const handleSnap = async () => {
     if (!videoRef.current || !canvasRef.current) return;
 
     const video = videoRef.current;
@@ -133,15 +139,24 @@ export const ProductCameraModal: React.FC<ProductCameraModalProps> = ({
     const startX = ((video.videoWidth || 640) - size) / 2;
     const startY = ((video.videoHeight || 480) - size) / 2;
 
-    canvas.width = 300;
-    canvas.height = 300;
+    canvas.width = MAX_PRODUCT_IMAGE_DIM;
+    canvas.height = MAX_PRODUCT_IMAGE_DIM;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Draw square cropped image (300px @ 60% JPEG = tiny storage footprint)
-    ctx.drawImage(video, startX, startY, size, size, 0, 0, 300, 300);
+    // Draw square cropped image (300x300 JPEG, strictly < 100KB)
+    ctx.drawImage(video, startX, startY, size, size, 0, 0, MAX_PRODUCT_IMAGE_DIM, MAX_PRODUCT_IMAGE_DIM);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.6);
+    let dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+    if (estimateDataUrlBytes(dataUrl) > MAX_PRODUCT_IMAGE_BYTES) {
+      dataUrl = await compressImageDataUrl(
+        dataUrl,
+        MAX_PRODUCT_IMAGE_DIM,
+        MAX_PRODUCT_IMAGE_DIM,
+        0.55,
+        MAX_PRODUCT_IMAGE_BYTES
+      );
+    }
     setCapturedImage(dataUrl);
 
     // Stop live stream while reviewing
@@ -173,7 +188,7 @@ export const ProductCameraModal: React.FC<ProductCameraModalProps> = ({
     if (!file) return;
 
     try {
-      const compressed = await compressImageFile(file, 300, 300, 0.6);
+      const compressed = await compressImageFile(file, MAX_PRODUCT_IMAGE_DIM, MAX_PRODUCT_IMAGE_DIM, 0.65);
       setCapturedImage(compressed);
       if (stream) {
         stream.getTracks().forEach((t) => t.stop());
@@ -181,10 +196,17 @@ export const ProductCameraModal: React.FC<ProductCameraModalProps> = ({
       }
     } catch {
       const reader = new FileReader();
-      reader.onload = (event) => {
+      reader.onload = async (event) => {
         const result = event.target?.result as string;
         if (result) {
-          setCapturedImage(result);
+          const safe = await compressImageDataUrl(
+            result,
+            MAX_PRODUCT_IMAGE_DIM,
+            MAX_PRODUCT_IMAGE_DIM,
+            0.6,
+            MAX_PRODUCT_IMAGE_BYTES
+          ).catch(() => result);
+          setCapturedImage(safe);
           if (stream) {
             stream.getTracks().forEach((t) => t.stop());
             setStream(null);

@@ -30,13 +30,22 @@ import {
 import { playSound } from '../../utils/audio';
 import { ProductCameraModal } from './ProductCameraModal';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
-import { compressImageFile } from '../../utils/imageUtils';
+import {
+  compressImageDataUrl,
+  compressImageFile,
+  MAX_PRODUCT_IMAGE_BYTES,
+  MAX_PRODUCT_IMAGE_DIM
+} from '../../utils/imageUtils';
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
 import { parseMoroccanNumber, recordPriceAlert, sanitizeDecimalInput } from '../../utils/priceAlerts';
 import { RetailProductSearchSelect } from './RetailProductSearchSelect';
 import { resolveProductImageUrl } from '../../utils/productImages';
+import {
+  ensureProductImageCachedOffline,
+  getMemoryCachedProductImage
+} from '../../utils/storage';
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -201,20 +210,33 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
     try {
       setIsProcessingImage(true);
-      const dataUrl = await compressImageFile(file, 300, 300, 0.6);
+      const dataUrl = await compressImageFile(
+        file,
+        MAX_PRODUCT_IMAGE_DIM,
+        MAX_PRODUCT_IMAGE_DIM,
+        0.65,
+        MAX_PRODUCT_IMAGE_BYTES
+      );
       setCustomCapturedImage(dataUrl);
       setSelectedImage(dataUrl);
       setRepType('image');
       playSound('beep');
     } catch (err) {
       console.error('Error compressing mobile image:', err);
-      // Fallback
+      // Fallback with 300x300 < 100KB compression retry
       const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
-        if (dataUrl) {
-          setCustomCapturedImage(dataUrl);
-          setSelectedImage(dataUrl);
+      reader.onload = async (event) => {
+        const rawUrl = event.target?.result as string;
+        if (rawUrl) {
+          const safeUrl = await compressImageDataUrl(
+            rawUrl,
+            MAX_PRODUCT_IMAGE_DIM,
+            MAX_PRODUCT_IMAGE_DIM,
+            0.6,
+            MAX_PRODUCT_IMAGE_BYTES
+          ).catch(() => rawUrl);
+          setCustomCapturedImage(safeUrl);
+          setSelectedImage(safeUrl);
           setRepType('image');
           playSound('beep');
         }
@@ -305,11 +327,23 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           ? 'من الذاكرة أوفلاين'
           : 'Offline Cache'
         : res.sourceLabel || 'OpenFacts';
+      const cachedLookupImg = res.imageUrl
+        ? getMemoryCachedProductImage(undefined, res.imageUrl) || res.imageUrl
+        : undefined;
       setBarcodeLookupNote({
         type: 'found',
         text: isAr ? `لقيتو (${srcTag}): ${res.name}` : `Found (${srcTag}): ${res.name}`,
-        imageUrl: res.imageUrl || undefined
+        imageUrl: cachedLookupImg
       });
+      if (res.imageUrl && !res.imageUrl.startsWith('data:image/')) {
+        void ensureProductImageCachedOffline({ src: res.imageUrl }).then((localDataUrl) => {
+          if (localDataUrl) {
+            setBarcodeLookupNote((prev) =>
+              prev && prev.imageUrl === res.imageUrl ? { ...prev, imageUrl: localDataUrl } : prev
+            );
+          }
+        });
+      }
       if (settings.enableSoundEffects) playSound('beep');
       return;
     }
@@ -401,10 +435,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     }
 
     const finalSku = sku.trim() || 'SKU-' + finalBarcode.slice(-4);
-    const finalImage =
+    const resolvedSelectedImg =
       repType === 'image' && selectedImage
-        ? resolveProductImageUrl(selectedImage) || undefined
-        : undefined;
+        ? getMemoryCachedProductImage(undefined, selectedImage) || resolveProductImageUrl(selectedImage)
+        : '';
+    const finalImage = resolvedSelectedImg || undefined;
     const finalColor = selectedColor;
 
     // Build ProductVariant array if hasVariants is true
@@ -695,10 +730,23 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          if (!barcodeLookupNote.imageUrl) return;
-                          setCustomCapturedImage(barcodeLookupNote.imageUrl);
-                          setSelectedImage(barcodeLookupNote.imageUrl);
+                          const targetUrl = barcodeLookupNote.imageUrl;
+                          if (!targetUrl) return;
+                          const localReady =
+                            getMemoryCachedProductImage(undefined, targetUrl) || targetUrl;
+                          setCustomCapturedImage(localReady);
+                          setSelectedImage(localReady);
                           setRepType('image');
+                          if (!localReady.startsWith('data:image/')) {
+                            void ensureProductImageCachedOffline({ src: targetUrl }).then(
+                              (localDataUrl) => {
+                                if (localDataUrl) {
+                                  setCustomCapturedImage(localDataUrl);
+                                  setSelectedImage(localDataUrl);
+                                }
+                              }
+                            );
+                          }
                         }}
                         className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black shrink-0"
                       >

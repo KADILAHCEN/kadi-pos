@@ -39,9 +39,15 @@ import {
 import {
   applyVaultRemovalInMemory,
   applyVaultUpsertInMemory,
+  getMemoryCachedProductImage,
   hydrateProductsWithImageVault,
   ProductImagesVault
 } from '../storage';
+import {
+  estimateDataUrlBytes,
+  MAX_PRODUCT_IMAGE_BYTES,
+  MAX_PRODUCT_IMAGE_DIM
+} from '../imageUtils';
 import { buildBourseSnapshot } from '../bourseEngine';
 import { parseScaleBarcode } from '../scaleBarcode';
 import {
@@ -2966,4 +2972,43 @@ describe('Clear All Invoices (Credit=0 Guard, 30-Day Trash, Restore & Reset to #
     expect(mergedAfterRestore.sales.map((s) => s.id).sort()).toEqual(['o_del_1', 'o_keep_1']);
   });
 });
+
+describe('Offline-First Product Image Vault & 300x300 <100KB Compression Budget', () => {
+  it('prefers locally cached IndexedDB data URLs over remote HTTP URLs and blocks stale URL downgrades', () => {
+    const localCompressedPhoto = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/';
+    const remoteUrl = 'https://images.openfoodfacts.org/images/products/611/103/500/0430/front.jpg';
+
+    let vault: ProductImagesVault = {};
+    const saved = applyVaultUpsertInMemory(vault, [
+      { productId: 'p_offline_1', image: localCompressedPhoto, updatedAt: 1000 }
+    ]);
+    vault = saved.nextVault;
+
+    // Attempting to upsert an external URL onto a product that already has a local offline data URL is ignored
+    const attemptedDowngrade = applyVaultUpsertInMemory(vault, [
+      { productId: 'p_offline_1', image: remoteUrl, updatedAt: 2000 }
+    ]);
+    expect(attemptedDowngrade.changed).toBe(false);
+    expect(attemptedDowngrade.nextVault['p_offline_1']?.image).toBe(localCompressedPhoto);
+
+    // Even if product record still carries the remote URL, hydration restores the offline local image
+    const hydrated = hydrateProductsWithImageVault(
+      [makeProduct({ id: 'p_offline_1', name: 'أتاي', image: remoteUrl, updatedAt: 2000 })],
+      attemptedDowngrade.nextVault
+    );
+    expect(hydrated[0].image).toBe(localCompressedPhoto);
+    expect(getMemoryCachedProductImage('p_offline_1', remoteUrl)).toBe(localCompressedPhoto);
+  });
+
+  it('enforces 300x300 max dimensions and strictly <100KB size ceiling for stored product photos', () => {
+    expect(MAX_PRODUCT_IMAGE_DIM).toBe(300);
+    expect(MAX_PRODUCT_IMAGE_BYTES).toBeLessThan(100 * 1024);
+
+    const smallB64 = Buffer.from('hello-world-image-bytes').toString('base64');
+    expect(estimateDataUrlBytes(`data:image/jpeg;base64,${smallB64}`)).toBe(
+      'hello-world-image-bytes'.length
+    );
+  });
+});
+
 

@@ -1560,6 +1560,7 @@ export const InventoryView: React.FC = () => {
                           <div className="w-9 h-9 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0">
                             <ProductImageThumb
                               src={p.image}
+                              productId={p.id}
                               alt={p.name}
                               color={p.color || '#059669'}
                               fallbackText={p.name.slice(0, 2)}
@@ -1852,6 +1853,7 @@ export const InventoryView: React.FC = () => {
                             <div className="w-10 h-10 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0 group-hover/item:border-emerald-500 transition-colors">
                               <ProductImageThumb
                                 src={p.image}
+                                productId={p.id}
                                 alt={p.name}
                                 color={p.color || '#059669'}
                                 fallbackText={p.name.slice(0, 2)}

@@ -4,6 +4,11 @@ import { Product } from '../../types';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { playSound } from '../../utils/audio';
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
+import {
+  ensureProductImageCachedOffline,
+  getMemoryCachedProductImage
+} from '../../utils/storage';
+import { ProductImageThumb } from './ProductImageThumb';
 import { Barcode, CheckCircle2, Globe, Loader2, PackagePlus, Search, Sparkles, X } from 'lucide-react';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
 import { parseMoroccanNumber, recordPriceAlert, sanitizeDecimalInput } from '../../utils/priceAlerts';
@@ -96,7 +101,15 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
         setNameEn(res.nameEn || res.name);
       }
       if (res.imageUrl) {
-        setFoundImageUrl(res.imageUrl);
+        const localReady = getMemoryCachedProductImage(undefined, res.imageUrl) || res.imageUrl;
+        setFoundImageUrl(localReady);
+        if (!localReady.startsWith('data:image/')) {
+          void ensureProductImageCachedOffline({ src: res.imageUrl }).then((localDataUrl) => {
+            if (!controller.signal.aborted && localDataUrl) {
+              setFoundImageUrl(localDataUrl);
+            }
+          });
+        }
       }
       if (settings.bluetoothSoundFeedback !== false) {
         playSound('click');
@@ -198,7 +211,9 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
       stock: parsedStock,
       lowStockThreshold: 5,
       color: '#10B981',
-      image: foundImageUrl || '',
+      image:
+        (foundImageUrl ? getMemoryCachedProductImage(undefined, foundImageUrl) || foundImageUrl : '') ||
+        '',
       hasVariants: false
     });
 
@@ -304,10 +319,11 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
               >
                 <div className="flex items-center gap-2 min-w-0">
                   {foundImageUrl ? (
-                    <img
+                    <ProductImageThumb
                       src={foundImageUrl}
                       alt={name || scannedBarcode}
                       className="w-7 h-7 rounded-lg object-cover border border-emerald-300 shrink-0 bg-white"
+                      fallbackClassName="w-7 h-7 rounded-lg flex items-center justify-center bg-emerald-600 text-white text-[10px] font-bold shrink-0"
                     />
                   ) : lookupStatus === 'searching' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />

@@ -1,4 +1,9 @@
-import { getKeyVal, setKeyVal } from './storage';
+import {
+  ensureProductImageCachedOffline,
+  getKeyVal,
+  loadCachedProductImageFromIDB,
+  setKeyVal
+} from './storage';
 
 export type OpenFactsSource =
   | 'openfoodfacts'
@@ -100,8 +105,16 @@ async function getCachedBarcodeFromIndexedDB(
   try {
     const cached = await getKeyVal<CachedBarcodeEntry>(`${BARCODE_CACHE_KEY_PREFIX}${barcode}`);
     if (cached && cached.found && cached.name) {
+      let offlineImageUrl = cached.imageUrl;
+      if (offlineImageUrl && !offlineImageUrl.startsWith('data:image/')) {
+        const idbImg = await loadCachedProductImageFromIDB(undefined, offlineImageUrl);
+        if (idbImg) {
+          offlineImageUrl = idbImg;
+        }
+      }
       return {
         ...cached,
+        imageUrl: offlineImageUrl || '',
         fromCache: true
       };
     }
@@ -255,8 +268,15 @@ export async function lookupProductByBarcode(
         quantityLabel
       };
 
-      // 3. Cache into IndexedDB for future offline scans
+      // 3. Cache into IndexedDB (including compressed local product photo) for future offline scans
       await saveBarcodeToIndexedDB(hit);
+      if (imageUrl) {
+        void ensureProductImageCachedOffline({ src: imageUrl }).then((localDataUrl) => {
+          if (localDataUrl && localDataUrl.startsWith('data:image/')) {
+            void saveBarcodeToIndexedDB({ ...hit, imageUrl: localDataUrl });
+          }
+        });
+      }
       return hit;
     } catch (err) {
       const isAbort = err instanceof DOMException && err.name === 'AbortError';

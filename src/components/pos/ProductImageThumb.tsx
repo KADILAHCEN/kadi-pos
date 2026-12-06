@@ -1,8 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { resolveProductImageUrl } from '../../utils/productImages';
+import {
+  ensureProductImageCachedOffline,
+  getMemoryCachedProductImage,
+  loadCachedProductImageFromIDB
+} from '../../utils/storage';
 
 interface ProductImageThumbProps {
   src?: string | null;
+  productId?: string;
   alt: string;
   color?: string;
   fallbackText?: string;
@@ -13,12 +19,15 @@ interface ProductImageThumbProps {
 }
 
 /**
- * Resilient product/category thumbnail that:
- * 1. Resolves legacy `/src/assets/images/...` paths into bundled Vite URLs.
- * 2. Falls back gracefully to the product's color badge & initials/icon if the image fails to load.
+ * Offline-first product/category thumbnail that:
+ * 1. Looks up IndexedDB phone storage FIRST (by productId or URL cache).
+ * 2. Only falls back to internet URL when missing from IndexedDB, then downloads,
+ *    compresses (<=300x300, <100KB), and caches in IndexedDB for future offline use.
+ * 3. Falls back gracefully to the product's color badge & initials/icon if unavailable.
  */
 export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
   src,
+  productId,
   alt,
   color = '#059669',
   fallbackText,
@@ -28,9 +37,77 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
   lazy = false
 }) => {
   const resolvedSrc = resolveProductImageUrl(src);
+  const initialLocalHit = getMemoryCachedProductImage(productId, resolvedSrc);
+  const [cachedSrc, setCachedSrc] = useState<string | null>(initialLocalHit);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
-  if (!resolvedSrc || failedSrc === resolvedSrc) {
+  useEffect(() => {
+    let active = true;
+    setFailedSrc(null);
+
+    const immediate = getMemoryCachedProductImage(productId, resolvedSrc);
+    if (immediate) {
+      setCachedSrc(immediate);
+      return;
+    }
+
+    setCachedSrc(null);
+
+    if (!resolvedSrc && !productId) {
+      return;
+    }
+
+    // Step 1: Always look in IndexedDB on the phone first
+    void loadCachedProductImageFromIDB(productId, resolvedSrc).then((idbImg) => {
+      if (!active) return;
+      if (idbImg) {
+        setCachedSrc(idbImg);
+        setFailedSrc(null);
+        return;
+      }
+
+      // Step 2: Only fetch & compress from internet if not in IndexedDB
+      if (resolvedSrc && /^https?:\/\//i.test(resolvedSrc)) {
+        void ensureProductImageCachedOffline({ productId, src: resolvedSrc }).then(
+          (fetchedDataUrl) => {
+            if (!active) return;
+            if (fetchedDataUrl) {
+              setCachedSrc(fetchedDataUrl);
+              setFailedSrc(null);
+            }
+          }
+        );
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [productId, resolvedSrc]);
+
+  // Retry automatically if network comes back after an offline failure
+  useEffect(() => {
+    if (!failedSrc || typeof window === 'undefined') return;
+    const handleOnline = () => {
+      setFailedSrc(null);
+      if (resolvedSrc && /^https?:\/\//i.test(resolvedSrc)) {
+        void ensureProductImageCachedOffline({ productId, src: resolvedSrc }).then(
+          (fetchedDataUrl) => {
+            if (fetchedDataUrl) {
+              setCachedSrc(fetchedDataUrl);
+              setFailedSrc(null);
+            }
+          }
+        );
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [failedSrc, productId, resolvedSrc]);
+
+  const effectiveSrc = cachedSrc || resolvedSrc;
+
+  if (!effectiveSrc || failedSrc === effectiveSrc) {
     const label = (fallbackText ?? alt ?? '??').trim().slice(0, 2);
     return (
       <div
@@ -48,11 +125,11 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
 
   return (
     <img
-      src={resolvedSrc}
+      src={effectiveSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       loading={lazy ? 'lazy' : undefined}
-      onError={() => setFailedSrc(resolvedSrc)}
+      onError={() => setFailedSrc(effectiveSrc)}
       className={className}
     />
   );

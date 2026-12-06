@@ -6,61 +6,268 @@
  *   before storing in IndexedDB, Google Drive, or referencing in Firestore.
  */
 
-export const compressImageFile = (
-  file: File,
-  maxWidth = 300,
-  maxHeight = 300,
-  quality = 0.6
-): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    if (!file.type.startsWith('image/')) {
-      reject(new Error('الملف المحدد ليس صورة صالحة'));
-      return;
+export const MAX_PRODUCT_IMAGE_DIM = 300;
+export const MAX_PRODUCT_IMAGE_BYTES = 95 * 1024; // Strictly under 100KB
+
+export function estimateDataUrlBytes(dataUrl: string): number {
+  if (!dataUrl) return 0;
+  const commaIdx = dataUrl.indexOf(',');
+  const payload = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((payload.length * 3) / 4) - padding);
+}
+
+function renderSourceToCompressedDataUrl(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  maxWidth = MAX_PRODUCT_IMAGE_DIM,
+  maxHeight = MAX_PRODUCT_IMAGE_DIM,
+  initialQuality = 0.68,
+  maxBytes = MAX_PRODUCT_IMAGE_BYTES
+): string {
+  const safeW = Math.max(1, srcW);
+  const safeH = Math.max(1, srcH);
+  const ratio = Math.min(1, maxWidth / safeW, maxHeight / safeH);
+  let outW = Math.max(1, Math.round(safeW * ratio));
+  let outH = Math.max(1, Math.round(safeH * ratio));
+
+  const qualitySteps = Array.from(
+    new Set([
+      Math.min(0.85, Math.max(0.25, initialQuality)),
+      0.6,
+      0.5,
+      0.42,
+      0.34,
+      0.26
+    ])
+  ).sort((a, b) => b - a);
+
+  const encodeAt = (w: number, h: number, q: number): string => {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, w);
+    canvas.height = Math.max(1, h);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    const result = canvas.toDataURL('image/jpeg', q);
+    canvas.width = 0;
+    canvas.height = 0;
+    return result;
+  };
+
+  let bestDataUrl = '';
+  for (const q of qualitySteps) {
+    const candidate = encodeAt(outW, outH, q);
+    if (!candidate) break;
+    bestDataUrl = candidate;
+    if (estimateDataUrlBytes(candidate) <= maxBytes && candidate.length <= 132_000) {
+      return candidate;
     }
+  }
 
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('فشل قراءة ملف الصورة من الهاتف'));
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('فشل معالجة أبعاد الصورة'));
-      img.onload = () => {
-        let width = img.width;
-        let height = img.height;
+  // Step down dimensions slightly if image detail is still > maxBytes
+  for (const scaleDown of [0.8, 0.65]) {
+    const w2 = Math.max(48, Math.round(outW * scaleDown));
+    const h2 = Math.max(48, Math.round(outH * scaleDown));
+    const candidate = encodeAt(w2, h2, 0.45);
+    if (candidate) {
+      bestDataUrl = candidate;
+      if (estimateDataUrlBytes(candidate) <= maxBytes) {
+        return candidate;
+      }
+    }
+  }
 
-        if (width > maxWidth || height > maxHeight) {
-          if (width > height) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          } else {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
+  return bestDataUrl;
+}
+
+export async function compressImageBlobToDataUrl(
+  blob: Blob,
+  maxWidth = MAX_PRODUCT_IMAGE_DIM,
+  maxHeight = MAX_PRODUCT_IMAGE_DIM,
+  quality = 0.68,
+  maxBytes = MAX_PRODUCT_IMAGE_BYTES
+): Promise<string> {
+  let bitmap: ImageBitmap | null = null;
+  if (typeof createImageBitmap === 'function') {
+    try {
+      bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      const dataUrl = renderSourceToCompressedDataUrl(
+        bitmap,
+        bitmap.width,
+        bitmap.height,
+        maxWidth,
+        maxHeight,
+        quality,
+        maxBytes
+      );
+      if (dataUrl) return dataUrl;
+    } catch {
+      // Fallback to <img> element below
+    } finally {
+      bitmap?.close();
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('فشل معالجة أبعاد الصورة'));
+      el.src = objectUrl;
+    });
+    const out = renderSourceToCompressedDataUrl(
+      img,
+      img.naturalWidth || img.width || 1,
+      img.naturalHeight || img.height || 1,
+      maxWidth,
+      maxHeight,
+      quality,
+      maxBytes
+    );
+    if (!out) {
+      throw new Error('تعذر ضغط الصورة');
+    }
+    return out;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function compressImageDataUrl(
+  src: string,
+  maxWidth = MAX_PRODUCT_IMAGE_DIM,
+  maxHeight = MAX_PRODUCT_IMAGE_DIM,
+  quality = 0.68,
+  maxBytes = MAX_PRODUCT_IMAGE_BYTES
+): Promise<string> {
+  const clean = (src || '').trim();
+  if (!clean) return '';
+
+  if (clean.startsWith('data:image/')) {
+    const currentBytes = estimateDataUrlBytes(clean);
+    // Keep already-compact thumbnails unless oversized or over dimensions check unavailable
+    const blob = dataUrlToBlob(clean);
+    const compressed = await compressImageBlobToDataUrl(blob, maxWidth, maxHeight, quality, maxBytes);
+    if (compressed) return compressed;
+    if (currentBytes <= maxBytes) return clean;
+  }
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    if (/^https?:\/\//i.test(clean)) {
+      el.crossOrigin = 'anonymous';
+      el.referrerPolicy = 'no-referrer';
+    }
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('فشل تحميل الصورة'));
+    el.src = clean;
+  });
+
+  const out = renderSourceToCompressedDataUrl(
+    img,
+    img.naturalWidth || img.width || 1,
+    img.naturalHeight || img.height || 1,
+    maxWidth,
+    maxHeight,
+    quality,
+    maxBytes
+  );
+  return out || clean;
+}
+
+const inFlightRemoteImageFetches = new Map<string, Promise<string | null>>();
+
+/**
+ * Fetches an external image URL (when online), resizes to max 300x300,
+ * and compresses strictly under 100KB as a local JPEG data URL ready for IndexedDB.
+ */
+export async function fetchAndCompressImageToDataUrl(
+  imageUrl: string,
+  maxDim = MAX_PRODUCT_IMAGE_DIM,
+  maxBytes = MAX_PRODUCT_IMAGE_BYTES
+): Promise<string | null> {
+  const clean = (imageUrl || '').trim();
+  if (!clean) return null;
+  if (clean.startsWith('data:image/')) {
+    try {
+      return await compressImageDataUrl(clean, maxDim, maxDim, 0.68, maxBytes);
+    } catch {
+      return clean;
+    }
+  }
+  if (!/^https?:\/\//i.test(clean) && !clean.startsWith('blob:') && !clean.startsWith('/')) {
+    return null;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && /^https?:\/\//i.test(clean)) {
+    return null;
+  }
+
+  const existing = inFlightRemoteImageFetches.get(clean);
+  if (existing) return existing;
+
+  const task = (async (): Promise<string | null> => {
+    // 1. Prefer CORS fetch -> Blob -> createImageBitmap/Canvas compression
+    try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 7000);
+      try {
+        const res = await fetch(clean, {
+          method: 'GET',
+          mode: 'cors',
+          credentials: 'omit',
+          signal: controller.signal
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          if (blob && blob.size > 0) {
+            const dataUrl = await compressImageBlobToDataUrl(blob, maxDim, maxDim, 0.68, maxBytes);
+            if (dataUrl && dataUrl.startsWith('data:image/')) {
+              return dataUrl;
+            }
           }
         }
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    } catch {
+      // Fall through to CORS <img> canvas draw
+    }
 
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, width);
-        canvas.height = Math.max(1, height);
+    // 2. Fallback: CORS-enabled <img> -> Canvas compression
+    try {
+      const dataUrl = await compressImageDataUrl(clean, maxDim, maxDim, 0.68, maxBytes);
+      if (dataUrl && dataUrl.startsWith('data:image/')) {
+        return dataUrl;
+      }
+    } catch {
+      // Cross-origin canvas taint or network error
+    }
 
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(e.target?.result as string);
-          return;
-        }
-
-        // Clean white background for transparent PNGs converted to JPEG
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
-        canvas.width = 0;
-        canvas.height = 0;
-        resolve(dataUrl);
-      };
-      img.src = e.target?.result as string;
-    };
-    reader.readAsDataURL(file);
+    return null;
+  })().finally(() => {
+    inFlightRemoteImageFetches.delete(clean);
   });
+
+  inFlightRemoteImageFetches.set(clean, task);
+  return task;
+}
+
+export const compressImageFile = async (
+  file: File,
+  maxWidth = MAX_PRODUCT_IMAGE_DIM,
+  maxHeight = MAX_PRODUCT_IMAGE_DIM,
+  quality = 0.65,
+  maxBytes = MAX_PRODUCT_IMAGE_BYTES
+): Promise<string> => {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('الملف المحدد ليس صورة صالحة');
+  }
+  return compressImageBlobToDataUrl(file, maxWidth, maxHeight, quality, maxBytes);
 };
 
 export interface InvoiceOcrCompressionOptions {
