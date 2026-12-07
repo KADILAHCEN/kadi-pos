@@ -275,6 +275,12 @@ import {
   normalizeBackupProductsList,
   restoreLocalBackupExtras
 } from '../utils/completeBackup';
+import {
+  hasCuratedWebCatalog,
+  loadPublishedWebProductIds,
+  savePublishedWebProductIds,
+  syncPublishedWebCatalog
+} from '../utils/webPublishSync';
 
 export interface SupabaseSyncState {
   configured: boolean;
@@ -300,6 +306,7 @@ export type AppTabId =
   | 'expenses'
   | 'remise_box'
   | 'remote_sales'
+  | 'scan_publish'
   | 'cpu_tax'
   | 'analytics'
   | 'customers_peak'
@@ -833,6 +840,19 @@ interface PosContextType {
     imagesRestored: number;
     message?: string;
   };
+
+  // Scan & Publish Website Catalog Sync
+  publishedWebProductIds: string[];
+  publishProductsToWeb: (
+    productIds: string[],
+    options?: { mode?: 'merge' | 'replace'; productsOverride?: Product[] }
+  ) => Promise<{
+    count: number;
+    cloudSynced: boolean;
+    catalogId?: string;
+    error?: string;
+  }>;
+  unpublishProductFromWeb: (productId: string) => Promise<void>;
 }
 
 const PosContext = createContext<PosContextType | undefined>(undefined);
@@ -1589,6 +1609,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const pushSingleProductToFirestorePrimaryRef = useRef<(product: Product) => void>(() => {});
   const pushMultipleProductsToFirestorePrimaryRef = useRef<(prods: Product[]) => void>(() => {});
   const firestorePrimaryProductsReadyRef = useRef<boolean>(false);
+  const [publishedWebProductIds, setPublishedWebProductIds] = useState<string[]>(() =>
+    loadPublishedWebProductIds()
+  );
+  const syncWebCatalogWithProductsRef = useRef<
+    (nextProducts: Product[], nextPublishedIds?: string[]) => Promise<{
+      publishedCount: number;
+      cloudSynced: boolean;
+      catalogId?: string;
+      error?: string;
+    }>
+  >(async () => ({ publishedCount: 0, cloudSynced: false }));
 
   const cachingProductIdsRef = useRef<Set<string>>(new Set());
 
@@ -2167,6 +2198,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ? false
         : prevProd?.needsPriceSetup;
     let updatedProductForFirestore: Product | null = null;
+    let updatedProductsSnapshot: Product[] = [];
     setProducts((prev) => {
       const next = prev.map((p) => {
         if (p.id !== id) return p;
@@ -2179,6 +2211,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         };
         return updatedProductForFirestore;
       });
+      updatedProductsSnapshot = next;
       persistProductsNow(next);
       return next;
     });
@@ -2192,6 +2225,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         needsPriceSetup: resolvedNeedsPrice,
         updatedAt: nowTs
       });
+    }
+    if (loadPublishedWebProductIds().includes(id)) {
+      void syncWebCatalogWithProductsRef.current(
+        updatedProductsSnapshot.length > 0 ? updatedProductsSnapshot : latestProductsRef.current
+      );
     }
     if (
       updated.price !== undefined &&
@@ -3264,6 +3302,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const changedPriceIds: string[] = [];
     const changedProductsForCloud: Product[] = [];
     const bulkNowTs = Date.now();
+    let bulkUpdatedProductsSnapshot: Product[] = [];
     setProducts((prev) => {
       const next = prev.map((p) => {
         const item = updateMap.get(p.id);
@@ -3296,11 +3335,20 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
         return updatedProduct;
       });
+      bulkUpdatedProductsSnapshot = next;
       persistProductsNow(next);
       return next;
     });
     if (changedProductsForCloud.length > 0) {
       pushMultipleProductsToFirestorePrimaryRef.current(changedProductsForCloud);
+      const publishedSet = new Set(loadPublishedWebProductIds());
+      if (changedProductsForCloud.some((p) => publishedSet.has(p.id))) {
+        void syncWebCatalogWithProductsRef.current(
+          bulkUpdatedProductsSnapshot.length > 0
+            ? bulkUpdatedProductsSnapshot
+            : latestProductsRef.current
+        );
+      }
     }
 
     if (changedPriceIds.length > 0) {
@@ -3350,11 +3398,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       productImagesVaultRef.current = nextVault;
     }
     void purgeProductImageFromVault(id, productImagesVaultRef.current);
+    let remainingProductsAfterDelete: Product[] = [];
     setProducts((prev) => {
       const next = prev.filter((p) => p.id !== id);
+      remainingProductsAfterDelete = next;
       persistProductsNow(next);
       return next;
     });
+    const prevPublished = loadPublishedWebProductIds();
+    if (prevPublished.includes(id)) {
+      const nextPublished = savePublishedWebProductIds(prevPublished.filter((pid) => pid !== id));
+      setPublishedWebProductIds(nextPublished);
+      void syncWebCatalogWithProductsRef.current(
+        remainingProductsAfterDelete.length > 0 || latestProductsRef.current.length <= 1
+          ? remainingProductsAfterDelete
+          : latestProductsRef.current.filter((p) => p.id !== id),
+        nextPublished
+      );
+    }
     if (auth.currentUser?.emailVerified && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       void deleteProductFromFirestorePrimary({
         storeDocId: activeStoreDocIdRef.current,
@@ -3423,6 +3484,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       syncProductsIntoVault(formatted);
       persistProductsNow(formatted);
       pushMultipleProductsToFirestorePrimaryRef.current(formatted);
+      if (hasCuratedWebCatalog()) {
+        const filteredPub = savePublishedWebProductIds(
+          loadPublishedWebProductIds().filter((pid) => newIds.has(pid))
+        );
+        setPublishedWebProductIds(filteredPub);
+        void syncWebCatalogWithProductsRef.current(formatted, filteredPub);
+      }
       addedCount = formatted.length;
 
       formatted.forEach((p, idx) => {
@@ -12312,6 +12380,70 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     customStoreDocId
   ]);
 
+  syncWebCatalogWithProductsRef.current = async (
+    nextProducts: Product[],
+    nextPublishedIds?: string[]
+  ) => {
+    const res = await syncPublishedWebCatalog({
+      allProducts: nextProducts,
+      categories,
+      zones: deliveryZones,
+      settings,
+      currencySymbol: settings.currencySymbol,
+      publishedIds: nextPublishedIds,
+      storeDocId: activeStoreDocIdRef.current
+    });
+    return {
+      publishedCount: res.publishedProducts.length,
+      cloudSynced: res.cloudSynced,
+      catalogId: res.catalogId,
+      error: res.error
+    };
+  };
+
+  const publishProductsToWeb = async (
+    productIds: string[],
+    options?: { mode?: 'merge' | 'replace'; productsOverride?: Product[] }
+  ) => {
+    const cleanIncoming = productIds.map((x) => x.trim()).filter(Boolean);
+    const existingIds = options?.mode === 'replace' ? [] : loadPublishedWebProductIds();
+    const mergedIds = savePublishedWebProductIds([...existingIds, ...cleanIncoming]);
+    setPublishedWebProductIds(mergedIds);
+
+    const sourceProducts = options?.productsOverride ?? latestProductsRef.current;
+    const res = await syncPublishedWebCatalog({
+      allProducts: sourceProducts,
+      categories,
+      zones: deliveryZones,
+      settings,
+      currencySymbol: settings.currencySymbol,
+      publishedIds: mergedIds,
+      storeDocId: activeStoreDocIdRef.current
+    });
+
+    return {
+      count: res.publishedProducts.length,
+      cloudSynced: res.cloudSynced,
+      catalogId: res.catalogId,
+      error: res.error
+    };
+  };
+
+  const unpublishProductFromWeb = async (productId: string) => {
+    const current = loadPublishedWebProductIds();
+    const nextIds = savePublishedWebProductIds(current.filter((id) => id !== productId));
+    setPublishedWebProductIds(nextIds);
+    await syncPublishedWebCatalog({
+      allProducts: latestProductsRef.current,
+      categories,
+      zones: deliveryZones,
+      settings,
+      currencySymbol: settings.currencySymbol,
+      publishedIds: nextIds,
+      storeDocId: activeStoreDocIdRef.current
+    });
+  };
+
   return (
     <PosContext.Provider
       value={{
@@ -12538,7 +12670,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         exportImagesBackupJson,
         importImagesBackupJson,
         exportUnifiedCatalogHtmlFile,
-        importUnifiedCatalogFile
+        importUnifiedCatalogFile,
+        publishedWebProductIds,
+        publishProductsToWeb,
+        unpublishProductFromWeb
       }}
     >
       {children}

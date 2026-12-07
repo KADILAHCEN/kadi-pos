@@ -13,6 +13,17 @@ import {
   decodeCatalogFromHash,
   openExternalLinkSafely
 } from '../../utils/remoteCatalog';
+import {
+  PUBLISHED_WEB_CATALOG_CHANGED_EVENT,
+  REMOTE_CATALOG_BROADCAST_CHANNEL,
+  hasCuratedWebCatalog,
+  resolvePublishedProductsList
+} from '../../utils/webPublishSync';
+import {
+  fetchPublicStorefrontCatalog,
+  subscribePublicStorefrontCatalog
+} from '../../website/catalogService';
+import { StorefrontCatalog } from '../../website/types';
 import { playSound } from '../../utils/audio';
 import {
   ShoppingBag,
@@ -51,10 +62,13 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     settings,
     currencySymbol: ctxCurrency,
     language,
-    createRemoteOrder
+    createRemoteOrder,
+    publishedWebProductIds
   } = usePos();
 
   const isAr = language === 'ar';
+  const [liveCloudCatalog, setLiveCloudCatalog] = useState<StorefrontCatalog | null>(null);
+  const [snapshotTick, setSnapshotTick] = useState(0);
 
   // Decode hash payload (#cat=...) when opened via shared catalog link on any phone/browser
   const hashCatalog: SharedCatalogPayload | null = useMemo(() => {
@@ -62,7 +76,67 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     return decodeCatalogFromHash();
   }, [isPreview]);
 
-  // Read localStorage snapshot as fallback
+  // Listen for live BroadcastChannel / storage / curated-catalog updates across tabs
+  useEffect(() => {
+    const bump = () => setSnapshotTick((n) => n + 1);
+    window.addEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, bump);
+    window.addEventListener('storage', bump);
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel(REMOTE_CATALOG_BROADCAST_CHANNEL);
+        bc.onmessage = () => bump();
+      }
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+
+    return () => {
+      window.removeEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, bump);
+      window.removeEventListener('storage', bump);
+      bc?.close();
+    };
+  }, []);
+
+  // Also subscribe to Firestore public_catalog when opened publicly (?catalog=1) on another device
+  useEffect(() => {
+    if (isPreview) return;
+    let active = true;
+    let unsub: (() => void) | null = null;
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const requestedStore = params?.get('storeId') || params?.get('store') || null;
+
+    void fetchPublicStorefrontCatalog(requestedStore)
+      .then((cat) => {
+        if (!active || !cat) return;
+        setLiveCloudCatalog(cat);
+        if (cat.catalogId) {
+          unsub = subscribePublicStorefrontCatalog(
+            cat.catalogId,
+            (updated) => {
+              if (!active) return;
+              if (updated && updated.isPublished) {
+                setLiveCloudCatalog(updated);
+              }
+            },
+            () => {
+              // ignore live subscription error on public offline view
+            }
+          );
+        }
+      })
+      .catch(() => {
+        // fallback cleanly to local snapshot / hash payload
+      });
+
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [isPreview]);
+
+  // Read localStorage snapshot as reactive fallback
   const snapshot: SharedCatalogPayload | null = useMemo(() => {
     try {
       const raw = localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY);
@@ -70,11 +144,30 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     } catch {
       return null;
     }
-  }, []);
+  }, [snapshotTick]);
 
-  const externalPayload = hashCatalog || (!isPreview && contextProducts.length === 0 ? snapshot : null);
+  const isCurated = hasCuratedWebCatalog();
+  const externalPayload =
+    hashCatalog || (!isPreview && contextProducts.length === 0 ? snapshot : null);
 
   const catalogProducts = useMemo(() => {
+    // 1. If opened locally or previewing while Scan & Publish curated catalog is active, strictly show published items
+    if (contextProducts.length > 0 && isCurated) {
+      return resolvePublishedProductsList(contextProducts, publishedWebProductIds);
+    }
+    // 2. External public visitor: prefer live Firestore public_catalog when available
+    if (!isPreview && contextProducts.length === 0 && liveCloudCatalog) {
+      return liveCloudCatalog.products.map((p) => ({
+        id: p.id,
+        name: p.name,
+        price: p.price,
+        costPrice: 0,
+        stock: p.stock,
+        image: p.image,
+        unitType: p.unitType,
+        categoryId: p.categoryId
+      }));
+    }
     if (externalPayload && externalPayload.products.length > 0) {
       return externalPayload.products;
     }
@@ -82,7 +175,15 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       return contextProducts.filter((p) => (p.stock || 0) > 0).slice(0, 80);
     }
     return snapshot?.products || [];
-  }, [externalPayload, contextProducts, snapshot]);
+  }, [
+    contextProducts,
+    isCurated,
+    publishedWebProductIds,
+    isPreview,
+    liveCloudCatalog,
+    externalPayload,
+    snapshot
+  ]);
 
   const activeZones: DeliveryZone[] = useMemo(() => {
     const src =

@@ -1,0 +1,1725 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePos } from '../../context/PosContext';
+import { Product } from '../../types';
+import { compressImageFile, MAX_PRODUCT_IMAGE_BYTES } from '../../utils/imageUtils';
+import { bluetoothScanner } from '../../utils/bluetoothScanner';
+import { parseScaleBarcode } from '../../utils/scaleBarcode';
+import { playSound } from '../../utils/audio';
+import { buildCatalogLink } from '../../utils/remoteCatalog';
+import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
+import { ProductCameraModal } from '../pos/ProductCameraModal';
+import { PublicCatalogView } from './PublicCatalogView';
+import emptyShelfImg from '../../assets/images/catalog_empty_shelf_1796573053200.jpg';
+import {
+  Camera,
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  Eye,
+  Globe,
+  ImagePlus,
+  Layers,
+  Loader2,
+  Package,
+  Plus,
+  Rocket,
+  Save,
+  ScanLine,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  X
+} from 'lucide-react';
+
+const DEFAULT_BATCH_SLOT_COUNT = 30;
+const BATCH_SLOTS_STORAGE_KEY = 'kadi_pos_scan_publish_slots_v1';
+
+interface BatchSlotItem {
+  slotKey: string;
+  productId: string | null;
+  priceDraft: string;
+}
+
+function createEmptySlots(count: number, startIndex = 0): BatchSlotItem[] {
+  return Array.from({ length: count }, (_, idx) => ({
+    slotKey: `slot-${startIndex + idx + 1}-${Math.random().toString(36).slice(2, 6)}`,
+    productId: null,
+    priceDraft: ''
+  }));
+}
+
+function loadInitialSlots(): BatchSlotItem[] {
+  if (typeof window === 'undefined') {
+    return createEmptySlots(DEFAULT_BATCH_SLOT_COUNT);
+  }
+  try {
+    const raw = window.localStorage.getItem(BATCH_SLOTS_STORAGE_KEY);
+    if (!raw) return createEmptySlots(DEFAULT_BATCH_SLOT_COUNT);
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length < DEFAULT_BATCH_SLOT_COUNT) {
+      const base = Array.isArray(parsed) ? parsed : [];
+      const mapped = base.map((it: unknown, idx: number) => {
+        const obj = it && typeof it === 'object' ? (it as Record<string, unknown>) : {};
+        return {
+          slotKey: typeof obj.slotKey === 'string' ? obj.slotKey : `slot-${idx + 1}`,
+          productId: typeof obj.productId === 'string' ? obj.productId : null,
+          priceDraft: typeof obj.priceDraft === 'string' ? obj.priceDraft : ''
+        };
+      });
+      return [
+        ...mapped,
+        ...createEmptySlots(
+          Math.max(0, DEFAULT_BATCH_SLOT_COUNT - mapped.length),
+          mapped.length
+        )
+      ];
+    }
+    return parsed.map((it: unknown, idx: number) => {
+      const obj = it && typeof it === 'object' ? (it as Record<string, unknown>) : {};
+      return {
+        slotKey: typeof obj.slotKey === 'string' ? obj.slotKey : `slot-${idx + 1}`,
+        productId: typeof obj.productId === 'string' ? obj.productId : null,
+        priceDraft: typeof obj.priceDraft === 'string' ? obj.priceDraft : ''
+      };
+    });
+  } catch {
+    return createEmptySlots(DEFAULT_BATCH_SLOT_COUNT);
+  }
+}
+
+function parsePriceNumber(raw: string): number {
+  const normalized = (raw || '').replace(/,/g, '.').replace(/[^\d.]/g, '');
+  const val = Number.parseFloat(normalized);
+  if (!Number.isFinite(val) || val < 0) return 0;
+  return Number(val.toFixed(2));
+}
+
+function formatUnitArabic(unitType?: string): string {
+  switch (unitType) {
+    case 'kg':
+      return 'كغ';
+    case 'gram':
+      return 'غ';
+    case 'liter':
+      return 'لتر';
+    case 'box':
+      return 'صندوق';
+    default:
+      return 'حبة';
+  }
+}
+
+export const ScanPublishView: React.FC = () => {
+  const {
+    products,
+    categories,
+    deliveryZones,
+    settings,
+    currencySymbol,
+    language,
+    updateProduct,
+    bulkUpdateProducts,
+    publishedWebProductIds,
+    publishProductsToWeb,
+    unpublishProductFromWeb
+  } = usePos();
+
+  const isAr = language === 'ar';
+
+  // Top Search & Suggestions
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showSearchDropdown, setShowSearchDropdown] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Active Spotlight Product
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [draftPrice, setDraftPrice] = useState<string>('');
+  const [pendingPhoto, setPendingPhoto] = useState<string>('');
+  const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
+  const [isPublishingSingle, setIsPublishingSingle] = useState(false);
+  const [isSavingPhoto, setIsSavingPhoto] = useState(false);
+
+  // Batch Publishing Grid (30 slots default + "زيد بلاصة")
+  const [slots, setSlots] = useState<BatchSlotItem[]>(() => loadInitialSlots());
+  const [autoFillOnScan, setAutoFillOnScan] = useState<boolean>(true);
+  const [isPublishingBatch, setIsPublishingBatch] = useState(false);
+  const [activeSlotPickerIndex, setActiveSlotPickerIndex] = useState<number | null>(null);
+  const [slotPickerQuery, setSlotPickerQuery] = useState('');
+
+  // Scanners & Camera & Modals
+  const [showBarcodeModal, setShowBarcodeModal] = useState(false);
+  const [barcodeScanTarget, setBarcodeScanTarget] = useState<'spotlight' | number>('spotlight');
+  const [cameraTarget, setCameraTarget] = useState<'spotlight' | { slotIndex: number } | null>(null);
+  const [showWebsitePreview, setShowWebsitePreview] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  // Clean feedback banner
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((text: string, ok = true) => {
+    setFeedbackBanner({ ok, text });
+    if (feedbackTimerRef.current) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setFeedbackBanner(null);
+    }, 3800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const productsById = useMemo(() => {
+    const map = new Map<string, Product>();
+    for (const p of products) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [products]);
+
+  const categoriesById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      map.set(c.id, isAr ? c.name : c.nameEn || c.name);
+    }
+    return map;
+  }, [categories, isAr]);
+
+  const publishedIdSet = useMemo(() => new Set(publishedWebProductIds), [publishedWebProductIds]);
+
+  const activeProduct = useMemo(
+    () => (selectedProductId ? productsById.get(selectedProductId) || null : null),
+    [selectedProductId, productsById]
+  );
+
+  // Keep draft price & photo synced when selecting a new product
+  useEffect(() => {
+    if (activeProduct) {
+      setDraftPrice(String(activeProduct.price ?? ''));
+      setPendingPhoto(activeProduct.image || '');
+    } else {
+      setDraftPrice('');
+      setPendingPhoto('');
+    }
+  }, [activeProduct?.id]);
+
+  // Keep spotlight price synced if edited elsewhere while active
+  useEffect(() => {
+    if (activeProduct) {
+      setDraftPrice(String(activeProduct.price ?? ''));
+    }
+  }, [activeProduct?.price]);
+
+  // Keep spotlight photo synced if updated externally when no unsaved local edit pending
+  useEffect(() => {
+    if (activeProduct && !pendingPhoto && activeProduct.image) {
+      setPendingPhoto(activeProduct.image);
+    }
+  }, [activeProduct?.image, pendingPhoto]);
+
+  // Persist slots & prune deleted products cleanly
+  useEffect(() => {
+    setSlots((prev) => {
+      let changed = false;
+      const cleaned = prev.map((s) => {
+        if (s.productId && !productsById.has(s.productId)) {
+          changed = true;
+          return { ...s, productId: null, priceDraft: '' };
+        }
+        return s;
+      });
+      return changed ? cleaned : prev;
+    });
+  }, [productsById]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(BATCH_SLOTS_STORAGE_KEY, JSON.stringify(slots));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [slots]);
+
+  const assignProductToSlot = useCallback(
+    (product: Product, targetSlotIdx?: number) => {
+      setSlots((prev) => {
+        // Avoid duplicates across batch slots unless user explicitly targets an index
+        const alreadyIdx = prev.findIndex((s) => s.productId === product.id);
+        if (alreadyIdx !== -1 && targetSlotIdx === undefined) {
+          return prev.map((s, idx) =>
+            idx === alreadyIdx
+              ? { ...s, priceDraft: String(product.price ?? '') }
+              : s
+          );
+        }
+
+        const idxToUse =
+          targetSlotIdx !== undefined
+            ? targetSlotIdx
+            : prev.findIndex((s) => s.productId === null);
+
+        if (idxToUse === -1) {
+          // Auto-expand cleanly if user scans past current slot count
+          return [
+            ...prev,
+            {
+              slotKey: `slot-${prev.length + 1}-${Date.now()}`,
+              productId: product.id,
+              priceDraft: String(product.price ?? '')
+            }
+          ];
+        }
+
+        return prev.map((s, idx) =>
+          idx === idxToUse
+            ? { ...s, productId: product.id, priceDraft: String(product.price ?? '') }
+            : s
+        );
+      });
+    },
+    []
+  );
+
+  const selectSpotlightProduct = useCallback(
+    (product: Product, options?: { alsoAddToBatch?: boolean; slotIndex?: number }) => {
+      setSelectedProductId(product.id);
+      setDraftPrice(String(product.price ?? ''));
+      setPendingPhoto(product.image || '');
+      setShowSearchDropdown(false);
+      if (options?.slotIndex !== undefined) {
+        assignProductToSlot(product, options.slotIndex);
+      } else if (options?.alsoAddToBatch) {
+        assignProductToSlot(product);
+      }
+    },
+    [assignProductToSlot]
+  );
+
+  // Listen if a brand-new product was saved from the unknown-barcode popup
+  useEffect(() => {
+    const handleQuickCreated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ product?: Product }>).detail;
+      if (detail?.product) {
+        selectSpotlightProduct(detail.product, { alsoAddToBatch: autoFillOnScan });
+        showToast(
+          isAr
+            ? `تسجلات "${detail.product.name}" وتزادت دابا باش تنشرها`
+            : `Added "${detail.product.name}" ready to publish`
+        );
+      }
+    };
+    window.addEventListener('kadi:quick-barcode-product-created', handleQuickCreated);
+    return () =>
+      window.removeEventListener('kadi:quick-barcode-product-created', handleQuickCreated);
+  }, [selectSpotlightProduct, autoFillOnScan, isAr, showToast]);
+
+  const handleBarcodeLookup = useCallback(
+    (rawCode: string, target: 'spotlight' | number = 'spotlight') => {
+      const clean = (rawCode || '').trim();
+      if (!clean) return;
+
+      const scaleParsed = parseScaleBarcode(clean, products, settings.scaleBarcodeConfig);
+      const matched =
+        scaleParsed?.product ||
+        products.find(
+          (p) =>
+            (p.barcode && p.barcode.trim() === clean) ||
+            (p.sku && p.sku.trim().toLowerCase() === clean.toLowerCase())
+        );
+
+      if (matched) {
+        if (settings.bluetoothSoundFeedback !== false) {
+          playSound('beep');
+        }
+        if (typeof target === 'number') {
+          selectSpotlightProduct(matched, { slotIndex: target });
+          setShowBarcodeModal(false);
+          showToast(
+            isAr
+              ? `تم وضع "${matched.name}" في البلاصة #${target + 1}`
+              : `Placed "${matched.name}" in slot #${target + 1}`
+          );
+        } else {
+          selectSpotlightProduct(matched, { alsoAddToBatch: autoFillOnScan });
+          showToast(
+            isAr
+              ? `لقينا "${matched.name}" (${Number(matched.price || 0).toFixed(2)} ${currencySymbol})`
+              : `Found "${matched.name}"`
+          );
+        }
+        return;
+      }
+
+      playSound('error');
+      setShowBarcodeModal(false);
+      window.dispatchEvent(
+        new CustomEvent('kadi:open-quick-new-barcode', {
+          detail: {
+            barcode: clean,
+            sourceContext: 'inventory'
+          }
+        })
+      );
+    },
+    [
+      products,
+      settings.scaleBarcodeConfig,
+      settings.bluetoothSoundFeedback,
+      selectSpotlightProduct,
+      autoFillOnScan,
+      currencySymbol,
+      isAr,
+      showToast
+    ]
+  );
+
+  // Capture physical USB / Bluetooth HID scanner while Scan & Publish is active
+  useEffect(() => {
+    if (showBarcodeModal || cameraTarget !== null || activeSlotPickerIndex !== null) {
+      bluetoothScanner.popScope('scan_publish');
+      return;
+    }
+    bluetoothScanner.pushScope('scan_publish');
+    const unsub = bluetoothScanner.onScan((payload) => {
+      if (bluetoothScanner.getActiveScope() !== 'scan_publish') return;
+      handleBarcodeLookup(payload.barcode, 'spotlight');
+    });
+    return () => {
+      unsub();
+      bluetoothScanner.popScope('scan_publish');
+    };
+  }, [showBarcodeModal, cameraTarget, activeSlotPickerIndex, handleBarcodeLookup]);
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) {
+      return products.slice(0, 12);
+    }
+    return products
+      .filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          (p.nameEn && p.nameEn.toLowerCase().includes(q)) ||
+          (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+          (p.sku && p.sku.toLowerCase().includes(q))
+      )
+      .slice(0, 24);
+  }, [products, searchQuery]);
+
+  const missingPhotoSuggestions = useMemo(
+    () => products.filter((p) => !p.image).slice(0, 6),
+    [products]
+  );
+
+  // Spotlight photo upload from mobile gallery
+  const handleSpotlightFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsCompressingPhoto(true);
+    try {
+      const compressed = await compressImageFile(file, 300, 300, 0.72, MAX_PRODUCT_IMAGE_BYTES);
+      setPendingPhoto(compressed);
+      playSound('click');
+    } catch {
+      showToast(isAr ? 'تعذر معالجة الصورة المختارة' : 'Failed to process selected image', false);
+    } finally {
+      setIsCompressingPhoto(false);
+    }
+  };
+
+  // Spotlight save photo permanently into app & Firestore
+  const handleSaveSpotlightPhotoOnly = async () => {
+    if (!activeProduct || !pendingPhoto) return;
+    setIsSavingPhoto(true);
+    try {
+      updateProduct(activeProduct.id, { image: pendingPhoto });
+      playSound('beep');
+      showToast(
+        isAr
+          ? `تحفظات صورة "${activeProduct.name}" في التطبيق بنجاح`
+          : `Photo saved to app for "${activeProduct.name}"`
+      );
+    } finally {
+      setIsSavingPhoto(false);
+    }
+  };
+
+  // Spotlight save edited price into app
+  const handleSaveSpotlightPriceOnly = () => {
+    if (!activeProduct) return;
+    const cleanPrice = parsePriceNumber(draftPrice);
+    if (cleanPrice <= 0) {
+      showToast(isAr ? 'دخل ثمن صحيح أكبر من 0' : 'Enter a valid price > 0', false);
+      return;
+    }
+    updateProduct(activeProduct.id, { price: cleanPrice });
+    // Sync batch slot draft if this product is also in batch list
+    setSlots((prev) =>
+      prev.map((s) =>
+        s.productId === activeProduct.id ? { ...s, priceDraft: String(cleanPrice) } : s
+      )
+    );
+    playSound('beep');
+    showToast(
+      isAr
+        ? `تبدل ثمن "${activeProduct.name}" إلى ${cleanPrice.toFixed(2)} ${currencySymbol}`
+        : `Updated price for "${activeProduct.name}"`
+    );
+  };
+
+  // Single focal CTA: "نشر" — saves pending photo + updated price to app & publishes live to website immediately!
+  const handlePublishSpotlightNow = async () => {
+    if (!activeProduct) return;
+    const cleanPrice = parsePriceNumber(draftPrice);
+    if (cleanPrice <= 0) {
+      showToast(isAr ? 'المرجو كتابة الثمن قبل النشر' : 'Please enter a valid price before publishing', false);
+      return;
+    }
+
+    setIsPublishingSingle(true);
+    try {
+      const updates: Partial<Product> = {};
+      const nextProductsOverride = products.map((p) => {
+        if (p.id !== activeProduct.id) return p;
+        const priceChanged = Number(cleanPrice) !== Number(p.price);
+        const photoChanged = Boolean(pendingPhoto && pendingPhoto !== (p.image || ''));
+        if (priceChanged) updates.price = cleanPrice;
+        if (photoChanged) updates.image = pendingPhoto;
+        return {
+          ...p,
+          ...(priceChanged ? { price: cleanPrice } : {}),
+          ...(photoChanged ? { image: pendingPhoto } : {}),
+          updatedAt: Date.now()
+        };
+      });
+
+      if (Object.keys(updates).length > 0) {
+        updateProduct(activeProduct.id, updates);
+      }
+
+      setSlots((prev) =>
+        prev.map((s) =>
+          s.productId === activeProduct.id ? { ...s, priceDraft: String(cleanPrice) } : s
+        )
+      );
+
+      const res = await publishProductsToWeb([activeProduct.id], {
+        mode: 'merge',
+        productsOverride: nextProductsOverride
+      });
+
+      playSound('beep');
+      showToast(
+        res.cloudSynced
+          ? isAr
+            ? `تنشرات "${activeProduct.name}" في الموقع دابا بـ ${cleanPrice.toFixed(2)} ${currencySymbol}!`
+            : `Published "${activeProduct.name}" live on the website!`
+          : isAr
+          ? `تنشرات "${activeProduct.name}" في الكتالوج المحلي (فعّل حساب Google للمزامنة السحابية)`
+          : `Published "${activeProduct.name}" to storefront`
+      );
+    } catch {
+      showToast(isAr ? 'وقع خطأ أثناء النشر، عاود المحاولة' : 'Failed to publish product', false);
+    } finally {
+      setIsPublishingSingle(false);
+    }
+  };
+
+  // Batch slot photo upload right inside any of the 30+ cards
+  const handleSlotFileUpload = async (
+    slotIndex: number,
+    productId: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, 300, 300, 0.72, MAX_PRODUCT_IMAGE_BYTES);
+      updateProduct(productId, { image: compressed });
+      if (selectedProductId === productId) {
+        setPendingPhoto(compressed);
+      }
+      playSound('beep');
+      showToast(
+        isAr
+          ? `تحفظات الصورة فالتطبيق (البلاصة #${slotIndex + 1})`
+          : `Saved photo to app (Slot #${slotIndex + 1})`
+      );
+    } catch {
+      showToast(isAr ? 'تعذر معالجة الصورة' : 'Image compression failed', false);
+    }
+  };
+
+  const filledBatchEntries = useMemo(() => {
+    const out: Array<{ slotIndex: number; slot: BatchSlotItem; product: Product }> = [];
+    slots.forEach((slot, slotIndex) => {
+      if (!slot.productId) return;
+      const product = productsById.get(slot.productId);
+      if (product) {
+        out.push({ slotIndex, slot, product });
+      }
+    });
+    return out;
+  }, [slots, productsById]);
+
+  const handlePublishBatchNow = async () => {
+    if (filledBatchEntries.length === 0) {
+      showToast(
+        isAr ? 'عمّر على الأقل سلعة وحدة في البلايص قبل النشر' : 'Fill at least one slot first',
+        false
+      );
+      return;
+    }
+
+    setIsPublishingBatch(true);
+    try {
+      const bulkChanges: Array<{ id: string; changes: Partial<Product>; reason: string }> = [];
+      const priceOverrideMap = new Map<string, number>();
+      const batchIds: string[] = [];
+
+      for (const entry of filledBatchEntries) {
+        batchIds.push(entry.product.id);
+        const parsed = parsePriceNumber(entry.slot.priceDraft);
+        if (parsed > 0 && Number(parsed) !== Number(entry.product.price)) {
+          priceOverrideMap.set(entry.product.id, parsed);
+          bulkChanges.push({
+            id: entry.product.id,
+            changes: { price: parsed },
+            reason: 'تعديل الثمن قبل النشر في الموقع'
+          });
+        }
+      }
+
+      if (bulkChanges.length > 0) {
+        bulkUpdateProducts(bulkChanges);
+      }
+
+      const nextProductsOverride = products.map((p) => {
+        const nextPrice = priceOverrideMap.get(p.id);
+        return nextPrice !== undefined ? { ...p, price: nextPrice, updatedAt: Date.now() } : p;
+      });
+
+      const res = await publishProductsToWeb(batchIds, {
+        mode: 'merge',
+        productsOverride: nextProductsOverride
+      });
+
+      playSound('beep');
+      showToast(
+        res.cloudSynced
+          ? isAr
+            ? `تنشروا ${batchIds.length} سلعة في الموقع دقة وحدة!`
+            : `Published ${batchIds.length} items live to the website!`
+          : isAr
+          ? `تحفظ ونشر ${batchIds.length} سلعة في الموقع بنجاح`
+          : `Published ${batchIds.length} items to storefront`
+      );
+    } catch {
+      showToast(isAr ? 'تعذر النشر الجماعي، عاود المحاولة' : 'Batch publish failed', false);
+    } finally {
+      setIsPublishingBatch(false);
+    }
+  };
+
+  const handleAddMoreSlots = (countToAdd: number) => {
+    setSlots((prev) => [...prev, ...createEmptySlots(countToAdd, prev.length)]);
+    playSound('click');
+  };
+
+  const handleAutoFillSlots = () => {
+    const existingIds = new Set(
+      slots.map((s) => s.productId).filter((id): id is string => Boolean(id))
+    );
+    const availableCandidates = products.filter((p) => !existingIds.has(p.id) && p.price > 0);
+    if (availableCandidates.length === 0) {
+      showToast(isAr ? 'ما كاينينش سلع أخرى متوفرة للتعبئة' : 'No more available products', false);
+      return;
+    }
+
+    let cursor = 0;
+    setSlots((prev) =>
+      prev.map((slot) => {
+        if (slot.productId || cursor >= availableCandidates.length) return slot;
+        const chosen = availableCandidates[cursor++];
+        return {
+          ...slot,
+          productId: chosen.id,
+          priceDraft: String(chosen.price ?? '')
+        };
+      })
+    );
+    playSound('click');
+    showToast(
+      isAr ? `تعمرو ${cursor} بلاصة أوتوماتيكياً من السلع المتوفرة` : `Filled ${cursor} slots`
+    );
+  };
+
+  const handleClearBatchSlots = () => {
+    setSlots(createEmptySlots(DEFAULT_BATCH_SLOT_COUNT));
+    playSound('click');
+  };
+
+  const catalogLinkInfo = useMemo(() => {
+    const publishedList = publishedWebProductIds
+      .map((id) => productsById.get(id))
+      .filter((p): p is Product => Boolean(p));
+    return buildCatalogLink(
+      publishedList.length > 0 ? publishedList : products,
+      deliveryZones,
+      settings,
+      currencySymbol
+    );
+  }, [publishedWebProductIds, productsById, products, deliveryZones, settings, currencySymbol]);
+
+  const handleCopyWebsiteLink = async () => {
+    try {
+      await navigator.clipboard.writeText(catalogLinkInfo.url);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      showToast(isAr ? 'تعذر النسخ التلقائي' : 'Copy failed', false);
+    }
+  };
+
+  const publishedProductsList = useMemo(
+    () =>
+      publishedWebProductIds
+        .map((id) => productsById.get(id))
+        .filter((p): p is Product => Boolean(p)),
+    [publishedWebProductIds, productsById]
+  );
+
+  const slotPickerCandidates = useMemo(() => {
+    const q = slotPickerQuery.trim().toLowerCase();
+    if (!q) return products.slice(0, 30);
+    return products
+      .filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          (p.nameEn && p.nameEn.toLowerCase().includes(q)) ||
+          (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+          (p.sku && p.sku.toLowerCase().includes(q))
+      )
+      .slice(0, 40);
+  }, [products, slotPickerQuery]);
+
+  const activePhotoToShow = activeProduct ? pendingPhoto || activeProduct.image || '' : '';
+  const hasUnsavedPhoto = Boolean(
+    activeProduct && pendingPhoto && pendingPhoto !== (activeProduct.image || '')
+  );
+  const parsedDraftPrice = parsePriceNumber(draftPrice);
+  const hasUnsavedPrice = Boolean(
+    activeProduct && parsedDraftPrice > 0 && parsedDraftPrice !== Number(activeProduct.price)
+  );
+  const isActiveAlreadyPublished = Boolean(activeProduct && publishedIdSet.has(activeProduct.id));
+
+  return (
+    <div className="flex-1 h-full overflow-y-auto bg-stone-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-6 pb-24 lg:pb-10">
+        {/* Clean Storefront Header */}
+        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-4 border-b border-stone-200 dark:border-slate-800">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
+              <ScanLine className="w-6 h-6 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>{isAr ? 'سكان و نشر' : 'Scan & Publish'}</span>
+            </h1>
+            <p className="text-xs sm:text-sm text-stone-600 dark:text-slate-400 mt-1">
+              {isAr
+                ? 'قلّب على السلعة ولا سكانيها، زيد الصورة إذا كانت ناقصة، بدّل الثمن ونشرها فالموقع دابا.'
+                : 'Search or scan items, add missing photos, adjust prices and publish live.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-4 text-xs text-stone-600 dark:text-slate-400 px-3 py-2 bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-xl">
+              <div className="flex items-center gap-1.5">
+                <Globe className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{isAr ? 'فالموقع:' : 'Live:'}</span>
+                <strong className="font-mono tabular-nums text-slate-900 dark:text-white text-sm">
+                  {publishedProductsList.length}
+                </strong>
+              </div>
+              <span className="text-stone-300 dark:text-slate-700">|</span>
+              <div className="flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-stone-500 shrink-0" />
+                <span>{isAr ? 'البلايص:' : 'Slots:'}</span>
+                <strong className="font-mono tabular-nums text-slate-900 dark:text-white text-sm">
+                  {filledBatchEntries.length}/{slots.length}
+                </strong>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowWebsitePreview(true)}
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 hover:border-emerald-500 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+            >
+              <Eye className="w-4 h-4 text-emerald-600" />
+              <span>{isAr ? 'معاينة الموقع' : 'Preview Site'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCopyWebsiteLink}
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 hover:border-stone-400 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+            >
+              {copiedLink ? (
+                <Check className="w-4 h-4 text-emerald-600" />
+              ) : (
+                <Copy className="w-4 h-4 text-stone-500" />
+              )}
+              <span>
+                {copiedLink
+                  ? isAr
+                    ? 'تنسخ الرابط'
+                    : 'Copied'
+                  : isAr
+                  ? 'نسخ رابط الموقع'
+                  : 'Copy Link'}
+              </span>
+            </button>
+          </div>
+        </header>
+
+        {/* Feedback Toast Banner */}
+        {feedbackBanner && (
+          <div
+            className={`px-4 py-3 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-between gap-3 transition-all ${
+              feedbackBanner.ok
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{feedbackBanner.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFeedbackBanner(null)}
+              className="p-1 opacity-70 hover:opacity-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Top Bar: Search by Name + Barcode Scanner Button */}
+        <section className="relative z-20 bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 shadow-xs">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <div className="relative flex-1">
+              <Search className="w-5 h-5 text-stone-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onFocus={() => setShowSearchDropdown(true)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setShowSearchDropdown(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && searchResults.length > 0) {
+                    e.preventDefault();
+                    selectSpotlightProduct(searchResults[0], { alsoAddToBatch: false });
+                  }
+                }}
+                placeholder={
+                  isAr
+                    ? 'قلّب بسمية السلعة أو الكود بار (مثال: أتاي، حليب، زيت...)'
+                    : 'Search product by name, barcode, or SKU...'
+                }
+                className="w-full ps-11 pe-10 py-3 rounded-xl bg-stone-50 dark:bg-slate-800/80 border border-stone-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white placeholder:text-stone-400 focus:outline-hidden focus:border-emerald-600 focus:bg-white dark:focus:bg-slate-800 transition-colors"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setShowSearchDropdown(true);
+                    searchInputRef.current?.focus();
+                  }}
+                  aria-label={isAr ? 'مسح البحث' : 'Clear search'}
+                  className="absolute end-3 top-1/2 -translate-y-1/2 p-1 rounded-lg text-stone-400 hover:text-slate-700 dark:hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setBarcodeScanTarget('spotlight');
+                setShowBarcodeModal(true);
+              }}
+              className="px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white text-sm font-extrabold flex items-center justify-center gap-2.5 shrink-0 transition-colors cursor-pointer"
+            >
+              <ScanLine className="w-5 h-5 shrink-0" />
+              <span>{isAr ? 'سكانير الكود بار' : 'Scan Barcode'}</span>
+            </button>
+          </div>
+
+          {/* Search Autocomplete Results Dropdown */}
+          {showSearchDropdown && (
+            <>
+              <div
+                className="fixed inset-0 z-10"
+                onClick={() => setShowSearchDropdown(false)}
+              />
+              <div className="relative z-20 mt-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg max-h-72 overflow-y-auto divide-y divide-stone-100 dark:divide-slate-800">
+                {searchResults.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-stone-500">
+                    {isAr ? 'ما لقايناش سلعة بهاد السمية' : 'No matching product found'}
+                  </div>
+                ) : (
+                  searchResults.map((prod) => {
+                    const isPublished = publishedIdSet.has(prod.id);
+                    return (
+                      <button
+                        key={prod.id}
+                        type="button"
+                        onClick={() =>
+                          selectSpotlightProduct(prod, { alsoAddToBatch: false })
+                        }
+                        className="w-full px-3.5 py-2.5 text-start hover:bg-stone-50 dark:hover:bg-slate-800/70 flex items-center justify-between gap-3 transition-colors"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-11 h-11 rounded-lg bg-stone-100 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
+                            {prod.image ? (
+                              <img
+                                src={prod.image}
+                                alt={prod.name}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <Package className="w-5 h-5 text-stone-400" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                              {prod.name}
+                            </div>
+                            <div className="text-[11px] text-stone-500 dark:text-slate-400 truncate">
+                              {categoriesById.get(prod.categoryId) || (isAr ? 'عام' : 'General')}
+                              {' · '}
+                              {prod.image
+                                ? isAr
+                                  ? 'عندها صورة'
+                                  : 'Has photo'
+                                : isAr
+                                ? 'بلا صورة'
+                                : 'No photo'}
+                              {isPublished ? ` · ${isAr ? 'منشورة' : 'Live'}` : ''}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-end shrink-0">
+                          <div className="text-sm font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                            {Number(prod.price || 0).toFixed(2)} {currencySymbol}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Active Spotlight Product Inspection & Instant Publish */}
+        <section className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+          {!activeProduct ? (
+            <div className="p-6 sm:p-8 flex flex-col items-center text-center gap-4">
+              <div className="w-14 h-14 rounded-2xl bg-stone-100 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 flex items-center justify-center text-emerald-600">
+                <ScanLine className="w-7 h-7" />
+              </div>
+              <div className="max-w-md space-y-1">
+                <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                  {isAr ? 'اختار سلعة باش تشوفها وتنشرها' : 'Search or scan a product to begin'}
+                </h2>
+                <p className="text-xs sm:text-sm text-stone-500 dark:text-slate-400">
+                  {isAr
+                    ? 'اكتب سمية السلعة لفوق ولا ضغط على "سكانير الكود بار" — ولا اختار وحدة من السلع اللي محتاجين صورة:'
+                    : 'Search above, scan a barcode, or pick a quick suggestion below.'}
+                </p>
+              </div>
+
+              {(missingPhotoSuggestions.length > 0 || products.length > 0) && (
+                <div className="w-full max-w-4xl pt-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 text-start">
+                    {(missingPhotoSuggestions.length > 0
+                      ? missingPhotoSuggestions
+                      : products.slice(0, 6)
+                    ).map((prod) => (
+                      <button
+                        key={prod.id}
+                        type="button"
+                        onClick={() => selectSpotlightProduct(prod)}
+                        className="p-2.5 rounded-xl bg-stone-50 dark:bg-slate-800/70 border border-stone-200 dark:border-slate-700 hover:border-emerald-500 transition-colors flex flex-col gap-2"
+                      >
+                        <div className="aspect-square rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 overflow-hidden flex items-center justify-center">
+                          {prod.image ? (
+                            <img
+                              src={prod.image}
+                              alt={prod.name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <ImagePlus className="w-5 h-5 text-stone-400" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {prod.name}
+                          </div>
+                          <div className="text-[11px] font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                            {Number(prod.price || 0).toFixed(2)} {currencySymbol}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="p-4 sm:p-6 grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+              {/* Product Image + Missing-Photo Add & Save Controls (5 cols) */}
+              <div className="md:col-span-5 space-y-3">
+                <div className="aspect-square max-h-72 w-full mx-auto rounded-2xl bg-stone-100 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 overflow-hidden relative flex items-center justify-center">
+                  {activePhotoToShow ? (
+                    <img
+                      src={activePhotoToShow}
+                      alt={activeProduct.name}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <>
+                      <img
+                        src={emptyShelfImg}
+                        alt={activeProduct.name}
+                        className="w-full h-full object-cover opacity-40"
+                      />
+                      <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-stone-900/35">
+                        <div className="w-12 h-12 rounded-xl bg-white/95 dark:bg-slate-900/95 flex items-center justify-center text-stone-700 dark:text-slate-200 mb-2 shadow-sm">
+                          <Camera className="w-6 h-6" />
+                        </div>
+                        <span className="text-xs font-bold text-white drop-shadow-sm">
+                          {isAr
+                            ? 'هاد السلعة ما عندهاش صورة دابا'
+                            : 'No photo yet for this item'}
+                        </span>
+                      </div>
+                    </>
+                  )}
+
+                  {isCompressingPhoto && (
+                    <div className="absolute inset-0 bg-slate-950/60 flex items-center justify-center text-white text-xs font-bold gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{isAr ? 'جاري تجهيز الصورة...' : 'Processing...'}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Add / Update Photo Row (Works reliably on Mobile Gallery & Live Camera) */}
+                <div className="grid grid-cols-2 gap-2">
+                  <label
+                    htmlFor="scan-publish-spotlight-gallery"
+                    className="py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{isAr ? 'صورة من الهاتف' : 'Phone Gallery'}</span>
+                    <input
+                      id="scan-publish-spotlight-gallery"
+                      type="file"
+                      accept="image/*"
+                      onChange={handleSpotlightFileUpload}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setCameraTarget('spotlight')}
+                    className="py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Camera className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{isAr ? 'تصوير بالكاميرا' : 'Take Photo'}</span>
+                  </button>
+                </div>
+
+                {/* Explicit Save Photo to App Button */}
+                {hasUnsavedPhoto && (
+                  <button
+                    type="button"
+                    onClick={handleSaveSpotlightPhotoOnly}
+                    disabled={isSavingPhoto}
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-extrabold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    {isSavingPhoto ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isAr ? 'حفظ الصورة باش تبقى في التطبيق' : 'Save Photo to App'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {/* Name, Quiet Metadata, Price Edit & Big "نشر" Button (7 cols) */}
+              <div className="md:col-span-7 flex flex-col justify-between gap-5">
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white leading-snug">
+                      {activeProduct.name}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProductId(null)}
+                      className="p-1.5 rounded-lg text-stone-400 hover:text-slate-700 dark:hover:text-white shrink-0"
+                      title={isAr ? 'إغلاق البطاقة' : 'Close'}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-stone-500 dark:text-slate-400">
+                    {categoriesById.get(activeProduct.categoryId) || (isAr ? 'عام' : 'General')}
+                    {' · '}
+                    {formatUnitArabic(activeProduct.unitType)}
+                    {' · '}
+                    <span className="font-mono tabular-nums">
+                      {isAr ? 'المخزون:' : 'Stock:'} {Number(activeProduct.stock || 0)}
+                    </span>
+                    {activeProduct.barcode ? (
+                      <span className="font-mono tabular-nums"> · {activeProduct.barcode}</span>
+                    ) : null}
+                    {isActiveAlreadyPublished
+                      ? ` · ${isAr ? 'منشورة حالياً في الموقع' : 'Live on website'}`
+                      : ''}
+                  </p>
+                </div>
+
+                {/* Price Edit Before Publishing */}
+                <div className="p-4 rounded-xl bg-stone-50 dark:bg-slate-800/70 border border-stone-200 dark:border-slate-700 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="spotlight-price-input"
+                      className="text-xs font-extrabold text-slate-700 dark:text-slate-300"
+                    >
+                      {isAr ? `ثمن البيع قبل النشر (${currencySymbol}):` : `Selling Price (${currencySymbol}):`}
+                    </label>
+                    {hasUnsavedPrice && (
+                      <span className="text-[11px] font-mono tabular-nums text-stone-400 line-through">
+                        {Number(activeProduct.price || 0).toFixed(2)} {currencySymbol}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="spotlight-price-input"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      dir="ltr"
+                      value={draftPrice}
+                      onChange={(e) => setDraftPrice(e.target.value)}
+                      className="flex-1 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-stone-300 dark:border-slate-600 text-xl font-black font-mono tabular-nums text-slate-900 dark:text-white focus:outline-hidden focus:border-emerald-600"
+                    />
+                    {hasUnsavedPrice && (
+                      <button
+                        type="button"
+                        onClick={handleSaveSpotlightPriceOnly}
+                        className="px-4 py-3 rounded-xl bg-white dark:bg-slate-900 border border-stone-300 dark:border-slate-600 hover:border-emerald-600 text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 shrink-0 transition-colors"
+                      >
+                        <Save className="w-4 h-4 text-emerald-600" />
+                        <span>{isAr ? 'حفظ الثمن' : 'Save Price'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Big Primary "نشر" Button + Add to 30-Slot Batch Button */}
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={handlePublishSpotlightNow}
+                    disabled={isPublishingSingle}
+                    className="w-full py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-base sm:text-lg font-black flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    {isPublishingSingle ? (
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                    ) : (
+                      <Rocket className="w-5 h-5" />
+                    )}
+                    <span>
+                      {isActiveAlreadyPublished
+                        ? isAr
+                          ? 'تحديث ونشر في الموقع دابا'
+                          : 'Update & Publish Now'
+                        : isAr
+                        ? 'نشر'
+                        : 'Publish Now'}
+                    </span>
+                  </button>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cleanPrice = parsePriceNumber(draftPrice);
+                        if (cleanPrice > 0 && cleanPrice !== Number(activeProduct.price)) {
+                          updateProduct(activeProduct.id, { price: cleanPrice });
+                        }
+                        if (pendingPhoto && pendingPhoto !== (activeProduct.image || '')) {
+                          updateProduct(activeProduct.id, { image: pendingPhoto });
+                        }
+                        assignProductToSlot({
+                          ...activeProduct,
+                          price: cleanPrice > 0 ? cleanPrice : activeProduct.price
+                        });
+                        playSound('click');
+                        showToast(
+                          isAr
+                            ? `تزادت "${activeProduct.name}" للائحة النشر الجماعي`
+                            : `Added "${activeProduct.name}" to batch list`
+                        );
+                      }}
+                      className="flex-1 py-2.5 px-4 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-stone-50 dark:hover:bg-slate-800 text-xs font-extrabold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Plus className="w-4 h-4 text-emerald-600" />
+                      <span>
+                        {isAr ? 'زيدها فبلاصة للنشر الجماعي (30+)' : 'Add to Batch Queue'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Batch Publishing Section: 30 Slots + "زيد بلاصة" */}
+        <section className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div>
+              <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                {isAr
+                  ? `نشر ${slots.length} سلعة دقة وحدة`
+                  : `Batch Publish (${slots.length} Slots)`}
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
+                {isAr
+                  ? `عامرة دابا ${filledBatchEntries.length} من أصل ${slots.length} بلاصة — تقدر تبدل الثمن ولا الصورة فكل بلاصة قبل ما تنشر.`
+                  : `${filledBatchEntries.length} of ${slots.length} slots filled. Edit price or photo inline before publishing all.`}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAutoFillOnScan((prev) => !prev)}
+                className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                  autoFillOnScan
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-stone-50 dark:bg-slate-800 border-stone-200 dark:border-slate-700 text-stone-600 dark:text-slate-300'
+                }`}
+              >
+                <ScanLine className="w-3.5 h-3.5" />
+                <span>
+                  {autoFillOnScan
+                    ? isAr
+                      ? 'المسح كيعمر البلايص تلقائياً'
+                      : 'Auto-fill on scan: ON'
+                    : isAr
+                    ? 'المسح للمعاينة فقط'
+                    : 'Auto-fill on scan: OFF'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleAutoFillSlots}
+                className="px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-stone-50 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{isAr ? 'تعمير سريع من المخزون' : 'Quick Fill'}</span>
+              </button>
+
+              {filledBatchEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearBatchSlots}
+                  className="px-3 py-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:text-rose-600 text-xs font-bold text-stone-600 dark:text-slate-300 transition-colors"
+                >
+                  {isAr ? 'تفريغ البلايص' : 'Clear'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handlePublishBatchNow}
+                disabled={isPublishingBatch || filledBatchEntries.length === 0}
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black flex items-center gap-2 transition-colors disabled:opacity-45 cursor-pointer"
+              >
+                {isPublishingBatch ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Rocket className="w-4 h-4" />
+                )}
+                <span>
+                  {isAr
+                    ? `نشر (${filledBatchEntries.length}) دقة وحدة`
+                    : `Publish All (${filledBatchEntries.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* 30+ Slot Cards Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+            {slots.map((slot, slotIdx) => {
+              const prod = slot.productId ? productsById.get(slot.productId) || null : null;
+              const slotNumLabel = String(slotIdx + 1).padStart(2, '0');
+              const inputId = `slot-upload-${slot.slotKey}`;
+
+              if (!prod) {
+                return (
+                  <div
+                    key={slot.slotKey}
+                    className="rounded-2xl border border-dashed border-stone-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/50 p-3 flex flex-col justify-between min-h-[210px] hover:border-emerald-500/70 transition-colors"
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-stone-400">
+                      <span>#{slotNumLabel}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBarcodeScanTarget(slotIdx);
+                          setShowBarcodeModal(true);
+                        }}
+                        title={isAr ? 'سكاني كود بار لهاد البلاصة' : 'Scan into slot'}
+                        className="p-1 rounded-lg hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-500 hover:text-emerald-600"
+                      >
+                        <ScanLine className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSlotPickerQuery('');
+                        setActiveSlotPickerIndex(slotIdx);
+                      }}
+                      className="flex-1 flex flex-col items-center justify-center gap-2 text-center py-4 group cursor-pointer"
+                    >
+                      <div className="w-10 h-10 rounded-xl bg-stone-100 dark:bg-slate-800 group-hover:bg-emerald-50 dark:group-hover:bg-emerald-950/60 border border-stone-200 dark:border-slate-700 flex items-center justify-center text-stone-500 group-hover:text-emerald-600 transition-colors">
+                        <Plus className="w-5 h-5" />
+                      </div>
+                      <span className="text-xs font-bold text-stone-500 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white">
+                        {isAr ? 'اختار سلعة' : 'Pick product'}
+                      </span>
+                    </button>
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  key={slot.slotKey}
+                  className="rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 overflow-hidden flex flex-col justify-between shadow-2xs"
+                >
+                  {/* Card Thumbnail + Quick Missing Photo Actions */}
+                  <div className="aspect-[4/3] bg-stone-100 dark:bg-slate-800 relative overflow-hidden flex items-center justify-center">
+                    {prod.image ? (
+                      <img
+                        src={prod.image}
+                        alt={prod.name}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 p-2 text-center bg-stone-100 dark:bg-slate-800">
+                        <ImagePlus className="w-6 h-6 text-stone-400" />
+                        <div className="flex items-center gap-1">
+                          <label
+                            htmlFor={inputId}
+                            className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-emerald-500"
+                          >
+                            {isAr ? 'من الهاتف' : 'Gallery'}
+                            <input
+                              id={inputId}
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => void handleSlotFileUpload(slotIdx, prod.id, e)}
+                              className="sr-only"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setCameraTarget({ slotIndex: slotIdx })}
+                            className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-emerald-600 hover:border-emerald-500"
+                            title={isAr ? 'تصوير' : 'Camera'}
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <span className="absolute top-1.5 start-1.5 px-1.5 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-mono tabular-nums font-bold">
+                      #{slotNumLabel}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSlots((prev) =>
+                          prev.map((s, i) =>
+                            i === slotIdx ? { ...s, productId: null, priceDraft: '' } : s
+                          )
+                        )
+                      }
+                      aria-label={isAr ? 'إزالة من البلاصة' : 'Clear slot'}
+                      className="absolute top-1.5 end-1.5 w-6 h-6 rounded-md bg-white/90 dark:bg-slate-900/90 text-stone-500 hover:text-rose-600 flex items-center justify-center shadow-xs"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Card Name & Editable Price */}
+                  <div className="p-2.5 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => selectSpotlightProduct(prod)}
+                      className="w-full text-start text-xs font-extrabold text-slate-900 dark:text-white line-clamp-2 hover:text-emerald-600 transition-colors"
+                    >
+                      {prod.name}
+                    </button>
+
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        dir="ltr"
+                        value={slot.priceDraft}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSlots((prev) =>
+                            prev.map((s, i) => (i === slotIdx ? { ...s, priceDraft: val } : s))
+                          );
+                        }}
+                        className="w-full px-2 py-1 rounded-lg bg-stone-50 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-xs font-mono font-black tabular-nums text-emerald-700 dark:text-emerald-400 focus:outline-hidden focus:border-emerald-600"
+                      />
+                      <span className="text-[10px] font-bold text-stone-500 shrink-0">
+                        {currencySymbol}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* "+ زيد بلاصة" & Batch Publish Action Strip */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleAddMoreSlots(1)}
+                className="px-4 py-3 rounded-xl bg-white dark:bg-slate-900 border border-stone-300 dark:border-slate-700 hover:border-emerald-600 text-xs sm:text-sm font-black text-slate-900 dark:text-white flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-emerald-600" />
+                <span>{isAr ? 'زيد بلاصة' : 'Add Slot'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleAddMoreSlots(5)}
+                className="px-3.5 py-3 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 hover:border-stone-400 text-xs font-bold text-stone-700 dark:text-slate-300 transition-colors cursor-pointer"
+              >
+                {isAr ? '+5 بلايص' : '+5 Slots'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleAddMoreSlots(10)}
+                className="px-3.5 py-3 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 hover:border-stone-400 text-xs font-bold text-stone-700 dark:text-slate-300 transition-colors cursor-pointer"
+              >
+                {isAr ? '+10 بلايص' : '+10 Slots'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handlePublishBatchNow}
+              disabled={isPublishingBatch || filledBatchEntries.length === 0}
+              className="px-6 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-black flex items-center justify-center gap-2 shadow-sm transition-colors disabled:opacity-45 cursor-pointer"
+            >
+              {isPublishingBatch ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Rocket className="w-4 h-4" />
+              )}
+              <span>
+                {isAr
+                  ? `نشر ${filledBatchEntries.length} سلعة في الموقع دابا`
+                  : `Publish ${filledBatchEntries.length} Products Live`}
+              </span>
+            </button>
+          </div>
+        </section>
+
+        {/* Live Website Published Catalog Section */}
+        <section className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-stone-100 dark:border-slate-800 pb-3">
+            <div>
+              <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <Globe className="w-4 h-4 text-emerald-600" />
+                <span>
+                  {isAr
+                    ? `السلع المنشورة حالياً في الموقع (${publishedProductsList.length})`
+                    : `Currently Published on Website (${publishedProductsList.length})`}
+                </span>
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
+                {isAr
+                  ? 'أي تبديل في الثمن أو مسح سلعة من التطبيق كيتحدث تلقائياً في الموقع فنفس اللحظة.'
+                  : 'Price changes and deletions in the app update the live website automatically.'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowWebsitePreview(true)}
+              className="px-3.5 py-2 rounded-xl bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 self-start sm:self-auto"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-emerald-600" />
+              <span>{isAr ? 'فتح واجهة الموقع' : 'Open Storefront'}</span>
+            </button>
+          </div>
+
+          {publishedProductsList.length === 0 ? (
+            <div className="py-8 text-center text-xs text-stone-500 dark:text-slate-400">
+              {isAr
+                ? 'مازال ما نشرت حتى سلعة من هنا — سكاني أو اختار سلعة لفوق وضغط على "نشر".'
+                : 'No products published yet. Select an item above and click Publish.'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {publishedProductsList.map((prod) => (
+                <div
+                  key={prod.id}
+                  className="p-2.5 rounded-xl bg-stone-50 dark:bg-slate-800/60 border border-stone-200 dark:border-slate-700 flex items-center justify-between gap-2.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => selectSpotlightProduct(prod)}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-start"
+                  >
+                    <div className="w-11 h-11 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
+                      {prod.image ? (
+                        <img
+                          src={prod.image}
+                          alt={prod.name}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Package className="w-4 h-4 text-stone-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                        {prod.name}
+                      </div>
+                      <div className="text-xs font-mono font-black tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
+                        {Number(prod.price || 0).toFixed(2)} {currencySymbol}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void unpublishProductFromWeb(prod.id)}
+                    title={isAr ? 'سحب من الموقع' : 'Remove from website'}
+                    className="p-2 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Slot Product Picker Modal */}
+      {activeSlotPickerIndex !== null && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setActiveSlotPickerIndex(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[82vh]"
+          >
+            <div className="p-4 border-b border-stone-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                {isAr
+                  ? `اختيار سلعة للبلاصة #${activeSlotPickerIndex + 1}`
+                  : `Pick product for Slot #${activeSlotPickerIndex + 1}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveSlotPickerIndex(null)}
+                className="p-1.5 rounded-lg text-stone-400 hover:text-slate-700 dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 border-b border-stone-100 dark:border-slate-800 flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-stone-400 absolute start-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={slotPickerQuery}
+                  onChange={(e) => setSlotPickerQuery(e.target.value)}
+                  placeholder={isAr ? 'ابحث بالاسم أو الباركود...' : 'Search product...'}
+                  className="w-full ps-9 pe-3 py-2 rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-xs font-semibold focus:outline-hidden focus:border-emerald-600"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const idx = activeSlotPickerIndex;
+                  setActiveSlotPickerIndex(null);
+                  setBarcodeScanTarget(idx);
+                  setShowBarcodeModal(true);
+                }}
+                className="px-3 py-2 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+              >
+                <ScanLine className="w-3.5 h-3.5" />
+                <span>{isAr ? 'سكان' : 'Scan'}</span>
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-stone-100 dark:divide-slate-800">
+              {slotPickerCandidates.map((prod) => (
+                <button
+                  key={prod.id}
+                  type="button"
+                  onClick={() => {
+                    assignProductToSlot(prod, activeSlotPickerIndex);
+                    setActiveSlotPickerIndex(null);
+                    playSound('click');
+                  }}
+                  className="w-full p-3 text-start hover:bg-stone-50 dark:hover:bg-slate-800/70 flex items-center justify-between gap-3 transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-lg bg-stone-100 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
+                      {prod.image ? (
+                        <img
+                          src={prod.image}
+                          alt={prod.name}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Package className="w-4 h-4 text-stone-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                        {prod.name}
+                      </div>
+                      <div className="text-[11px] text-stone-500">
+                        {prod.image ? (isAr ? 'مصوّرة' : 'Has photo') : isAr ? 'بلا صورة' : 'No photo'}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-mono font-black tabular-nums text-emerald-700 dark:text-emerald-400 shrink-0">
+                    {Number(prod.price || 0).toFixed(2)} {currencySymbol}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Barcode Camera Scanner Modal */}
+      {showBarcodeModal && (
+        <BarcodeScannerModal
+          mode="field"
+          allowContinuous={barcodeScanTarget === 'spotlight' && autoFillOnScan}
+          defaultContinuous={false}
+          title={isAr ? 'سكان الكود بار للنشر في الموقع' : 'Scan Barcode to Publish'}
+          onClose={() => setShowBarcodeModal(false)}
+          onScanned={(code) => handleBarcodeLookup(code, barcodeScanTarget)}
+        />
+      )}
+
+      {/* Product Camera Capture Modal */}
+      <ProductCameraModal
+        isOpen={cameraTarget !== null}
+        isAr={isAr}
+        title={isAr ? 'تصوير السلعة للنشر في الموقع' : 'Capture Product Photo'}
+        onClose={() => setCameraTarget(null)}
+        onCapture={(dataUrl) => {
+          if (cameraTarget === 'spotlight') {
+            setPendingPhoto(dataUrl);
+            playSound('beep');
+          } else if (cameraTarget && typeof cameraTarget === 'object') {
+            const slotItem = slots[cameraTarget.slotIndex];
+            if (slotItem?.productId) {
+              updateProduct(slotItem.productId, { image: dataUrl });
+              if (selectedProductId === slotItem.productId) {
+                setPendingPhoto(dataUrl);
+              }
+              playSound('beep');
+              showToast(isAr ? 'تحفظات الصورة فالتطبيق بنجاح' : 'Photo saved to app');
+            }
+          }
+          setCameraTarget(null);
+        }}
+      />
+
+      {/* Live Website Storefront Preview Modal */}
+      {showWebsitePreview && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 overflow-y-auto">
+          <PublicCatalogView
+            isPreview={true}
+            onClosePreview={() => setShowWebsitePreview(false)}
+          />
+        </div>
+      )}
+    </div>
+  );
+};

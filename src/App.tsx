@@ -89,6 +89,9 @@ const RemiseBoxView = lazy(() =>
 const RemoteSalesView = lazy(() =>
   import('./components/remote/RemoteSalesView').then((m) => ({ default: m.RemoteSalesView }))
 );
+const ScanPublishView = lazy(() =>
+  import('./components/remote/ScanPublishView').then((m) => ({ default: m.ScanPublishView }))
+);
 const PublicCatalogView = lazy(() =>
   import('./components/remote/PublicCatalogView').then((m) => ({ default: m.PublicCatalogView }))
 );
@@ -864,6 +867,7 @@ const PosMainContent: React.FC = () => {
             {currentTab === 'expenses' && <ExpensesView />}
             {currentTab === 'remise_box' && <RemiseBoxView />}
             {currentTab === 'remote_sales' && <RemoteSalesView />}
+            {currentTab === 'scan_publish' && <ScanPublishView />}
             {currentTab === 'cpu_tax' && <CpuTaxView />}
             {currentTab === 'analytics' && <AnalyticsView />}
             {currentTab === 'customers_peak' && <CustomersPeakView />}

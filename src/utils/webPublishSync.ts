@@ -1,0 +1,304 @@
+import { auth } from '../firebase';
+import { Category, DeliveryZone, Product, StoreSettings } from '../types';
+import { compressImageDataUrl } from './imageUtils';
+import {
+  DEFAULT_DELIVERY_ZONES,
+  PUBLIC_CATALOG_SNAPSHOT_KEY,
+  SharedCatalogPayload
+} from './remoteCatalog';
+import { publishCatalogSnapshot, resolveCurrencyLabel } from '../website/catalogService';
+import { StorefrontCatalog, StorefrontProduct } from '../website/types';
+import { isLegacyDefaultDemoProduct } from './defaultProductsCleanup';
+
+export const PUBLISHED_WEB_IDS_KEY = 'kadi_pos_published_web_product_ids_v1';
+export const REMOTE_CATALOG_BROADCAST_CHANNEL = 'kadi_pos_remote_catalog';
+export const PUBLISHED_WEB_CATALOG_CHANGED_EVENT = 'kadi:published-web-catalog-changed';
+
+export function hasCuratedWebCatalog(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(PUBLISHED_WEB_IDS_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function loadPublishedWebProductIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(PUBLISHED_WEB_IDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === 'string') {
+        const clean = item.trim();
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          out.push(clean);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function savePublishedWebProductIds(ids: string[]): string[] {
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const rawId of ids) {
+    const id = (rawId || '').trim();
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      clean.push(id);
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(PUBLISHED_WEB_IDS_KEY, JSON.stringify(clean));
+    } catch {
+      // ignore storage quota errors
+    }
+    window.dispatchEvent(
+      new CustomEvent(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, { detail: { ids: clean } })
+    );
+  }
+  return clean;
+}
+
+export function resolvePublishedProductsList(
+  allProducts: Product[],
+  publishedIds?: string[]
+): Product[] {
+  const ids = publishedIds ?? loadPublishedWebProductIds();
+  const byId = new Map<string, Product>();
+  for (const p of allProducts) {
+    if (p && p.id && !isLegacyDefaultDemoProduct(p)) {
+      byId.set(p.id, p);
+    }
+  }
+
+  const out: Product[] = [];
+  for (const id of ids) {
+    const matched = byId.get(id);
+    if (matched) {
+      out.push(matched);
+    }
+  }
+  return out;
+}
+
+async function prepareWebStorefrontProducts(products: Product[]): Promise<StorefrontProduct[]> {
+  const mapped: StorefrontProduct[] = products
+    .filter((p) => p && p.id && p.name && !isLegacyDefaultDemoProduct(p))
+    .slice(0, 2500)
+    .map((p) => ({
+      id: p.id,
+      name: p.name.slice(0, 160),
+      ...(p.nameEn ? { nameEn: p.nameEn.slice(0, 160) } : {}),
+      categoryId: p.categoryId || 'general',
+      price: Number.isFinite(p.price) ? Number(Number(p.price).toFixed(2)) : 0,
+      stock: Number.isFinite(p.stock) ? Number(Number(p.stock).toFixed(3)) : 0,
+      unitType: p.unitType || 'piece',
+      ...(p.image ? { image: p.image } : {}),
+      ...(p.color ? { color: p.color } : {}),
+      ...(p.variants && p.variants.length > 0
+        ? {
+            variants: p.variants.slice(0, 20).map((v) => ({
+              id: v.id,
+              name: v.name,
+              price: Number.isFinite(v.price) ? Number(v.price) : 0,
+              stock: Number.isFinite(v.stock) ? Number(v.stock) : 0
+            }))
+          }
+        : {}),
+      ...(typeof p.updatedAt === 'number' ? { updatedAt: p.updatedAt } : {})
+    }));
+
+  // Keep payload comfortably within Firestore 1 MiB document ceiling even for 30-60+ products with photos
+  const approxBytes = JSON.stringify(mapped).length;
+  if (approxBytes <= 720_000) {
+    return mapped;
+  }
+
+  const targetBytesPerPhoto = Math.max(
+    6_500,
+    Math.min(18_000, Math.floor(620_000 / Math.max(1, mapped.filter((x) => Boolean(x.image)).length)))
+  );
+
+  const compacted = await Promise.all(
+    mapped.map(async (item) => {
+      if (!item.image || !item.image.startsWith('data:image/')) return item;
+      if (item.image.length <= targetBytesPerPhoto) return item;
+      try {
+        const smaller = await compressImageDataUrl(
+          item.image,
+          240,
+          240,
+          0.56,
+          targetBytesPerPhoto
+        );
+        return { ...item, image: smaller || item.image };
+      } catch {
+        return item;
+      }
+    })
+  );
+
+  return compacted;
+}
+
+export function writeLocalPublicCatalogSnapshot(params: {
+  publishedProducts: Product[];
+  categories: Category[];
+  zones: DeliveryZone[];
+  settings: StoreSettings;
+  currencySymbol: string;
+}): SharedCatalogPayload {
+  const activeZones = (params.zones || []).filter((z) => z.active);
+  const safeZones = activeZones.length > 0 ? activeZones : DEFAULT_DELIVERY_ZONES;
+
+  const payload: SharedCatalogPayload = {
+    storeName: params.settings.storeName || 'متجر Kadi POS',
+    phone: params.settings.phone || '',
+    whatsappPhone: params.settings.whatsappBusinessPhone || params.settings.phone || '',
+    currencySymbol: params.currencySymbol || 'د.م',
+    zones: safeZones,
+    products: params.publishedProducts.map((p) => ({
+      id: p.id,
+      name: p.name,
+      price: Number(p.price || 0),
+      costPrice: Number(p.costPrice || 0),
+      stock: Number(p.stock || 0),
+      image: p.image,
+      unitType: p.unitType,
+      ...(p.categoryId ? { categoryId: p.categoryId } : {})
+    })) as SharedCatalogPayload['products'],
+    generatedAt: new Date().toISOString()
+  };
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(PUBLIC_CATALOG_SNAPSHOT_KEY, JSON.stringify(payload));
+    } catch {
+      // Fallback without inline images if localStorage quota exceeded
+      try {
+        const slimPayload: SharedCatalogPayload = {
+          ...payload,
+          products: payload.products.map((p) => ({
+            ...p,
+            image: p.image && p.image.startsWith('http') ? p.image : undefined
+          }))
+        };
+        window.localStorage.setItem(PUBLIC_CATALOG_SNAPSHOT_KEY, JSON.stringify(slimPayload));
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel(REMOTE_CATALOG_BROADCAST_CHANNEL);
+        bc.postMessage({
+          type: 'CATALOG_UPDATED',
+          generatedAt: payload.generatedAt,
+          productsCount: payload.products.length
+        });
+        bc.close();
+      }
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+  }
+
+  return payload;
+}
+
+export async function syncPublishedWebCatalog(params: {
+  allProducts: Product[];
+  categories: Category[];
+  zones: DeliveryZone[];
+  settings: StoreSettings;
+  currencySymbol: string;
+  publishedIds?: string[];
+  storeDocId?: string;
+}): Promise<{
+  publishedProducts: Product[];
+  cloudSynced: boolean;
+  catalogId?: string;
+  error?: string;
+}> {
+  const activeIds = params.publishedIds ?? loadPublishedWebProductIds();
+  const publishedProducts = resolvePublishedProductsList(params.allProducts, activeIds);
+
+  // 1. Always update immediate local browser/PWA snapshot + BroadcastChannel first
+  writeLocalPublicCatalogSnapshot({
+    publishedProducts,
+    categories: params.categories,
+    zones: params.zones,
+    settings: params.settings,
+    currencySymbol: params.currencySymbol
+  });
+
+  // 2. Immediately publish to Firestore `/public_catalog/{catalogId}` when verified & online
+  const user = auth.currentUser;
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  if (!user || !user.emailVerified || !isOnline) {
+    return {
+      publishedProducts,
+      cloudSynced: false
+    };
+  }
+
+  try {
+    const storefrontProducts = await prepareWebStorefrontProducts(publishedProducts);
+    const storefrontCategories = (params.categories || [])
+      .filter((c) => c && c.id && c.id !== 'cat-all')
+      .slice(0, 200)
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        ...(c.nameEn ? { nameEn: c.nameEn } : {}),
+        ...(c.color ? { color: c.color } : {})
+      }));
+
+    const catalog: StorefrontCatalog = {
+      catalogId: 'main',
+      storeName: params.settings.storeName || 'Kadi POS',
+      ...(params.settings.address ? { storeAddress: params.settings.address } : {}),
+      ...(params.settings.whatsappBusinessPhone || params.settings.phone
+        ? { storePhone: params.settings.whatsappBusinessPhone || params.settings.phone }
+        : {}),
+      currency: resolveCurrencyLabel(params.settings.currency || params.currencySymbol),
+      categories: storefrontCategories,
+      products: storefrontProducts,
+      sourceDocId: params.storeDocId || `store_${user.uid}`,
+      sourceLastUpdated: Date.now(),
+      isPublished: true,
+      ownerUid: user.uid
+    };
+
+    const writtenCatalogId = await publishCatalogSnapshot({
+      user,
+      catalog,
+      catalogId: 'main'
+    });
+
+    return {
+      publishedProducts,
+      cloudSynced: true,
+      catalogId: writtenCatalogId
+    };
+  } catch (err) {
+    return {
+      publishedProducts,
+      cloudSynced: false,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}

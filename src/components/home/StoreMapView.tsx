@@ -19,6 +19,7 @@ import {
   Receipt,
   Search,
   Send,
+  ScanLine,
   Settings,
   ShoppingCart,
   Sparkles,
@@ -70,7 +71,8 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
     currencySymbol,
     settings,
     language,
-    isTabProtected
+    isTabProtected,
+    publishedWebProductIds
   } = usePos();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -313,6 +315,23 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
         pillar: 'money',
         icon: Send,
         metric: liveMetrics.pendingRemote > 0 ? `${liveMetrics.pendingRemote}` : undefined
+      },
+      {
+        id: 'sec-scan-publish',
+        tab: 'scan_publish',
+        titleAr: 'سكان و نشر للموقع',
+        titleFr: 'Scan & Publier Site',
+        titleEn: 'Scan & Publish Web',
+        subtitleAr: 'سكان الكود بار، الصورة، الثمن، والنشر الفوري',
+        subtitleFr: 'Scanner, photo, prix et publier',
+        subtitleEn: 'Scan barcode, add photo, edit price & publish live',
+        keywords: 'سكان ونشر نشر الموقع كود بار صور الثمن scan publish website',
+        pillar: 'money',
+        icon: ScanLine,
+        metric:
+          publishedWebProductIds.length > 0
+            ? `${publishedWebProductIds.length} ${isAr ? 'منشور' : 'live'}`
+            : undefined
       },
       {
         id: 'sec-ai',

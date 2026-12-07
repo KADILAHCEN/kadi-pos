@@ -178,16 +178,33 @@ export const WebsiteApp: React.FC = () => {
 
       try {
         if (firebaseUser && firebaseUser.emailVerified) {
+          const existingPub = await fetchPublicStorefrontCatalog(requestedStoreId);
+          if (!active) return;
+          if (existingPub && existingPub.isPublished) {
+            setCatalog(existingPub);
+            setPublicCatalogTimestamp(existingPub.sourceLastUpdated || 0);
+            setLoading(false);
+
+            unsubFirestore = subscribePublicStorefrontCatalog(
+              existingPub.catalogId,
+              (updated) => {
+                if (!active) return;
+                if (updated && updated.isPublished) {
+                  setCatalog(updated);
+                  setPublicCatalogTimestamp(updated.sourceLastUpdated || 0);
+                }
+              },
+              () => {
+                // Keep snapshot if listener disconnects
+              }
+            );
+            return;
+          }
+
           const ownerDocId = await resolveOwnerKadiPosDocId(firebaseUser);
           if (!active) return;
 
           if (ownerDocId) {
-            // Also inspect existing public_catalog to know whether it needs sync
-            const existingPub = await fetchPublicStorefrontCatalog(requestedStoreId);
-            if (active && existingPub) {
-              setPublicCatalogTimestamp(existingPub.sourceLastUpdated || 0);
-            }
-
             unsubFirestore = subscribeOwnerKadiPosCatalog(
               ownerDocId,
               (liveCatalog) => {

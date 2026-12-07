@@ -35,7 +35,9 @@ import {
   Ear,
   Compass,
   Home,
-  LayoutGrid
+  LayoutGrid,
+  ScanLine,
+  Globe
 } from 'lucide-react';
 
 export type TabIconKey =
@@ -74,7 +76,9 @@ export type TabIconKey =
   | 'ear'
   | 'compass'
   | 'home'
-  | 'layout_grid';
+  | 'layout_grid'
+  | 'scan_line'
+  | 'globe';
 
 export type TabColorKey =
   | 'emerald'
@@ -131,6 +135,8 @@ export const TAB_ICON_OPTIONS: TabIconOption[] = [
   { key: 'compass', labelAr: 'رادار السوق', labelEn: 'Market Radar', icon: Compass },
   { key: 'smartphone', labelAr: 'هاتف', labelEn: 'Phone', icon: Smartphone },
   { key: 'printer', labelAr: 'طابعة', labelEn: 'Printer', icon: Printer },
+  { key: 'scan_line', labelAr: 'سكان ونشر', labelEn: 'Scan & Publish', icon: ScanLine },
+  { key: 'globe', labelAr: 'موقع إلكتروني', labelEn: 'Website', icon: Globe },
   { key: 'settings', labelAr: 'إعدادات', labelEn: 'Settings', icon: Settings }
 ];
 
@@ -320,6 +326,7 @@ export interface PosTabDefinition {
     | 'expenses'
     | 'remise_box'
     | 'remote_sales'
+    | 'scan_publish'
     | 'cpu_tax'
     | 'analytics'
     | 'customers_peak'
@@ -344,6 +351,7 @@ export const FOCUSED_CASHIER_TAB_IDS: ReadonlySet<PosTabDefinition['id']> = new 
   'store_map',
   'home_summary',
   'pos',
+  'scan_publish',
   'customers',
   'orders',
   'shifts',
@@ -507,6 +515,18 @@ export const POS_TAB_CATALOG: PosTabDefinition[] = [
     shortLabelEn: 'Remote',
     defaultIcon: 'send',
     defaultColor: 'cyan',
+    showInTopNav: true
+  },
+  {
+    id: 'scan_publish',
+    labelAr: 'سكان و نشر',
+    labelFr: 'Scan & Publier',
+    labelEn: 'Scan & Publish',
+    shortLabelAr: 'سكان ونشر',
+    shortLabelFr: 'Publier',
+    shortLabelEn: 'Publish',
+    defaultIcon: 'scan_line',
+    defaultColor: 'emerald',
     showInTopNav: true
   },
   {
