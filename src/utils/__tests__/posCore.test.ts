@@ -56,7 +56,11 @@ import {
   PRODUCTS_DB_STORES
 } from '../productsDb';
 import {
+  DEFAULT_SUPABASE_ANON_KEY,
+  DEFAULT_SUPABASE_URL,
   formatSupabaseSyncError,
+  getSupabaseClient,
+  isSupabaseConfigured,
   mapProductToSupabaseRow,
   mapSupabaseRowToProduct,
   mergeLocalAndSupabaseProducts,
@@ -3130,7 +3134,11 @@ describe('Supabase kadi_products Sync, 30s Auto-Sync, Base64 Images & Soft Delet
     resetSupabaseSyncStateForTests();
   });
 
-  it('targets kadi_products with a 30-second auto-sync interval and round-trips Base64 images & soft deletes', () => {
+  it('targets kadi_products with a 30-second auto-sync interval and embedded Supabase config', () => {
+    expect(DEFAULT_SUPABASE_URL).toBe('https://bievmhnziumddtwmmgyz.supabase.co');
+    expect(DEFAULT_SUPABASE_ANON_KEY).toBe('sb_publishable_SrG37MIjMRJj3ENUSrpk7Q_P1yu1U4J');
+    expect(isSupabaseConfigured()).toBe(true);
+    expect(getSupabaseClient()).not.toBeNull();
     expect(SUPABASE_PRODUCTS_TABLE).toBe('kadi_products');
     expect(SUPABASE_AUTO_SYNC_INTERVAL_MS).toBe(30_000);
 

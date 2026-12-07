@@ -1,6 +1,6 @@
 /**
  * Supabase Sync Engine for `kadi_products`
- * - Uses Vite runtime env vars (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`)
+ * - Connects directly to Supabase with embedded project URL & publishable key (with optional Vite env override)
  * - Offline-first: all writes persist first to IndexedDB (`kadi_db`)
  * - Soft deletes (`deleted = true`) on `kadi_products` so deleted items never resurrect
  * - Compresses product images to <= 300x300 JPEG Base64 (< 100KB) before syncing
@@ -61,21 +61,27 @@ let cachedFlavor: SupabaseSchemaFlavor = {
   disallowedCols: new Set<string>()
 };
 
-function getEnvConfig(): { url: string; key: string } {
-  const url = String(import.meta.env.VITE_SUPABASE_URL || '').trim();
-  const key = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+export const DEFAULT_SUPABASE_URL = 'https://bievmhnziumddtwmmgyz.supabase.co';
+export const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_SrG37MIjMRJj3ENUSrpk7Q_P1yu1U4J';
+
+function getSupabaseConfig(): { url: string; key: string } {
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const rawEnvUrl = String(env?.VITE_SUPABASE_URL || '').trim();
+  const rawEnvKey = String(env?.VITE_SUPABASE_ANON_KEY || '').trim();
+  const url = rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) ? rawEnvUrl : DEFAULT_SUPABASE_URL;
+  const key = rawEnvKey || DEFAULT_SUPABASE_ANON_KEY;
   return { url, key };
 }
 
 export function isSupabaseConfigured(): boolean {
-  const { url, key } = getEnvConfig();
+  const { url, key } = getSupabaseConfig();
   return Boolean(url && /^https?:\/\//i.test(url) && key);
 }
 
 export function getSupabaseClient(): SupabaseClient | null {
   if (!isSupabaseConfigured()) return null;
   if (!cachedClient) {
-    const { url, key } = getEnvConfig();
+    const { url, key } = getSupabaseConfig();
     cachedClient = createClient(url, key, {
       auth: {
         persistSession: false,
