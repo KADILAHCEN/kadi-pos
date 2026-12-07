@@ -154,7 +154,7 @@ function parseKadiPosStoreToCatalog(
   const storeName =
     typeof settings.storeName === 'string' && settings.storeName.trim()
       ? settings.storeName.trim().slice(0, 160)
-      : 'متجر كادي';
+      : 'kadi pos';
 
   const storeAddress =
     typeof settings.storeAddress === 'string' && settings.storeAddress.trim()
@@ -190,7 +190,7 @@ function parsePublicCatalogDoc(
     storeName:
       typeof data.storeName === 'string' && data.storeName.trim()
         ? data.storeName.trim().slice(0, 160)
-        : 'متجر كادي',
+        : 'kadi pos',
     ...(typeof data.storeAddress === 'string' && data.storeAddress.trim()
       ? { storeAddress: data.storeAddress.trim().slice(0, 240) }
       : {}),
@@ -456,7 +456,7 @@ export async function publishCatalogSnapshot(params: {
       }
 
       const updatePayload: Record<string, unknown> = {
-        storeName: (params.catalog.storeName || 'متجر كادي').slice(0, 160),
+        storeName: (params.catalog.storeName || 'kadi pos').slice(0, 160),
         currency: (params.catalog.currency || 'د.م').slice(0, 16),
         categories: compactCategories,
         products: compactProducts,
@@ -479,7 +479,7 @@ export async function publishCatalogSnapshot(params: {
     }
 
     const createPayload: Record<string, unknown> = {
-      storeName: (params.catalog.storeName || 'متجر كادي').slice(0, 160),
+      storeName: (params.catalog.storeName || 'kadi pos').slice(0, 160),
       currency: (params.catalog.currency || 'د.م').slice(0, 16),
       categories: compactCategories,
       products: compactProducts,

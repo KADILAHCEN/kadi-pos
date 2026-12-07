@@ -10,6 +10,7 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  Scale,
   Search,
   ShoppingBag,
   Sun,
@@ -34,7 +35,70 @@ import {
 import { ProductImage } from './ProductImage';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
 
-type SortOrder = 'default' | 'price_asc' | 'price_desc' | 'stock_desc';
+type SortOrder = 'default' | 'price_asc' | 'price_desc';
+
+function isWeightedProduct(product: StorefrontProduct): boolean {
+  return (
+    product.unitType === 'kg' ||
+    product.unitType === 'gram' ||
+    product.unitType === 'liter'
+  );
+}
+
+interface WeightPresetOption {
+  label: string;
+  sub?: string;
+  qty: number;
+  kgDisplay: string;
+}
+
+function getWeightPresets(product: StorefrontProduct): WeightPresetOption[] {
+  if (product.unitType === 'gram') {
+    return [
+      { label: '100 غ', qty: 100, kgDisplay: '0.1' },
+      { label: '250 غ', sub: 'رابعة', qty: 250, kgDisplay: '0.25' },
+      { label: '500 غ', sub: 'نص كيلو', qty: 500, kgDisplay: '0.5' },
+      { label: '1 كغ', sub: '1000 غ', qty: 1000, kgDisplay: '1' },
+      { label: '2 كغ', sub: '2000 غ', qty: 2000, kgDisplay: '2' }
+    ];
+  }
+  if (product.unitType === 'liter') {
+    return [
+      { label: '0.5 لتر', sub: 'نص لتر', qty: 0.5, kgDisplay: '0.5' },
+      { label: '1 لتر', qty: 1, kgDisplay: '1' },
+      { label: '2 لتر', qty: 2, kgDisplay: '2' },
+      { label: '5 لتر', qty: 5, kgDisplay: '5' }
+    ];
+  }
+  return [
+    { label: '250 غ', sub: 'رابعة', qty: 0.25, kgDisplay: '0.25' },
+    { label: '500 غ', sub: 'نص كيلو', qty: 0.5, kgDisplay: '0.5' },
+    { label: '1 كغ', qty: 1, kgDisplay: '1' },
+    { label: '1.5 كغ', qty: 1.5, kgDisplay: '1.5' },
+    { label: '2 كغ', qty: 2, kgDisplay: '2' },
+    { label: '5 كغ', qty: 5, kgDisplay: '5' }
+  ];
+}
+
+function formatSelectedMeasure(product: StorefrontProduct, qty: number): string {
+  if (product.unitType === 'kg') {
+    if (qty > 0 && qty < 1) {
+      return `${qty} كغ (${Math.round(qty * 1000)} غ)`;
+    }
+    return `${qty} كغ`;
+  }
+  if (product.unitType === 'gram') {
+    if (qty >= 1000) {
+      const kgVal = Number((qty / 1000).toFixed(3));
+      return `${kgVal} كغ (${qty} غ)`;
+    }
+    return `${qty} غ`;
+  }
+  if (product.unitType === 'liter') {
+    return `${qty} لتر`;
+  }
+  return `${qty} ${formatUnitLabel(product.unitType)}`;
+}
 
 export const WebsiteApp: React.FC = () => {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -80,6 +144,7 @@ export const WebsiteApp: React.FC = () => {
   // Product Detail Modal & Cart Drawer
   const [activeProduct, setActiveProduct] = useState<StorefrontProduct | null>(null);
   const [detailQty, setDetailQty] = useState<number>(1);
+  const [weightInputStr, setWeightInputStr] = useState<string>('1');
   const [cart, setCart] = useState<CartSelectionItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
@@ -290,36 +355,47 @@ export const WebsiteApp: React.FC = () => {
     if (sortOrder === 'price_desc') {
       return [...filtered].sort((a, b) => b.price - a.price);
     }
-    if (sortOrder === 'stock_desc') {
-      return [...filtered].sort((a, b) => b.stock - a.stock);
-    }
     return filtered;
   }, [catalog, searchQuery, selectedCategoryId, onlyInStock, sortOrder, categoryNameMap]);
 
   const storeStats = useMemo(() => {
     const all = catalog?.products || [];
     const inStockCount = all.filter((p) => p.stock > 0).length;
-    const totalUnits = all.reduce((sum, p) => sum + Math.max(0, p.stock || 0), 0);
+    const weightedCount = all.filter((p) => isWeightedProduct(p)).length;
     const categoriesCount = (catalog?.categories || []).length;
     return {
       totalProducts: all.length,
       inStockCount,
-      totalUnits,
+      weightedCount,
       categoriesCount
     };
   }, [catalog]);
 
+  const openProductModal = (product: StorefrontProduct) => {
+    setActiveProduct(product);
+    if (product.unitType === 'gram') {
+      setDetailQty(500);
+      setWeightInputStr('0.5');
+    } else if (product.unitType === 'kg' || product.unitType === 'liter') {
+      setDetailQty(1);
+      setWeightInputStr('1');
+    } else {
+      setDetailQty(1);
+      setWeightInputStr('1');
+    }
+  };
+
   const addToCart = (product: StorefrontProduct, qty = 1) => {
-    if (product.stock <= 0) return;
+    if (product.stock <= 0 || qty <= 0) return;
     setCart((prev) => {
       const idx = prev.findIndex((item) => item.product.id === product.id);
       if (idx >= 0) {
         const next = [...prev];
-        const newQty = Math.min(product.stock, Number((next[idx].quantity + qty).toFixed(3)));
+        const newQty = Number((next[idx].quantity + qty).toFixed(3));
         next[idx] = { ...next[idx], quantity: newQty };
         return next;
       }
-      return [...prev, { product, quantity: Math.min(product.stock, qty) }];
+      return [...prev, { product, quantity: Number(qty.toFixed(3)) }];
     });
   };
 
@@ -332,7 +408,7 @@ export const WebsiteApp: React.FC = () => {
           if (nextQty <= 0) return null;
           return {
             ...item,
-            quantity: Math.min(item.product.stock, nextQty)
+            quantity: nextQty
           };
         })
         .filter((x): x is CartSelectionItem => x !== null)
@@ -343,10 +419,7 @@ export const WebsiteApp: React.FC = () => {
     setCart((prev) => prev.filter((item) => item.product.id !== productId));
   };
 
-  const cartCount = useMemo(
-    () => cart.reduce((sum, item) => sum + item.quantity, 0),
-    [cart]
-  );
+  const cartCount = cart.length;
 
   const cartTotal = useMemo(
     () => cart.reduce((sum, item) => sum + item.product.price * item.quantity, 0),
@@ -354,13 +427,14 @@ export const WebsiteApp: React.FC = () => {
   );
 
   const currency = catalog?.currency || 'د.م';
-  const storeName = catalog?.storeName || 'متجر كادي';
+  const storeName = 'kadi pos';
 
   const buildOrderText = () => {
     const lines = cart.map(
       (item, idx) =>
-        `${idx + 1}. ${item.product.name} — ${item.quantity} ${formatUnitLabel(
-          item.product.unitType
+        `${idx + 1}. ${item.product.name} — ${formatSelectedMeasure(
+          item.product,
+          item.quantity
         )} × ${item.product.price.toFixed(2)} = ${(item.product.price * item.quantity).toFixed(
           2
         )} ${currency}`
@@ -478,10 +552,10 @@ export const WebsiteApp: React.FC = () => {
                   كتالوج المتجر المباشر · متزامن مع Firestore
                 </p>
                 <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-tight tracking-tight text-stone-900 dark:text-white [text-wrap:balance]">
-                  جميع منتجات {storeName} بالصور والأثمنة والكمية المتوفرة
+                  جميع منتجات {storeName} بالصور والأثمنة
                 </h1>
                 <p className="text-base text-stone-600 dark:text-slate-300 leading-relaxed max-w-xl">
-                  تصفح المنتجات المعروضة مباشرة من مخزون المحل، وتأكد من الثمن والكمية المتبقية في الوقت الحقيقي قبل تأكيد طلبك.
+                  تصفح المنتجات المعروضة مباشرة من المتجر، وتأكد من الثمن وخيارات العبار بالكيلو في الوقت الحقيقي قبل تأكيد طلبك.
                 </p>
 
                 <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -575,9 +649,9 @@ export const WebsiteApp: React.FC = () => {
                 </p>
               </div>
               <div>
-                <p className="text-xs text-stone-500 dark:text-slate-400">إجمالي الكميات بالمخزون</p>
+                <p className="text-xs text-stone-500 dark:text-slate-400">منتجات العبار بالكيلو</p>
                 <p className="mt-1 text-2xl font-bold font-mono tabular-nums text-stone-900 dark:text-white">
-                  {Number(storeStats.totalUnits.toFixed(1))}
+                  {storeStats.weightedCount}
                 </p>
               </div>
               <div>
@@ -598,7 +672,7 @@ export const WebsiteApp: React.FC = () => {
                 كتالوج المنتجات
               </h2>
               <p className="mt-1 text-sm text-stone-600 dark:text-slate-400">
-                كل منتج يعرض التصويرة، الثمن الحالي، والكمية المتوفرة في المخزون.
+                كل منتج يعرض التصويرة والثمن الحالي، مع إمكانية اختيار الوزن بالكيلو لمنتجات العبار.
               </p>
             </div>
 
@@ -627,7 +701,6 @@ export const WebsiteApp: React.FC = () => {
                   <option value="default">الترتيب الافتراضي</option>
                   <option value="price_asc">الأقل ثمناً</option>
                   <option value="price_desc">الأعلى ثمناً</option>
-                  <option value="stock_desc">الأكثر كمية</option>
                 </select>
               </div>
             </div>
@@ -750,6 +823,7 @@ export const WebsiteApp: React.FC = () => {
               {filteredProducts.map((product) => {
                 const categoryLabel = categoryNameMap.get(product.categoryId) || 'منتجات المتجر';
                 const inStock = product.stock > 0;
+                const weighted = isWeightedProduct(product);
                 const unitLabel = formatUnitLabel(product.unitType);
 
                 return (
@@ -760,10 +834,7 @@ export const WebsiteApp: React.FC = () => {
                     {/* Product Image (4:3 uniform backdrop) */}
                     <button
                       type="button"
-                      onClick={() => {
-                        setActiveProduct(product);
-                        setDetailQty(1);
-                      }}
+                      onClick={() => openProductModal(product)}
                       className="relative aspect-[4/3] w-full overflow-hidden bg-stone-100 dark:bg-slate-800 text-right focus:outline-none"
                     >
                       <ProductImage
@@ -774,11 +845,19 @@ export const WebsiteApp: React.FC = () => {
                       />
                     </button>
 
-                    {/* Clean Unboxed Metadata */}
+                    {/* Clean Unboxed Metadata (No Stock Quantity Shown) */}
                     <div className="flex-1 p-5 flex flex-col justify-between gap-4">
                       <div>
                         <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-slate-400">
                           <span className="truncate">{categoryLabel}</span>
+                          {weighted && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-amber-700 dark:text-amber-400 font-medium">
+                                بالعبار ({unitLabel})
+                              </span>
+                            </>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span
                             className={
@@ -787,17 +866,14 @@ export const WebsiteApp: React.FC = () => {
                                 : 'text-rose-700 dark:text-rose-400 font-medium'
                             }
                           >
-                            {inStock ? 'متوفر' : 'نفد من المخزون'}
+                            {inStock ? 'متوفر' : 'غير متوفر'}
                           </span>
                         </div>
 
                         <h3 className="mt-1.5 text-base font-semibold text-stone-900 dark:text-white line-clamp-2">
                           <button
                             type="button"
-                            onClick={() => {
-                              setActiveProduct(product);
-                              setDetailQty(1);
-                            }}
+                            onClick={() => openProductModal(product)}
                             className="text-right hover:underline"
                           >
                             {product.name}
@@ -811,21 +887,44 @@ export const WebsiteApp: React.FC = () => {
                             {product.price.toFixed(2)}{' '}
                             <span className="text-xs font-sans font-semibold text-stone-500 dark:text-slate-400">
                               {currency}
+                              {weighted ? ` / ${unitLabel}` : ''}
                             </span>
                           </p>
-                          <p className="mt-0.5 text-xs text-stone-600 dark:text-slate-400 font-mono tabular-nums">
-                            الكمية: {product.stock} {unitLabel}
-                          </p>
+                          {product.unitType === 'gram' && (
+                            <p className="mt-0.5 text-xs text-stone-500 dark:text-slate-400 font-mono tabular-nums">
+                              {(product.price * 1000).toFixed(2)} {currency} / كغ
+                            </p>
+                          )}
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={!inStock}
-                          onClick={() => addToCart(product, 1)}
-                          className="px-4 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
-                        >
-                          {inStock ? 'أضف للطلبية' : 'غير متوفر'}
-                        </button>
+                        {!inStock ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="px-4 py-2 rounded-lg bg-stone-200 dark:bg-slate-800 text-stone-500 dark:text-slate-400 text-xs font-semibold cursor-not-allowed whitespace-nowrap shrink-0"
+                          >
+                            غير متوفر
+                          </button>
+                        ) : weighted ? (
+                          <button
+                            type="button"
+                            onClick={() => openProductModal(product)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <Scale className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {product.unitType === 'liter' ? 'شحال باللتر' : 'شحال بالكيلو'}
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => addToCart(product, 1)}
+                            className="px-4 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                          >
+                            أضف للطلبية
+                          </button>
+                        )}
                       </div>
                     </div>
                   </article>
@@ -872,7 +971,7 @@ export const WebsiteApp: React.FC = () => {
         </div>
       </footer>
 
-      {/* Product Detail Modal */}
+      {/* Product Detail & Weight ("شحال بالكيلو") Modal */}
       {activeProduct && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
@@ -883,7 +982,7 @@ export const WebsiteApp: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="grid grid-cols-1 md:grid-cols-2">
-              <div className="aspect-[4/3] md:aspect-auto md:min-h-[320px] bg-stone-100 dark:bg-slate-800">
+              <div className="aspect-[4/3] md:aspect-auto md:min-h-[340px] bg-stone-100 dark:bg-slate-800">
                 <ProductImage
                   src={activeProduct.image}
                   alt={activeProduct.name}
@@ -918,74 +1017,213 @@ export const WebsiteApp: React.FC = () => {
 
                   <div className="mt-4 pt-4 border-t border-stone-200 dark:border-slate-800 space-y-2">
                     <div className="flex items-center justify-between text-sm">
-                      <span className="text-stone-600 dark:text-slate-400">الثمن</span>
+                      <span className="text-stone-600 dark:text-slate-400">
+                        {isWeightedProduct(activeProduct)
+                          ? `ثمن ${formatUnitLabel(activeProduct.unitType)}`
+                          : 'الثمن'}
+                      </span>
                       <span className="text-xl font-extrabold font-mono tabular-nums text-stone-900 dark:text-white">
                         {activeProduct.price.toFixed(2)} {currency}
                       </span>
                     </div>
+                    {activeProduct.unitType === 'gram' && (
+                      <div className="flex items-center justify-between text-xs text-stone-500 dark:text-slate-400">
+                        <span>ثمن الكيلو (1000 غ)</span>
+                        <span className="font-mono tabular-nums font-semibold">
+                          {(activeProduct.price * 1000).toFixed(2)} {currency}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between text-sm">
-                      <span className="text-stone-600 dark:text-slate-400">الكمية المتوفرة</span>
+                      <span className="text-stone-600 dark:text-slate-400">الحالة</span>
                       <span
-                        className={`font-mono tabular-nums font-semibold ${
+                        className={`font-semibold ${
                           activeProduct.stock > 0
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : 'text-rose-700 dark:text-rose-400'
                         }`}
                       >
-                        {activeProduct.stock > 0
-                          ? `${activeProduct.stock} ${formatUnitLabel(activeProduct.unitType)}`
-                          : 'نفد من المخزون'}
+                        {activeProduct.stock > 0 ? 'متوفر للطلب' : 'غير متوفر حالياً'}
                       </span>
                     </div>
                   </div>
                 </div>
 
                 {activeProduct.stock > 0 ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between border border-stone-300 dark:border-slate-700 rounded-lg px-3 py-2">
-                      <span className="text-xs font-medium text-stone-600 dark:text-slate-400">
-                        الكمية المطلوبة
-                      </span>
-                      <div className="flex items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => setDetailQty((q) => Math.max(1, q - 1))}
-                          className="p-1.5 rounded-md hover:bg-stone-100 dark:hover:bg-slate-800"
-                          aria-label="إنقاص الكمية"
-                        >
-                          <Minus className="w-4 h-4" />
-                        </button>
-                        <span className="font-mono tabular-nums font-bold text-sm w-8 text-center">
-                          {detailQty}
+                  isWeightedProduct(activeProduct) ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-stone-700 dark:text-slate-200">
+                          {activeProduct.unitType === 'liter'
+                            ? 'شحال بغيتي باللتر؟'
+                            : 'شحال بغيتي بالكيلو؟'}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDetailQty((q) => Math.min(activeProduct.stock, q + 1))
-                          }
-                          className="p-1.5 rounded-md hover:bg-stone-100 dark:hover:bg-slate-800"
-                          aria-label="زيادة الكمية"
-                        >
-                          <Plus className="w-4 h-4" />
-                        </button>
+                        <span className="text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-semibold">
+                          {formatSelectedMeasure(activeProduct, detailQty)}
+                        </span>
                       </div>
-                    </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        addToCart(activeProduct, detailQty);
-                        setActiveProduct(null);
-                        setIsCartOpen(true);
-                      }}
-                      className="w-full py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold transition-colors"
-                    >
-                      أضف للطلبية · {(activeProduct.price * detailQty).toFixed(2)} {currency}
-                    </button>
-                  </div>
+                      {/* Quick Weight Preset Buttons */}
+                      <div className="grid grid-cols-3 gap-2">
+                        {getWeightPresets(activeProduct).map((preset) => {
+                          const isSelected = Math.abs(detailQty - preset.qty) < 0.001;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => {
+                                setDetailQty(preset.qty);
+                                setWeightInputStr(preset.kgDisplay);
+                              }}
+                              className={`py-2 px-2 rounded-lg border text-xs font-semibold transition-colors flex flex-col items-center justify-center leading-tight ${
+                                isSelected
+                                  ? 'bg-emerald-700 border-emerald-700 text-white'
+                                  : 'bg-stone-50 dark:bg-slate-800 border-stone-200 dark:border-slate-700 text-stone-800 dark:text-slate-200 hover:bg-stone-100 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              <span className="font-mono tabular-nums">{preset.label}</span>
+                              {preset.sub && (
+                                <span
+                                  className={`text-[10px] mt-0.5 ${
+                                    isSelected
+                                      ? 'text-emerald-100'
+                                      : 'text-stone-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {preset.sub}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Custom Kilo / Liter Stepper & Input */}
+                      <div className="flex items-center justify-between gap-2 border border-stone-300 dark:border-slate-700 rounded-lg px-3 py-2">
+                        <label
+                          htmlFor="custom-weight-input"
+                          className="text-xs font-medium text-stone-600 dark:text-slate-400 whitespace-nowrap"
+                        >
+                          {activeProduct.unitType === 'liter'
+                            ? 'وزن مخصص (لتر)'
+                            : 'وزن مخصص (كغ)'}
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const currentKg = parseFloat(weightInputStr) || 0;
+                              const nextKg = Math.max(0.1, Number((currentKg - 0.25).toFixed(2)));
+                              setWeightInputStr(String(nextKg));
+                              setDetailQty(
+                                activeProduct.unitType === 'gram'
+                                  ? Math.round(nextKg * 1000)
+                                  : nextKg
+                              );
+                            }}
+                            className="p-1.5 rounded-md hover:bg-stone-100 dark:hover:bg-slate-800"
+                            aria-label="إنقاص الوزن"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <input
+                            id="custom-weight-input"
+                            type="number"
+                            min="0.05"
+                            step="0.25"
+                            value={weightInputStr}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setWeightInputStr(raw);
+                              const num = parseFloat(raw);
+                              if (Number.isFinite(num) && num > 0) {
+                                setDetailQty(
+                                  activeProduct.unitType === 'gram'
+                                    ? Math.round(num * 1000)
+                                    : Number(num.toFixed(3))
+                                );
+                              }
+                            }}
+                            className="w-16 text-center font-mono tabular-nums font-bold text-sm py-1 rounded border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const currentKg = parseFloat(weightInputStr) || 0;
+                              const nextKg = Number((currentKg + 0.25).toFixed(2));
+                              setWeightInputStr(String(nextKg));
+                              setDetailQty(
+                                activeProduct.unitType === 'gram'
+                                  ? Math.round(nextKg * 1000)
+                                  : nextKg
+                              );
+                            }}
+                            className="p-1.5 rounded-md hover:bg-stone-100 dark:hover:bg-slate-800"
+                            aria-label="زيادة الوزن"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={detailQty <= 0}
+                        onClick={() => {
+                          addToCart(activeProduct, detailQty);
+                          setActiveProduct(null);
+                          setIsCartOpen(true);
+                        }}
+                        className="w-full py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold transition-colors disabled:opacity-50"
+                      >
+                        أضف للطلبية · {(activeProduct.price * detailQty).toFixed(2)} {currency}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between border border-stone-300 dark:border-slate-700 rounded-lg px-3 py-2">
+                        <span className="text-xs font-medium text-stone-600 dark:text-slate-400">
+                          الكمية المطلوبة
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setDetailQty((q) => Math.max(1, q - 1))}
+                            className="p-1.5 rounded-md hover:bg-stone-100 dark:hover:bg-slate-800"
+                            aria-label="إنقاص الكمية"
+                          >
+                            <Minus className="w-4 h-4" />
+                          </button>
+                          <span className="font-mono tabular-nums font-bold text-sm w-8 text-center">
+                            {detailQty}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setDetailQty((q) => q + 1)}
+                            className="p-1.5 rounded-md hover:bg-stone-100 dark:hover:bg-slate-800"
+                            aria-label="زيادة الكمية"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          addToCart(activeProduct, detailQty);
+                          setActiveProduct(null);
+                          setIsCartOpen(true);
+                        }}
+                        className="w-full py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold transition-colors"
+                      >
+                        أضف للطلبية · {(activeProduct.price * detailQty).toFixed(2)} {currency}
+                      </button>
+                    </div>
+                  )
                 ) : (
                   <div className="py-3 px-4 rounded-lg bg-stone-100 dark:bg-slate-800 text-center text-xs font-semibold text-stone-600 dark:text-slate-400">
-                    هذا المنتج غير متوفر حالياً بالمخزون
+                    هذا المنتج غير متوفر حالياً
                   </div>
                 )}
               </div>
@@ -1026,55 +1264,63 @@ export const WebsiteApp: React.FC = () => {
               ) : (
                 <>
                   <div className="divide-y divide-stone-200 dark:divide-slate-800">
-                    {cart.map((item) => (
-                      <div key={item.product.id} className="py-3.5 flex items-center gap-3">
-                        <div className="w-16 h-14 rounded-lg overflow-hidden bg-stone-100 dark:bg-slate-800 shrink-0">
-                          <ProductImage src={item.product.image} alt={item.product.name} />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-semibold text-stone-900 dark:text-white truncate">
-                            {item.product.name}
-                          </p>
-                          <p className="text-xs font-mono tabular-nums text-stone-500 dark:text-slate-400">
-                            {item.product.price.toFixed(2)} {currency} · المتاح: {item.product.stock}
-                          </p>
-                          <div className="mt-1.5 flex items-center gap-2">
+                    {cart.map((item) => {
+                      const stepAmount =
+                        item.product.unitType === 'gram'
+                          ? 50
+                          : isWeightedProduct(item.product)
+                          ? 0.25
+                          : 1;
+                      return (
+                        <div key={item.product.id} className="py-3.5 flex items-center gap-3">
+                          <div className="w-16 h-14 rounded-lg overflow-hidden bg-stone-100 dark:bg-slate-800 shrink-0">
+                            <ProductImage src={item.product.image} alt={item.product.name} />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-semibold text-stone-900 dark:text-white truncate">
+                              {item.product.name}
+                            </p>
+                            <p className="text-xs font-mono tabular-nums text-stone-500 dark:text-slate-400">
+                              {item.product.price.toFixed(2)} {currency} / {formatUnitLabel(item.product.unitType)}
+                            </p>
+                            <div className="mt-1.5 flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => updateCartItemQty(item.product.id, -stepAmount)}
+                                className="p-1 rounded border border-stone-300 dark:border-slate-700"
+                                aria-label="نقص الكمية"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <span className="font-mono tabular-nums text-xs font-bold px-1">
+                                {formatSelectedMeasure(item.product, item.quantity)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateCartItemQty(item.product.id, stepAmount)}
+                                className="p-1 rounded border border-stone-300 dark:border-slate-700"
+                                aria-label="زد الكمية"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="text-left shrink-0 space-y-1">
+                            <p className="text-sm font-bold font-mono tabular-nums text-stone-900 dark:text-white">
+                              {(item.product.price * item.quantity).toFixed(2)} {currency}
+                            </p>
                             <button
                               type="button"
-                              onClick={() => updateCartItemQty(item.product.id, -1)}
-                              className="p-1 rounded border border-stone-300 dark:border-slate-700"
-                              aria-label="نقص الكمية"
+                              onClick={() => removeFromCart(item.product.id)}
+                              className="text-stone-400 hover:text-rose-600 p-1"
+                              aria-label="حذف المنتج"
                             >
-                              <Minus className="w-3 h-3" />
-                            </button>
-                            <span className="font-mono tabular-nums text-xs font-bold px-1">
-                              {item.quantity}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => updateCartItemQty(item.product.id, 1)}
-                              className="p-1 rounded border border-stone-300 dark:border-slate-700"
-                              aria-label="زد الكمية"
-                            >
-                              <Plus className="w-3 h-3" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </div>
-                        <div className="text-left shrink-0 space-y-1">
-                          <p className="text-sm font-bold font-mono tabular-nums text-stone-900 dark:text-white">
-                            {(item.product.price * item.quantity).toFixed(2)} {currency}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => removeFromCart(item.product.id)}
-                            className="text-stone-400 hover:text-rose-600 p-1"
-                            aria-label="حذف المنتج"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   <div className="pt-4 border-t border-stone-200 dark:border-slate-800 space-y-3">
