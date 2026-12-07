@@ -732,18 +732,6 @@ export const InventoryView: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              setCategoryModalTab('create');
-              setShowAddCategoryModal(true);
-            }}
-            className="flex-1 sm:flex-none min-h-[38px] px-2.5 py-1.5 text-xs leading-tight font-extrabold rounded-[10px] bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap"
-          >
-            <Layers className="w-3.5 h-3.5 shrink-0" />
-            <span>{isAr ? '+ إضافة صنف' : '+ Add Category'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
               setSupplyOrderPreset(null);
               setShowSupplyOrderModal(true);
             }}
@@ -1081,19 +1069,6 @@ export const InventoryView: React.FC = () => {
             >
               <PackagePlus className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">{isAr ? '+ إضافة سلعة' : t.add_product}</span>
-            </button>
-
-            {/* Categories Management (إدارة وإلغاء الأصناف) */}
-            <button
-              onClick={() => {
-                setCategoryModalTab('create');
-                setShowAddCategoryModal(true);
-              }}
-              className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-bold rounded-[10px] border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-2xs shrink-0 whitespace-nowrap"
-              title={isAr ? 'إضافة صنف جديد أو إدارة وإلغاء الأصناف' : 'Manage & Add Categories'}
-            >
-              <Layers className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{isAr ? '+ إضافة وإدارة الأصناف' : '+ Add / Manage Categories'}</span>
             </button>
 
             <button

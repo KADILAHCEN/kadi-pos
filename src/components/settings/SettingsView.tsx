@@ -62,6 +62,7 @@ import { ImportProductsModal } from '../inventory/ImportProductsModal';
 import { BranchManagementSection } from './BranchManagementSection';
 import { ActivityLogSection } from './ActivityLogSection';
 import { GoogleWorkspaceSyncSection } from './GoogleWorkspaceSyncSection';
+import { DailySalesEmailPdfCard } from './DailySalesEmailPdfCard';
 import { TabCustomizationSection } from './TabCustomizationSection';
 import { ConnectedDevicesSection } from './ConnectedDevicesSection';
 import { ClearAllInvoicesModal } from '../orders/ClearAllInvoicesModal';
@@ -3379,6 +3380,9 @@ export const SettingsView: React.FC = () => {
         isOpen={showBluetoothPrinterModal}
         onClose={() => setShowBluetoothPrinterModal(false)}
       />
+
+      {/* Daily Sales Summary PDF Email Report */}
+      <DailySalesEmailPdfCard />
 
       {/* Google Drive & Gmail Cloud Sync Section */}
       <GoogleWorkspaceSyncSection />

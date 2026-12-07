@@ -429,6 +429,80 @@ export const AnalyticsView: React.FC = () => {
     );
   }, [activeSalesTrend]);
 
+  // Mini Hourly Sparkline: Today vs Yesterday hourly revenue comparison
+  const hourlySparklineSummary = useMemo(() => {
+    const now = new Date();
+    const currentHour = now.getHours();
+    const todayStr = getLocalTodayYMD();
+    const yesterdayDate = new Date(now);
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+    const yesterdayStr = toLocalDateYMD(yesterdayDate);
+
+    const todayBuckets = Array.from({ length: 24 }, () => 0);
+    const yesterdayBuckets = Array.from({ length: 24 }, () => 0);
+    let todayOrdersCount = 0;
+    let yesterdayOrdersCount = 0;
+
+    completedOrders.forEach((o) => {
+      const orderDay = toLocalDateYMD(o.date);
+      if (orderDay !== todayStr && orderDay !== yesterdayStr) return;
+      const d = new Date(o.date);
+      if (Number.isNaN(d.getTime())) return;
+      const hr = d.getHours();
+      if (hr < 0 || hr > 23) return;
+      const amount = calculateOrderSalesMetrics(o, productCostMap).amount;
+      if (orderDay === todayStr) {
+        todayBuckets[hr] += amount;
+        todayOrdersCount += 1;
+      } else {
+        yesterdayBuckets[hr] += amount;
+        yesterdayOrdersCount += 1;
+      }
+    });
+
+    const data = Array.from({ length: 24 }, (_, hour) => ({
+      hour,
+      shortHour: `${String(hour).padStart(2, '0')}h`,
+      hourLabel: `${String(hour).padStart(2, '0')}:00`,
+      today: Number(todayBuckets[hour].toFixed(2)),
+      yesterday: Number(yesterdayBuckets[hour].toFixed(2))
+    }));
+
+    const todayTotal = Number(todayBuckets.reduce((s, v) => s + v, 0).toFixed(2));
+    const yesterdayFullTotal = Number(yesterdayBuckets.reduce((s, v) => s + v, 0).toFixed(2));
+    const yesterdaySameTimeTotal = Number(
+      yesterdayBuckets.slice(0, currentHour + 1).reduce((s, v) => s + v, 0).toFixed(2)
+    );
+
+    const deltaPct =
+      yesterdaySameTimeTotal > 0
+        ? Number((((todayTotal - yesterdaySameTimeTotal) / yesterdaySameTimeTotal) * 100).toFixed(1))
+        : todayTotal > 0
+        ? 100
+        : 0;
+
+    let peakTodayHour = 0;
+    let peakTodayVal = 0;
+    data.forEach((pt) => {
+      if (pt.today > peakTodayVal) {
+        peakTodayVal = pt.today;
+        peakTodayHour = pt.hour;
+      }
+    });
+
+    return {
+      data,
+      todayTotal,
+      yesterdayFullTotal,
+      yesterdaySameTimeTotal,
+      todayOrdersCount,
+      yesterdayOrdersCount,
+      deltaPct,
+      peakHourLabel: `${String(peakTodayHour).padStart(2, '0')}:00`,
+      peakTodayVal: Number(peakTodayVal.toFixed(2))
+    };
+  }, [completedOrders, productCostMap]);
+
   const expenseMetrics = useMemo(() => computeExpenseMetrics(expenses), [expenses]);
   const netProfitAfterExpenses = Number(
     (totalProfit - expenseMetrics.operatingAllTimeTotal).toFixed(2)
@@ -682,6 +756,141 @@ export const AnalyticsView: React.FC = () => {
           <span>{pdfToast}</span>
         </div>
       )}
+
+      {/* Mini Hourly Sales Sparkline: Today vs Yesterday */}
+      <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5 shrink-0">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                <Clock className="w-3.5 h-3.5" />
+                <span>
+                  {isAr
+                    ? 'الأداء الساعي: اليوم مقابل أمس'
+                    : isFr
+                    ? "Ventes horaires : Aujourd'hui vs Hier"
+                    : 'Hourly Sales: Today vs Yesterday'}
+                </span>
+              </span>
+
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-black tabular-nums ${
+                  hourlySparklineSummary.deltaPct >= 0
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                    : 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300'
+                }`}
+              >
+                {hourlySparklineSummary.deltaPct >= 0 ? '+' : ''}
+                {hourlySparklineSummary.deltaPct}%
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+              <div>
+                <span className="text-[11px] font-bold text-slate-400">
+                  {isAr ? 'مبيعات اليوم: ' : isFr ? "Aujourd'hui : " : 'Today: '}
+                </span>
+                <span className="text-xl font-black text-slate-900 dark:text-white font-mono tabular-nums">
+                  {hourlySparklineSummary.todayTotal.toFixed(2)} {currencySymbol}
+                </span>
+                <span className="text-[11px] text-slate-400 ms-1.5">
+                  ({hourlySparklineSummary.todayOrdersCount})
+                </span>
+              </div>
+
+              <div>
+                <span className="text-[11px] font-bold text-slate-400">
+                  {isAr ? 'نفس وقت أمس: ' : isFr ? 'Hier (même heure) : ' : 'Yesterday (same time): '}
+                </span>
+                <span className="text-sm font-extrabold text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                  {hourlySparklineSummary.yesterdaySameTimeTotal.toFixed(2)} {currencySymbol}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-emerald-500 rounded-full inline-block" />
+                <span>{isAr ? 'اليوم' : isFr ? "Aujourd'hui" : 'Today'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 border-t-2 border-dashed border-slate-400 inline-block" />
+                <span>
+                  {isAr ? 'أمس' : isFr ? 'Hier' : 'Yesterday'} (
+                  {hourlySparklineSummary.yesterdayFullTotal.toFixed(0)} {currencySymbol})
+                </span>
+              </span>
+              {hourlySparklineSummary.peakTodayVal > 0 && (
+                <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  {isAr ? 'ذروة اليوم:' : 'Peak:'} {hourlySparklineSummary.peakHourLabel} (
+                  {hourlySparklineSummary.peakTodayVal.toFixed(0)} {currencySymbol})
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="w-full lg:w-[58%] h-24 min-w-[220px]" dir="ltr">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart
+                data={hourlySparklineSummary.data}
+                margin={{ top: 6, right: 10, left: 6, bottom: 0 }}
+              >
+                <XAxis
+                  dataKey="shortHour"
+                  tick={{ fontSize: 10, fill: isDark ? '#94a3b8' : '#64748b' }}
+                  axisLine={false}
+                  tickLine={false}
+                  interval={3}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                    borderColor: isDark ? '#334155' : '#e2e8f0',
+                    borderRadius: '12px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    color: isDark ? '#f8fafc' : '#0f172a'
+                  }}
+                  labelFormatter={(label) => `${label}:00`}
+                  formatter={(value: unknown, name: unknown) => {
+                    const num = Number(value) || 0;
+                    const label =
+                      name === 'today'
+                        ? isAr
+                          ? 'اليوم'
+                          : isFr
+                          ? "Aujourd'hui"
+                          : 'Today'
+                        : isAr
+                        ? 'أمس'
+                        : isFr
+                        ? 'Hier'
+                        : 'Yesterday';
+                    return [`${num.toFixed(2)} ${currencySymbol}`, label];
+                  }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="yesterday"
+                  stroke={isDark ? '#64748b' : '#94a3b8'}
+                  strokeWidth={1.75}
+                  strokeDasharray="4 4"
+                  dot={false}
+                  activeDot={{ r: 3 }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="today"
+                  stroke="#10b981"
+                  strokeWidth={2.5}
+                  dot={false}
+                  activeDot={{ r: 4, fill: '#10b981' }}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      </div>
 
       {/* Smart Daily Dream Progress & Proactive Sales Alert Banner */}
       <SmartDreamGoalBanner variant="dashboard" />

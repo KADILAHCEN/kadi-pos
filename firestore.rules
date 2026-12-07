@@ -169,6 +169,98 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidStoreProduct(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'categoryId',
+          'price',
+          'costPrice',
+          'stock',
+          'lowStockThreshold',
+          'unitType',
+          'updatedAt',
+          'ownerUid',
+          'createdAt',
+          'updatedAtServer'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'nameEn',
+          'sku',
+          'barcode',
+          'categoryId',
+          'price',
+          'costPrice',
+          'stock',
+          'lowStockThreshold',
+          'unitType',
+          'image',
+          'color',
+          'taxExempt',
+          'hasVariants',
+          'variants',
+          'availableModifiers',
+          'branchStocks',
+          'expiryDate',
+          'batches',
+          'scalePlu',
+          'boxChildProductId',
+          'unitsPerBox',
+          'semiWholesaleMinQty',
+          'semiWholesalePrice',
+          'wholesaleMinQty',
+          'wholesalePrice',
+          'needsPriceSetup',
+          'updatedAt',
+          'ownerUid',
+          'createdAt',
+          'updatedAtServer'
+        ])
+        && isValidId(data.id)
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 200
+        && (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 200))
+        && (!('sku' in data) || (data.sku is string && data.sku.size() <= 80))
+        && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 80))
+        && data.categoryId is string
+        && data.categoryId.size() > 0
+        && data.categoryId.size() <= 128
+        && data.price is number
+        && data.price >= 0
+        && data.costPrice is number
+        && data.costPrice >= 0
+        && data.stock is number
+        && data.stock >= 0
+        && data.lowStockThreshold is number
+        && data.lowStockThreshold >= 0
+        && data.unitType in ['piece', 'kg', 'gram', 'liter', 'box']
+        && (!('image' in data) || (data.image is string && data.image.size() <= 260000))
+        && (!('color' in data) || (data.color is string && data.color.size() <= 32))
+        && (!('taxExempt' in data) || data.taxExempt is bool)
+        && (!('hasVariants' in data) || data.hasVariants is bool)
+        && (!('variants' in data) || (data.variants is list && data.variants.size() <= 50 && (data.variants.size() == 0 || data.variants[0] is map)))
+        && (!('availableModifiers' in data) || (data.availableModifiers is list && data.availableModifiers.size() <= 50 && (data.availableModifiers.size() == 0 || data.availableModifiers[0] is map)))
+        && (!('branchStocks' in data) || (data.branchStocks is map && data.branchStocks.size() <= 30))
+        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 32))
+        && (!('batches' in data) || (data.batches is list && data.batches.size() <= 100 && (data.batches.size() == 0 || data.batches[0] is map)))
+        && (!('scalePlu' in data) || (data.scalePlu is string && data.scalePlu.size() <= 32))
+        && (!('boxChildProductId' in data) || (data.boxChildProductId is string && data.boxChildProductId.size() <= 128))
+        && (!('unitsPerBox' in data) || (data.unitsPerBox is number && data.unitsPerBox >= 0))
+        && (!('semiWholesaleMinQty' in data) || (data.semiWholesaleMinQty is number && data.semiWholesaleMinQty >= 0))
+        && (!('semiWholesalePrice' in data) || (data.semiWholesalePrice is number && data.semiWholesalePrice >= 0))
+        && (!('wholesaleMinQty' in data) || (data.wholesaleMinQty is number && data.wholesaleMinQty >= 0))
+        && (!('wholesalePrice' in data) || (data.wholesalePrice is number && data.wholesalePrice >= 0))
+        && (!('needsPriceSetup' in data) || data.needsPriceSetup is bool)
+        && data.updatedAt is number
+        && data.updatedAt >= 0
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAtServer is timestamp;
+    }
+
     function isValidInvoiceFile(data) {
       return data.keys().hasAll([
           'driveFileId',
@@ -442,6 +534,83 @@ service cloud.firestore {
           && isValidId(archiveId)
           && exists(/databases/$(database)/documents/kadi_pos/$(docId))
           && isStoreOwner(storeParent(docId));
+      }
+
+      // Primary Product Subcollection: /kadi_pos/{docId}/products/{productId}
+      match /products/{productId} {
+        allow get: if isVerifiedUser()
+          && isValidStoreDocId(docId)
+          && isValidId(productId)
+          && (
+            resource == null
+            || existing().ownerUid == request.auth.uid
+            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+          );
+
+        allow list: if isVerifiedUser()
+          && (
+            existing().ownerUid == request.auth.uid
+            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidStoreDocId(docId)
+          && isValidId(productId)
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && isStoreOperator(storeParent(docId))
+          && isValidStoreProduct(incoming())
+          && incoming().id == productId
+          && incoming().ownerUid == storeParent(docId).ownerUid
+          && incoming().createdAt == request.time
+          && incoming().updatedAtServer == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidStoreDocId(docId)
+          && isValidId(productId)
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && isStoreOperator(storeParent(docId))
+          && isValidStoreProduct(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAtServer == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'nameEn',
+            'sku',
+            'barcode',
+            'categoryId',
+            'price',
+            'costPrice',
+            'stock',
+            'lowStockThreshold',
+            'unitType',
+            'image',
+            'color',
+            'taxExempt',
+            'hasVariants',
+            'variants',
+            'availableModifiers',
+            'branchStocks',
+            'expiryDate',
+            'batches',
+            'scalePlu',
+            'boxChildProductId',
+            'unitsPerBox',
+            'semiWholesaleMinQty',
+            'semiWholesalePrice',
+            'wholesaleMinQty',
+            'wholesalePrice',
+            'needsPriceSetup',
+            'updatedAt',
+            'updatedAtServer'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidStoreDocId(docId)
+          && isValidId(productId)
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && isStoreOperator(storeParent(docId));
       }
     }
 

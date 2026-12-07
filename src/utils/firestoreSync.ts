@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -9,7 +10,8 @@ import {
   runTransaction,
   serverTimestamp,
   Unsubscribe,
-  where
+  where,
+  writeBatch
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
 import {
@@ -2058,3 +2060,473 @@ export async function loadMonthlyArchiveFromFirestore(params: {
     handleFirestoreError(err, OperationType.GET, targetPath);
   }
 }
+
+// =========================================================================
+// Primary Product Subcollection: /kadi_pos/{docId}/products/{productId}
+// Firestore is the primary source of truth for products, prices, photos,
+// stock levels, and expiry dates across all devices.
+// =========================================================================
+const MAX_SUBCOLLECTION_PRODUCT_IMAGE_CHARS = 255000;
+const VALID_UNIT_TYPES = new Set(['piece', 'kg', 'gram', 'liter', 'box']);
+
+export function normalizeProductDocId(rawId: string): string {
+  const cleaned = String(rawId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  return cleaned || `prod_${Date.now()}`;
+}
+
+function buildProductPlainFields(
+  product: Product,
+  ownerUid: string
+): Record<string, unknown> {
+  const safeId = normalizeProductDocId(product.id);
+  const safeName = (product.name || product.nameEn || 'منتج').trim().slice(0, 200) || 'منتج';
+  const safeCategoryId = (product.categoryId || 'cat-oils-grains').trim().slice(0, 128) || 'cat-oils-grains';
+  const safeUnitType = VALID_UNIT_TYPES.has(product.unitType) ? product.unitType : 'piece';
+
+  const base: Record<string, unknown> = {
+    id: safeId,
+    name: safeName,
+    categoryId: safeCategoryId,
+    price: Math.max(0, Number(product.price) || 0),
+    costPrice: Math.max(0, Number(product.costPrice) || 0),
+    stock: Math.max(0, Number(product.stock) || 0),
+    lowStockThreshold: Math.max(0, Number(product.lowStockThreshold) || 5),
+    unitType: safeUnitType,
+    updatedAt: Math.max(0, Number(product.updatedAt) || Date.now()),
+    ownerUid: ownerUid.trim().slice(0, 128)
+  };
+
+  if (typeof product.nameEn === 'string' && product.nameEn.trim()) {
+    base.nameEn = product.nameEn.trim().slice(0, 200);
+  }
+  if (typeof product.sku === 'string' && product.sku.trim()) {
+    base.sku = product.sku.trim().slice(0, 80);
+  }
+  if (typeof product.barcode === 'string' && product.barcode.trim()) {
+    base.barcode = product.barcode.trim().slice(0, 80);
+  }
+  if (
+    typeof product.image === 'string' &&
+    product.image.trim() &&
+    product.image.length <= MAX_SUBCOLLECTION_PRODUCT_IMAGE_CHARS
+  ) {
+    base.image = product.image;
+  }
+  if (typeof product.color === 'string' && product.color.trim()) {
+    base.color = product.color.trim().slice(0, 32);
+  }
+  if (typeof product.taxExempt === 'boolean') {
+    base.taxExempt = product.taxExempt;
+  }
+  if (typeof product.hasVariants === 'boolean') {
+    base.hasVariants = product.hasVariants;
+  }
+  if (Array.isArray(product.variants) && product.variants.length > 0) {
+    base.variants = stripUndefinedDeep(product.variants.slice(0, 50));
+  }
+  if (Array.isArray(product.availableModifiers) && product.availableModifiers.length > 0) {
+    base.availableModifiers = stripUndefinedDeep(product.availableModifiers.slice(0, 50));
+  }
+  if (
+    product.branchStocks &&
+    typeof product.branchStocks === 'object' &&
+    !Array.isArray(product.branchStocks)
+  ) {
+    const branchEntries = Object.entries(product.branchStocks)
+      .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+      .slice(0, 30);
+    if (branchEntries.length > 0) {
+      base.branchStocks = Object.fromEntries(branchEntries);
+    }
+  }
+  if (typeof product.expiryDate === 'string' && product.expiryDate.trim()) {
+    base.expiryDate = product.expiryDate.trim().slice(0, 32);
+  }
+  if (Array.isArray(product.batches) && product.batches.length > 0) {
+    base.batches = stripUndefinedDeep(product.batches.slice(0, 100));
+  }
+  if (typeof product.scalePlu === 'string' && product.scalePlu.trim()) {
+    base.scalePlu = product.scalePlu.trim().slice(0, 32);
+  }
+  if (typeof product.boxChildProductId === 'string' && product.boxChildProductId.trim()) {
+    base.boxChildProductId = product.boxChildProductId.trim().slice(0, 128);
+  }
+  if (typeof product.unitsPerBox === 'number' && Number.isFinite(product.unitsPerBox) && product.unitsPerBox >= 0) {
+    base.unitsPerBox = product.unitsPerBox;
+  }
+  if (
+    typeof product.semiWholesaleMinQty === 'number' &&
+    Number.isFinite(product.semiWholesaleMinQty) &&
+    product.semiWholesaleMinQty >= 0
+  ) {
+    base.semiWholesaleMinQty = product.semiWholesaleMinQty;
+  }
+  if (
+    typeof product.semiWholesalePrice === 'number' &&
+    Number.isFinite(product.semiWholesalePrice) &&
+    product.semiWholesalePrice >= 0
+  ) {
+    base.semiWholesalePrice = product.semiWholesalePrice;
+  }
+  if (
+    typeof product.wholesaleMinQty === 'number' &&
+    Number.isFinite(product.wholesaleMinQty) &&
+    product.wholesaleMinQty >= 0
+  ) {
+    base.wholesaleMinQty = product.wholesaleMinQty;
+  }
+  if (
+    typeof product.wholesalePrice === 'number' &&
+    Number.isFinite(product.wholesalePrice) &&
+    product.wholesalePrice >= 0
+  ) {
+    base.wholesalePrice = product.wholesalePrice;
+  }
+  if (typeof product.needsPriceSetup === 'boolean') {
+    base.needsPriceSetup = product.needsPriceSetup;
+  }
+
+  return stripUndefinedDeep(base);
+}
+
+function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): Product | null {
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : docId;
+  const name = typeof raw.name === 'string' ? raw.name : '';
+  if (!id || !name) return null;
+
+  const rawUnit = typeof raw.unitType === 'string' ? raw.unitType : 'piece';
+  const unitType = (VALID_UNIT_TYPES.has(rawUnit) ? rawUnit : 'piece') as Product['unitType'];
+
+  return {
+    id,
+    name,
+    nameEn: typeof raw.nameEn === 'string' ? raw.nameEn : name,
+    sku: typeof raw.sku === 'string' ? raw.sku : '',
+    barcode: typeof raw.barcode === 'string' ? raw.barcode : '',
+    categoryId: typeof raw.categoryId === 'string' && raw.categoryId ? raw.categoryId : 'cat-oils-grains',
+    price: Math.max(0, Number(raw.price) || 0),
+    costPrice: Math.max(0, Number(raw.costPrice) || 0),
+    stock: Math.max(0, Number(raw.stock) || 0),
+    lowStockThreshold: Math.max(0, Number(raw.lowStockThreshold) || 5),
+    unitType,
+    ...(typeof raw.image === 'string' && raw.image ? { image: raw.image } : {}),
+    ...(typeof raw.color === 'string' && raw.color ? { color: raw.color } : {}),
+    ...(typeof raw.taxExempt === 'boolean' ? { taxExempt: raw.taxExempt } : {}),
+    ...(typeof raw.hasVariants === 'boolean' ? { hasVariants: raw.hasVariants } : {}),
+    ...(Array.isArray(raw.variants) ? { variants: raw.variants as Product['variants'] } : {}),
+    ...(Array.isArray(raw.availableModifiers)
+      ? { availableModifiers: raw.availableModifiers as Product['availableModifiers'] }
+      : {}),
+    ...(raw.branchStocks && typeof raw.branchStocks === 'object'
+      ? { branchStocks: raw.branchStocks as Record<string, number> }
+      : {}),
+    ...(typeof raw.expiryDate === 'string' && raw.expiryDate ? { expiryDate: raw.expiryDate } : {}),
+    ...(Array.isArray(raw.batches) ? { batches: raw.batches as Product['batches'] } : {}),
+    ...(typeof raw.scalePlu === 'string' && raw.scalePlu ? { scalePlu: raw.scalePlu } : {}),
+    ...(typeof raw.boxChildProductId === 'string' && raw.boxChildProductId
+      ? { boxChildProductId: raw.boxChildProductId }
+      : {}),
+    ...(typeof raw.unitsPerBox === 'number' ? { unitsPerBox: raw.unitsPerBox } : {}),
+    ...(typeof raw.semiWholesaleMinQty === 'number'
+      ? { semiWholesaleMinQty: raw.semiWholesaleMinQty }
+      : {}),
+    ...(typeof raw.semiWholesalePrice === 'number'
+      ? { semiWholesalePrice: raw.semiWholesalePrice }
+      : {}),
+    ...(typeof raw.wholesaleMinQty === 'number' ? { wholesaleMinQty: raw.wholesaleMinQty } : {}),
+    ...(typeof raw.wholesalePrice === 'number' ? { wholesalePrice: raw.wholesalePrice } : {}),
+    ...(typeof raw.needsPriceSetup === 'boolean' ? { needsPriceSetup: raw.needsPriceSetup } : {}),
+    updatedAt: Number(raw.updatedAt) || Date.now()
+  };
+}
+
+export async function ensureStoreParentDocExists(params: {
+  user: User;
+  storeDocId?: string;
+  deviceId: string;
+  deviceName: string;
+  cashierName: string;
+}): Promise<{ storeDocId: string; ownerUid: string }> {
+  const targetDocId =
+    params.storeDocId && isValidStoreDocIdString(params.storeDocId)
+      ? params.storeDocId
+      : resolveActiveStoreDocId(params.user.uid);
+  const storeRef = doc(db, FIRESTORE_COLLECTION, targetDocId);
+  const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}`;
+
+  try {
+    const existingSnap = await getDoc(storeRef);
+    if (existingSnap.exists()) {
+      const data = existingSnap.data() as Partial<FirestoreStoreDocument>;
+      return {
+        storeDocId: targetDocId,
+        ownerUid: typeof data.ownerUid === 'string' && data.ownerUid ? data.ownerUid : params.user.uid
+      };
+    }
+
+    const nowMs = Date.now();
+    const initialDoc: FirestoreStoreDocument = {
+      products: [],
+      sales: [],
+      cash: {
+        currentShift: {
+          id: `shift-init-${nowMs}`,
+          shiftNumber: 1,
+          cashierName: params.cashierName || 'مدير المتجر',
+          openedAt: new Date(nowMs).toISOString(),
+          startingCash: 0,
+          totalCashSales: 0,
+          totalCardSales: 0,
+          totalCreditSales: 0,
+          expectedCash: 0,
+          status: 'open',
+          cashTransactions: [],
+          updatedAt: nowMs
+        },
+        shiftsHistory: [],
+        emergencySessions: [],
+        dailyVisitorsByDate: {}
+      },
+      lastUpdated: nowMs,
+      updatedBy: `${params.deviceId} · ${params.cashierName}`.slice(0, 160),
+      devices: {
+        [params.deviceId]: {
+          deviceId: params.deviceId,
+          deviceName: params.deviceName.slice(0, 64),
+          userAgent: getShortDevicePlatform().slice(0, 64),
+          cashierName: params.cashierName.slice(0, 64),
+          lastActivity: 'تهيئة قاعدة السلع السحابية',
+          lastSyncAt: new Date(nowMs).toISOString(),
+          lastUpdatedMs: nowMs,
+          online: true
+        }
+      },
+      ownerUid: params.user.uid,
+      ownerEmail: params.user.email || '',
+      allowedEmails: [],
+      serverSyncedAt: serverTimestamp()
+    };
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(storeRef);
+      if (!snap.exists()) {
+        tx.set(storeRef, initialDoc, { merge: false });
+      }
+    });
+
+    return { storeDocId: targetDocId, ownerUid: params.user.uid };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, targetPath);
+  }
+}
+
+export async function loadProductsFromFirestorePrimary(params: {
+  storeDocId: string;
+  ownerUid: string;
+}): Promise<Product[]> {
+  const targetDocId = isValidStoreDocIdString(params.storeDocId)
+    ? params.storeDocId
+    : FIRESTORE_STORE_DOC_ID;
+  const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}/products`;
+
+  try {
+    const q = query(
+      collection(db, FIRESTORE_COLLECTION, targetDocId, 'products'),
+      where('ownerUid', '==', params.ownerUid),
+      limit(2500)
+    );
+    const snap = await getDocs(q);
+    const items: Product[] = [];
+    snap.docs.forEach((d) => {
+      const parsed = parseFirestoreProductDoc(d.data() as Record<string, unknown>, d.id);
+      if (parsed && !isLegacyDefaultDemoProduct(parsed)) {
+        items.push(parsed);
+      }
+    });
+    return items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, targetPath);
+  }
+}
+
+export function subscribeProductsSubcollection(params: {
+  storeDocId: string;
+  ownerUid: string;
+  onProducts: (
+    products: Product[],
+    meta: { fromCache: boolean; hasPendingWrites: boolean }
+  ) => void;
+  onError: (errMsg: string) => void;
+}): Unsubscribe {
+  const targetDocId = isValidStoreDocIdString(params.storeDocId)
+    ? params.storeDocId
+    : FIRESTORE_STORE_DOC_ID;
+  const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}/products`;
+  const q = query(
+    collection(db, FIRESTORE_COLLECTION, targetDocId, 'products'),
+    where('ownerUid', '==', params.ownerUid),
+    limit(2500)
+  );
+
+  return onSnapshot(
+    q,
+    { includeMetadataChanges: true },
+    (snapshot) => {
+      const items: Product[] = [];
+      snapshot.docs.forEach((d) => {
+        const parsed = parseFirestoreProductDoc(d.data() as Record<string, unknown>, d.id);
+        if (parsed && !isLegacyDefaultDemoProduct(parsed)) {
+          items.push(parsed);
+        }
+      });
+      items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      params.onProducts(items, {
+        fromCache: snapshot.metadata.fromCache,
+        hasPendingWrites: snapshot.metadata.hasPendingWrites
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, targetPath);
+      } catch (wrapped) {
+        params.onError(wrapped instanceof Error ? wrapped.message : String(error));
+      }
+    }
+  );
+}
+
+export async function saveProductToFirestorePrimary(params: {
+  user: User;
+  storeDocId?: string;
+  product: Product;
+  deviceId: string;
+  deviceName: string;
+  cashierName: string;
+}): Promise<void> {
+  if (!params.user.emailVerified) return;
+  const ensured = await ensureStoreParentDocExists({
+    user: params.user,
+    storeDocId: params.storeDocId,
+    deviceId: params.deviceId,
+    deviceName: params.deviceName,
+    cashierName: params.cashierName
+  });
+
+  const safeId = normalizeProductDocId(params.product.id);
+  const targetPath = `${FIRESTORE_COLLECTION}/${ensured.storeDocId}/products/${safeId}`;
+  const productRef = doc(db, FIRESTORE_COLLECTION, ensured.storeDocId, 'products', safeId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(productRef);
+      const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+      const effectiveOwnerUid =
+        existingData && typeof existingData.ownerUid === 'string' && existingData.ownerUid
+          ? existingData.ownerUid
+          : ensured.ownerUid;
+
+      const plain = buildProductPlainFields(
+        { ...params.product, id: safeId },
+        effectiveOwnerUid
+      );
+
+      const payload: Record<string, unknown> = {
+        ...plain,
+        createdAt: existingData?.createdAt || serverTimestamp(),
+        updatedAtServer: serverTimestamp()
+      };
+
+      tx.set(productRef, payload, { merge: false });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, targetPath);
+  }
+}
+
+export async function syncProductsBatchToFirestore(params: {
+  user: User;
+  storeDocId?: string;
+  products: Product[];
+  deviceId: string;
+  deviceName: string;
+  cashierName: string;
+}): Promise<number> {
+  if (!params.user.emailVerified || params.products.length === 0) return 0;
+  const ensured = await ensureStoreParentDocExists({
+    user: params.user,
+    storeDocId: params.storeDocId,
+    deviceId: params.deviceId,
+    deviceName: params.deviceName,
+    cashierName: params.cashierName
+  });
+
+  const targetColPath = `${FIRESTORE_COLLECTION}/${ensured.storeDocId}/products`;
+
+  try {
+    const existingSnap = await getDocs(
+      query(
+        collection(db, FIRESTORE_COLLECTION, ensured.storeDocId, 'products'),
+        where('ownerUid', '==', ensured.ownerUid),
+        limit(2500)
+      )
+    );
+    const existingMeta = new Map<string, { createdAt: unknown; ownerUid: string }>();
+    existingSnap.docs.forEach((d) => {
+      const data = d.data() as Record<string, unknown>;
+      existingMeta.set(d.id, {
+        createdAt: data.createdAt,
+        ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : ensured.ownerUid
+      });
+    });
+
+    const filtered = params.products
+      .filter((p) => !isLegacyDefaultDemoProduct(p))
+      .slice(0, 2500);
+
+    let saved = 0;
+    const CHUNK = 350;
+    for (let i = 0; i < filtered.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      const slice = filtered.slice(i, i + CHUNK);
+      slice.forEach((p) => {
+        const safeId = normalizeProductDocId(p.id);
+        const ref = doc(db, FIRESTORE_COLLECTION, ensured.storeDocId, 'products', safeId);
+        const prev = existingMeta.get(safeId);
+        const plain = buildProductPlainFields(
+          { ...p, id: safeId },
+          prev?.ownerUid || ensured.ownerUid
+        );
+        batch.set(ref, {
+          ...plain,
+          createdAt: prev?.createdAt || serverTimestamp(),
+          updatedAtServer: serverTimestamp()
+        });
+        saved++;
+      });
+      await batch.commit();
+    }
+    return saved;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, targetColPath);
+  }
+}
+
+export async function deleteProductFromFirestorePrimary(params: {
+  storeDocId: string;
+  productId: string;
+}): Promise<void> {
+  const targetDocId = isValidStoreDocIdString(params.storeDocId)
+    ? params.storeDocId
+    : FIRESTORE_STORE_DOC_ID;
+  const safeId = normalizeProductDocId(params.productId);
+  const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}/products/${safeId}`;
+  try {
+    await deleteDoc(doc(db, FIRESTORE_COLLECTION, targetDocId, 'products', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, targetPath);
+  }
+}
+

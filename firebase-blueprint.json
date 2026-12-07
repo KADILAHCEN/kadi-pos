@@ -192,6 +192,176 @@
         "updatedAt"
       ]
     },
+    "KadiPosProduct": {
+      "title": "KadiPosProduct",
+      "description": "Primary product document stored directly inside /kadi_pos/{docId}/products/{productId} so every add/edit/price/photo/stock/expiry change persists immediately to Firestore and loads first on startup across all devices.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique product identifier matching the document ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Primary product display name (Arabic / local)."
+        },
+        "nameEn": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Secondary/English/French product display name."
+        },
+        "sku": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Stock keeping unit code."
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Product barcode string."
+        },
+        "categoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Category document or local category ID."
+        },
+        "price": {
+          "type": "number",
+          "description": "Retail selling price (>= 0)."
+        },
+        "costPrice": {
+          "type": "number",
+          "description": "Unit purchase cost price (>= 0)."
+        },
+        "stock": {
+          "type": "number",
+          "description": "Available stock quantity (>= 0)."
+        },
+        "lowStockThreshold": {
+          "type": "number",
+          "description": "Threshold quantity triggering low-stock warning."
+        },
+        "unitType": {
+          "type": "string",
+          "enum": ["piece", "kg", "gram", "liter", "box"],
+          "maxLength": 16,
+          "description": "Unit of measure."
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 260000,
+          "description": "Optional compressed product photo data URI or HTTPS image URL."
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional hex color tile representation."
+        },
+        "taxExempt": {
+          "type": "boolean",
+          "description": "Whether item is VAT exempt."
+        },
+        "hasVariants": {
+          "type": "boolean",
+          "description": "Whether item uses size/flavor variants."
+        },
+        "variants": {
+          "type": "array",
+          "description": "Bounded list of product variants (max 50)."
+        },
+        "availableModifiers": {
+          "type": "array",
+          "description": "Bounded list of add-on modifiers (max 50)."
+        },
+        "branchStocks": {
+          "type": "object",
+          "description": "Optional per-branch stock map (max 30 branches)."
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional expiry date YYYY-MM-DD."
+        },
+        "batches": {
+          "type": "array",
+          "description": "Bounded FEFO expiry batches list (max 100)."
+        },
+        "scalePlu": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional electronic scale PLU code."
+        },
+        "boxChildProductId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional linked retail unit product ID for box unpacking."
+        },
+        "unitsPerBox": {
+          "type": "number",
+          "description": "Number of retail units inside one box."
+        },
+        "semiWholesaleMinQty": {
+          "type": "number",
+          "description": "Minimum quantity for semi-wholesale tier."
+        },
+        "semiWholesalePrice": {
+          "type": "number",
+          "description": "Semi-wholesale price."
+        },
+        "wholesaleMinQty": {
+          "type": "number",
+          "description": "Minimum quantity for wholesale tier."
+        },
+        "wholesalePrice": {
+          "type": "number",
+          "description": "Wholesale price."
+        },
+        "needsPriceSetup": {
+          "type": "boolean",
+          "description": "Whether quick-created item still needs price confirmation."
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Client millisecond epoch timestamp for deterministic merge."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase UID matching parent store."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when product was created in Firestore."
+        },
+        "updatedAtServer": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when product was last updated in Firestore."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "categoryId",
+        "price",
+        "costPrice",
+        "stock",
+        "lowStockThreshold",
+        "unitType",
+        "updatedAt",
+        "ownerUid",
+        "createdAt",
+        "updatedAtServer"
+      ]
+    },
     "InvoiceDriveFile": {
       "title": "InvoiceDriveFile",
       "description": "Metadata record stored in Firestore linking a purchase invoice image uploaded to Google Drive with invoice number, vendor name, ICE, date, and amount.",
@@ -482,6 +652,12 @@
         "$ref": "#/entities/KadiPosMonthlyArchive"
       },
       "description": "Monthly archive subcollection storing older sales, expenses, supplier invoices, and shifts per calendar month (month_YYYY_MM) to keep live sync docs compact."
+    },
+    "/kadi_pos/{docId}/products/{productId}": {
+      "schema": {
+        "$ref": "#/entities/KadiPosProduct"
+      },
+      "description": "Primary real-time product subcollection where each product item (name, price, costPrice, stock, photo, expiryDate, batches) lives in its own document and loads first on startup."
     },
     "/kadi_pos_invoice_files/{fileId}": {
       "schema": {

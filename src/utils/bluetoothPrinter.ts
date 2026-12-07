@@ -809,6 +809,31 @@ class BluetoothPrinterManager {
       return { success: false, error: msg };
     }
   }
+
+  /**
+   * Sends standard ESC/POS drawer kick command (ESC p 0 25 250) to connected printer.
+   */
+  public async openCashDrawer(): Promise<{
+    sentViaPrinter: boolean;
+    message?: string;
+  }> {
+    if (!this.isConnected()) {
+      return {
+        sentViaPrinter: false,
+        message: 'No Bluetooth printer connected — drawer opened locally.'
+      };
+    }
+    try {
+      const drawerPulse = new Uint8Array([0x1b, 0x70, 0x00, 0x19, 0xfa]);
+      await this.sendRawBytes(drawerPulse);
+      return { sentViaPrinter: true };
+    } catch (err: unknown) {
+      return {
+        sentViaPrinter: false,
+        message: (err as { message?: string })?.message || 'Failed to send cash drawer pulse'
+      };
+    }
+  }
 }
 
 export const bluetoothPrinter = new BluetoothPrinterManager();

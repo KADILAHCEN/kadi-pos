@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { UnitType, Product, ProductVariant } from '../../types';
@@ -198,7 +198,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     };
   }, [isOpen, showBarcodeScanner, settings.bluetoothSoundFeedback, name]);
 
+  const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+  const formBodyRef = useRef<HTMLFormElement>(null);
+
   const handleCaptureFromCamera = (dataUrl: string) => {
+    setImageUploadError(null);
     setCustomCapturedImage(dataUrl);
     setSelectedImage(dataUrl);
     setRepType('image');
@@ -207,6 +211,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const handleFileImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImageUploadError(null);
 
     try {
       setIsProcessingImage(true);
@@ -223,10 +228,13 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       playSound('beep');
     } catch (err) {
       console.error('Error compressing mobile image:', err);
-      // Fallback with 300x300 < 100KB compression retry
-      const reader = new FileReader();
-      reader.onload = async (event) => {
-        const rawUrl = event.target?.result as string;
+      try {
+        const rawUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('File read failed'));
+          reader.readAsDataURL(file);
+        });
         if (rawUrl) {
           const safeUrl = await compressImageDataUrl(
             rawUrl,
@@ -239,9 +247,16 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           setSelectedImage(safeUrl);
           setRepType('image');
           playSound('beep');
+        } else {
+          setImageUploadError(
+            isAr ? 'تعذر قراءة الصورة المختارة من الهاتف. جرب صورة أخرى.' : 'Could not load selected photo.'
+          );
         }
-      };
-      reader.readAsDataURL(file);
+      } catch {
+        setImageUploadError(
+          isAr ? 'تعذر تحميل الصورة من الهاتف. تأكد من صيغة الصورة.' : 'Failed to load photo from device.'
+        );
+      }
     } finally {
       setIsProcessingImage(false);
       if (e.target) e.target.value = '';
@@ -415,6 +430,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     if (!name.trim()) {
       playSound('error');
       setBarcodeErrorAlert(isAr ? '⚠️ يرجى إدخال اسم السلعة أولاً لحفظها' : 'Please enter item name first');
+      formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
@@ -431,6 +447,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           ? `⚠️ تنبيه هام: هذا الباركود (${finalBarcode}) كاين من قبل ومسجل مسبقاً للمنتج: "${matchedDuplicate.name}"! لا يمكن إضافة منتج مكرر بنفس الباركود.`
           : `⚠️ Important Warning: Barcode (${finalBarcode}) already exists for product: "${matchedDuplicate.name}"!`
       );
+      formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
@@ -587,6 +604,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="w-8 h-8 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors"
           >
@@ -595,15 +613,15 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
         </div>
 
         {/* Modal Scrollable Body */}
-        <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-6 text-xs">
-          {/* Prominent Duplicate Barcode Alert Banner */}
+        <form ref={formBodyRef} noValidate onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-6 text-xs">
+          {/* Prominent Validation / Duplicate Barcode Alert Banner */}
           {barcodeErrorAlert && (
-            <div className="p-4 rounded-2xl bg-rose-500/15 border-2 border-rose-500 text-rose-950 dark:text-rose-200 text-xs font-bold flex items-start justify-between gap-3 shadow-md animate-bounce">
+            <div className="p-4 rounded-2xl bg-rose-500/15 border-2 border-rose-500 text-rose-950 dark:text-rose-200 text-xs font-bold flex items-start justify-between gap-3 shadow-md">
               <div className="flex items-start gap-2.5">
                 <ShieldAlert className="w-6 h-6 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                 <div>
                   <div className="text-sm font-black text-rose-700 dark:text-rose-300">
-                    ⚠️ تنبيه هام: الباركود مكرر ومسجل من قبل!
+                    {isAr ? '⚠️ تنبيه قبل حفظ السلعة' : '⚠️ Attention'}
                   </div>
                   <div className="text-xs font-semibold mt-1 leading-relaxed">
                     {barcodeErrorAlert}
@@ -818,9 +836,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 </label>
                 <input
                   type="text"
-                  required
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (barcodeErrorAlert) setBarcodeErrorAlert(null);
+                  }}
                   placeholder={isAr ? 'مثال: فلات وايت مختص' : 'e.g. Specialty Flat White'}
                   className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:border-emerald-500 font-medium"
                 />
@@ -1106,7 +1126,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   <input
                     type="text"
                     inputMode="decimal"
-                    required
                     value={priceInput}
                     placeholder="0.00"
                     onChange={(e) => setPriceInput(sanitizeDecimalInput(e.target.value))}
@@ -1285,59 +1304,59 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-mono font-bold tabular-nums"
                   />
                 </div>
-
-                {/* Expiry Date / تاريخ انتهاء الصلاحية */}
-                <div className="pt-2 sm:col-span-2 border-t border-slate-200/60 dark:border-slate-700/60">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-amber-600" />
-                      <span>{isAr ? 'تاريخ انتهاء الصلاحية (اختياري)' : 'Expiration Date (Optional)'}</span>
-                    </label>
-                    <span className="text-[10px] text-slate-400">
-                      {isAr ? 'ينبهك النظام قبل 30 يوماً من انتهائه' : 'Alerts 30 days before expiry'}
-                    </span>
-                  </div>
-                  <input
-                    type="date"
-                    value={expiryDate}
-                    onChange={(e) => setExpiryDate(e.target.value)}
-                    className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
-                  />
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {[
-                      { label: isAr ? '+ أسبوع' : '+ 1 Week', days: 7 },
-                      { label: isAr ? '+ شهر' : '+ 1 Month', days: 30 },
-                      { label: isAr ? '+ 3 أشهر' : '+ 3 Months', days: 90 },
-                      { label: isAr ? '+ 6 أشهر' : '+ 6 Months', days: 180 },
-                      { label: isAr ? '+ سنة' : '+ 1 Year', days: 365 },
-                      { label: isAr ? '+ سنتين' : '+ 2 Years', days: 730 }
-                    ].map((p) => (
-                      <button
-                        key={p.days}
-                        type="button"
-                        onClick={() => {
-                          const d = new Date();
-                          d.setDate(d.getDate() + p.days);
-                          setExpiryDate(d.toISOString().slice(0, 10));
-                        }}
-                        className="px-2 py-0.5 text-[10px] font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-600 transition-colors"
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                    {expiryDate && (
-                      <button
-                        type="button"
-                        onClick={() => setExpiryDate('')}
-                        className="px-2 py-0.5 text-[10px] font-bold text-rose-500 hover:underline"
-                      >
-                        {isAr ? 'مسح' : 'Clear'}
-                      </button>
-                    )}
-                  </div>
-                </div>
               </div>
             )}
+
+            {/* Expiry Date / تاريخ انتهاء الصلاحية — Always visible regardless of stock tracking */}
+            <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-amber-600" />
+                  <span>{isAr ? 'تاريخ انتهاء الصلاحية (اختياري)' : 'Expiration Date (Optional)'}</span>
+                </label>
+                <span className="text-[10px] text-slate-400">
+                  {isAr ? 'ينبهك النظام قبل 30 يوماً من انتهائه' : 'Alerts 30 days before expiry'}
+                </span>
+              </div>
+              <input
+                type="date"
+                value={expiryDate}
+                onChange={(e) => setExpiryDate(e.target.value)}
+                className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
+              />
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {[
+                  { label: isAr ? '+ أسبوع' : '+ 1 Week', days: 7 },
+                  { label: isAr ? '+ شهر' : '+ 1 Month', days: 30 },
+                  { label: isAr ? '+ 3 أشهر' : '+ 3 Months', days: 90 },
+                  { label: isAr ? '+ 6 أشهر' : '+ 6 Months', days: 180 },
+                  { label: isAr ? '+ سنة' : '+ 1 Year', days: 365 },
+                  { label: isAr ? '+ سنتين' : '+ 2 Years', days: 730 }
+                ].map((p) => (
+                  <button
+                    key={p.days}
+                    type="button"
+                    onClick={() => {
+                      const d = new Date();
+                      d.setDate(d.getDate() + p.days);
+                      setExpiryDate(d.toISOString().slice(0, 10));
+                    }}
+                    className="px-2 py-0.5 text-[10px] font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-600 transition-colors"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                {expiryDate && (
+                  <button
+                    type="button"
+                    onClick={() => setExpiryDate('')}
+                    className="px-2 py-0.5 text-[10px] font-bold text-rose-500 hover:underline"
+                  >
+                    {isAr ? 'مسح' : 'Clear'}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* Section 5: Representation on POS (شكل الصنف بشاشة الكاشير مثل Loyverse: صورة أو لون) */}
@@ -1345,7 +1364,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             <div className="flex items-center justify-between">
               <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <ImageIcon className="w-4 h-4 text-emerald-600" />
-                <span>{isAr ? 'التمثيل في شاشة المبيعات (مثل Loyverse)' : 'Representation on POS'}</span>
+                <span>{isAr ? 'التمثيل في شاشة المبيعات (صورة أو لون)' : 'Representation on POS'}</span>
               </div>
               <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-white dark:bg-slate-800">
                 <button
@@ -1375,7 +1394,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
             {repType === 'image' ? (
               <div className="space-y-3">
-                {/* Custom Camera Capture Card / Trigger */}
+                {/* Custom Camera / Gallery Capture Card / Trigger */}
                 {customCapturedImage ? (
                   <div className="p-3 rounded-2xl bg-white dark:bg-slate-800 border-2 border-emerald-500 shadow-sm flex items-center gap-3">
                     <div className="relative w-16 h-16 rounded-xl overflow-hidden shrink-0 border border-emerald-200 dark:border-emerald-700">
@@ -1385,27 +1404,37 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                         className="w-full h-full object-cover"
                       />
                       <div className="absolute bottom-0 inset-x-0 bg-emerald-600/90 text-white text-[9px] font-bold text-center py-0.5">
-                        {isAr ? 'كاميرا' : 'Camera'}
+                        {isAr ? 'صورة' : 'Photo'}
                       </div>
                     </div>
 
                     <div className="flex-1 min-w-0">
                       <div className="font-extrabold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
                         <Camera className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>{isAr ? 'تم التقاط صورة مخصصة للمنتج بنجاح' : 'Custom photo captured'}</span>
+                        <span>{isAr ? 'تم اختيار صورة المنتج بنجاح' : 'Product photo ready'}</span>
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
-                        {isAr ? 'ستظهر هذه الصورة في الكاشير والفاتورة والمخزون' : 'Appears in POS and inventory'}
+                        {isAr ? 'ستظهر هذه الصورة في الكاشير والفاتورة والمخزون وتُحفظ في السحابة' : 'Synced & saved with product'}
                       </div>
 
-                      <div className="flex items-center gap-2 mt-2">
+                      <div className="flex flex-wrap items-center gap-2 mt-2">
+                        <label className="px-2.5 py-1 text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 rounded-lg transition-colors flex items-center gap-1 cursor-pointer">
+                          <Upload className="w-3 h-3" />
+                          <span>{isAr ? 'تغيير من الهاتف' : 'Change photo'}</span>
+                          <input
+                            type="file"
+                            onChange={handleFileImageUpload}
+                            accept="image/*"
+                            className="sr-only"
+                          />
+                        </label>
                         <button
                           type="button"
                           onClick={() => setShowCameraModal(true)}
-                          className="px-2.5 py-1 text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 rounded-lg transition-colors flex items-center gap-1"
+                          className="px-2.5 py-1 text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200 rounded-lg transition-colors flex items-center gap-1"
                         >
                           <RefreshCw className="w-3 h-3" />
-                          <span>{isAr ? 'إعادة التقاط بالكاميرا' : 'Retake photo'}</span>
+                          <span>{isAr ? 'الكاميرا' : 'Camera'}</span>
                         </button>
                         <button
                           type="button"
@@ -1415,13 +1444,13 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                           }}
                           className="px-2 py-1 text-[11px] text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors"
                         >
-                          {isAr ? 'حذف الصورة' : 'Remove'}
+                          {isAr ? 'حذف' : 'Remove'}
                         </button>
                       </div>
                     </div>
                   </div>
                 ) : (
-                  /* 3 Direct Camera & Upload Action Buttons */
+                  /* 3 Direct Camera & Mobile Gallery Native Label Pickers */
                   <div className="space-y-2">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <button
@@ -1433,25 +1462,23 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                         <span>{isAr ? 'كاميرا مباشرة' : 'Live Camera'}</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => nativeCameraInputRef.current?.click()}
-                        className="py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95"
+                      <label
+                        htmlFor="kadi-add-product-phone-snap"
+                        className="py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer select-none"
                         title={isAr ? 'التقاط فوري عبر كاميرا الهاتف' : 'Instant phone camera'}
                       >
                         <Smartphone className="w-4 h-4 shrink-0" />
                         <span>{isAr ? 'كاميرا الهاتف' : 'Phone Snap'}</span>
-                      </button>
+                      </label>
 
-                      <button
-                        type="button"
-                        onClick={() => galleryInputRef.current?.click()}
-                        className="py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors flex items-center justify-center gap-1.5 shadow-2xs"
-                        title={isAr ? 'معرض صور الهاتف' : 'Upload from phone'}
+                      <label
+                        htmlFor="kadi-add-product-gallery-upload"
+                        className="py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer select-none"
+                        title={isAr ? 'اختيار صورة مخزنة من معرض صور الهاتف' : 'Upload from phone gallery'}
                       >
                         <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>{isAr ? 'معرض الصور' : 'Gallery'}</span>
-                      </button>
+                        <span>{isAr ? 'معرض الصور (الهاتف)' : 'Phone Gallery'}</span>
+                      </label>
                     </div>
 
                     {isProcessingImage && (
@@ -1460,20 +1487,28 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                       </div>
                     )}
 
+                    {imageUploadError && (
+                      <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-300 text-center">
+                        {imageUploadError}
+                      </div>
+                    )}
+
                     <input
+                      id="kadi-add-product-phone-snap"
                       type="file"
                       ref={nativeCameraInputRef}
                       onChange={handleFileImageUpload}
                       accept="image/*"
                       capture="environment"
-                      className="hidden"
+                      className="sr-only"
                     />
                     <input
+                      id="kadi-add-product-gallery-upload"
                       type="file"
                       ref={galleryInputRef}
                       onChange={handleFileImageUpload}
-                      accept="image/*"
-                      className="hidden"
+                      accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                      className="sr-only"
                     />
                   </div>
                 )}

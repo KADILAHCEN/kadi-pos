@@ -8,6 +8,7 @@ import { PosProvider, usePos } from './context/PosContext';
 import { Navbar } from './components/Navbar';
 import { ProductGrid } from './components/pos/ProductGrid';
 import { CartRegister } from './components/pos/CartRegister';
+import { QuickActionFloatingMenu } from './components/pos/QuickActionFloatingMenu';
 import { FloatingAiChatButton } from './components/ai/FloatingAiChatButton';
 import { StockAlertOverlay } from './components/alerts/StockAlertOverlay';
 import { TheftAlertOverlay } from './components/alerts/TheftAlertOverlay';
@@ -991,6 +992,9 @@ const PosMainContent: React.FC = () => {
             : 'Manager authorization required. Enter your Manager PIN to continue.'
         }
       />
+
+      {/* Quick Action Floating Menu on POS Main View */}
+      {currentTab === 'pos' && <QuickActionFloatingMenu />}
 
       {/* Global Floating AI Chat Launcher & Window */}
       <FloatingAiChatButton />

@@ -828,16 +828,6 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
           <button
             type="button"
-            onClick={() => setShowAddCategoryModal(true)}
-            className="h-8 flex items-center justify-center gap-1 px-2 text-[11px] font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-2xs transition-all active:scale-95 whitespace-nowrap shrink-0"
-            title={isAr ? 'إضافة صنف أو فئة جديدة' : 'Add New Category'}
-          >
-            <Layers className="w-3.5 h-3.5 shrink-0" />
-            <span>{isAr ? '+ صنف' : isFr ? '+ Cat.' : '+ Cat'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setCurrentTab('customers')}
             className="h-8 flex items-center justify-center gap-1 px-2 text-[11px] font-extrabold bg-amber-500 hover:bg-amber-600 text-white rounded-lg shadow-2xs transition-all active:scale-95 whitespace-nowrap shrink-0"
             title={

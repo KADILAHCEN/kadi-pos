@@ -195,10 +195,12 @@ export interface DailyPdfReportInput {
   reportDate?: string; // YYYY-MM-DD
 }
 
-export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
+export function buildDailySalesPdfArtifact(input: DailyPdfReportInput): {
   filename: string;
   ordersCount: number;
   revenue: number;
+  blob: Blob;
+  pdf: jsPDF;
 } {
   const {
     orders,
@@ -886,14 +888,30 @@ export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
     { font: '10px "Cairo", "Segoe UI", Tahoma, sans-serif', color: '#94a3b8', align: isAr ? 'left' : 'right' }
   );
 
-  // Convert canvas to crisp multi-page A4 PDF
+  // Convert canvas to crisp multi-page A4 PDF artifact
   const filename = `Daily_Sales_Report_${targetDate}.pdf`;
-  saveCanvasAsPaginatedA4Pdf(canvas, width, height, filename);
+  const { blob, pdf } = buildPaginatedA4PdfBlob(canvas, width, height);
 
   return {
     filename,
     ordersCount: dayOrders.length,
-    revenue: Number(revenue.toFixed(2))
+    revenue: Number(revenue.toFixed(2)),
+    blob,
+    pdf
+  };
+}
+
+export function generateAndDownloadDailySalesPdf(input: DailyPdfReportInput): {
+  filename: string;
+  ordersCount: number;
+  revenue: number;
+} {
+  const artifact = buildDailySalesPdfArtifact(input);
+  triggerPdfDownload(artifact.blob, artifact.filename, artifact.pdf);
+  return {
+    filename: artifact.filename,
+    ordersCount: artifact.ordersCount,
+    revenue: artifact.revenue
   };
 }
 

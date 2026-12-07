@@ -104,6 +104,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const [showCameraModal, setShowCameraModal] = useState(false);
   const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
+  const [imageUploadError, setImageUploadError] = useState<string | null>(null);
   const [isLookingUpBarcode, setIsLookingUpBarcode] = useState(false);
   const [barcodeLookupNote, setBarcodeLookupNote] = useState<{
     type: 'searching' | 'found' | 'not_found' | 'offline';
@@ -150,6 +151,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setWholesaleMinQty(product.wholesaleMinQty ? String(product.wholesaleMinQty) : '');
     setWholesalePrice(product.wholesalePrice ? String(product.wholesalePrice) : '');
     setIsProcessingImage(false);
+    setImageUploadError(null);
     setIsLookingUpBarcode(false);
     setBarcodeLookupNote(null);
 
@@ -275,6 +277,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     : undefined;
 
   const handleCaptureFromCamera = (dataUrl: string) => {
+    setImageUploadError(null);
     setImage(dataUrl);
     setRepType('image');
     playSound('beep');
@@ -283,37 +286,54 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImageUploadError(null);
+
+    const readAsDataUrl = (blob: File): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = typeof reader.result === 'string' ? reader.result : '';
+          if (res) resolve(res);
+          else reject(new Error('Empty file data'));
+        };
+        reader.onerror = () => reject(reader.error || new Error('File read error'));
+        reader.readAsDataURL(blob);
+      });
 
     try {
       setIsProcessingImage(true);
-      const dataUrl = await compressImageFile(
-        file,
-        MAX_PRODUCT_IMAGE_DIM,
-        MAX_PRODUCT_IMAGE_DIM,
-        0.65,
-        MAX_PRODUCT_IMAGE_BYTES
-      );
-      setImage(dataUrl);
-      setRepType('image');
-      playSound('beep');
+      try {
+        const dataUrl = await compressImageFile(
+          file,
+          MAX_PRODUCT_IMAGE_DIM,
+          MAX_PRODUCT_IMAGE_DIM,
+          0.65,
+          MAX_PRODUCT_IMAGE_BYTES
+        );
+        setImage(dataUrl);
+        setRepType('image');
+        playSound('beep');
+        return;
+      } catch {
+        const rawUrl = await readAsDataUrl(file);
+        const safeUrl = await compressImageDataUrl(
+          rawUrl,
+          MAX_PRODUCT_IMAGE_DIM,
+          MAX_PRODUCT_IMAGE_DIM,
+          0.6,
+          MAX_PRODUCT_IMAGE_BYTES
+        ).catch(() => rawUrl);
+        setImage(safeUrl);
+        setRepType('image');
+        playSound('beep');
+      }
     } catch {
-      const reader = new FileReader();
-      reader.onload = async (event) => {
-        const rawUrl = event.target?.result as string;
-        if (rawUrl) {
-          const safeUrl = await compressImageDataUrl(
-            rawUrl,
-            MAX_PRODUCT_IMAGE_DIM,
-            MAX_PRODUCT_IMAGE_DIM,
-            0.6,
-            MAX_PRODUCT_IMAGE_BYTES
-          ).catch(() => rawUrl);
-          setImage(safeUrl);
-          setRepType('image');
-          playSound('beep');
-        }
-      };
-      reader.readAsDataURL(file);
+      setImageUploadError(
+        isAr
+          ? 'تعذر قراءة الصورة من الهاتف، جرّب صورة أخرى (JPG أو PNG).'
+          : 'Could not read photo from device. Please try another JPG/PNG image.'
+      );
+      playSound('error');
     } finally {
       setIsProcessingImage(false);
       if (e.target) e.target.value = '';
@@ -1101,25 +1121,23 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                         <span>{isAr ? 'كاميرا مباشرة' : 'Live Camera'}</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => nativeCameraInputRef.current?.click()}
-                        className="py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95"
+                      <label
+                        htmlFor="kadi-edit-product-phone-snap"
+                        className="py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer select-none"
                         title={isAr ? 'كاميرا الهاتف السريعة' : 'Phone camera'}
                       >
                         <Smartphone className="w-4 h-4 shrink-0" />
                         <span>{isAr ? 'كاميرا الهاتف' : 'Phone Snap'}</span>
-                      </button>
+                      </label>
 
-                      <button
-                        type="button"
-                        onClick={() => galleryInputRef.current?.click()}
-                        className="py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs"
+                      <label
+                        htmlFor="kadi-edit-product-gallery-upload"
+                        className="py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer select-none"
                         title={isAr ? 'معرض صور الهاتف' : 'Photo gallery'}
                       >
                         <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>{isAr ? 'معرض الصور' : 'Gallery'}</span>
-                      </button>
+                        <span>{isAr ? 'معرض الصور (الهاتف)' : 'Phone Gallery'}</span>
+                      </label>
                     </div>
 
                     {isProcessingImage && (
@@ -1128,20 +1146,28 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                       </div>
                     )}
 
+                    {imageUploadError && (
+                      <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-300 text-center">
+                        {imageUploadError}
+                      </div>
+                    )}
+
                     <input
+                      id="kadi-edit-product-phone-snap"
                       type="file"
                       ref={nativeCameraInputRef}
                       onChange={handleFileUpload}
                       accept="image/*"
                       capture="environment"
-                      className="hidden"
+                      className="sr-only"
                     />
                     <input
+                      id="kadi-edit-product-gallery-upload"
                       type="file"
                       ref={galleryInputRef}
                       onChange={handleFileUpload}
-                      accept="image/*"
-                      className="hidden"
+                      accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                      className="sr-only"
                     />
                   </div>
                 </div>
