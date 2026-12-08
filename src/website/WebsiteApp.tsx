@@ -6,8 +6,10 @@ import {
   Cloud,
   LogIn,
   LogOut,
+  MapPin,
   Minus,
   Moon,
+  Phone,
   Plus,
   RefreshCw,
   Scale,
@@ -444,7 +446,17 @@ export const WebsiteApp: React.FC = () => {
   );
 
   const currency = catalog?.currency || 'د.م';
-  const storeName = 'kadi pos';
+  const storeName = (catalog?.storeName || '').trim() || 'kadi pos';
+  const storeImage = (catalog?.storeImage || '').trim();
+  const storeDescription = (catalog?.storeDescription || '').trim();
+  const storeAddress = (catalog?.storeAddress || '').trim();
+  const storePhone = (catalog?.storePhone || '').trim();
+
+  useEffect(() => {
+    if (typeof document !== 'undefined' && storeName) {
+      document.title = storeName;
+    }
+  }, [storeName]);
 
   const buildOrderText = () => {
     const lines = cart.map(
@@ -507,12 +519,20 @@ export const WebsiteApp: React.FC = () => {
       {/* Top Bar strictly following 3-zone contract */}
       <header className="sticky top-0 z-40 bg-[#FAFAF8]/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-stone-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text element wordmark */}
+          {/* Zone 1: Store Wordmark + Avatar */}
           <a
             href="#hero"
-            className="text-lg sm:text-xl font-extrabold tracking-tight text-stone-900 dark:text-white whitespace-nowrap shrink-0"
+            className="flex items-center gap-2.5 text-lg sm:text-xl font-extrabold tracking-tight text-stone-900 dark:text-white whitespace-nowrap shrink-0"
           >
-            {storeName}
+            {storeImage && (
+              <img
+                src={storeImage}
+                alt={storeName}
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 rounded-lg object-cover border border-stone-200 dark:border-slate-700 shrink-0"
+              />
+            )}
+            <span>{storeName}</span>
           </a>
 
           {/* Zone 2: 4 concise single-line nav links */}
@@ -572,8 +592,29 @@ export const WebsiteApp: React.FC = () => {
                   جميع منتجات {storeName} بالصور والأثمنة
                 </h1>
                 <p className="text-base text-stone-600 dark:text-slate-300 leading-relaxed max-w-xl">
-                  تصفح المنتجات المعروضة مباشرة من المتجر، وتأكد من الثمن وخيارات العبار بالكيلو في الوقت الحقيقي قبل تأكيد طلبك.
+                  {storeDescription ||
+                    'تصفح المنتجات المعروضة مباشرة من المتجر، وتأكد من الثمن وخيارات العبار بالكيلو في الوقت الحقيقي قبل تأكيد طلبك.'}
                 </p>
+
+                {(storePhone || storeAddress) && (
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-stone-700 dark:text-slate-300">
+                    {storePhone && (
+                      <a
+                        href={`tel:${storePhone}`}
+                        className="inline-flex items-center gap-1.5 font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                      >
+                        <Phone className="w-4 h-4 shrink-0" />
+                        <span dir="ltr">{storePhone}</span>
+                      </a>
+                    )}
+                    {storeAddress && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <MapPin className="w-4 h-4 shrink-0 text-stone-400" />
+                        <span>{storeAddress}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-3 pt-2">
                   <a
@@ -630,7 +671,7 @@ export const WebsiteApp: React.FC = () => {
               <div className="lg:col-span-6">
                 <div className="relative h-64 sm:h-80 lg:h-full min-h-[280px] rounded-xl overflow-hidden border border-stone-200 dark:border-slate-800 bg-stone-100 dark:bg-slate-900">
                   <img
-                    src={heroDisplayImg}
+                    src={storeImage || heroDisplayImg}
                     alt={`عرض منتجات ${storeName}`}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
@@ -638,7 +679,7 @@ export const WebsiteApp: React.FC = () => {
                   <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent flex items-end p-6">
                     <div className="text-white">
                       <p className="text-xs text-stone-200 mb-1">
-                        {catalog?.storeAddress || 'عرض مباشر من قاعدة بيانات Firestore'}
+                        {storeAddress || 'عرض مباشر من قاعدة بيانات Firestore'}
                       </p>
                       <p className="text-lg font-bold">
                         {storeStats.totalProducts > 0
@@ -960,9 +1001,10 @@ export const WebsiteApp: React.FC = () => {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="text-sm text-stone-600 dark:text-slate-400 space-y-1">
             <p className="font-bold text-stone-900 dark:text-white">{storeName}</p>
+            {storeDescription && <p className="text-xs max-w-xl">{storeDescription}</p>}
             <p className="text-xs">
-              {catalog?.storeAddress || 'متجر متصل بقاعدة بيانات Firestore'}
-              {catalog?.storePhone ? ` · ${catalog.storePhone}` : ''}
+              {storeAddress || 'متجر متصل بقاعدة بيانات Firestore'}
+              {storePhone ? ` · ${storePhone}` : ''}
             </p>
           </div>
 

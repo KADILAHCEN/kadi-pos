@@ -33,6 +33,8 @@ export interface StorefrontCatalog {
   storeName: string;
   storeAddress?: string;
   storePhone?: string;
+  storeImage?: string;
+  storeDescription?: string;
   currency: string;
   categories: StorefrontCategory[];
   products: StorefrontProduct[];

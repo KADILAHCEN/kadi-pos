@@ -17,6 +17,9 @@ export interface SharedCatalogPayload {
   storeName: string;
   phone: string;
   whatsappPhone: string;
+  storeAddress?: string;
+  storeDescription?: string;
+  storeImage?: string;
   currencySymbol: string;
   zones: DeliveryZone[];
   products: Array<{
@@ -48,6 +51,8 @@ export function cleanPhoneForWhatsApp(rawPhone: string): string {
 export interface CompactCatalogData {
   s: string; // storeName
   w: string; // whatsappPhone
+  a?: string; // storeAddress
+  d?: string; // storeDescription
   c: string; // currencySymbol
   z: Array<{ id: string; n: string; f: number; m?: number }>; // zones
   p: Array<{ id: string; n: string; pr: number; img?: string }>; // products
@@ -83,6 +88,8 @@ export function decodeCatalogFromHash(): SharedCatalogPayload | null {
       storeName: compact.s || 'متجر Kadi POS',
       phone: compact.w || '',
       whatsappPhone: compact.w || '',
+      ...(compact.a ? { storeAddress: compact.a } : {}),
+      ...(compact.d ? { storeDescription: compact.d } : {}),
       currencySymbol: compact.c || 'د.م',
       zones: (compact.z || []).map((z) => ({
         id: z.id,
@@ -138,10 +145,14 @@ export function buildCatalogLink(
       unitType: p.unitType
     }));
 
+  const websitePhoto = settings.websiteImage || settings.storeLogo || '';
   const payload: SharedCatalogPayload = {
     storeName: settings.storeName || 'متجر Kadi POS',
     phone: settings.phone || '',
     whatsappPhone: settings.whatsappBusinessPhone || settings.phone || '',
+    ...(settings.address ? { storeAddress: settings.address } : {}),
+    ...(settings.storeDescription ? { storeDescription: settings.storeDescription } : {}),
+    ...(websitePhoto ? { storeImage: websitePhoto } : {}),
     currencySymbol,
     zones: activeZones,
     products: catalogProducts,
@@ -176,6 +187,8 @@ export function buildCatalogLink(
     const compact: CompactCatalogData = {
       s: payload.storeName,
       w: payload.whatsappPhone,
+      ...(payload.storeAddress ? { a: payload.storeAddress.slice(0, 140) } : {}),
+      ...(payload.storeDescription ? { d: payload.storeDescription.slice(0, 220) } : {}),
       c: payload.currencySymbol,
       z: activeZones.slice(0, 12).map((z) => ({
         id: z.id,

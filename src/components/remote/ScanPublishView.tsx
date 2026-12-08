@@ -14,6 +14,8 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   Eye,
@@ -21,13 +23,16 @@ import {
   ImagePlus,
   Layers,
   Loader2,
+  MapPin,
   Package,
+  Phone,
   Plus,
   Rocket,
   Save,
   ScanLine,
   Search,
   Sparkles,
+  Store,
   Trash2,
   Upload,
   X
@@ -117,6 +122,7 @@ export const ScanPublishView: React.FC = () => {
     categories,
     deliveryZones,
     settings,
+    updateSettings,
     currencySymbol,
     language,
     updateProduct,
@@ -127,6 +133,39 @@ export const ScanPublishView: React.FC = () => {
   } = usePos();
 
   const isAr = language === 'ar';
+
+  // Edit Website ("تعديل الموقع") Top Section State
+  const savedWebsiteImage = settings.websiteImage || settings.storeLogo || '';
+  const savedStoreName = settings.storeName || '';
+  const savedStorePhone = settings.whatsappBusinessPhone || settings.phone || '';
+  const savedStoreAddress = settings.address || '';
+  const savedStoreDescription = settings.storeDescription || '';
+
+  const [draftWebsiteImage, setDraftWebsiteImage] = useState<string>(savedWebsiteImage);
+  const [draftStoreName, setDraftStoreName] = useState<string>(savedStoreName);
+  const [draftStorePhone, setDraftStorePhone] = useState<string>(savedStorePhone);
+  const [draftStoreAddress, setDraftStoreAddress] = useState<string>(savedStoreAddress);
+  const [draftStoreDescription, setDraftStoreDescription] = useState<string>(savedStoreDescription);
+  const [isWebsiteDraftDirty, setIsWebsiteDraftDirty] = useState(false);
+  const [isCompressingWebsiteImage, setIsCompressingWebsiteImage] = useState(false);
+  const [isSavingWebsiteProfile, setIsSavingWebsiteProfile] = useState(false);
+  const [isEditWebsiteOpen, setIsEditWebsiteOpen] = useState(true);
+
+  useEffect(() => {
+    if (isWebsiteDraftDirty) return;
+    setDraftWebsiteImage(savedWebsiteImage);
+    setDraftStoreName(savedStoreName);
+    setDraftStorePhone(savedStorePhone);
+    setDraftStoreAddress(savedStoreAddress);
+    setDraftStoreDescription(savedStoreDescription);
+  }, [
+    isWebsiteDraftDirty,
+    savedWebsiteImage,
+    savedStoreName,
+    savedStorePhone,
+    savedStoreAddress,
+    savedStoreDescription
+  ]);
 
   // Top Search & Suggestions
   const [searchQuery, setSearchQuery] = useState('');
@@ -685,6 +724,84 @@ export const ScanPublishView: React.FC = () => {
     );
   }, [publishedWebProductIds, productsById, products, deliveryZones, settings, currencySymbol]);
 
+  const handleWebsitePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsCompressingWebsiteImage(true);
+    try {
+      const compressed = await compressImageFile(file, 480, 480, 0.74, 65 * 1024);
+      setDraftWebsiteImage(compressed);
+      setIsWebsiteDraftDirty(true);
+      playSound('click');
+      showToast(
+        isAr
+          ? 'تجهزات الصورة، ضغط على "حفظ التعديلات" باش تبان في الموقع'
+          : 'Photo ready. Click Save Changes to update the website.'
+      );
+    } catch {
+      showToast(isAr ? 'تعذر معالجة الصورة المختارة' : 'Failed to process image', false);
+    } finally {
+      setIsCompressingWebsiteImage(false);
+    }
+  };
+
+  const handleSaveWebsiteEdits = async () => {
+    const cleanName = draftStoreName.trim();
+    const cleanPhone = draftStorePhone.trim();
+    const cleanAddress = draftStoreAddress.trim();
+    const cleanDescription = draftStoreDescription.trim().slice(0, 300);
+
+    if (!cleanName) {
+      showToast(
+        isAr ? 'عافاك كتب اسم المحال قبل حفظ التعديلات' : 'Please enter a store name first',
+        false
+      );
+      return;
+    }
+
+    setIsSavingWebsiteProfile(true);
+    try {
+      const patch = {
+        storeName: cleanName,
+        phone: cleanPhone,
+        whatsappBusinessPhone: cleanPhone,
+        address: cleanAddress,
+        storeDescription: cleanDescription,
+        websiteImage: draftWebsiteImage
+      };
+      updateSettings(patch);
+      const mergedSettings = {
+        ...settings,
+        ...patch,
+        updatedAt: Date.now()
+      };
+      const res = await publishProductsToWeb(publishedWebProductIds, {
+        mode: 'merge',
+        settingsOverride: mergedSettings,
+        profileOnly: true
+      });
+      setIsWebsiteDraftDirty(false);
+      playSound('beep');
+      showToast(
+        res.cloudSynced
+          ? isAr
+            ? 'تم حفظ التعديلات وتبدلوا في الموقع مباشرة!'
+            : 'Saved & updated live on your website!'
+          : isAr
+          ? 'تم حفظ التعديلات وتحديث واجهة الموقع!'
+          : 'Website edits saved & updated!'
+      );
+    } catch {
+      showToast(
+        isAr ? 'تعذر حفظ تعديلات الموقع، عاود المحاولة' : 'Failed to save website changes',
+        false
+      );
+    } finally {
+      setIsSavingWebsiteProfile(false);
+    }
+  };
+
   const handleCopyWebsiteLink = async () => {
     try {
       await navigator.clipboard.writeText(catalogLinkInfo.url);
@@ -817,6 +934,248 @@ export const ScanPublishView: React.FC = () => {
             </button>
           </div>
         )}
+
+        {/* Top New Section: "تعديل الموقع" (Edit Website Store Info & Photo) */}
+        <section className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-stone-100 dark:border-slate-800 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0">
+                <Store className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <span>{isAr ? 'تعديل الموقع' : 'Edit Website'}</span>
+                  {isWebsiteDraftDirty && (
+                    <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                      · {isAr ? 'تعديلات مازال ما تحفظاتش' : 'Unsaved changes'}
+                    </span>
+                  )}
+                </h2>
+                <p className="text-[11px] sm:text-xs text-stone-500 dark:text-slate-400 truncate">
+                  {isAr
+                    ? 'بدّل صورة المحال والسمية والنمرة والعنوان والوصف وتبان مباشرة في الموقع.'
+                    : 'Customize your website store photo, name, phone, address, and description.'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsEditWebsiteOpen((v) => !v)}
+              className="px-3 py-1.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0 transition-colors"
+            >
+              <span>
+                {isEditWebsiteOpen ? (isAr ? 'إخفاء' : 'Hide') : isAr ? 'فتح' : 'Open'}
+              </span>
+              {isEditWebsiteOpen ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          {isEditWebsiteOpen && (
+            <div className="p-4 sm:p-5 space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+                {/* 1. صورة الموقع + زر بدل الصورة */}
+                <div className="md:col-span-4 space-y-2.5">
+                  <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-300">
+                    {isAr ? '1. صورة الموقع' : '1. Website Photo'}
+                  </label>
+                  <div className="relative aspect-[4/3] w-full rounded-2xl border border-stone-200 dark:border-slate-700 bg-stone-100 dark:bg-slate-800 overflow-hidden flex items-center justify-center">
+                    {draftWebsiteImage ? (
+                      <img
+                        src={draftWebsiteImage}
+                        alt={draftStoreName || (isAr ? 'صورة المحال' : 'Store Photo')}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center justify-center gap-2 text-center p-4 text-stone-500 dark:text-slate-400">
+                        <Store className="w-8 h-8 text-emerald-600/80" />
+                        <span className="text-xs font-bold">
+                          {isAr ? 'ما كايناش صورة للموقع دابا' : 'No website photo yet'}
+                        </span>
+                      </div>
+                    )}
+
+                    {isCompressingWebsiteImage && (
+                      <div className="absolute inset-0 bg-slate-950/60 flex items-center justify-center gap-2 text-white text-xs font-bold">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>{isAr ? 'جاري تجهيز الصورة...' : 'Processing...'}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="edit-website-photo-input"
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Upload className="w-4 h-4 shrink-0" />
+                      <span>{isAr ? 'بدل الصورة' : 'Change Photo'}</span>
+                      <input
+                        id="edit-website-photo-input"
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => void handleWebsitePhotoUpload(e)}
+                        className="sr-only"
+                      />
+                    </label>
+
+                    {draftWebsiteImage && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftWebsiteImage('');
+                          setIsWebsiteDraftDirty(true);
+                          playSound('click');
+                        }}
+                        title={isAr ? 'مسح الصورة' : 'Remove photo'}
+                        aria-label={isAr ? 'مسح الصورة' : 'Remove photo'}
+                        className="p-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-stone-500 hover:text-rose-600 transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2, 3, 4, 5. اسم المحال + رقم الهاتف + العنوان + وصف قصير */}
+                <div className="md:col-span-8 space-y-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label
+                        htmlFor="website-store-name-input"
+                        className="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        {isAr ? '2. اسم المحال' : '2. Store Name'}
+                      </label>
+                      <div className="relative">
+                        <Store className="w-4 h-4 text-stone-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="website-store-name-input"
+                          type="text"
+                          maxLength={140}
+                          value={draftStoreName}
+                          onChange={(e) => {
+                            setDraftStoreName(e.target.value);
+                            setIsWebsiteDraftDirty(true);
+                          }}
+                          placeholder={isAr ? 'مثال: محال البركة' : 'Store name...'}
+                          className="w-full ps-9 pe-3 py-2.5 rounded-xl bg-stone-50 dark:bg-slate-800/80 border border-stone-200 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white placeholder:text-stone-400 focus:outline-hidden focus:border-emerald-600"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="website-store-phone-input"
+                        className="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        {isAr ? '3. رقم الهاتف' : '3. Phone Number'}
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 text-stone-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="website-store-phone-input"
+                          type="tel"
+                          dir="ltr"
+                          maxLength={40}
+                          value={draftStorePhone}
+                          onChange={(e) => {
+                            setDraftStorePhone(e.target.value);
+                            setIsWebsiteDraftDirty(true);
+                          }}
+                          placeholder="06XXXXXXXX"
+                          className="w-full ps-9 pe-3 py-2.5 rounded-xl bg-stone-50 dark:bg-slate-800/80 border border-stone-200 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white placeholder:text-stone-400 focus:outline-hidden focus:border-emerald-600"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="website-store-address-input"
+                      className="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      {isAr ? '4. العنوان ديال المحال' : '4. Store Address'}
+                    </label>
+                    <div className="relative">
+                      <MapPin className="w-4 h-4 text-stone-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="website-store-address-input"
+                        type="text"
+                        maxLength={220}
+                        value={draftStoreAddress}
+                        onChange={(e) => {
+                          setDraftStoreAddress(e.target.value);
+                          setIsWebsiteDraftDirty(true);
+                        }}
+                        placeholder={isAr ? 'الحي، الشارع، المدينة...' : 'Store address...'}
+                        className="w-full ps-9 pe-3 py-2.5 rounded-xl bg-stone-50 dark:bg-slate-800/80 border border-stone-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white placeholder:text-stone-400 focus:outline-hidden focus:border-emerald-600"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label
+                        htmlFor="website-store-desc-input"
+                        className="text-xs font-extrabold text-slate-700 dark:text-slate-300"
+                      >
+                        {isAr ? '5. وصف قصير للمحال' : '5. Short Store Description'}
+                      </label>
+                      <span className="text-[11px] font-mono tabular-nums text-stone-400">
+                        {draftStoreDescription.length}/300
+                      </span>
+                    </div>
+                    <textarea
+                      id="website-store-desc-input"
+                      rows={2}
+                      maxLength={300}
+                      value={draftStoreDescription}
+                      onChange={(e) => {
+                        setDraftStoreDescription(e.target.value);
+                        setIsWebsiteDraftDirty(true);
+                      }}
+                      placeholder={
+                        isAr
+                          ? 'مثال: مواد غذائية طرية يومياً بأحسن الأثمنة مع التوصيل للدار...'
+                          : 'Short description about your shop...'
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 dark:bg-slate-800/80 border border-stone-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-stone-400 focus:outline-hidden focus:border-emerald-600 resize-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Big Save Button: "حفظ التعديلات" */}
+              <button
+                type="button"
+                onClick={() => void handleSaveWebsiteEdits()}
+                disabled={isSavingWebsiteProfile}
+                className="w-full py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-base sm:text-lg font-black flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:opacity-60"
+              >
+                {isSavingWebsiteProfile ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Save className="w-5 h-5" />
+                )}
+                <span>
+                  {isSavingWebsiteProfile
+                    ? isAr
+                      ? 'جاري حفظ التعديلات...'
+                      : 'Saving...'
+                    : isAr
+                    ? 'حفظ التعديلات'
+                    : 'Save Changes'}
+                </span>
+              </button>
+            </div>
+          )}
+        </section>
 
         {/* Top Bar: Search by Name + Barcode Scanner Button */}
         <section className="relative z-20 bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 shadow-xs">

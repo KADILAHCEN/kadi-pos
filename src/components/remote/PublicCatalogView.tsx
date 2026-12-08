@@ -196,9 +196,41 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     return filtered.length > 0 ? filtered : DEFAULT_DELIVERY_ZONES;
   }, [externalPayload, contextZones, snapshot]);
 
-  const storeName = externalPayload?.storeName || settings.storeName || snapshot?.storeName || 'متجر كادي';
-  const currencySymbol = externalPayload?.currencySymbol || ctxCurrency || snapshot?.currencySymbol || 'د.م';
+  const preferCloudStoreMeta =
+    !isPreview && contextProducts.length === 0 && Boolean(liveCloudCatalog);
+  const storeName =
+    (preferCloudStoreMeta ? liveCloudCatalog?.storeName : undefined) ||
+    externalPayload?.storeName ||
+    settings.storeName ||
+    snapshot?.storeName ||
+    'متجر كادي';
+  const storeAddress =
+    (preferCloudStoreMeta ? liveCloudCatalog?.storeAddress : undefined) ||
+    externalPayload?.storeAddress ||
+    settings.address ||
+    snapshot?.storeAddress ||
+    '';
+  const storeDescription =
+    (preferCloudStoreMeta ? liveCloudCatalog?.storeDescription : undefined) ||
+    externalPayload?.storeDescription ||
+    settings.storeDescription ||
+    snapshot?.storeDescription ||
+    '';
+  const storeImage =
+    (preferCloudStoreMeta ? liveCloudCatalog?.storeImage : undefined) ||
+    externalPayload?.storeImage ||
+    settings.websiteImage ||
+    settings.storeLogo ||
+    snapshot?.storeImage ||
+    '';
+  const currencySymbol =
+    (preferCloudStoreMeta ? liveCloudCatalog?.currency : undefined) ||
+    externalPayload?.currencySymbol ||
+    ctxCurrency ||
+    snapshot?.currencySymbol ||
+    'د.م';
   const merchantWa =
+    (preferCloudStoreMeta ? liveCloudCatalog?.storePhone : undefined) ||
     externalPayload?.whatsappPhone ||
     settings.whatsappBusinessPhone ||
     settings.phone ||
@@ -407,20 +439,40 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       {/* Top Storefront Header */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0">
-              <Store className="w-6 h-6" />
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0 overflow-hidden border border-emerald-500/20">
+              {storeImage ? (
+                <img
+                  src={storeImage}
+                  alt={storeName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Store className="w-6 h-6" />
+              )}
             </div>
-            <div>
-              <h1 className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-tight">
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-tight truncate">
                 {storeName}
               </h1>
-              <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 mt-0.5">
-                <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                  {isAr ? 'كتالوج الطلب المباشر عبر واتساب' : 'Direct WhatsApp Storefront'}
-                </span>
+              <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5">
                 {merchantWa && (
-                  <span className="font-mono tabular-nums">· {merchantWa}</span>
+                  <span className="inline-flex items-center gap-1 font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-bold">
+                    <Phone className="w-3 h-3 shrink-0" />
+                    <span dir="ltr">{merchantWa}</span>
+                  </span>
+                )}
+                {storeAddress && (
+                  <span className="inline-flex items-center gap-1 truncate max-w-[220px] sm:max-w-xs">
+                    <MapPin className="w-3 h-3 shrink-0 text-slate-400" />
+                    <span className="truncate">{storeAddress}</span>
+                  </span>
+                )}
+                {!merchantWa && !storeAddress && (
+                  <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                    {isAr ? 'كتالوج الطلب المباشر عبر واتساب' : 'Direct WhatsApp Storefront'}
+                  </span>
                 )}
               </div>
             </div>
@@ -445,6 +497,48 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
           </div>
         </div>
       </header>
+
+      {/* Storefront Intro Card when description or custom photo is set */}
+      {(storeDescription || storeImage || storeAddress) && (
+        <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-4">
+          <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center gap-4">
+            {storeImage && (
+              <div className="w-full sm:w-28 h-28 sm:h-20 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shrink-0">
+                <img
+                  src={storeImage}
+                  alt={storeName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
+            <div className="flex-1 min-w-0 space-y-1">
+              <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                {storeName}
+              </h2>
+              {storeDescription && (
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {storeDescription}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 pt-0.5">
+                {merchantWa && (
+                  <span className="inline-flex items-center gap-1 font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
+                    <Phone className="w-3.5 h-3.5" />
+                    <span dir="ltr">{merchantWa}</span>
+                  </span>
+                )}
+                {storeAddress && (
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                    <span>{storeAddress}</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Submitted Confirmation Banner */}
       {submittedOrderNo && (

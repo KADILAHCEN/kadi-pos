@@ -294,8 +294,13 @@ export function sanitizeSettingsForFirestore(
     if (v === undefined) continue;
     // Never send raw plaintext PINs to Firestore (hashed securityConfig handles cross-device PIN verification)
     if (k === 'managerPin') continue;
-    // Strip oversized inline base64 logos to protect the 1 MiB Firestore document cap
-    if (k === 'storeLogo' && typeof v === 'string' && v.startsWith('data:') && v.length > 2500) {
+    // Strip oversized inline base64 logos/store photos to protect the 1 MiB Firestore document cap
+    if (
+      (k === 'storeLogo' || k === 'websiteImage') &&
+      typeof v === 'string' &&
+      v.startsWith('data:') &&
+      v.length > 2500
+    ) {
       continue;
     }
     copy[k] = v;

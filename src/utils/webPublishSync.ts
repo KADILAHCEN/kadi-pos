@@ -162,11 +162,17 @@ export function writeLocalPublicCatalogSnapshot(params: {
 }): SharedCatalogPayload {
   const activeZones = (params.zones || []).filter((z) => z.active);
   const safeZones = activeZones.length > 0 ? activeZones : DEFAULT_DELIVERY_ZONES;
+  const websitePhoto = (params.settings.websiteImage || params.settings.storeLogo || '').trim();
+  const cleanAddress = (params.settings.address || '').trim();
+  const cleanDescription = (params.settings.storeDescription || '').trim();
 
   const payload: SharedCatalogPayload = {
     storeName: params.settings.storeName || 'متجر Kadi POS',
     phone: params.settings.phone || '',
     whatsappPhone: params.settings.whatsappBusinessPhone || params.settings.phone || '',
+    ...(cleanAddress ? { storeAddress: cleanAddress } : {}),
+    ...(cleanDescription ? { storeDescription: cleanDescription } : {}),
+    ...(websitePhoto ? { storeImage: websitePhoto } : {}),
     currencySymbol: params.currencySymbol || 'د.م',
     zones: safeZones,
     products: params.publishedProducts.map((p) => ({
@@ -186,10 +192,14 @@ export function writeLocalPublicCatalogSnapshot(params: {
     try {
       window.localStorage.setItem(PUBLIC_CATALOG_SNAPSHOT_KEY, JSON.stringify(payload));
     } catch {
-      // Fallback without inline images if localStorage quota exceeded
+      // Fallback without inline product images if localStorage quota exceeded
       try {
         const slimPayload: SharedCatalogPayload = {
           ...payload,
+          storeImage:
+            payload.storeImage && payload.storeImage.length < 70_000
+              ? payload.storeImage
+              : undefined,
           products: payload.products.map((p) => ({
             ...p,
             image: p.image && p.image.startsWith('http') ? p.image : undefined
@@ -267,13 +277,33 @@ export async function syncPublishedWebCatalog(params: {
         ...(c.color ? { color: c.color } : {})
       }));
 
+    let storeImageToPublish = (params.settings.websiteImage || params.settings.storeLogo || '').trim();
+    if (storeImageToPublish && storeImageToPublish.length > 130_000) {
+      try {
+        storeImageToPublish = await compressImageDataUrl(
+          storeImageToPublish,
+          420,
+          420,
+          0.66,
+          65_000
+        );
+      } catch {
+        storeImageToPublish = storeImageToPublish.slice(0, 130_000);
+      }
+    }
+    const cleanAddress = (params.settings.address || '').trim();
+    const cleanPhone = (params.settings.whatsappBusinessPhone || params.settings.phone || '').trim();
+    const cleanDescription = (params.settings.storeDescription || '').trim();
+
     const catalog: StorefrontCatalog = {
       catalogId: 'main',
-      storeName: params.settings.storeName || 'Kadi POS',
-      ...(params.settings.address ? { storeAddress: params.settings.address } : {}),
-      ...(params.settings.whatsappBusinessPhone || params.settings.phone
-        ? { storePhone: params.settings.whatsappBusinessPhone || params.settings.phone }
+      storeName: (params.settings.storeName || 'Kadi POS').trim() || 'Kadi POS',
+      ...(cleanAddress ? { storeAddress: cleanAddress } : {}),
+      ...(cleanPhone ? { storePhone: cleanPhone } : {}),
+      ...(storeImageToPublish && storeImageToPublish.length <= 135_000
+        ? { storeImage: storeImageToPublish }
         : {}),
+      ...(cleanDescription ? { storeDescription: cleanDescription.slice(0, 500) } : {}),
       currency: resolveCurrencyLabel(params.settings.currency || params.currencySymbol),
       categories: storefrontCategories,
       products: storefrontProducts,

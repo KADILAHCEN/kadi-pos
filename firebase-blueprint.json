@@ -584,6 +584,16 @@
           "maxLength": 40,
           "description": "Optional store WhatsApp/contact phone."
         },
+        "storeImage": {
+          "type": "string",
+          "maxLength": 140000,
+          "description": "Optional compressed store photo or logo displayed on the public website."
+        },
+        "storeDescription": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional short store description shown on the public website."
+        },
         "currency": {
           "type": "string",
           "minLength": 1,

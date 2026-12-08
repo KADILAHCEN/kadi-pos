@@ -852,7 +852,12 @@ interface PosContextType {
   publishedWebProductIds: string[];
   publishProductsToWeb: (
     productIds: string[],
-    options?: { mode?: 'merge' | 'replace'; productsOverride?: Product[] }
+    options?: {
+      mode?: 'merge' | 'replace';
+      productsOverride?: Product[];
+      settingsOverride?: StoreSettings;
+      profileOnly?: boolean;
+    }
   ) => Promise<{
     count: number;
     cloudSynced: boolean;
@@ -10921,6 +10926,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                 ...prev,
                 ...merged.settings,
                 storeLogo: merged.settings?.storeLogo || prev.storeLogo,
+                websiteImage: merged.settings?.websiteImage || prev.websiteImage,
                 managerPin: prev.managerPin
               });
               safeLocalStorageSet('kadi_pos_settings_v3', JSON.stringify(nextNormalized));
@@ -12240,21 +12246,41 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const publishProductsToWeb = async (
     productIds: string[],
-    options?: { mode?: 'merge' | 'replace'; productsOverride?: Product[] }
+    options?: {
+      mode?: 'merge' | 'replace';
+      productsOverride?: Product[];
+      settingsOverride?: StoreSettings;
+      profileOnly?: boolean;
+    }
   ) => {
-    const cleanIncoming = productIds.map((x) => x.trim()).filter(Boolean);
-    const existingIds = options?.mode === 'replace' ? [] : loadPublishedWebProductIds();
-    const mergedIds = savePublishedWebProductIds([...existingIds, ...cleanIncoming]);
-    setPublishedWebProductIds(mergedIds);
-
     const sourceProducts = options?.productsOverride ?? latestProductsRef.current;
+    const effectiveSettings = options?.settingsOverride ?? settings;
+
+    let idsForSync: string[];
+    if (options?.profileOnly) {
+      if (hasCuratedWebCatalog()) {
+        idsForSync = loadPublishedWebProductIds();
+      } else {
+        idsForSync = sourceProducts
+          .filter((p) => (p.stock || 0) > 0)
+          .slice(0, 80)
+          .map((p) => p.id);
+      }
+    } else {
+      const cleanIncoming = productIds.map((x) => x.trim()).filter(Boolean);
+      const existingIds = options?.mode === 'replace' ? [] : loadPublishedWebProductIds();
+      const mergedIds = savePublishedWebProductIds([...existingIds, ...cleanIncoming]);
+      setPublishedWebProductIds(mergedIds);
+      idsForSync = mergedIds;
+    }
+
     const res = await syncPublishedWebCatalog({
       allProducts: sourceProducts,
       categories,
       zones: deliveryZones,
-      settings,
-      currencySymbol: settings.currencySymbol,
-      publishedIds: mergedIds,
+      settings: effectiveSettings,
+      currencySymbol: effectiveSettings.currencySymbol,
+      publishedIds: idsForSync,
       storeDocId: activeStoreDocIdRef.current
     });
 

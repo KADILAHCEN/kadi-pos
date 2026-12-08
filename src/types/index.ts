@@ -505,6 +505,9 @@ export interface StoreSettings {
   loyaltyPointValue?: number;
   // Store Branding Logo (base64 Data URL)
   storeLogo?: string;
+  // Website Storefront Custom Profile (Edit Website section)
+  websiteImage?: string;
+  storeDescription?: string;
   // Google Workspace Drive & Scheduled Gmail Reports
   scheduledReportEnabled?: boolean;
   scheduledReportFrequency?: 'daily' | 'weekly';

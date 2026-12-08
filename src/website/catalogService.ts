@@ -164,6 +164,20 @@ function parseKadiPosStoreToCatalog(
   const storePhone =
     typeof settings.storePhone === 'string' && settings.storePhone.trim()
       ? settings.storePhone.trim().slice(0, 40)
+      : typeof settings.phone === 'string' && settings.phone.trim()
+      ? settings.phone.trim().slice(0, 40)
+      : undefined;
+
+  const storeImage =
+    typeof settings.websiteImage === 'string' && settings.websiteImage.trim()
+      ? settings.websiteImage.trim().slice(0, 140000)
+      : typeof settings.storeLogo === 'string' && settings.storeLogo.trim()
+      ? settings.storeLogo.trim().slice(0, 140000)
+      : undefined;
+
+  const storeDescription =
+    typeof settings.storeDescription === 'string' && settings.storeDescription.trim()
+      ? settings.storeDescription.trim().slice(0, 500)
       : undefined;
 
   return {
@@ -171,6 +185,8 @@ function parseKadiPosStoreToCatalog(
     storeName,
     ...(storeAddress ? { storeAddress } : {}),
     ...(storePhone ? { storePhone } : {}),
+    ...(storeImage ? { storeImage } : {}),
+    ...(storeDescription ? { storeDescription } : {}),
     currency: resolveCurrencyLabel(typeof settings.currency === 'string' ? settings.currency : undefined),
     categories: mapRawCategories(data.categories),
     products: mapRawProducts(data.products),
@@ -196,6 +212,12 @@ function parsePublicCatalogDoc(
       : {}),
     ...(typeof data.storePhone === 'string' && data.storePhone.trim()
       ? { storePhone: data.storePhone.trim().slice(0, 40) }
+      : {}),
+    ...(typeof data.storeImage === 'string' && data.storeImage.trim()
+      ? { storeImage: data.storeImage.trim().slice(0, 140000) }
+      : {}),
+    ...(typeof data.storeDescription === 'string' && data.storeDescription.trim()
+      ? { storeDescription: data.storeDescription.trim().slice(0, 500) }
       : {}),
     currency:
       typeof data.currency === 'string' && data.currency.trim()
@@ -467,11 +489,21 @@ export async function publishCatalogSnapshot(params: {
         createdAt: existingData.createdAt,
         updatedAt: serverTimestamp()
       };
-      if (params.catalog.storeAddress) {
-        updatePayload.storeAddress = params.catalog.storeAddress.slice(0, 240);
+      if (params.catalog.storeAddress && params.catalog.storeAddress.trim()) {
+        updatePayload.storeAddress = params.catalog.storeAddress.trim().slice(0, 240);
       }
-      if (params.catalog.storePhone) {
-        updatePayload.storePhone = params.catalog.storePhone.slice(0, 40);
+      if (params.catalog.storePhone && params.catalog.storePhone.trim()) {
+        updatePayload.storePhone = params.catalog.storePhone.trim().slice(0, 40);
+      }
+      if (
+        params.catalog.storeImage &&
+        params.catalog.storeImage.trim() &&
+        params.catalog.storeImage.trim().length <= 140000
+      ) {
+        updatePayload.storeImage = params.catalog.storeImage.trim();
+      }
+      if (params.catalog.storeDescription && params.catalog.storeDescription.trim()) {
+        updatePayload.storeDescription = params.catalog.storeDescription.trim().slice(0, 500);
       }
 
       await setDoc(docRef, updatePayload, { merge: false });
@@ -490,11 +522,21 @@ export async function publishCatalogSnapshot(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     };
-    if (params.catalog.storeAddress) {
-      createPayload.storeAddress = params.catalog.storeAddress.slice(0, 240);
+    if (params.catalog.storeAddress && params.catalog.storeAddress.trim()) {
+      createPayload.storeAddress = params.catalog.storeAddress.trim().slice(0, 240);
     }
-    if (params.catalog.storePhone) {
-      createPayload.storePhone = params.catalog.storePhone.slice(0, 40);
+    if (params.catalog.storePhone && params.catalog.storePhone.trim()) {
+      createPayload.storePhone = params.catalog.storePhone.trim().slice(0, 40);
+    }
+    if (
+      params.catalog.storeImage &&
+      params.catalog.storeImage.trim() &&
+      params.catalog.storeImage.trim().length <= 140000
+    ) {
+      createPayload.storeImage = params.catalog.storeImage.trim();
+    }
+    if (params.catalog.storeDescription && params.catalog.storeDescription.trim()) {
+      createPayload.storeDescription = params.catalog.storeDescription.trim().slice(0, 500);
     }
 
     await setDoc(docRef, createPayload);

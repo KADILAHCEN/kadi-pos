@@ -668,6 +668,8 @@ service cloud.firestore {
           'storeName',
           'storeAddress',
           'storePhone',
+          'storeImage',
+          'storeDescription',
           'currency',
           'categories',
           'products',
@@ -683,6 +685,8 @@ service cloud.firestore {
         && data.storeName.size() <= 160
         && (!('storeAddress' in data) || (data.storeAddress is string && data.storeAddress.size() <= 240))
         && (!('storePhone' in data) || (data.storePhone is string && data.storePhone.size() <= 40))
+        && (!('storeImage' in data) || (data.storeImage is string && data.storeImage.size() <= 140000))
+        && (!('storeDescription' in data) || (data.storeDescription is string && data.storeDescription.size() <= 500))
         && data.currency is string
         && data.currency.size() > 0
         && data.currency.size() <= 16
@@ -771,6 +775,8 @@ service cloud.firestore {
           'storeName',
           'storeAddress',
           'storePhone',
+          'storeImage',
+          'storeDescription',
           'currency',
           'categories',
           'products',

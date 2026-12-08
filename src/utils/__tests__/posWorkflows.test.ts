@@ -405,4 +405,37 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
     expect(recovered.products[0].price).toBe(135);
     expect(recovered.products[0].image).toBeUndefined();
   });
+
+  it('persists Edit Website profile fields (storeName, phone, address, storeDescription, websiteImage) into snapshot', () => {
+    const editedSettings: StoreSettings = {
+      ...baseSettings,
+      storeName: 'محال الأمانة',
+      phone: '0661223344',
+      whatsappBusinessPhone: '0661223344',
+      address: 'حي الحسني، الدار البيضاء',
+      storeDescription: 'مواد غذائية طرية وتوصيل سريع يومياً',
+      websiteImage: 'data:image/jpeg;base64,ABC123WEBSITEPHOTO'
+    };
+
+    const payload = writeLocalPublicCatalogSnapshot({
+      publishedProducts: [makeProduct({ id: 'p-10', name: 'كسكس تريا', price: 14 })],
+      categories: [],
+      zones: DEFAULT_DELIVERY_ZONES,
+      settings: editedSettings,
+      currencySymbol: 'د.م'
+    });
+
+    expect(payload.storeName).toBe('محال الأمانة');
+    expect(payload.phone).toBe('0661223344');
+    expect(payload.whatsappPhone).toBe('0661223344');
+    expect(payload.storeAddress).toBe('حي الحسني، الدار البيضاء');
+    expect(payload.storeDescription).toBe('مواد غذائية طرية وتوصيل سريع يومياً');
+    expect(payload.storeImage).toBe('data:image/jpeg;base64,ABC123WEBSITEPHOTO');
+
+    const stored = JSON.parse(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)!);
+    expect(stored.storeName).toBe('محال الأمانة');
+    expect(stored.storeAddress).toBe('حي الحسني، الدار البيضاء');
+    expect(stored.storeDescription).toBe('مواد غذائية طرية وتوصيل سريع يومياً');
+    expect(stored.storeImage).toBe('data:image/jpeg;base64,ABC123WEBSITEPHOTO');
+  });
 });
