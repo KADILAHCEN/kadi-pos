@@ -1,6 +1,11 @@
-import React, { useState, useEffect, useRef, useMemo, useDeferredValue } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useDeferredValue, useCallback } from 'react';
 import { Product, ProductModifier, Category } from '../../types';
-import { usePos } from '../../context/PosContext';
+import {
+  usePosCart,
+  usePosCatalog,
+  usePosSales,
+  usePosUi
+} from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { ScaleModal } from './ScaleModal';
 import { VariantModal } from './VariantModal';
@@ -10,6 +15,7 @@ import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { AddCategoryModal } from '../inventory/AddCategoryModal';
 import { WeeklyTopProductsWidget } from './WeeklyTopProductsWidget';
 import { MahaliUnitSellModal } from './MahaliUnitSellModal';
+import { ProductGridCard } from './ProductGridCard';
 import { bluetoothScanner, ScannedBarcodePayload } from '../../utils/bluetoothScanner';
 import { playSound } from '../../utils/audio';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
@@ -22,7 +28,6 @@ import {
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { ProductImageThumb } from './ProductImageThumb';
 import {
-  TberkikaButton,
   TberkikaEntry,
   readTberkikaList
 } from './TberkikaButton';
@@ -50,7 +55,6 @@ import {
   Plus,
   Camera,
   Scale,
-  Pencil,
   Trash2,
   Calendar,
   ScanLine,
@@ -66,23 +70,17 @@ interface ProductGridProps {
 }
 
 export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }) => {
+  const { currencySymbol, language, settings, setCurrentTab } = usePosUi();
   const {
     products,
     categories,
-    cart,
     deleteCategory,
-    addToCart,
     adjustStock,
     updateProduct,
-    deleteProduct,
-    currencySymbol,
-    language,
-    settings,
-    setCurrentTab,
-    customers,
-    orders,
-    shopEarRequests
-  } = usePos();
+    deleteProduct
+  } = usePosCatalog();
+  const { cart, addToCart } = usePosCart();
+  const { customers, orders, shopEarRequests } = usePosSales();
 
   const cartQtyByProductId = useMemo(() => {
     const map = new Map<string, number>();
@@ -92,10 +90,13 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     return map;
   }, [cart]);
 
-  const getRemainingStock = (prod: Product) => {
-    const inCart = cartQtyByProductId.get(prod.id) ?? 0;
+  const cartQtyRef = useRef(cartQtyByProductId);
+  cartQtyRef.current = cartQtyByProductId;
+
+  const getRemainingStock = useCallback((prod: Product) => {
+    const inCart = cartQtyRef.current.get(prod.id) ?? 0;
     return Math.max(0, Number((prod.stock - inCart).toFixed(2)));
-  };
+  }, []);
 
   const activeShopEarCount = useMemo(
     () => shopEarRequests.filter((r) => r.status !== 'notified').length,
@@ -298,23 +299,30 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     }
   }, [priceIssues.length, showOnlyPriceIssues]);
 
+  // Pre-compute start-of-day timestamp once per render cycle instead of allocating Date() in loops
+  const todayStartMs = useMemo(() => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }, [products]);
+
   // Count expiring soon or expired products
   const expiringCount = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
     return products.filter((p) => {
       if (!p.expiryDate) return false;
       const exp = new Date(p.expiryDate);
       if (isNaN(exp.getTime())) return false;
-      return exp.getTime() - today.getTime() <= 30 * 24 * 3600 * 1000;
+      return exp.getTime() - todayStartMs <= 30 * 24 * 3600 * 1000;
     }).length;
-  }, [products]);
+  }, [products, todayStartMs]);
+
+  // Gate cart-driven re-filtering: only recompute on cart change when stock filtering/sorting is active
+  const activeCartFilterKey =
+    showOnlyInStock || sortBy === 'lowest_stock' ? cartQtyByProductId : null;
 
   // Fast memoized filtering & optional sorting across thousands of products
   const filteredProducts = useMemo(() => {
     const query = deferredSearchQuery.trim().toLowerCase();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
 
     const list = products.filter((prod) => {
       const matchesCat = selectedCategoryId === 'cat-all' || prod.categoryId === selectedCategoryId;
@@ -333,7 +341,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
         if (!prod.expiryDate) return false;
         const exp = new Date(prod.expiryDate);
         if (isNaN(exp.getTime())) return false;
-        if (exp.getTime() - today.getTime() > 30 * 24 * 3600 * 1000) return false;
+        if (exp.getTime() - todayStartMs > 30 * 24 * 3600 * 1000) return false;
       }
 
       if (!query) return true;
@@ -366,7 +374,9 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     showOnlyInStock,
     sortBy,
     priceIssuesByProductId,
-    cartQtyByProductId
+    activeCartFilterKey,
+    todayStartMs,
+    getRemainingStock
   ]);
 
   const displayedProducts = useMemo(() => {
@@ -390,7 +400,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     };
   }, [products, cartQtyByProductId, settings.bluetoothScannerEnabled, settings.bluetoothSoundFeedback, settings.bluetoothAutoAddToCart]);
 
-  const showNafedSnackBar = (productName: string) => {
+  const showNafedSnackBar = useCallback((productName: string) => {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       navigator.vibrate([30, 40, 30]);
     }
@@ -406,9 +416,9 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     outOfStockTimerRef.current = window.setTimeout(() => {
       setOutOfStockToast(null);
     }, 2800);
-  };
+  }, [isAr, isFr]);
 
-  const openBuyProductDialog = (prod: Product) => {
+  const openBuyProductDialog = useCallback((prod: Product) => {
     setBuyModalProduct(prod);
     setBuyQtyInput('');
     setBuyPriceInput(String(prod.price));
@@ -416,7 +426,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     window.setTimeout(() => {
       buyInputRef.current?.focus();
     }, 60);
-  };
+  }, []);
 
   const handleConfirmBuyProduct = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -486,11 +496,11 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     setBuyModalError(null);
   };
 
-  const openQuickFixModal = (issue: OldStockPriceIssue) => {
+  const openQuickFixModal = useCallback((issue: OldStockPriceIssue) => {
     setQuickFixIssue(issue);
     setQuickFixCostInput(String(issue.product.costPrice));
     setQuickFixPriceInput(String(issue.product.price));
-  };
+  }, []);
 
   const handleConfirmQuickFix = (useSuggested = false) => {
     if (!quickFixIssue) return;
@@ -620,7 +630,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     }
   };
 
-  const handleProductClick = (product: Product) => {
+  const handleProductClick = useCallback((product: Product) => {
     const remaining = getRemainingStock(product);
     if (remaining <= 0) {
       showNafedSnackBar(isAr ? product.name : product.nameEn || product.name);
@@ -651,9 +661,17 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
     // Otherwise add directly
     addToCart(product);
-  };
+  }, [getRemainingStock, showNafedSnackBar, isAr, addToCart]);
 
-  const getUnitBadge = (unit?: string) => {
+  const handleEditProduct = useCallback((prod: Product) => {
+    setEditingProduct(prod);
+  }, []);
+
+  const handleDeleteProduct = useCallback((prod: Product) => {
+    setDeletingProduct(prod);
+  }, []);
+
+  const getUnitBadge = useCallback((unit?: string) => {
     switch (unit) {
       case 'kg':
         return t.unit_kg;
@@ -666,7 +684,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
       default:
         return t.unit_piece;
     }
-  };
+  }, [t.unit_kg, t.unit_gram, t.unit_liter, t.unit_box, t.unit_piece]);
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-slate-100/60 dark:bg-slate-950/60 p-2 sm:p-2.5">
@@ -1103,301 +1121,28 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
           )
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3">
-            {displayedProducts.map((prod) => {
-              const profit = prod.price - prod.costPrice;
-              const profitMargin = prod.price > 0 ? ((profit / prod.price) * 100).toFixed(0) : '0';
-              const remainingStock = getRemainingStock(prod);
-              const isLowStock = remainingStock > 0 && remainingStock <= prod.lowStockThreshold;
-              const isOutOfStock = remainingStock <= 0;
-              const isWeighted =
-                prod.unitType === 'kg' ||
-                prod.unitType === 'gram' ||
-                prod.unitType === 'liter';
-
-              // Expiry calculation
-              let expiryStatus: { label: string; isExpired: boolean; isWarning: boolean } | null = null;
-              if (prod.expiryDate) {
-                const today = new Date();
-                today.setHours(0, 0, 0, 0);
-                const exp = new Date(prod.expiryDate);
-                exp.setHours(0, 0, 0, 0);
-                if (!isNaN(exp.getTime())) {
-                  const diffTime = exp.getTime() - today.getTime();
-                  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-                  if (diffDays < 0) {
-                    expiryStatus = {
-                      label: isAr ? `منتهي (${Math.abs(diffDays)}ي)` : isFr ? `Expiré (${Math.abs(diffDays)}j)` : `Expired (${Math.abs(diffDays)}d)`,
-                      isExpired: true,
-                      isWarning: false
-                    };
-                  } else if (diffDays <= 30) {
-                    expiryStatus = {
-                      label: isAr ? `ينتهي بعد ${diffDays} يوم` : isFr ? `${diffDays}j rest.` : `${diffDays}d left`,
-                      isExpired: false,
-                      isWarning: true
-                    };
-                  } else {
-                    expiryStatus = {
-                      label: prod.expiryDate,
-                      isExpired: false,
-                      isWarning: false
-                    };
-                  }
-                }
-              }
-
-              const isJustTapped = tappedProductId === prod.id;
-              return (
-                <div
-                  key={prod.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => handleProductClick(prod)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleProductClick(prod);
-                    }
-                  }}
-                  className={`group relative flex flex-col justify-between p-2.5 bg-white dark:bg-slate-900 rounded-2xl border transition-all duration-150 text-left rtl:text-right overflow-hidden focus:outline-none cursor-pointer select-none touch-manipulation ${
-                    isJustTapped
-                      ? 'scale-[0.94] border-emerald-500 ring-2 ring-emerald-500/40 bg-emerald-50/60 dark:bg-emerald-950/35 shadow-lg shadow-emerald-500/15'
-                      : 'border-slate-200 dark:border-slate-800 hover:border-emerald-500/80 dark:hover:border-emerald-500/60 hover:shadow-md active:scale-[0.94] active:ring-2 active:ring-emerald-500/30'
-                  }`}
-                >
-                  {isJustTapped && (
-                    <div className="absolute inset-0 z-20 pointer-events-none flex items-center justify-center bg-emerald-500/10 animate-in fade-in duration-100">
-                      <span className="px-2.5 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black shadow-md flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>+1</span>
-                      </span>
-                    </div>
-                  )}
-                  {/* Top Image & Badges */}
-                  <div className="relative aspect-4/3 w-full rounded-xl overflow-hidden mb-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-100 dark:border-slate-800">
-                    <ProductImageThumb
-                      src={prod.image}
-                      productId={prod.id}
-                      alt={prod.name}
-                      color={prod.color || '#059669'}
-                      fallbackIcon={<Tag className="w-6 h-6 opacity-75" />}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      fallbackClassName="w-full h-full flex items-center justify-center text-white"
-                      lazy
-                    />
-
-                    {/* Unit tag top-left */}
-                    <div className="absolute top-2 left-2 rtl:left-auto rtl:right-2 px-1.5 py-0.5 text-[10px] font-bold bg-slate-900/80 backdrop-blur-xs text-white rounded-md flex items-center gap-1 shadow-xs">
-                      {isWeighted && <Scale className="w-2 h-2 text-emerald-400" />}
-                      <span>{getUnitBadge(prod.unitType)}</span>
-                    </div>
-
-                    {/* Stock status tag top-right */}
-                    <div className="absolute top-2 right-2 rtl:right-auto rtl:left-2">
-                      {isOutOfStock ? (
-                        <span className="px-2 py-0.5 text-[11px] font-extrabold bg-red-600 text-white rounded-lg shadow-xs">
-                          {isAr ? 'نفذ' : t.stock_out}
-                        </span>
-                      ) : isLowStock ? (
-                        <span className="px-2 py-0.5 text-[11px] font-bold bg-amber-500 text-white rounded-lg shadow-xs tabular-nums">
-                          {remainingStock} {getUnitBadge(prod.unitType)}
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 text-[11px] font-bold bg-emerald-600 text-white rounded-lg shadow-xs tabular-nums">
-                          {remainingStock}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Action Buttons: Edit (Name, Price, Unit, Expiry, Photo) & Delete */}
-                    <div className="absolute bottom-2 start-2 flex items-center gap-1 z-10">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditingProduct(prod);
-                        }}
-                        className="p-1 rounded-lg bg-white/95 dark:bg-slate-900/95 hover:bg-emerald-600 hover:text-white text-slate-700 dark:text-slate-200 shadow-sm backdrop-blur-xs transition-all active:scale-90"
-                        title={isAr ? 'تعديل الاسم، الثمن، المميزة، الصلاحية والصورة' : 'Edit item & photo'}
-                      >
-                        <Pencil className="w-3 h-3 stroke-[2]" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDeletingProduct(prod);
-                        }}
-                        className="p-1 rounded-lg bg-white/95 dark:bg-slate-900/95 hover:bg-rose-600 hover:text-white text-rose-600 dark:text-rose-400 shadow-sm backdrop-blur-xs transition-all active:scale-90"
-                        title={isAr ? 'مسح المنتج' : 'Delete Product'}
-                      >
-                        <Trash2 className="w-3 h-3 stroke-[2]" />
-                      </button>
-
-                      <TberkikaButton
-                        productId={prod.id}
-                        productName={isAr ? prod.name : prod.nameEn}
-                      />
-                    </div>
-
-                    {/* Expiry date tag / badge */}
-                    {expiryStatus && (
-                      <div
-                        className={`absolute bottom-2 end-2 px-1.5 py-0.5 rounded-md text-[9px] font-bold flex items-center gap-1 shadow-xs backdrop-blur-xs z-10 ${
-                          expiryStatus.isExpired
-                            ? 'bg-rose-600/95 text-white ring-1 ring-white/50 animate-pulse'
-                            : expiryStatus.isWarning
-                            ? 'bg-amber-500/95 text-white ring-1 ring-white/40'
-                            : 'bg-slate-900/80 text-slate-200'
-                        }`}
-                        title={`${isAr ? 'تاريخ الصلاحية' : 'Expiry Date'}: ${prod.expiryDate}`}
-                      >
-                        <Calendar className="w-2.5 h-2.5 shrink-0" />
-                        <span className="tabular-nums font-semibold">{expiryStatus.label}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Body Content */}
-                  <div className="flex-1 flex flex-col justify-between w-full">
-                    <div>
-                      <h4 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white line-clamp-2 leading-tight mb-1">
-                        {isAr ? prod.name : prod.nameEn}
-                      </h4>
-                      <div className="text-[10px] text-slate-400 font-mono tracking-tight mb-1">
-                        {prod.barcode || prod.sku}
-                      </div>
-                      {(() => {
-                        const tberkika = tberkikaByProductId.get(prod.id);
-                        if (!tberkika) return null;
-                        const tone =
-                          tberkika.type === 'غادي يزيد'
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : tberkika.type === 'زاد'
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-emerald-600 dark:text-emerald-400';
-                        return (
-                          <div
-                            className={`text-[10px] font-bold flex items-center gap-1 mb-1 truncate ${tone}`}
-                            title={tberkika.note || `${tberkika.type} · ${tberkika.source}`}
-                          >
-                            <Ear className="w-2.5 h-2.5 shrink-0" />
-                            <span className="truncate">
-                              {tberkika.type} · {tberkika.source}
-                            </span>
-                          </div>
-                        );
-                      })()}
-
-                      {/* Stock count (non-faded, bold red/green) + out-of-stock label */}
-                      <div className="mb-1.5 flex items-center justify-between gap-1.5 flex-wrap">
-                        <span
-                          className={`font-bold text-sm sm:text-base tabular-nums ${
-                            isOutOfStock
-                              ? 'text-red-600 dark:text-red-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
-                          }`}
-                        >
-                          {isAr ? `المخزون: ${remainingStock}` : `Stock: ${remainingStock}`}
-                        </span>
-                        {isOutOfStock && (
-                          <span className="text-red-600 dark:text-red-400 font-extrabold text-xs sm:text-sm">
-                            {isAr ? 'نفذ' : isFr ? 'Épuisé' : 'Out'}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Price and Profit Margin % / Negative Price Correction Pill */}
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-end justify-between gap-1">
-                      <div>
-                        <div className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tabular-nums">
-                          {prod.price.toFixed(2)}{' '}
-                          <span className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
-                            {currencySymbol}
-                          </span>
-                        </div>
-                        {prod.wholesaleMinQty && prod.wholesalePrice ? (
-                          <div className="text-[10px] font-bold text-blue-700 dark:text-blue-400 tabular-nums">
-                            {isAr
-                              ? `جملة +${prod.wholesaleMinQty}: ${prod.wholesalePrice.toFixed(2)} ${currencySymbol}`
-                              : `WS +${prod.wholesaleMinQty}: ${prod.wholesalePrice.toFixed(2)}`}
-                          </div>
-                        ) : prod.semiWholesaleMinQty && prod.semiWholesalePrice ? (
-                          <div className="text-[10px] font-bold text-blue-700 dark:text-blue-400 tabular-nums">
-                            {isAr
-                              ? `نصف جملة +${prod.semiWholesaleMinQty}: ${prod.semiWholesalePrice.toFixed(2)} ${currencySymbol}`
-                              : `S-WS +${prod.semiWholesaleMinQty}: ${prod.semiWholesalePrice.toFixed(2)}`}
-                          </div>
-                        ) : null}
-                      </div>
-
-                      {/* Profit margin / Loss correction badge */}
-                      {(() => {
-                        const prodIssue = priceIssuesByProductId.get(prod.id);
-                        if (prodIssue) {
-                          const isZeroProfit = prodIssue.reason === 'zero_profit';
-                          return (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openQuickFixModal(prodIssue);
-                              }}
-                              className={`px-2 py-0.5 text-[10px] font-black text-white rounded-full shadow-2xs flex items-center gap-1 transition-transform active:scale-95 tabular-nums ${
-                                isZeroProfit
-                                  ? 'bg-amber-500 hover:bg-amber-600'
-                                  : 'bg-rose-600 hover:bg-rose-700'
-                              }`}
-                              title={prodIssue.message}
-                            >
-                              <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                              <span>
-                                {isZeroProfit
-                                  ? isAr
-                                    ? 'بلا ربح · صلح'
-                                    : '0% · Fix'
-                                  : isAr
-                                  ? `خسارة ${profit.toFixed(1)} · صلح`
-                                  : `${profit.toFixed(1)} · Fix`}
-                              </span>
-                            </button>
-                          );
-                        }
-                        return (
-                          <div className="text-right rtl:text-left">
-                            <span
-                              className="inline-block px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 rounded tabular-nums"
-                              title={`${t.cost}: ${prod.costPrice} ${currencySymbol}`}
-                            >
-                              +{profitMargin}%
-                            </span>
-                          </div>
-                        );
-                      })()}
-                    </div>
-
-                    {/* Quick Restock Button ("شريت +") */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openBuyProductDialog(prod);
-                      }}
-                      className={`mt-2 w-full py-1.5 px-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1 transition-all active:scale-95 ${
-                        isOutOfStock
-                          ? 'border-red-500 text-red-600 dark:text-red-400 bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/50'
-                          : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 bg-slate-50/80 dark:bg-slate-800/60 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-400'
-                      }`}
-                    >
-                      <PackagePlus className="w-3.5 h-3.5 shrink-0" />
-                      <span>{isAr ? 'شريت +' : isFr ? 'Achat +' : 'Buy +'}</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            {displayedProducts.map((prod) => (
+              <ProductGridCard
+                key={prod.id}
+                prod={prod}
+                remainingStock={getRemainingStock(prod)}
+                todayStartMs={todayStartMs}
+                isAr={isAr}
+                isFr={isFr}
+                currencySymbol={currencySymbol}
+                stockOutLabel={t.stock_out}
+                costLabel={t.cost}
+                isJustTapped={tappedProductId === prod.id}
+                tberkika={tberkikaByProductId.get(prod.id)}
+                priceIssue={priceIssuesByProductId.get(prod.id)}
+                getUnitBadge={getUnitBadge}
+                onCardClick={handleProductClick}
+                onEdit={handleEditProduct}
+                onDelete={handleDeleteProduct}
+                onQuickFix={openQuickFixModal}
+                onBuy={openBuyProductDialog}
+              />
+            ))}
 
             {/* Load More Button for 2,000+ products */}
             {filteredProducts.length > visibleCount && (

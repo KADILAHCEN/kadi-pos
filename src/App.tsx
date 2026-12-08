@@ -3,12 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { PosProvider, usePos } from './context/PosContext';
 import { Navbar } from './components/Navbar';
 import { ProductGrid } from './components/pos/ProductGrid';
 import { CartRegister } from './components/pos/CartRegister';
-import { QuickActionFloatingMenu } from './components/pos/QuickActionFloatingMenu';
 import { FloatingAiChatButton } from './components/ai/FloatingAiChatButton';
 import { StockAlertOverlay } from './components/alerts/StockAlertOverlay';
 import { TheftAlertOverlay } from './components/alerts/TheftAlertOverlay';
@@ -315,51 +314,85 @@ const PosMainContent: React.FC = () => {
     return () => window.removeEventListener('kadi:open-quick-new-barcode', handleOpenNewBarcode);
   }, []);
 
+  const liveScanStateRef = useRef({
+    currentTab,
+    products,
+    cart,
+    addToCart,
+    settings,
+    isAr,
+    currencySymbol,
+    cartSubtotal,
+    cartDiscountTotal,
+    cartTaxTotal,
+    cartGrandTotal,
+    selectedCustomer,
+    language,
+    lastDisplayOrder
+  });
+  liveScanStateRef.current = {
+    currentTab,
+    products,
+    cart,
+    addToCart,
+    settings,
+    isAr,
+    currencySymbol,
+    cartSubtotal,
+    cartDiscountTotal,
+    cartTaxTotal,
+    cartGrandTotal,
+    selectedCustomer,
+    language,
+    lastDisplayOrder
+  };
+
   // Global Bluetooth scan fallback when user is outside POS / Inventory / Settings & no priority modal is open
   useEffect(() => {
     const unsub = bluetoothScanner.onScan((payload) => {
       if (bluetoothScanner.getActiveScope() !== null) return;
-      if (currentTab === 'pos' || currentTab === 'inventory' || currentTab === 'settings') return;
+      const snap = liveScanStateRef.current;
+      if (snap.currentTab === 'pos' || snap.currentTab === 'inventory' || snap.currentTab === 'settings') return;
 
       const clean = payload.barcode.trim();
-      const scaleParsed = parseScaleBarcode(clean, products, settings.scaleBarcodeConfig);
+      const scaleParsed = parseScaleBarcode(clean, snap.products, snap.settings.scaleBarcodeConfig);
       const matched =
         scaleParsed?.product ||
-        products.find((p) => p.barcode === clean || p.sku.toLowerCase() === clean.toLowerCase());
+        snap.products.find((p) => p.barcode === clean || p.sku.toLowerCase() === clean.toLowerCase());
       const scannedQty = scaleParsed?.product ? scaleParsed.quantity : 1;
 
       if (matched) {
-        const inCartQty = cart
+        const inCartQty = snap.cart
           .filter((ci) => ci.productId === matched.id)
           .reduce((sum, ci) => sum + ci.quantity, 0);
         const remainingStock = Math.max(0, Number((matched.stock - inCartQty).toFixed(3)));
-        if (settings.bluetoothAutoAddToCart !== false) {
+        if (snap.settings.bluetoothAutoAddToCart !== false) {
           if (remainingStock <= 0 || scannedQty > remainingStock) {
             playSound('error');
             setScanFeedbackToast({
-              text: isAr ? `نفذ - ${matched.name} ما بقاش` : `Out of stock - ${matched.name}`,
+              text: snap.isAr ? `نفذ - ${matched.name} ما بقاش` : `Out of stock - ${matched.name}`,
               isError: true
             });
             setTimeout(() => setScanFeedbackToast(null), 2800);
             return;
           }
-          if (settings.bluetoothSoundFeedback !== false) playSound('beep');
-          addToCart(matched, undefined, undefined, scannedQty);
+          if (snap.settings.bluetoothSoundFeedback !== false) playSound('beep');
+          snap.addToCart(matched, undefined, undefined, scannedQty);
           setScanFeedbackToast({
             text: scaleParsed?.product
-              ? isAr
+              ? snap.isAr
                 ? `⚖️ الميزان: ${matched.name} (${matched.unitType === 'gram' ? scannedQty : scannedQty.toFixed(3)} ${matched.unitType === 'liter' ? 'لتر' : matched.unitType === 'gram' ? 'غ' : 'كغ'})`
                 : `⚖️ Scale: ${matched.name} (${matched.unitType === 'gram' ? scannedQty + 'g' : scannedQty.toFixed(3)})`
-              : isAr
+              : snap.isAr
               ? `🔊 بيب! تزادت للسلة: ${matched.name}`
               : `🔊 Scanned & added: ${matched.name}`
           });
           setTimeout(() => setScanFeedbackToast(null), 2600);
         } else {
-          if (settings.bluetoothSoundFeedback !== false) playSound('beep');
+          if (snap.settings.bluetoothSoundFeedback !== false) playSound('beep');
           setScanFeedbackToast({
-            text: isAr
-              ? `🔊 ${matched.name} (${matched.price.toFixed(2)} ${currencySymbol})`
+            text: snap.isAr
+              ? `🔊 ${matched.name} (${matched.price.toFixed(2)} ${snap.currencySymbol})`
               : `🔊 ${matched.name}`
           });
           setTimeout(() => setScanFeedbackToast(null), 2600);
@@ -370,7 +403,7 @@ const PosMainContent: React.FC = () => {
       }
     });
     return () => unsub();
-  }, [currentTab, products, cart, addToCart, settings.bluetoothSoundFeedback, settings.bluetoothAutoAddToCart, settings.scaleBarcodeConfig, isAr, currencySymbol]);
+  }, []);
 
   // Preload custom Store Logo for canvas PDFs & Thermal receipts
   useEffect(() => {
@@ -454,36 +487,24 @@ const PosMainContent: React.FC = () => {
     channel.onmessage = (event) => {
       const data = event.data as { type?: string };
       if (data?.type === 'REQUEST_SYNC') {
+        const snap = liveScanStateRef.current;
         const snapshot = buildCustomerDisplaySnapshot({
-          cart,
-          cartSubtotal,
-          cartDiscountTotal,
-          cartTaxTotal,
-          cartGrandTotal,
-          selectedCustomer,
-          settings,
-          currencySymbol,
-          language,
-          completedOrder: cart.length === 0 ? lastDisplayOrder : null
+          cart: snap.cart,
+          cartSubtotal: snap.cartSubtotal,
+          cartDiscountTotal: snap.cartDiscountTotal,
+          cartTaxTotal: snap.cartTaxTotal,
+          cartGrandTotal: snap.cartGrandTotal,
+          selectedCustomer: snap.selectedCustomer,
+          settings: snap.settings,
+          currencySymbol: snap.currencySymbol,
+          language: snap.language,
+          completedOrder: snap.cart.length === 0 ? snap.lastDisplayOrder : null
         });
         broadcastCustomerDisplaySnapshot(snapshot);
       }
     };
     return () => channel.close();
-  }, [
-    isCustomerDisplayMode,
-    isPublicCatalogMode,
-    cart,
-    cartSubtotal,
-    cartDiscountTotal,
-    cartTaxTotal,
-    cartGrandTotal,
-    selectedCustomer,
-    settings,
-    currencySymbol,
-    language,
-    lastDisplayOrder
-  ]);
+  }, [isCustomerDisplayMode, isPublicCatalogMode]);
 
   // Optional silent Drive Auto-Backup when user already connected Google Workspace in-session
   useEffect(() => {
@@ -996,9 +1017,6 @@ const PosMainContent: React.FC = () => {
             : 'Manager authorization required. Enter your Manager PIN to continue.'
         }
       />
-
-      {/* Quick Action Floating Menu on POS Main View */}
-      {currentTab === 'pos' && <QuickActionFloatingMenu />}
 
       {/* Global Floating AI Chat Launcher & Window */}
       <FloatingAiChatButton />

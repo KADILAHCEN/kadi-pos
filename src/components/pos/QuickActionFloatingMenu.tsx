@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Zap,
   X,
@@ -10,22 +10,20 @@ import {
   Search,
   Check
 } from 'lucide-react';
-import { usePos } from '../../context/PosContext';
+import { usePosCart, usePosSales, usePosUi } from '../../context/PosContext';
 import { bluetoothPrinter } from '../../utils/bluetoothPrinter';
 import { playSound } from '../../utils/audio';
 
-export const QuickActionFloatingMenu: React.FC = () => {
-  const {
-    addCustomer,
-    setSelectedCustomer,
-    orders,
-    refundOrder,
-    addActivityLog,
-    currentUser,
-    settings,
-    currencySymbol,
-    language
-  } = usePos();
+export interface QuickActionFloatingMenuProps {
+  placement?: 'topbar' | 'floating';
+}
+
+export const QuickActionFloatingMenu: React.FC<QuickActionFloatingMenuProps> = ({
+  placement = 'topbar'
+}) => {
+  const { currentUser, settings, currencySymbol, language } = usePosUi();
+  const { setSelectedCustomer } = usePosCart();
+  const { addCustomer, orders, refundOrder, addActivityLog } = usePosSales();
 
   const isAr = language === 'ar';
   const isFr = language === 'fr';
@@ -33,6 +31,13 @@ export const QuickActionFloatingMenu: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [activeModal, setActiveModal] = useState<'add_customer' | 'quick_refund' | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   // Add Customer form state
   const [custName, setCustName] = useState('');
@@ -46,7 +51,8 @@ export const QuickActionFloatingMenu: React.FC = () => {
 
   const showQuickToast = (type: 'success' | 'error', text: string) => {
     setToast({ type, text });
-    setTimeout(() => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
     }, 3500);
   };
@@ -153,89 +159,125 @@ export const QuickActionFloatingMenu: React.FC = () => {
     );
   };
 
+  const actionMenuItems = (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          setIsOpen(false);
+          setCustError(null);
+          setActiveModal('add_customer');
+        }}
+        className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white shadow-sm hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-slate-800 text-xs font-extrabold flex items-center gap-2.5 transition-all active:scale-95 whitespace-nowrap"
+      >
+        <span className="w-7 h-7 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+          <UserPlus className="w-4 h-4" />
+        </span>
+        <span>{isAr ? 'إضافة زبون' : isFr ? 'Ajouter client' : 'Add Customer'}</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          setIsOpen(false);
+          setPendingRefundOrderId(null);
+          setActiveModal('quick_refund');
+        }}
+        className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white shadow-sm hover:border-amber-500 hover:bg-amber-50 dark:hover:bg-slate-800 text-xs font-extrabold flex items-center gap-2.5 transition-all active:scale-95 whitespace-nowrap"
+      >
+        <span className="w-7 h-7 rounded-lg bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+          <RotateCcw className="w-4 h-4" />
+        </span>
+        <span>{isAr ? 'استرجاع سريع' : isFr ? 'Remboursement rapide' : 'Quick Refund'}</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={handleOpenCashDrawer}
+        className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white shadow-sm hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-slate-800 text-xs font-extrabold flex items-center gap-2.5 transition-all active:scale-95 whitespace-nowrap"
+      >
+        <span className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+          <Inbox className="w-4 h-4" />
+        </span>
+        <span>{isAr ? 'فتح الدرج' : isFr ? 'Ouvrir tiroir' : 'Open Cash Drawer'}</span>
+      </button>
+    </>
+  );
+
   return (
     <>
-      {/* Floating Quick Action Speed-Dial */}
-      <div className="fixed bottom-24 lg:bottom-6 start-4 z-40 flex flex-col items-start gap-2.5">
-        {toast && (
-          <div
-            className={`px-3.5 py-2 rounded-2xl shadow-lg border text-xs font-bold flex items-center gap-2 max-w-xs animate-in fade-in slide-in-from-bottom-2 ${
-              toast.type === 'success'
-                ? 'bg-emerald-600 text-white border-emerald-500'
-                : 'bg-rose-600 text-white border-rose-500'
-            }`}
-          >
-            {toast.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-            )}
-            <span>{toast.text}</span>
-          </div>
-        )}
-
-        {isOpen && (
-          <div className="flex flex-col items-start gap-2 animate-in fade-in slide-in-from-bottom-3 duration-150">
-            <button
-              type="button"
-              onClick={() => {
-                setIsOpen(false);
-                setCustError(null);
-                setActiveModal('add_customer');
-              }}
-              className="px-3.5 py-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white shadow-lg hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-slate-800 text-xs font-extrabold flex items-center gap-2.5 transition-all active:scale-95"
-            >
-              <span className="w-7 h-7 rounded-xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                <UserPlus className="w-4 h-4" />
-              </span>
-              <span>{isAr ? 'إضافة زبون' : isFr ? 'Ajouter client' : 'Add Customer'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setIsOpen(false);
-                setPendingRefundOrderId(null);
-                setActiveModal('quick_refund');
-              }}
-              className="px-3.5 py-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white shadow-lg hover:border-amber-500 hover:bg-amber-50 dark:hover:bg-slate-800 text-xs font-extrabold flex items-center gap-2.5 transition-all active:scale-95"
-            >
-              <span className="w-7 h-7 rounded-xl bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                <RotateCcw className="w-4 h-4" />
-              </span>
-              <span>{isAr ? 'استرجاع سريع' : isFr ? 'Remboursement rapide' : 'Quick Refund'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleOpenCashDrawer}
-              className="px-3.5 py-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white shadow-lg hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-slate-800 text-xs font-extrabold flex items-center gap-2.5 transition-all active:scale-95"
-            >
-              <span className="w-7 h-7 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center">
-                <Inbox className="w-4 h-4" />
-              </span>
-              <span>{isAr ? 'فتح الدرج' : isFr ? 'Ouvrir tiroir' : 'Open Cash Drawer'}</span>
-            </button>
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={() => setIsOpen((prev) => !prev)}
-          aria-expanded={isOpen}
-          aria-label={isAr ? 'إجراءات سريعة' : 'Quick Actions'}
-          className={`h-12 px-4 rounded-2xl shadow-xl font-black text-xs flex items-center gap-2 transition-all active:scale-95 border ${
-            isOpen
-              ? 'bg-slate-900 dark:bg-slate-800 text-white border-slate-700'
-              : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500'
+      {toast && (
+        <div
+          className={`fixed top-14 start-3 z-50 px-3.5 py-2 rounded-2xl shadow-lg border text-xs font-bold flex items-center gap-2 max-w-xs animate-in fade-in slide-in-from-top-2 ${
+            toast.type === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-500'
+              : 'bg-rose-600 text-white border-rose-500'
           }`}
         >
-          {isOpen ? <X className="w-4 h-4" /> : <Zap className="w-4 h-4" />}
-          <span className="hidden sm:inline">
-            {isAr ? 'إجراءات سريعة' : isFr ? 'Actions rapides' : 'Quick Actions'}
-          </span>
-        </button>
-      </div>
+          {toast.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+          )}
+          <span>{toast.text}</span>
+        </div>
+      )}
+
+      {placement === 'topbar' ? (
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsOpen((prev) => !prev)}
+            aria-expanded={isOpen}
+            aria-label={isAr ? 'إجراءات سريعة' : 'Quick Actions'}
+            title={isAr ? 'إجراءات سريعة (زبون، استرجاع، فتح الدرج)' : 'Quick Actions'}
+            className={`w-8 h-8 rounded-xl shadow-xs font-black text-xs flex items-center justify-center transition-all active:scale-95 border cursor-pointer ${
+              isOpen
+                ? 'bg-slate-900 dark:bg-slate-800 text-white border-slate-700'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500'
+            }`}
+          >
+            {isOpen ? <X className="w-4 h-4" /> : <Zap className="w-4 h-4" />}
+          </button>
+
+          {isOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setIsOpen(false)}
+              />
+              <div className="absolute top-full start-0 mt-1.5 z-50 w-52 p-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col gap-1.5 animate-in fade-in slide-in-from-top-2 duration-150">
+                {actionMenuItems}
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="fixed bottom-24 lg:bottom-6 start-4 z-40 flex flex-col items-start gap-2.5">
+          {isOpen && (
+            <div className="flex flex-col items-start gap-2 w-48 animate-in fade-in slide-in-from-bottom-3 duration-150">
+              {actionMenuItems}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setIsOpen((prev) => !prev)}
+            aria-expanded={isOpen}
+            aria-label={isAr ? 'إجراءات سريعة' : 'Quick Actions'}
+            className={`h-12 px-4 rounded-2xl shadow-xl font-black text-xs flex items-center gap-2 transition-all active:scale-95 border ${
+              isOpen
+                ? 'bg-slate-900 dark:bg-slate-800 text-white border-slate-700'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500'
+            }`}
+          >
+            {isOpen ? <X className="w-4 h-4" /> : <Zap className="w-4 h-4" />}
+            <span className="hidden sm:inline">
+              {isAr ? 'إجراءات سريعة' : isFr ? 'Actions rapides' : 'Quick Actions'}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Add Customer Modal */}
       {activeModal === 'add_customer' && (

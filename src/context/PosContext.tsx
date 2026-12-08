@@ -172,6 +172,13 @@ import {
   normalizeOrderFinancials,
   normalizeOrdersList
 } from '../utils/posLedgerMath';
+import {
+  buildCheckoutOrderPayload,
+  computeCheckoutStockDeductions,
+  computeRefundRestock,
+  computeUpdatedCartOnAdd,
+  resolveCartTierPricing
+} from '../utils/posSalesWorkflows';
 import { isPriceBelowCost, LOSS_SALE_ERROR_MSG } from '../utils/priceAlerts';
 import { computeCumulativeLoyaltyPoints } from '../utils/customerInsights';
 import { DEFAULT_DELIVERY_ZONES, REMOTE_ORDERS_CHANNEL } from '../utils/remoteCatalog';
@@ -855,7 +862,144 @@ interface PosContextType {
   unpublishProductFromWeb: (productId: string) => Promise<void>;
 }
 
+export type PosUiContextType = Pick<
+  PosContextType,
+  | 'currentTab'
+  | 'setCurrentTab'
+  | 'settings'
+  | 'updateSettings'
+  | 'currencySymbol'
+  | 'isDark'
+  | 'toggleTheme'
+  | 'allPalettes'
+  | 'activePalette'
+  | 'selectPalette'
+  | 'createCustomPalette'
+  | 'updateCustomPalette'
+  | 'deleteCustomPalette'
+  | 'language'
+  | 'toggleLanguage'
+  | 'users'
+  | 'currentUser'
+  | 'setCurrentUserId'
+  | 'verifyManagerPin'
+  | 'verifyUserPin'
+  | 'verifyMahalPin'
+  | 'updateMahalPin'
+  | 'isTabProtected'
+  | 'branches'
+  | 'activeBranchId'
+  | 'activeBranch'
+  | 'setActiveBranchId'
+  | 'isOnline'
+>;
+
+export type PosCatalogContextType = Pick<
+  PosContextType,
+  | 'products'
+  | 'categories'
+  | 'addCategory'
+  | 'deleteCategory'
+  | 'updateCategory'
+  | 'addProduct'
+  | 'updateProduct'
+  | 'bulkUpdateProducts'
+  | 'deleteProduct'
+  | 'adjustStock'
+  | 'addProductBatch'
+  | 'unpackBoxProduct'
+  | 'importProductsBulk'
+  | 'seedLargeCatalogDemo'
+  | 'lowStockProducts'
+  | 'criticalLowStockProducts'
+  | 'expiringSoonProducts'
+  | 'publishedWebProductIds'
+  | 'publishProductsToWeb'
+  | 'unpublishProductFromWeb'
+>;
+
+export type PosCartContextType = Pick<
+  PosContextType,
+  | 'cart'
+  | 'addToCart'
+  | 'addCustomItemToCart'
+  | 'updateCartItemQuantity'
+  | 'setCartItemQuantity'
+  | 'removeCartItem'
+  | 'clearCart'
+  | 'applyCartItemDiscount'
+  | 'cartItemNote'
+  | 'overrideCartItemPrice'
+  | 'orderDiscount'
+  | 'setOrderDiscount'
+  | 'selectedCustomer'
+  | 'setSelectedCustomer'
+  | 'cartSubtotal'
+  | 'cartDiscountTotal'
+  | 'cartTaxTotal'
+  | 'cartGrandTotal'
+  | 'cartCostTotal'
+  | 'cartProfitTotal'
+  | 'cartProfitMarginPercent'
+>;
+
+export type PosSalesContextType = Pick<
+  PosContextType,
+  | 'orders'
+  | 'completeCheckout'
+  | 'refundOrder'
+  | 'updateOrder'
+  | 'processReturnAndExchange'
+  | 'lastCompletedOrder'
+  | 'setLastCompletedOrder'
+  | 'heldTickets'
+  | 'holdCurrentTicket'
+  | 'restoreHeldTicket'
+  | 'deleteHeldTicket'
+  | 'customers'
+  | 'addCustomer'
+  | 'updateCustomer'
+  | 'deleteCustomer'
+  | 'linkCustomerToOrder'
+  | 'creditTransactions'
+  | 'currentShift'
+  | 'shiftsHistory'
+  | 'currentEmergencySession'
+  | 'emergencySessions'
+  | 'openEmergencySession'
+  | 'closeEmergencySession'
+  | 'remoteOrders'
+  | 'shopEarRequests'
+  | 'addActivityLog'
+  | 'zakatSummary'
+  | 'cpuAlerts'
+  | 'unresolvedTheftAlerts'
+  | 'isSirenActive'
+  | 'stopActiveSecuritySiren'
+>;
+
+export type PosSyncContextType = Pick<
+  PosContextType,
+  | 'cloudSyncEnabled'
+  | 'setCloudSyncEnabled'
+  | 'cloudSyncState'
+  | 'supabaseSyncState'
+  | 'syncSupabaseNow'
+  | 'signInCloudSync'
+  | 'signOutCloudSync'
+  | 'forceCloudSyncNow'
+  | 'offlineSalesQueue'
+  | 'isSyncingOfflineSales'
+  | 'lastOfflineSyncResult'
+  | 'syncPendingOfflineSales'
+>;
+
 const PosContext = createContext<PosContextType | undefined>(undefined);
+const PosUiContext = createContext<PosUiContextType | undefined>(undefined);
+const PosCatalogContext = createContext<PosCatalogContextType | undefined>(undefined);
+const PosCartContext = createContext<PosCartContextType | undefined>(undefined);
+const PosSalesContext = createContext<PosSalesContextType | undefined>(undefined);
+const PosSyncContext = createContext<PosSyncContextType | undefined>(undefined);
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return val !== null && typeof val === 'object' && !Array.isArray(val);
@@ -2113,9 +2257,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const addProduct = (productData: Omit<Product, 'id'>) => {
+    const currentProducts = latestProductsRef.current;
     if (productData.barcode && productData.barcode.trim()) {
       const cleanBarcode = productData.barcode.trim().toLowerCase();
-      const existing = products.find(
+      const existing = currentProducts.find(
         (p) => p.barcode && p.barcode.trim().toLowerCase() === cleanBarcode
       );
       if (existing) {
@@ -2150,11 +2295,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       // Download/compress <= 300x300 < 100KB and persist locally in IndexedDB
       scheduleProductImageOfflineCache(newProduct.id, cachedImmediateImage, nowTs);
     }
-    setProducts((prev) => {
-      const next = [newProduct, ...prev];
-      persistProductsNow(next);
-      return next;
-    });
+    const nextProducts = [newProduct, ...currentProducts];
+    persistProductsNow(nextProducts);
+    setProducts(nextProducts);
     pushSingleProductToFirestorePrimaryRef.current(newProduct);
     if (newProduct.stock > 0) {
       markMatchingShopEarArrivedInternal(newProduct);
@@ -2164,7 +2307,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const updateProduct = (id: string, updated: Partial<Product>) => {
-    const prevProd = products.find((p) => p.id === id);
+    const currentProducts = latestProductsRef.current;
+    const prevProd = currentProducts.find((p) => p.id === id);
     const nowTs = Date.now();
     const hasExplicitImageField = Object.prototype.hasOwnProperty.call(updated, 'image');
     const rawUpdatedImage = hasExplicitImageField
@@ -2197,24 +2341,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         : updated.price !== undefined && Number(updated.price) > 0
         ? false
         : prevProd?.needsPriceSetup;
+
     let updatedProductForFirestore: Product | null = null;
-    let updatedProductsSnapshot: Product[] = [];
-    setProducts((prev) => {
-      const next = prev.map((p) => {
-        if (p.id !== id) return p;
-        updatedProductForFirestore = {
-          ...p,
-          ...updated,
-          ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
-          needsPriceSetup: resolvedNeedsPrice,
-          updatedAt: nowTs
-        };
-        return updatedProductForFirestore;
-      });
-      updatedProductsSnapshot = next;
-      persistProductsNow(next);
-      return next;
+    const nextProducts = currentProducts.map((p) => {
+      if (p.id !== id) return p;
+      updatedProductForFirestore = {
+        ...p,
+        ...updated,
+        ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
+        needsPriceSetup: resolvedNeedsPrice,
+        updatedAt: nowTs
+      };
+      return updatedProductForFirestore;
     });
+    persistProductsNow(nextProducts);
+    setProducts(nextProducts);
+
     if (updatedProductForFirestore) {
       pushSingleProductToFirestorePrimaryRef.current(updatedProductForFirestore);
     } else if (prevProd) {
@@ -2227,9 +2369,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
     }
     if (loadPublishedWebProductIds().includes(id)) {
-      void syncWebCatalogWithProductsRef.current(
-        updatedProductsSnapshot.length > 0 ? updatedProductsSnapshot : latestProductsRef.current
-      );
+      void syncWebCatalogWithProductsRef.current(nextProducts);
     }
     if (
       updated.price !== undefined &&
@@ -3302,52 +3442,44 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const changedPriceIds: string[] = [];
     const changedProductsForCloud: Product[] = [];
     const bulkNowTs = Date.now();
-    let bulkUpdatedProductsSnapshot: Product[] = [];
-    setProducts((prev) => {
-      const next = prev.map((p) => {
-        const item = updateMap.get(p.id);
-        if (!item) return p;
+    const nextBulkProducts = latestProductsRef.current.map((p) => {
+      const item = updateMap.get(p.id);
+      if (!item) return p;
 
-        const updatedProduct = { ...p, ...item.changes, updatedAt: bulkNowTs };
-        changedProductsForCloud.push(updatedProduct);
-        if (
-          item.changes.price !== undefined &&
-          Number(item.changes.price) !== Number(p.price)
-        ) {
-          changedPriceIds.push(p.id);
-        }
+      const updatedProduct = { ...p, ...item.changes, updatedAt: bulkNowTs };
+      changedProductsForCloud.push(updatedProduct);
+      if (
+        item.changes.price !== undefined &&
+        Number(item.changes.price) !== Number(p.price)
+      ) {
+        changedPriceIds.push(p.id);
+      }
 
-        if (item.stockDelta !== undefined && item.stockDelta !== 0) {
-          newMovements.push({
-            id: `mov-${Date.now()}-${p.id}`,
-            productId: p.id,
-            productName: p.name,
-            date: nowIso,
-            type: item.stockDelta > 0 ? 'restock' : 'waste',
-            quantityChange: item.stockDelta,
-            previousStock: p.stock,
-            newStock: updatedProduct.stock,
-            unit: p.unitType,
-            costPerUnit: updatedProduct.costPrice,
-            reason: item.reason || 'تعديل جماعي للمخزون'
-          });
-        }
+      if (item.stockDelta !== undefined && item.stockDelta !== 0) {
+        newMovements.push({
+          id: `mov-${Date.now()}-${p.id}`,
+          productId: p.id,
+          productName: p.name,
+          date: nowIso,
+          type: item.stockDelta > 0 ? 'restock' : 'waste',
+          quantityChange: item.stockDelta,
+          previousStock: p.stock,
+          newStock: updatedProduct.stock,
+          unit: p.unitType,
+          costPerUnit: updatedProduct.costPrice,
+          reason: item.reason || 'تعديل جماعي للمخزون'
+        });
+      }
 
-        return updatedProduct;
-      });
-      bulkUpdatedProductsSnapshot = next;
-      persistProductsNow(next);
-      return next;
+      return updatedProduct;
     });
+    persistProductsNow(nextBulkProducts);
+    setProducts(nextBulkProducts);
     if (changedProductsForCloud.length > 0) {
       pushMultipleProductsToFirestorePrimaryRef.current(changedProductsForCloud);
       const publishedSet = new Set(loadPublishedWebProductIds());
       if (changedProductsForCloud.some((p) => publishedSet.has(p.id))) {
-        void syncWebCatalogWithProductsRef.current(
-          bulkUpdatedProductsSnapshot.length > 0
-            ? bulkUpdatedProductsSnapshot
-            : latestProductsRef.current
-        );
+        void syncWebCatalogWithProductsRef.current(nextBulkProducts);
       }
     }
 
@@ -3398,23 +3530,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       productImagesVaultRef.current = nextVault;
     }
     void purgeProductImageFromVault(id, productImagesVaultRef.current);
-    let remainingProductsAfterDelete: Product[] = [];
-    setProducts((prev) => {
-      const next = prev.filter((p) => p.id !== id);
-      remainingProductsAfterDelete = next;
-      persistProductsNow(next);
-      return next;
-    });
+    const remainingProductsAfterDelete = latestProductsRef.current.filter((p) => p.id !== id);
+    persistProductsNow(remainingProductsAfterDelete);
+    setProducts(remainingProductsAfterDelete);
     const prevPublished = loadPublishedWebProductIds();
     if (prevPublished.includes(id)) {
       const nextPublished = savePublishedWebProductIds(prevPublished.filter((pid) => pid !== id));
       setPublishedWebProductIds(nextPublished);
-      void syncWebCatalogWithProductsRef.current(
-        remainingProductsAfterDelete.length > 0 || latestProductsRef.current.length <= 1
-          ? remainingProductsAfterDelete
-          : latestProductsRef.current.filter((p) => p.id !== id),
-        nextPublished
-      );
+      void syncWebCatalogWithProductsRef.current(remainingProductsAfterDelete, nextPublished);
     }
     if (auth.currentUser?.emailVerified && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       void deleteProductFromFirestorePrimary({
@@ -4604,52 +4727,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       fallbackBasePrice: number,
       variantId?: string,
       modifiers?: { id: string; name: string; price: number }[]
-    ): {
-      price: number;
-      baseRetailPrice: number;
-      appliedPriceTier: 'retail' | 'semi_wholesale' | 'wholesale';
-    } => {
-      const modTotal = (modifiers || []).reduce((acc, m) => acc + (m.price || 0), 0);
-      if (!product || variantId) {
-        return {
-          price: Number(fallbackBasePrice.toFixed(2)),
-          baseRetailPrice: Number(fallbackBasePrice.toFixed(2)),
-          appliedPriceTier: 'retail'
-        };
-      }
-      const retail = Number((product.price + modTotal).toFixed(2));
-      if (
-        product.wholesaleMinQty &&
-        product.wholesaleMinQty > 0 &&
-        product.wholesalePrice &&
-        product.wholesalePrice > 0 &&
-        quantity >= product.wholesaleMinQty
-      ) {
-        return {
-          price: Number((product.wholesalePrice + modTotal).toFixed(2)),
-          baseRetailPrice: retail,
-          appliedPriceTier: 'wholesale'
-        };
-      }
-      if (
-        product.semiWholesaleMinQty &&
-        product.semiWholesaleMinQty > 0 &&
-        product.semiWholesalePrice &&
-        product.semiWholesalePrice > 0 &&
-        quantity >= product.semiWholesaleMinQty
-      ) {
-        return {
-          price: Number((product.semiWholesalePrice + modTotal).toFixed(2)),
-          baseRetailPrice: retail,
-          appliedPriceTier: 'semi_wholesale'
-        };
-      }
-      return {
-        price: retail,
-        baseRetailPrice: retail,
-        appliedPriceTier: 'retail'
-      };
-    },
+    ) => resolveCartTierPricing(product, quantity, fallbackBasePrice, variantId, modifiers),
     []
   );
 
@@ -4659,84 +4737,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     modifiers?: { id: string; name: string; price: number }[],
     customQuantity?: number
   ) => {
-    let effectivePrice = product.price;
-    let effectiveCost = Math.max(0, Number(product.costPrice) || 0);
-    let variantName = '';
-
-    if (variantId && product.variants) {
-      const v = product.variants.find((item) => item.id === variantId);
-      if (v) {
-        effectivePrice = v.price;
-        effectiveCost = Math.max(0, Number(v.costPrice ?? product.costPrice) || 0);
-        variantName = v.name;
-      }
-    }
-
-    if (modifiers && modifiers.length > 0) {
-      const modTotal = modifiers.reduce((acc, m) => acc + m.price, 0);
-      effectivePrice += modTotal;
-    }
-
-    // Unique cart id for product + variant + modifiers combination
-    const modKey = (modifiers || []).map((m) => m.id).sort().join('_');
-    const cartItemId = `${product.id}_${variantId || 'base'}_${modKey}`;
-    const initialQty = customQuantity !== undefined ? customQuantity : 1;
-
-    setCart((prev) => {
-      const existing = prev.find((item) => item.id === cartItemId);
-      if (existing) {
-        const step =
-          customQuantity !== undefined
-            ? customQuantity
-            : product.unitType === 'gram'
-            ? 50
-            : product.unitType === 'kg' || product.unitType === 'liter'
-            ? 0.5
-            : 1;
-        const newQty = Number((existing.quantity + step).toFixed(3));
-        const tierRes = resolveTierPricing(
-          product,
-          newQty,
-          existing.baseRetailPrice ?? effectivePrice,
-          variantId,
-          modifiers
-        );
-        return prev.map((item) => {
-          if (item.id !== cartItemId) return item;
-          if (item.isPriceOverridden) {
-            return { ...item, quantity: newQty };
-          }
-          return {
-            ...item,
-            quantity: newQty,
-            price: tierRes.price,
-            baseRetailPrice: tierRes.baseRetailPrice,
-            appliedPriceTier: tierRes.appliedPriceTier
-          };
-        });
-      }
-      const tierRes = resolveTierPricing(product, initialQty, effectivePrice, variantId, modifiers);
-      const newItem: CartItem = {
-        id: cartItemId,
-        productId: product.id,
-        productName: product.name,
-        productNameEn: product.nameEn,
-        sku: product.sku,
-        barcode: product.barcode,
-        price: tierRes.price,
-        baseRetailPrice: tierRes.baseRetailPrice,
-        appliedPriceTier: tierRes.appliedPriceTier,
-        costPrice: effectiveCost,
-        quantity: initialQty,
-        unitType: product.unitType,
-        variantId,
-        variantName: variantName || undefined,
-        modifiers,
-        image: product.image
-      };
-      return [...prev, newItem];
-    });
-
+    setCart((prev) => computeUpdatedCartOnAdd(prev, product, variantId, modifiers, customQuantity));
     if (settings.enableSoundEffects) {
       playSound('beep');
     }
@@ -7488,131 +7489,44 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ? parsedCustom.toISOString()
         : new Date().toISOString();
     const orderNum = allocateNextInvoiceNumber();
-
-    // Build order items
-    const orderItems = cart.map((item) => {
-      let lineBase = item.price * item.quantity;
-      let lineDiscount = 0;
-      if (item.itemDiscount) {
-        if (item.itemDiscount.type === 'percent') {
-          lineDiscount = (lineBase * item.itemDiscount.value) / 100;
-        } else {
-          lineDiscount = Math.min(lineBase, item.itemDiscount.value);
-        }
-      }
-      return {
-        productId: item.productId,
-        productName: item.productName,
-        price: item.price,
-        costPrice: Math.max(0, Number(item.costPrice) || 0),
-        quantity: item.quantity,
-        variantName: item.variantName,
-        modifiers: item.modifiers?.map((m) => m.name),
-        total: Number((lineBase - lineDiscount).toFixed(2)),
-        discount: Number(lineDiscount.toFixed(2))
-      };
-    });
-    const orderCostTotal = Number(
-      orderItems.reduce((sum, it) => sum + it.costPrice * it.quantity, 0).toFixed(2)
-    );
-
-    // Loyalty points configuration & redemption calculation
-    const loyaltyEnabled = settings.loyaltyEnabled !== false;
-    const pointsPer100 = Math.max(0, Number(settings.loyaltyPointsPer100 ?? 10));
-    const pointValue = Math.max(0, Number(settings.loyaltyPointValue ?? 1));
-
-    const requestedRedeem = Math.max(0, Math.floor(Number(options?.pointsToRedeem || 0)));
-    const maxCustomerPoints =
-      loyaltyEnabled && selectedCustomer ? Math.max(0, Math.floor(selectedCustomer.points)) : 0;
-    const maxRedeemableByTotal =
-      pointValue > 0 ? Math.floor(cartGrandTotal / pointValue + 1e-9) : 0;
-    const pointsRedeemed =
-      loyaltyEnabled && selectedCustomer && pointValue > 0 && requestedRedeem > 0
-        ? Math.min(requestedRedeem, maxCustomerPoints, maxRedeemableByTotal)
-        : 0;
-    const loyaltyDiscount = Number(Math.min(cartGrandTotal, pointsRedeemed * pointValue).toFixed(2));
-    const finalGrandTotal = Number(Math.max(0, cartGrandTotal - loyaltyDiscount).toFixed(2));
-    const finalDiscountTotal = Number((cartDiscountTotal + loyaltyDiscount).toFixed(2));
-    const netProductRevenue = Math.max(0, finalGrandTotal - cartTaxTotal);
-    const finalProfitTotal = Number((netProductRevenue - orderCostTotal).toFixed(2));
-
-    // ZATCA TLV Base64 String for Simplified Tax Invoice
-    const zatcaQr = generateZatcaTlvBase64(
-      settings.storeName,
-      settings.taxNumber,
-      orderDate,
-      finalGrandTotal.toFixed(2),
-      cartTaxTotal.toString()
-    );
-
-    // Calculate Loyalty Points (cumulative spend carry-over so < 100 DH accumulates across visits)
-    const loyaltyCalc = selectedCustomer
-      ? computeCumulativeLoyaltyPoints(
-          finalGrandTotal,
-          selectedCustomer.loyaltyCarrySpend || 0,
-          pointsPer100,
-          loyaltyEnabled
-        )
-      : { pointsEarned: 0, nextCarrySpend: 0 };
-    const pointsEarned = loyaltyCalc.pointsEarned;
-
-    const resolvedAmountTendered =
-      amountTendered !== undefined ? amountTendered : finalGrandTotal;
-    const changeAmount =
-      resolvedAmountTendered > finalGrandTotal
-        ? Number((resolvedAmountTendered - finalGrandTotal).toFixed(2))
-        : 0;
-
     const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
-
     const isEmergencyOvertimeSale =
       currentShift.status === 'closed' && currentEmergencySession?.status === 'open';
-
-    const checkoutPaymentStatus: InvoicePaymentStatus =
-      options?.paymentStatus || (paymentMethod === 'credit' ? 'credit' : 'paid');
-    const checkoutPaidAmount =
-      checkoutPaymentStatus === 'credit'
-        ? 0
-        : checkoutPaymentStatus === 'partial'
-        ? Number(Math.min(finalGrandTotal, Math.max(0, Number(options?.paidAmount) || 0)).toFixed(2))
-        : finalGrandTotal;
-
     const checkoutNowMs = Date.now();
-    const newOrder: Order = {
-      id: `ord-${checkoutNowMs}`,
-      orderNumber: orderNum,
-      date: orderDate,
-      branchId: activeBranch.id,
-      branchName: activeBranch.name,
-      items: orderItems,
-      subtotal: cartSubtotal,
-      discountTotal: finalDiscountTotal,
-      taxTotal: cartTaxTotal,
-      grandTotal: finalGrandTotal,
-      costTotal: orderCostTotal,
-      profitTotal: finalProfitTotal,
-      paymentMethod,
-      paymentStatus: checkoutPaymentStatus,
-      paidAmount: checkoutPaidAmount,
-      splitDetails,
-      amountTendered: resolvedAmountTendered,
-      changeAmount,
-      cashierName: currentShift.cashierName,
-      customerId: selectedCustomer?.id,
-      customerName: selectedCustomer?.name,
-      customerPhone: selectedCustomer?.phone,
+
+    const {
+      newOrder,
       pointsEarned,
-      pointsRedeemed: pointsRedeemed > 0 ? pointsRedeemed : undefined,
-      status: 'completed',
+      pointsRedeemed,
+      nextCarrySpend,
+      checkoutPaidAmount,
+      checkoutUnpaidDebt,
+      checkoutPaymentStatus
+    } = buildCheckoutOrderPayload({
+      cart,
+      orderNumber: orderNum,
+      orderDate,
+      nowMs: checkoutNowMs,
+      cartSubtotal,
+      cartDiscountTotal,
+      cartTaxTotal,
+      cartGrandTotal,
+      paymentMethod,
+      splitDetails,
+      amountTendered,
       note,
-      zatcaQrString: zatcaQr,
-      syncStatus: onlineNow ? 'synced' : 'pending_sync',
-      createdOffline: !onlineNow,
-      syncedAt: onlineNow ? orderDate : undefined,
-      isEmergencyOvertime: isEmergencyOvertimeSale || undefined,
-      emergencySessionId: isEmergencyOvertimeSale ? currentEmergencySession?.id : undefined,
-      updatedAt: checkoutNowMs
-    };
+      options,
+      settings,
+      activeBranch,
+      cashierName: currentShift.cashierName,
+      selectedCustomer,
+      onlineNow,
+      isEmergencyOvertimeSale,
+      currentEmergencySession
+    });
+
+    const finalGrandTotal = newOrder.grandTotal;
+    const orderItems = newOrder.items;
 
     // 1. Save order (persisted to IndexedDB + offline sync queue when offline)
     setOrders((prev) => {
@@ -7658,88 +7572,25 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // 2. Deduct inventory stocks and record movements + detect critical <20% stock drops
-    const newlyCriticalItems: { name: string; stock: number; threshold: number; unitType?: string }[] = [];
-    const soldUpdatedProducts: Product[] = [];
-    setProducts((prev) => {
-      const nextProducts = prev.map((prod) => {
-        const cartItemForProd = cart.filter((ci) => ci.productId === prod.id);
-        if (cartItemForProd.length === 0) return prod;
-
-        const totalDeduction = cartItemForProd.reduce((sum, ci) => sum + ci.quantity, 0);
-        const prevStock = prod.stock;
-        const newStock = Math.max(0, Number((prod.stock - totalDeduction).toFixed(2)));
-
-        if (
-          prod.lowStockThreshold > 0 &&
-          newStock <= prod.lowStockThreshold * 0.2 &&
-          prevStock > prod.lowStockThreshold * 0.2
-        ) {
-          newlyCriticalItems.push({
-            name: prod.name,
-            stock: newStock,
-            threshold: prod.lowStockThreshold,
-            unitType: prod.unitType
-          });
-        }
-
-        // Update branch specific stock
-        const currentBranchStocks = prod.branchStocks ? { ...prod.branchStocks } : {};
-        const currentBranchStock = currentBranchStocks[activeBranch.id] !== undefined ? currentBranchStocks[activeBranch.id] : prod.stock;
-        currentBranchStocks[activeBranch.id] = Math.max(0, Number((currentBranchStock - totalDeduction).toFixed(2)));
-
-        // Record stock sale movement
-        const movement: StockMovement = {
-          id: `mov-${Date.now()}-${prod.id}`,
-          productId: prod.id,
-          productName: prod.name,
-          date: orderDate,
-          type: 'sale',
-          quantityChange: -totalDeduction,
-          previousStock: prevStock,
-          newStock,
-          unit: prod.unitType || 'piece',
-          costPerUnit: prod.costPrice,
-          orderNumber: orderNum,
-          reason: `فاتورة بيع ${orderNum} (${activeBranch.code})`
-        };
-        setStockMovements((mPrev) => [movement, ...mPrev]);
-
-        // Deduct from variants if applicable
-        let updatedVariants = prod.variants;
-        if (prod.hasVariants && prod.variants) {
-          updatedVariants = prod.variants.map((v) => {
-            const vCartItem = cartItemForProd.find((ci) => ci.variantId === v.id);
-            if (vCartItem) {
-              return { ...v, stock: Math.max(0, Number((v.stock - vCartItem.quantity).toFixed(2))) };
-            }
-            return v;
-          });
-        }
-
-        const fefo =
-          prod.batches && prod.batches.length > 0
-            ? deductStockFefo(prod.batches, totalDeduction)
-            : null;
-
-        const updatedSoldProd: Product = {
-          ...prod,
-          stock: newStock,
-          variants: updatedVariants,
-          branchStocks: currentBranchStocks,
-          updatedAt: checkoutNowMs,
-          ...(fefo
-            ? {
-                batches: fefo.nextBatches,
-                expiryDate: fefo.nextExpiryDate ?? (newStock > 0 ? prod.expiryDate : undefined)
-              }
-            : {})
-        };
-        soldUpdatedProducts.push(updatedSoldProd);
-        return updatedSoldProd;
-      });
-      void saveProductsToIndexedDB(nextProducts);
-      return nextProducts;
+    const {
+      nextProducts,
+      soldUpdatedProducts,
+      newMovements,
+      newlyCriticalItems
+    } = computeCheckoutStockDeductions({
+      products: latestProductsRef.current,
+      cart,
+      activeBranch,
+      orderNumber: orderNum,
+      orderDate,
+      nowMs: checkoutNowMs
     });
+
+    persistProductsNow(nextProducts);
+    setProducts(nextProducts);
+    if (newMovements.length > 0) {
+      setStockMovements((mPrev) => [...newMovements, ...mPrev]);
+    }
     if (soldUpdatedProducts.length > 0) {
       pushMultipleProductsToFirestorePrimaryRef.current(soldUpdatedProducts);
     }
@@ -7756,7 +7607,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // 3. Update customer loyalty points & spend
-    const checkoutUnpaidDebt = Number(Math.max(0, finalGrandTotal - checkoutPaidAmount).toFixed(2));
     if (selectedCustomer) {
       setCustomers((prev) => {
         const nextCustomers = prev.map((c) => {
@@ -7768,14 +7618,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             if (newTotalSpent >= 3000) tier = 'Platinum';
             else if (newTotalSpent >= 1000) tier = 'Gold';
 
-            // If credit or partial payment, add remaining unpaid debt to customer balance
             const newBalance = checkoutUnpaidDebt > 0 ? c.balance + checkoutUnpaidDebt : c.balance;
 
             return {
               ...c,
               totalSpent: Number(newTotalSpent.toFixed(2)),
               points: newPoints,
-              loyaltyCarrySpend: loyaltyCalc.nextCarrySpend,
+              loyaltyCarrySpend: nextCarrySpend,
               ordersCount: newOrdersCount,
               lastVisit: orderDate,
               tier,
@@ -7789,7 +7638,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         return nextCustomers;
       });
 
-      // Record credit ledger transaction if on-account or partial credit purchase
       if (checkoutUnpaidDebt > 0) {
         const prevBal = selectedCustomer.balance;
         const newBal = Number((prevBal + checkoutUnpaidDebt).toFixed(2));
@@ -7859,7 +7707,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const refundAmount = full ? order.grandTotal : amount || order.grandTotal;
 
     // 1. Update order status
-    const productCostMap = buildProductCostMap(products);
+    const productCostMap = buildProductCostMap(latestProductsRef.current);
     setOrders((prev) => {
       const next = prev.map((o) => {
         if (o.id === orderId) {
@@ -7879,28 +7727,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return next;
     });
 
-    // 2. Restore stocks if full refund
+    // 2. Restore stocks if full refund (handles duplicate rows for same productId cleanly)
     if (full) {
-      const restockedForCloud: Product[] = [];
-      setProducts((prev) => {
-        const next = prev.map((prod) => {
-          const item = order.items.find((i) => i.productId === prod.id);
-          if (item) {
-            const updatedProd = {
-              ...prod,
-              stock: prod.stock + item.quantity,
-              updatedAt: refundNowMs
-            };
-            restockedForCloud.push(updatedProd);
-            return updatedProd;
-          }
-          return prod;
-        });
-        void saveProductsToIndexedDB(next);
-        return next;
+      const { nextProducts, restockedProducts } = computeRefundRestock({
+        products: latestProductsRef.current,
+        order,
+        nowMs: refundNowMs
       });
-      if (restockedForCloud.length > 0) {
-        pushMultipleProductsToFirestorePrimaryRef.current(restockedForCloud);
+      persistProductsNow(nextProducts);
+      setProducts(nextProducts);
+      if (restockedProducts.length > 0) {
+        pushMultipleProductsToFirestorePrimaryRef.current(restockedProducts);
       }
     }
 
@@ -12444,240 +12281,760 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
   };
 
+  const liveActionsRef = useRef({
+    setCurrentTab,
+    updateSettings,
+    toggleTheme,
+    toggleLanguage,
+    setCurrentUserId,
+    addUser,
+    updateUser,
+    deleteUser,
+    verifyManagerPin,
+    verifyUserPin,
+    verifyMahalPin,
+    updateMahalPin,
+    isTabProtected,
+    addCategory,
+    deleteCategory,
+    updateCategory,
+    addProduct,
+    updateProduct,
+    bulkUpdateProducts,
+    deleteProduct,
+    adjustStock,
+    addProductBatch,
+    unpackBoxProduct,
+    importProductsBulk,
+    seedLargeCatalogDemo,
+    applyStocktakeSession,
+    requestNotificationPermission,
+    dismissLowStockToast,
+    dismissAllLowStockToasts,
+    triggerTestStockAlert,
+    addToCart,
+    addCustomItemToCart,
+    updateCartItemQuantity,
+    setCartItemQuantity,
+    removeCartItem,
+    clearCart,
+    applyCartItemDiscount,
+    cartItemNote,
+    overrideCartItemPrice,
+    setOrderDiscount,
+    setSelectedCustomer,
+    completeCheckout,
+    recordVoiceSale,
+    createManualInvoice,
+    recordMahaliUnitSale,
+    updateProductPurchaseCostAndRecalculateProfit,
+    refundOrder,
+    updateOrder,
+    processReturnAndExchange,
+    setLastCompletedOrder,
+    clearAllInvoicesToTrash,
+    restoreInvoicesFromTrash,
+    purgeExpiredInvoicesTrashNow,
+    holdCurrentTicket,
+    restoreHeldTicket,
+    deleteHeldTicket,
+    addCustomer,
+    updateCustomer,
+    deleteCustomer,
+    linkCustomerToOrder,
+    addCreditDebt,
+    settleCustomerCredit,
+    updateCreditTransaction,
+    deleteCreditTransaction,
+    addCustomCreditEntry,
+    rebuildCustomerCreditLedger,
+    openNewShift,
+    closeCurrentShift,
+    addCashTransaction,
+    adjustTodayVisitors,
+    setTodayVisitorsCount,
+    openEmergencySession,
+    closeEmergencySession,
+    setActiveBranchId,
+    addBranch,
+    updateBranch,
+    deleteBranch,
+    transferStockBetweenBranches,
+    syncBranchData,
+    syncPendingOfflineSales,
+    addActivityLog,
+    clearActivityLogs,
+    addExpense,
+    updateExpense,
+    deleteExpense,
+    addDeliveryZone,
+    updateDeliveryZone,
+    deleteDeliveryZone,
+    createRemoteOrder,
+    acceptRemoteOrderToInvoice,
+    updateRemoteOrderStatus,
+    deleteRemoteOrder,
+    updateCpuSettings,
+    upsertCpuQuarterTurnover,
+    toggleCpuQuarterRetirement,
+    markCpuQuarterPaid,
+    deleteCpuQuarterRecord,
+    addSupplierInvoice,
+    paySupplierInvoice,
+    deleteSupplierInvoice,
+    addSupplier,
+    updateSupplier,
+    deleteSupplier,
+    paySupplierBalanceFIFO,
+    markRemoteOrderDeliveredAndCollected,
+    selectPalette,
+    createCustomPalette,
+    updateCustomPalette,
+    deleteCustomPalette,
+    saveLocalSnapshot,
+    restoreLocalSnapshot,
+    stopActiveSecuritySiren,
+    dismissTheftToast,
+    raiseTheftAlert,
+    triggerPanicTheftAlert,
+    triggerTestTheftAlert,
+    acknowledgeTheftAlert,
+    acknowledgeAllTheftAlerts,
+    clearAcknowledgedTheftAlerts,
+    addShopEarRequest,
+    markShopEarItemArrived,
+    markShopEarNotified,
+    deleteShopEarRequest,
+    clearNotifiedShopEarRequests,
+    setCloudSyncEnabled,
+    syncSupabaseNow,
+    signInCloudSync,
+    signOutCloudSync,
+    forceCloudSyncNow,
+    renameCurrentDevice,
+    removeConnectedDevice,
+    removeInactiveDevices,
+    addAllowedSyncEmail,
+    removeAllowedSyncEmail,
+    joinCloudStore,
+    usePersonalCloudStore,
+    estimateFirestoreSnapshotUsage: () =>
+      estimateCompactStoreSizeBytes(buildCurrentLocalPayload()),
+    getArchivablePastMonths,
+    archiveOlderMonthsToCloud,
+    fetchCloudMonthlyArchivesList,
+    restoreMonthFromCloudArchive,
+    buildFullBackupObject,
+    buildCompleteUnifiedBackupObject,
+    resetToDemoData,
+    exportDatabaseJson,
+    exportCompleteAllInOneBackupFile,
+    importDatabaseJson,
+    restoreCompleteBackupFile,
+    exportImagesBackupJson,
+    importImagesBackupJson,
+    exportUnifiedCatalogHtmlFile,
+    importUnifiedCatalogFile,
+    publishProductsToWeb,
+    unpublishProductFromWeb
+  });
+
+  liveActionsRef.current = {
+    setCurrentTab,
+    updateSettings,
+    toggleTheme,
+    toggleLanguage,
+    setCurrentUserId,
+    addUser,
+    updateUser,
+    deleteUser,
+    verifyManagerPin,
+    verifyUserPin,
+    verifyMahalPin,
+    updateMahalPin,
+    isTabProtected,
+    addCategory,
+    deleteCategory,
+    updateCategory,
+    addProduct,
+    updateProduct,
+    bulkUpdateProducts,
+    deleteProduct,
+    adjustStock,
+    addProductBatch,
+    unpackBoxProduct,
+    importProductsBulk,
+    seedLargeCatalogDemo,
+    applyStocktakeSession,
+    requestNotificationPermission,
+    dismissLowStockToast,
+    dismissAllLowStockToasts,
+    triggerTestStockAlert,
+    addToCart,
+    addCustomItemToCart,
+    updateCartItemQuantity,
+    setCartItemQuantity,
+    removeCartItem,
+    clearCart,
+    applyCartItemDiscount,
+    cartItemNote,
+    overrideCartItemPrice,
+    setOrderDiscount,
+    setSelectedCustomer,
+    completeCheckout,
+    recordVoiceSale,
+    createManualInvoice,
+    recordMahaliUnitSale,
+    updateProductPurchaseCostAndRecalculateProfit,
+    refundOrder,
+    updateOrder,
+    processReturnAndExchange,
+    setLastCompletedOrder,
+    clearAllInvoicesToTrash,
+    restoreInvoicesFromTrash,
+    purgeExpiredInvoicesTrashNow,
+    holdCurrentTicket,
+    restoreHeldTicket,
+    deleteHeldTicket,
+    addCustomer,
+    updateCustomer,
+    deleteCustomer,
+    linkCustomerToOrder,
+    addCreditDebt,
+    settleCustomerCredit,
+    updateCreditTransaction,
+    deleteCreditTransaction,
+    addCustomCreditEntry,
+    rebuildCustomerCreditLedger,
+    openNewShift,
+    closeCurrentShift,
+    addCashTransaction,
+    adjustTodayVisitors,
+    setTodayVisitorsCount,
+    openEmergencySession,
+    closeEmergencySession,
+    setActiveBranchId,
+    addBranch,
+    updateBranch,
+    deleteBranch,
+    transferStockBetweenBranches,
+    syncBranchData,
+    syncPendingOfflineSales,
+    addActivityLog,
+    clearActivityLogs,
+    addExpense,
+    updateExpense,
+    deleteExpense,
+    addDeliveryZone,
+    updateDeliveryZone,
+    deleteDeliveryZone,
+    createRemoteOrder,
+    acceptRemoteOrderToInvoice,
+    updateRemoteOrderStatus,
+    deleteRemoteOrder,
+    updateCpuSettings,
+    upsertCpuQuarterTurnover,
+    toggleCpuQuarterRetirement,
+    markCpuQuarterPaid,
+    deleteCpuQuarterRecord,
+    addSupplierInvoice,
+    paySupplierInvoice,
+    deleteSupplierInvoice,
+    addSupplier,
+    updateSupplier,
+    deleteSupplier,
+    paySupplierBalanceFIFO,
+    markRemoteOrderDeliveredAndCollected,
+    selectPalette,
+    createCustomPalette,
+    updateCustomPalette,
+    deleteCustomPalette,
+    saveLocalSnapshot,
+    restoreLocalSnapshot,
+    stopActiveSecuritySiren,
+    dismissTheftToast,
+    raiseTheftAlert,
+    triggerPanicTheftAlert,
+    triggerTestTheftAlert,
+    acknowledgeTheftAlert,
+    acknowledgeAllTheftAlerts,
+    clearAcknowledgedTheftAlerts,
+    addShopEarRequest,
+    markShopEarItemArrived,
+    markShopEarNotified,
+    deleteShopEarRequest,
+    clearNotifiedShopEarRequests,
+    setCloudSyncEnabled,
+    syncSupabaseNow,
+    signInCloudSync,
+    signOutCloudSync,
+    forceCloudSyncNow,
+    renameCurrentDevice,
+    removeConnectedDevice,
+    removeInactiveDevices,
+    addAllowedSyncEmail,
+    removeAllowedSyncEmail,
+    joinCloudStore,
+    usePersonalCloudStore,
+    estimateFirestoreSnapshotUsage: () =>
+      estimateCompactStoreSizeBytes(buildCurrentLocalPayload()),
+    getArchivablePastMonths,
+    archiveOlderMonthsToCloud,
+    fetchCloudMonthlyArchivesList,
+    restoreMonthFromCloudArchive,
+    buildFullBackupObject,
+    buildCompleteUnifiedBackupObject,
+    resetToDemoData,
+    exportDatabaseJson,
+    exportCompleteAllInOneBackupFile,
+    importDatabaseJson,
+    restoreCompleteBackupFile,
+    exportImagesBackupJson,
+    importImagesBackupJson,
+    exportUnifiedCatalogHtmlFile,
+    importUnifiedCatalogFile,
+    publishProductsToWeb,
+    unpublishProductFromWeb
+  };
+
+  const stableActions = useMemo(
+    () => ({
+      setCurrentTab: (...args: Parameters<PosContextType['setCurrentTab']>) => liveActionsRef.current.setCurrentTab(...args),
+      updateSettings: (...args: Parameters<PosContextType['updateSettings']>) => liveActionsRef.current.updateSettings(...args),
+      toggleTheme: () => liveActionsRef.current.toggleTheme(),
+      toggleLanguage: () => liveActionsRef.current.toggleLanguage(),
+      setCurrentUserId: (...args: Parameters<PosContextType['setCurrentUserId']>) => liveActionsRef.current.setCurrentUserId(...args),
+      addUser: (...args: Parameters<PosContextType['addUser']>) => liveActionsRef.current.addUser(...args),
+      updateUser: (...args: Parameters<PosContextType['updateUser']>) => liveActionsRef.current.updateUser(...args),
+      deleteUser: (...args: Parameters<PosContextType['deleteUser']>) => liveActionsRef.current.deleteUser(...args),
+      verifyManagerPin: (...args: Parameters<PosContextType['verifyManagerPin']>) => liveActionsRef.current.verifyManagerPin(...args),
+      verifyUserPin: (...args: Parameters<PosContextType['verifyUserPin']>) => liveActionsRef.current.verifyUserPin(...args),
+      verifyMahalPin: (...args: Parameters<PosContextType['verifyMahalPin']>) => liveActionsRef.current.verifyMahalPin(...args),
+      updateMahalPin: (...args: Parameters<PosContextType['updateMahalPin']>) => liveActionsRef.current.updateMahalPin(...args),
+      isTabProtected: (...args: Parameters<PosContextType['isTabProtected']>) => liveActionsRef.current.isTabProtected(...args),
+      addCategory: (...args: Parameters<PosContextType['addCategory']>) => liveActionsRef.current.addCategory(...args),
+      deleteCategory: (...args: Parameters<PosContextType['deleteCategory']>) => liveActionsRef.current.deleteCategory(...args),
+      updateCategory: (...args: Parameters<PosContextType['updateCategory']>) => liveActionsRef.current.updateCategory(...args),
+      addProduct: (...args: Parameters<PosContextType['addProduct']>) => liveActionsRef.current.addProduct(...args),
+      updateProduct: (...args: Parameters<PosContextType['updateProduct']>) => liveActionsRef.current.updateProduct(...args),
+      bulkUpdateProducts: (...args: Parameters<PosContextType['bulkUpdateProducts']>) => liveActionsRef.current.bulkUpdateProducts(...args),
+      deleteProduct: (...args: Parameters<PosContextType['deleteProduct']>) => liveActionsRef.current.deleteProduct(...args),
+      adjustStock: (...args: Parameters<PosContextType['adjustStock']>) => liveActionsRef.current.adjustStock(...args),
+      addProductBatch: (...args: Parameters<PosContextType['addProductBatch']>) => liveActionsRef.current.addProductBatch(...args),
+      unpackBoxProduct: (...args: Parameters<PosContextType['unpackBoxProduct']>) => liveActionsRef.current.unpackBoxProduct(...args),
+      importProductsBulk: (...args: Parameters<PosContextType['importProductsBulk']>) => liveActionsRef.current.importProductsBulk(...args),
+      seedLargeCatalogDemo: (...args: Parameters<PosContextType['seedLargeCatalogDemo']>) => liveActionsRef.current.seedLargeCatalogDemo(...args),
+      applyStocktakeSession: (...args: Parameters<PosContextType['applyStocktakeSession']>) => liveActionsRef.current.applyStocktakeSession(...args),
+      requestNotificationPermission: () => liveActionsRef.current.requestNotificationPermission(),
+      dismissLowStockToast: (...args: Parameters<PosContextType['dismissLowStockToast']>) => liveActionsRef.current.dismissLowStockToast(...args),
+      dismissAllLowStockToasts: () => liveActionsRef.current.dismissAllLowStockToasts(),
+      triggerTestStockAlert: () => liveActionsRef.current.triggerTestStockAlert(),
+      addToCart: (...args: Parameters<PosContextType['addToCart']>) => liveActionsRef.current.addToCart(...args),
+      addCustomItemToCart: (...args: Parameters<PosContextType['addCustomItemToCart']>) => liveActionsRef.current.addCustomItemToCart(...args),
+      updateCartItemQuantity: (...args: Parameters<PosContextType['updateCartItemQuantity']>) => liveActionsRef.current.updateCartItemQuantity(...args),
+      setCartItemQuantity: (...args: Parameters<PosContextType['setCartItemQuantity']>) => liveActionsRef.current.setCartItemQuantity(...args),
+      removeCartItem: (...args: Parameters<PosContextType['removeCartItem']>) => liveActionsRef.current.removeCartItem(...args),
+      clearCart: (...args: Parameters<PosContextType['clearCart']>) => liveActionsRef.current.clearCart(...args),
+      applyCartItemDiscount: (...args: Parameters<PosContextType['applyCartItemDiscount']>) => liveActionsRef.current.applyCartItemDiscount(...args),
+      cartItemNote: (...args: Parameters<PosContextType['cartItemNote']>) => liveActionsRef.current.cartItemNote(...args),
+      overrideCartItemPrice: (...args: Parameters<PosContextType['overrideCartItemPrice']>) => liveActionsRef.current.overrideCartItemPrice(...args),
+      setOrderDiscount: (...args: Parameters<PosContextType['setOrderDiscount']>) => liveActionsRef.current.setOrderDiscount(...args),
+      setSelectedCustomer: (...args: Parameters<PosContextType['setSelectedCustomer']>) => liveActionsRef.current.setSelectedCustomer(...args),
+      completeCheckout: (...args: Parameters<PosContextType['completeCheckout']>) => liveActionsRef.current.completeCheckout(...args),
+      recordVoiceSale: (...args: Parameters<PosContextType['recordVoiceSale']>) => liveActionsRef.current.recordVoiceSale(...args),
+      createManualInvoice: (...args: Parameters<PosContextType['createManualInvoice']>) => liveActionsRef.current.createManualInvoice(...args),
+      recordMahaliUnitSale: (...args: Parameters<PosContextType['recordMahaliUnitSale']>) => liveActionsRef.current.recordMahaliUnitSale(...args),
+      updateProductPurchaseCostAndRecalculateProfit: (...args: Parameters<PosContextType['updateProductPurchaseCostAndRecalculateProfit']>) => liveActionsRef.current.updateProductPurchaseCostAndRecalculateProfit(...args),
+      refundOrder: (...args: Parameters<PosContextType['refundOrder']>) => liveActionsRef.current.refundOrder(...args),
+      updateOrder: (...args: Parameters<PosContextType['updateOrder']>) => liveActionsRef.current.updateOrder(...args),
+      processReturnAndExchange: (...args: Parameters<PosContextType['processReturnAndExchange']>) => liveActionsRef.current.processReturnAndExchange(...args),
+      setLastCompletedOrder: (...args: Parameters<PosContextType['setLastCompletedOrder']>) => liveActionsRef.current.setLastCompletedOrder(...args),
+      clearAllInvoicesToTrash: (...args: Parameters<PosContextType['clearAllInvoicesToTrash']>) => liveActionsRef.current.clearAllInvoicesToTrash(...args),
+      restoreInvoicesFromTrash: (...args: Parameters<PosContextType['restoreInvoicesFromTrash']>) => liveActionsRef.current.restoreInvoicesFromTrash(...args),
+      purgeExpiredInvoicesTrashNow: () => liveActionsRef.current.purgeExpiredInvoicesTrashNow(),
+      holdCurrentTicket: (...args: Parameters<PosContextType['holdCurrentTicket']>) => liveActionsRef.current.holdCurrentTicket(...args),
+      restoreHeldTicket: (...args: Parameters<PosContextType['restoreHeldTicket']>) => liveActionsRef.current.restoreHeldTicket(...args),
+      deleteHeldTicket: (...args: Parameters<PosContextType['deleteHeldTicket']>) => liveActionsRef.current.deleteHeldTicket(...args),
+      addCustomer: (...args: Parameters<PosContextType['addCustomer']>) => liveActionsRef.current.addCustomer(...args),
+      updateCustomer: (...args: Parameters<PosContextType['updateCustomer']>) => liveActionsRef.current.updateCustomer(...args),
+      deleteCustomer: (...args: Parameters<PosContextType['deleteCustomer']>) => liveActionsRef.current.deleteCustomer(...args),
+      linkCustomerToOrder: (...args: Parameters<PosContextType['linkCustomerToOrder']>) => liveActionsRef.current.linkCustomerToOrder(...args),
+      addCreditDebt: (...args: Parameters<PosContextType['addCreditDebt']>) => liveActionsRef.current.addCreditDebt(...args),
+      settleCustomerCredit: (...args: Parameters<PosContextType['settleCustomerCredit']>) => liveActionsRef.current.settleCustomerCredit(...args),
+      updateCreditTransaction: (...args: Parameters<PosContextType['updateCreditTransaction']>) => liveActionsRef.current.updateCreditTransaction(...args),
+      deleteCreditTransaction: (...args: Parameters<PosContextType['deleteCreditTransaction']>) => liveActionsRef.current.deleteCreditTransaction(...args),
+      addCustomCreditEntry: (...args: Parameters<PosContextType['addCustomCreditEntry']>) => liveActionsRef.current.addCustomCreditEntry(...args),
+      rebuildCustomerCreditLedger: (...args: Parameters<PosContextType['rebuildCustomerCreditLedger']>) => liveActionsRef.current.rebuildCustomerCreditLedger(...args),
+      openNewShift: (...args: Parameters<PosContextType['openNewShift']>) => liveActionsRef.current.openNewShift(...args),
+      closeCurrentShift: (...args: Parameters<PosContextType['closeCurrentShift']>) => liveActionsRef.current.closeCurrentShift(...args),
+      addCashTransaction: (...args: Parameters<PosContextType['addCashTransaction']>) => liveActionsRef.current.addCashTransaction(...args),
+      adjustTodayVisitors: (...args: Parameters<PosContextType['adjustTodayVisitors']>) => liveActionsRef.current.adjustTodayVisitors(...args),
+      setTodayVisitorsCount: (...args: Parameters<PosContextType['setTodayVisitorsCount']>) => liveActionsRef.current.setTodayVisitorsCount(...args),
+      openEmergencySession: (...args: Parameters<PosContextType['openEmergencySession']>) => liveActionsRef.current.openEmergencySession(...args),
+      closeEmergencySession: () => liveActionsRef.current.closeEmergencySession(),
+      setActiveBranchId: (...args: Parameters<PosContextType['setActiveBranchId']>) => liveActionsRef.current.setActiveBranchId(...args),
+      addBranch: (...args: Parameters<PosContextType['addBranch']>) => liveActionsRef.current.addBranch(...args),
+      updateBranch: (...args: Parameters<PosContextType['updateBranch']>) => liveActionsRef.current.updateBranch(...args),
+      deleteBranch: (...args: Parameters<PosContextType['deleteBranch']>) => liveActionsRef.current.deleteBranch(...args),
+      transferStockBetweenBranches: (...args: Parameters<PosContextType['transferStockBetweenBranches']>) => liveActionsRef.current.transferStockBetweenBranches(...args),
+      syncBranchData: () => liveActionsRef.current.syncBranchData(),
+      syncPendingOfflineSales: () => liveActionsRef.current.syncPendingOfflineSales(),
+      addActivityLog: (...args: Parameters<PosContextType['addActivityLog']>) => liveActionsRef.current.addActivityLog(...args),
+      clearActivityLogs: () => liveActionsRef.current.clearActivityLogs(),
+      addExpense: (...args: Parameters<PosContextType['addExpense']>) => liveActionsRef.current.addExpense(...args),
+      updateExpense: (...args: Parameters<PosContextType['updateExpense']>) => liveActionsRef.current.updateExpense(...args),
+      deleteExpense: (...args: Parameters<PosContextType['deleteExpense']>) => liveActionsRef.current.deleteExpense(...args),
+      addDeliveryZone: (...args: Parameters<PosContextType['addDeliveryZone']>) => liveActionsRef.current.addDeliveryZone(...args),
+      updateDeliveryZone: (...args: Parameters<PosContextType['updateDeliveryZone']>) => liveActionsRef.current.updateDeliveryZone(...args),
+      deleteDeliveryZone: (...args: Parameters<PosContextType['deleteDeliveryZone']>) => liveActionsRef.current.deleteDeliveryZone(...args),
+      createRemoteOrder: (...args: Parameters<PosContextType['createRemoteOrder']>) => liveActionsRef.current.createRemoteOrder(...args),
+      acceptRemoteOrderToInvoice: (...args: Parameters<PosContextType['acceptRemoteOrderToInvoice']>) => liveActionsRef.current.acceptRemoteOrderToInvoice(...args),
+      updateRemoteOrderStatus: (...args: Parameters<PosContextType['updateRemoteOrderStatus']>) => liveActionsRef.current.updateRemoteOrderStatus(...args),
+      deleteRemoteOrder: (...args: Parameters<PosContextType['deleteRemoteOrder']>) => liveActionsRef.current.deleteRemoteOrder(...args),
+      updateCpuSettings: (...args: Parameters<PosContextType['updateCpuSettings']>) => liveActionsRef.current.updateCpuSettings(...args),
+      upsertCpuQuarterTurnover: (...args: Parameters<PosContextType['upsertCpuQuarterTurnover']>) => liveActionsRef.current.upsertCpuQuarterTurnover(...args),
+      toggleCpuQuarterRetirement: (...args: Parameters<PosContextType['toggleCpuQuarterRetirement']>) => liveActionsRef.current.toggleCpuQuarterRetirement(...args),
+      markCpuQuarterPaid: (...args: Parameters<PosContextType['markCpuQuarterPaid']>) => liveActionsRef.current.markCpuQuarterPaid(...args),
+      deleteCpuQuarterRecord: (...args: Parameters<PosContextType['deleteCpuQuarterRecord']>) => liveActionsRef.current.deleteCpuQuarterRecord(...args),
+      addSupplierInvoice: (...args: Parameters<PosContextType['addSupplierInvoice']>) => liveActionsRef.current.addSupplierInvoice(...args),
+      paySupplierInvoice: (...args: Parameters<PosContextType['paySupplierInvoice']>) => liveActionsRef.current.paySupplierInvoice(...args),
+      deleteSupplierInvoice: (...args: Parameters<PosContextType['deleteSupplierInvoice']>) => liveActionsRef.current.deleteSupplierInvoice(...args),
+      addSupplier: (...args: Parameters<PosContextType['addSupplier']>) => liveActionsRef.current.addSupplier(...args),
+      updateSupplier: (...args: Parameters<PosContextType['updateSupplier']>) => liveActionsRef.current.updateSupplier(...args),
+      deleteSupplier: (...args: Parameters<PosContextType['deleteSupplier']>) => liveActionsRef.current.deleteSupplier(...args),
+      paySupplierBalanceFIFO: (...args: Parameters<PosContextType['paySupplierBalanceFIFO']>) => liveActionsRef.current.paySupplierBalanceFIFO(...args),
+      markRemoteOrderDeliveredAndCollected: (...args: Parameters<PosContextType['markRemoteOrderDeliveredAndCollected']>) => liveActionsRef.current.markRemoteOrderDeliveredAndCollected(...args),
+      selectPalette: (...args: Parameters<PosContextType['selectPalette']>) => liveActionsRef.current.selectPalette(...args),
+      createCustomPalette: (...args: Parameters<PosContextType['createCustomPalette']>) => liveActionsRef.current.createCustomPalette(...args),
+      updateCustomPalette: (...args: Parameters<PosContextType['updateCustomPalette']>) => liveActionsRef.current.updateCustomPalette(...args),
+      deleteCustomPalette: (...args: Parameters<PosContextType['deleteCustomPalette']>) => liveActionsRef.current.deleteCustomPalette(...args),
+      saveLocalSnapshot: () => liveActionsRef.current.saveLocalSnapshot(),
+      restoreLocalSnapshot: () => liveActionsRef.current.restoreLocalSnapshot(),
+      stopActiveSecuritySiren: () => liveActionsRef.current.stopActiveSecuritySiren(),
+      dismissTheftToast: (...args: Parameters<PosContextType['dismissTheftToast']>) => liveActionsRef.current.dismissTheftToast(...args),
+      raiseTheftAlert: (...args: Parameters<PosContextType['raiseTheftAlert']>) => liveActionsRef.current.raiseTheftAlert(...args),
+      triggerPanicTheftAlert: (...args: Parameters<PosContextType['triggerPanicTheftAlert']>) => liveActionsRef.current.triggerPanicTheftAlert(...args),
+      triggerTestTheftAlert: () => liveActionsRef.current.triggerTestTheftAlert(),
+      acknowledgeTheftAlert: (...args: Parameters<PosContextType['acknowledgeTheftAlert']>) => liveActionsRef.current.acknowledgeTheftAlert(...args),
+      acknowledgeAllTheftAlerts: (...args: Parameters<PosContextType['acknowledgeAllTheftAlerts']>) => liveActionsRef.current.acknowledgeAllTheftAlerts(...args),
+      clearAcknowledgedTheftAlerts: () => liveActionsRef.current.clearAcknowledgedTheftAlerts(),
+      addShopEarRequest: (...args: Parameters<PosContextType['addShopEarRequest']>) => liveActionsRef.current.addShopEarRequest(...args),
+      markShopEarItemArrived: (...args: Parameters<PosContextType['markShopEarItemArrived']>) => liveActionsRef.current.markShopEarItemArrived(...args),
+      markShopEarNotified: (...args: Parameters<PosContextType['markShopEarNotified']>) => liveActionsRef.current.markShopEarNotified(...args),
+      deleteShopEarRequest: (...args: Parameters<PosContextType['deleteShopEarRequest']>) => liveActionsRef.current.deleteShopEarRequest(...args),
+      clearNotifiedShopEarRequests: () => liveActionsRef.current.clearNotifiedShopEarRequests(),
+      setCloudSyncEnabled: (...args: Parameters<PosContextType['setCloudSyncEnabled']>) => liveActionsRef.current.setCloudSyncEnabled(...args),
+      syncSupabaseNow: (...args: Parameters<PosContextType['syncSupabaseNow']>) => liveActionsRef.current.syncSupabaseNow(...args),
+      signInCloudSync: () => liveActionsRef.current.signInCloudSync(),
+      signOutCloudSync: () => liveActionsRef.current.signOutCloudSync(),
+      forceCloudSyncNow: (...args: Parameters<PosContextType['forceCloudSyncNow']>) => liveActionsRef.current.forceCloudSyncNow(...args),
+      renameCurrentDevice: (...args: Parameters<PosContextType['renameCurrentDevice']>) => liveActionsRef.current.renameCurrentDevice(...args),
+      removeConnectedDevice: (...args: Parameters<PosContextType['removeConnectedDevice']>) => liveActionsRef.current.removeConnectedDevice(...args),
+      removeInactiveDevices: () => liveActionsRef.current.removeInactiveDevices(),
+      addAllowedSyncEmail: (...args: Parameters<PosContextType['addAllowedSyncEmail']>) => liveActionsRef.current.addAllowedSyncEmail(...args),
+      removeAllowedSyncEmail: (...args: Parameters<PosContextType['removeAllowedSyncEmail']>) => liveActionsRef.current.removeAllowedSyncEmail(...args),
+      joinCloudStore: (...args: Parameters<PosContextType['joinCloudStore']>) => liveActionsRef.current.joinCloudStore(...args),
+      usePersonalCloudStore: () => liveActionsRef.current.usePersonalCloudStore(),
+      estimateFirestoreSnapshotUsage: () => liveActionsRef.current.estimateFirestoreSnapshotUsage(),
+      getArchivablePastMonths: () => liveActionsRef.current.getArchivablePastMonths(),
+      archiveOlderMonthsToCloud: (...args: Parameters<PosContextType['archiveOlderMonthsToCloud']>) => liveActionsRef.current.archiveOlderMonthsToCloud(...args),
+      fetchCloudMonthlyArchivesList: () => liveActionsRef.current.fetchCloudMonthlyArchivesList(),
+      restoreMonthFromCloudArchive: (...args: Parameters<PosContextType['restoreMonthFromCloudArchive']>) => liveActionsRef.current.restoreMonthFromCloudArchive(...args),
+      buildFullBackupObject: () => liveActionsRef.current.buildFullBackupObject(),
+      buildCompleteUnifiedBackupObject: () => liveActionsRef.current.buildCompleteUnifiedBackupObject(),
+      resetToDemoData: () => liveActionsRef.current.resetToDemoData(),
+      exportDatabaseJson: () => liveActionsRef.current.exportDatabaseJson(),
+      exportCompleteAllInOneBackupFile: () => liveActionsRef.current.exportCompleteAllInOneBackupFile(),
+      importDatabaseJson: (...args: Parameters<PosContextType['importDatabaseJson']>) => liveActionsRef.current.importDatabaseJson(...args),
+      restoreCompleteBackupFile: (...args: Parameters<PosContextType['restoreCompleteBackupFile']>) => liveActionsRef.current.restoreCompleteBackupFile(...args),
+      exportImagesBackupJson: () => liveActionsRef.current.exportImagesBackupJson(),
+      importImagesBackupJson: (...args: Parameters<PosContextType['importImagesBackupJson']>) => liveActionsRef.current.importImagesBackupJson(...args),
+      exportUnifiedCatalogHtmlFile: () => liveActionsRef.current.exportUnifiedCatalogHtmlFile(),
+      importUnifiedCatalogFile: (...args: Parameters<PosContextType['importUnifiedCatalogFile']>) => liveActionsRef.current.importUnifiedCatalogFile(...args),
+      publishProductsToWeb: (...args: Parameters<PosContextType['publishProductsToWeb']>) => liveActionsRef.current.publishProductsToWeb(...args),
+      unpublishProductFromWeb: (...args: Parameters<PosContextType['unpublishProductFromWeb']>) => liveActionsRef.current.unpublishProductFromWeb(...args)
+    }),
+    []
+  );
+
+  const uiContextValue = useMemo<PosUiContextType>(
+    () => ({
+      currentTab,
+      setCurrentTab: stableActions.setCurrentTab,
+      settings,
+      updateSettings: stableActions.updateSettings,
+      currencySymbol: settings.currencySymbol,
+      isDark,
+      toggleTheme: stableActions.toggleTheme,
+      allPalettes,
+      activePalette,
+      selectPalette: stableActions.selectPalette,
+      createCustomPalette: stableActions.createCustomPalette,
+      updateCustomPalette: stableActions.updateCustomPalette,
+      deleteCustomPalette: stableActions.deleteCustomPalette,
+      language,
+      toggleLanguage: stableActions.toggleLanguage,
+      users,
+      currentUser,
+      setCurrentUserId: stableActions.setCurrentUserId,
+      verifyManagerPin: stableActions.verifyManagerPin,
+      verifyUserPin: stableActions.verifyUserPin,
+      verifyMahalPin: stableActions.verifyMahalPin,
+      updateMahalPin: stableActions.updateMahalPin,
+      isTabProtected: stableActions.isTabProtected,
+      branches,
+      activeBranchId,
+      activeBranch,
+      setActiveBranchId: stableActions.setActiveBranchId,
+      isOnline
+    }),
+    [
+      currentTab,
+      settings,
+      isDark,
+      allPalettes,
+      activePalette,
+      language,
+      users,
+      currentUser,
+      branches,
+      activeBranchId,
+      activeBranch,
+      isOnline,
+      stableActions
+    ]
+  );
+
+  const catalogContextValue = useMemo<PosCatalogContextType>(
+    () => ({
+      products,
+      categories,
+      addCategory: stableActions.addCategory,
+      deleteCategory: stableActions.deleteCategory,
+      updateCategory: stableActions.updateCategory,
+      addProduct: stableActions.addProduct,
+      updateProduct: stableActions.updateProduct,
+      bulkUpdateProducts: stableActions.bulkUpdateProducts,
+      deleteProduct: stableActions.deleteProduct,
+      adjustStock: stableActions.adjustStock,
+      addProductBatch: stableActions.addProductBatch,
+      unpackBoxProduct: stableActions.unpackBoxProduct,
+      importProductsBulk: stableActions.importProductsBulk,
+      seedLargeCatalogDemo: stableActions.seedLargeCatalogDemo,
+      lowStockProducts,
+      criticalLowStockProducts,
+      expiringSoonProducts,
+      publishedWebProductIds,
+      publishProductsToWeb: stableActions.publishProductsToWeb,
+      unpublishProductFromWeb: stableActions.unpublishProductFromWeb
+    }),
+    [
+      products,
+      categories,
+      lowStockProducts,
+      criticalLowStockProducts,
+      expiringSoonProducts,
+      publishedWebProductIds,
+      stableActions
+    ]
+  );
+
+  const cartContextValue = useMemo<PosCartContextType>(
+    () => ({
+      cart,
+      addToCart: stableActions.addToCart,
+      addCustomItemToCart: stableActions.addCustomItemToCart,
+      updateCartItemQuantity: stableActions.updateCartItemQuantity,
+      setCartItemQuantity: stableActions.setCartItemQuantity,
+      removeCartItem: stableActions.removeCartItem,
+      clearCart: stableActions.clearCart,
+      applyCartItemDiscount: stableActions.applyCartItemDiscount,
+      cartItemNote: stableActions.cartItemNote,
+      overrideCartItemPrice: stableActions.overrideCartItemPrice,
+      orderDiscount,
+      setOrderDiscount: stableActions.setOrderDiscount,
+      selectedCustomer,
+      setSelectedCustomer: stableActions.setSelectedCustomer,
+      cartSubtotal,
+      cartDiscountTotal,
+      cartTaxTotal,
+      cartGrandTotal,
+      cartCostTotal,
+      cartProfitTotal,
+      cartProfitMarginPercent
+    }),
+    [
+      cart,
+      orderDiscount,
+      selectedCustomer,
+      cartSubtotal,
+      cartDiscountTotal,
+      cartTaxTotal,
+      cartGrandTotal,
+      cartCostTotal,
+      cartProfitTotal,
+      cartProfitMarginPercent,
+      stableActions
+    ]
+  );
+
+  const salesContextValue = useMemo<PosSalesContextType>(
+    () => ({
+      orders,
+      completeCheckout: stableActions.completeCheckout,
+      refundOrder: stableActions.refundOrder,
+      updateOrder: stableActions.updateOrder,
+      processReturnAndExchange: stableActions.processReturnAndExchange,
+      lastCompletedOrder,
+      setLastCompletedOrder: stableActions.setLastCompletedOrder,
+      heldTickets,
+      holdCurrentTicket: stableActions.holdCurrentTicket,
+      restoreHeldTicket: stableActions.restoreHeldTicket,
+      deleteHeldTicket: stableActions.deleteHeldTicket,
+      customers,
+      addCustomer: stableActions.addCustomer,
+      updateCustomer: stableActions.updateCustomer,
+      deleteCustomer: stableActions.deleteCustomer,
+      linkCustomerToOrder: stableActions.linkCustomerToOrder,
+      creditTransactions,
+      currentShift,
+      shiftsHistory,
+      currentEmergencySession,
+      emergencySessions,
+      openEmergencySession: stableActions.openEmergencySession,
+      closeEmergencySession: stableActions.closeEmergencySession,
+      remoteOrders,
+      shopEarRequests,
+      addActivityLog: stableActions.addActivityLog,
+      zakatSummary,
+      cpuAlerts,
+      unresolvedTheftAlerts,
+      isSirenActive,
+      stopActiveSecuritySiren: stableActions.stopActiveSecuritySiren
+    }),
+    [
+      orders,
+      lastCompletedOrder,
+      heldTickets,
+      customers,
+      creditTransactions,
+      currentShift,
+      shiftsHistory,
+      currentEmergencySession,
+      emergencySessions,
+      remoteOrders,
+      shopEarRequests,
+      zakatSummary,
+      cpuAlerts,
+      unresolvedTheftAlerts,
+      isSirenActive,
+      stableActions
+    ]
+  );
+
+  const syncContextValue = useMemo<PosSyncContextType>(
+    () => ({
+      cloudSyncEnabled,
+      setCloudSyncEnabled: stableActions.setCloudSyncEnabled,
+      cloudSyncState,
+      supabaseSyncState,
+      syncSupabaseNow: stableActions.syncSupabaseNow,
+      signInCloudSync: stableActions.signInCloudSync,
+      signOutCloudSync: stableActions.signOutCloudSync,
+      forceCloudSyncNow: stableActions.forceCloudSyncNow,
+      offlineSalesQueue,
+      isSyncingOfflineSales,
+      lastOfflineSyncResult,
+      syncPendingOfflineSales: stableActions.syncPendingOfflineSales
+    }),
+    [
+      cloudSyncEnabled,
+      cloudSyncState,
+      supabaseSyncState,
+      offlineSalesQueue,
+      isSyncingOfflineSales,
+      lastOfflineSyncResult,
+      stableActions
+    ]
+  );
+
+  const fullContextValue = useMemo<PosContextType>(
+    () => ({
+      ...uiContextValue,
+      ...catalogContextValue,
+      ...cartContextValue,
+      ...salesContextValue,
+      ...syncContextValue,
+      ...stableActions,
+      stockMovements,
+      stocktakeHistory,
+      notificationPermission,
+      activeLowStockToasts,
+      invoicesTrashState,
+      dailyVisitorsByDate,
+      todayVisitors,
+      todayEmergencyStats,
+      branchTransfers,
+      isSyncing,
+      lastSyncTime,
+      activityLogs,
+      expenses,
+      deliveryZones,
+      cpuSettings,
+      cpuRecords,
+      retirementProgress,
+      supplierInvoices,
+      suppliers,
+      localSnapshotAt,
+      theftAlerts,
+      activeTheftToasts
+    }),
+    [
+      uiContextValue,
+      catalogContextValue,
+      cartContextValue,
+      salesContextValue,
+      syncContextValue,
+      stableActions,
+      stockMovements,
+      stocktakeHistory,
+      notificationPermission,
+      activeLowStockToasts,
+      invoicesTrashState,
+      dailyVisitorsByDate,
+      todayVisitors,
+      todayEmergencyStats,
+      branchTransfers,
+      isSyncing,
+      lastSyncTime,
+      activityLogs,
+      expenses,
+      deliveryZones,
+      cpuSettings,
+      cpuRecords,
+      retirementProgress,
+      supplierInvoices,
+      suppliers,
+      localSnapshotAt,
+      theftAlerts,
+      activeTheftToasts
+    ]
+  );
+
   return (
-    <PosContext.Provider
-      value={{
-        currentTab,
-        setCurrentTab,
-        settings,
-        updateSettings,
-        currencySymbol: settings.currencySymbol,
-        isDark,
-        toggleTheme,
-        language,
-        toggleLanguage,
-        users,
-        currentUser,
-        setCurrentUserId,
-        addUser,
-        updateUser,
-        deleteUser,
-        verifyManagerPin,
-        verifyUserPin,
-        verifyMahalPin,
-        updateMahalPin,
-        isTabProtected,
-        products,
-        categories,
-        addCategory,
-        deleteCategory,
-        updateCategory,
-        addProduct,
-        updateProduct,
-        bulkUpdateProducts,
-        deleteProduct,
-        adjustStock,
-        addProductBatch,
-        unpackBoxProduct,
-        importProductsBulk,
-        seedLargeCatalogDemo,
-        stockMovements,
-        stocktakeHistory,
-        applyStocktakeSession,
-        lowStockProducts,
-        criticalLowStockProducts,
-        expiringSoonProducts,
-        notificationPermission,
-        requestNotificationPermission,
-        activeLowStockToasts,
-        dismissLowStockToast,
-        dismissAllLowStockToasts,
-        triggerTestStockAlert,
-        cart,
-        addToCart,
-        addCustomItemToCart,
-        updateCartItemQuantity,
-        setCartItemQuantity,
-        removeCartItem,
-        clearCart,
-        applyCartItemDiscount,
-        cartItemNote,
-        overrideCartItemPrice,
-        orderDiscount,
-        setOrderDiscount,
-        selectedCustomer,
-        setSelectedCustomer,
-        cartSubtotal,
-        cartDiscountTotal,
-        cartTaxTotal,
-        cartGrandTotal,
-        cartCostTotal,
-        cartProfitTotal,
-        cartProfitMarginPercent,
-        orders,
-        completeCheckout,
-        recordVoiceSale,
-        createManualInvoice,
-        recordMahaliUnitSale,
-        updateProductPurchaseCostAndRecalculateProfit,
-        refundOrder,
-        updateOrder,
-        processReturnAndExchange,
-        lastCompletedOrder,
-        setLastCompletedOrder,
-        invoicesTrashState,
-        clearAllInvoicesToTrash,
-        restoreInvoicesFromTrash,
-        purgeExpiredInvoicesTrashNow,
-        heldTickets,
-        holdCurrentTicket,
-        restoreHeldTicket,
-        deleteHeldTicket,
-        customers,
-        addCustomer,
-        updateCustomer,
-        deleteCustomer,
-        linkCustomerToOrder,
-        creditTransactions,
-        addCreditDebt,
-        settleCustomerCredit,
-        updateCreditTransaction,
-        deleteCreditTransaction,
-      addCustomCreditEntry,
-        rebuildCustomerCreditLedger,
-        currentShift,
-        openNewShift,
-        closeCurrentShift,
-        addCashTransaction,
-        dailyVisitorsByDate,
-        todayVisitors,
-        adjustTodayVisitors,
-        setTodayVisitorsCount,
-        shiftsHistory,
-        currentEmergencySession,
-        emergencySessions,
-        openEmergencySession,
-        closeEmergencySession,
-        todayEmergencyStats,
-        branches,
-        activeBranchId,
-        activeBranch,
-        setActiveBranchId,
-        addBranch,
-        updateBranch,
-        deleteBranch,
-        branchTransfers,
-        transferStockBetweenBranches,
-        syncBranchData,
-        isSyncing,
-        lastSyncTime,
-        isOnline,
-        offlineSalesQueue,
-        isSyncingOfflineSales,
-        lastOfflineSyncResult,
-        syncPendingOfflineSales,
-        activityLogs,
-        addActivityLog,
-        clearActivityLogs,
-        zakatSummary,
-        expenses,
-        addExpense,
-        updateExpense,
-        deleteExpense,
-        deliveryZones,
-        addDeliveryZone,
-        updateDeliveryZone,
-        deleteDeliveryZone,
-        remoteOrders,
-        createRemoteOrder,
-        acceptRemoteOrderToInvoice,
-        updateRemoteOrderStatus,
-        deleteRemoteOrder,
-        cpuSettings,
-        updateCpuSettings,
-        cpuRecords,
-        upsertCpuQuarterTurnover,
-        toggleCpuQuarterRetirement,
-        markCpuQuarterPaid,
-        deleteCpuQuarterRecord,
-        cpuAlerts,
-        retirementProgress,
-        supplierInvoices,
-        addSupplierInvoice,
-        paySupplierInvoice,
-        deleteSupplierInvoice,
-        suppliers,
-        addSupplier,
-        updateSupplier,
-        deleteSupplier,
-        paySupplierBalanceFIFO,
-        markRemoteOrderDeliveredAndCollected,
-        allPalettes,
-        activePalette,
-        selectPalette,
-        createCustomPalette,
-        updateCustomPalette,
-        deleteCustomPalette,
-        localSnapshotAt,
-        saveLocalSnapshot,
-        restoreLocalSnapshot,
-        theftAlerts,
-        unresolvedTheftAlerts,
-        activeTheftToasts,
-        isSirenActive,
-        stopActiveSecuritySiren,
-        dismissTheftToast,
-        raiseTheftAlert,
-        triggerPanicTheftAlert,
-        triggerTestTheftAlert,
-        acknowledgeTheftAlert,
-        acknowledgeAllTheftAlerts,
-        clearAcknowledgedTheftAlerts,
-        shopEarRequests,
-        addShopEarRequest,
-        markShopEarItemArrived,
-        markShopEarNotified,
-        deleteShopEarRequest,
-        clearNotifiedShopEarRequests,
-        cloudSyncEnabled,
-        setCloudSyncEnabled,
-        cloudSyncState,
-        supabaseSyncState,
-        syncSupabaseNow,
-        signInCloudSync,
-        signOutCloudSync,
-        forceCloudSyncNow,
-        renameCurrentDevice,
-        removeConnectedDevice,
-        removeInactiveDevices,
-        addAllowedSyncEmail,
-        removeAllowedSyncEmail,
-        joinCloudStore,
-        usePersonalCloudStore,
-        estimateFirestoreSnapshotUsage: () =>
-          estimateCompactStoreSizeBytes(buildCurrentLocalPayload()),
-        getArchivablePastMonths,
-        archiveOlderMonthsToCloud,
-        fetchCloudMonthlyArchivesList,
-        restoreMonthFromCloudArchive,
-        buildFullBackupObject,
-        buildCompleteUnifiedBackupObject,
-        resetToDemoData,
-        exportDatabaseJson,
-        exportCompleteAllInOneBackupFile,
-        importDatabaseJson,
-        restoreCompleteBackupFile,
-        exportImagesBackupJson,
-        importImagesBackupJson,
-        exportUnifiedCatalogHtmlFile,
-        importUnifiedCatalogFile,
-        publishedWebProductIds,
-        publishProductsToWeb,
-        unpublishProductFromWeb
-      }}
-    >
-      {children}
-    </PosContext.Provider>
+    <PosUiContext.Provider value={uiContextValue}>
+      <PosSyncContext.Provider value={syncContextValue}>
+        <PosCatalogContext.Provider value={catalogContextValue}>
+          <PosSalesContext.Provider value={salesContextValue}>
+            <PosCartContext.Provider value={cartContextValue}>
+              <PosContext.Provider value={fullContextValue}>
+                {children}
+              </PosContext.Provider>
+            </PosCartContext.Provider>
+          </PosSalesContext.Provider>
+        </PosCatalogContext.Provider>
+      </PosSyncContext.Provider>
+    </PosUiContext.Provider>
   );
 };
 
@@ -12685,6 +13042,46 @@ export const usePos = () => {
   const context = useContext(PosContext);
   if (!context) {
     throw new Error('usePos must be used within a PosProvider');
+  }
+  return context;
+};
+
+export const usePosUi = () => {
+  const context = useContext(PosUiContext);
+  if (!context) {
+    throw new Error('usePosUi must be used within a PosProvider');
+  }
+  return context;
+};
+
+export const usePosCatalog = () => {
+  const context = useContext(PosCatalogContext);
+  if (!context) {
+    throw new Error('usePosCatalog must be used within a PosProvider');
+  }
+  return context;
+};
+
+export const usePosCart = () => {
+  const context = useContext(PosCartContext);
+  if (!context) {
+    throw new Error('usePosCart must be used within a PosProvider');
+  }
+  return context;
+};
+
+export const usePosSales = () => {
+  const context = useContext(PosSalesContext);
+  if (!context) {
+    throw new Error('usePosSales must be used within a PosProvider');
+  }
+  return context;
+};
+
+export const usePosSync = () => {
+  const context = useContext(PosSyncContext);
+  if (!context) {
+    throw new Error('usePosSync must be used within a PosProvider');
   }
   return context;
 };

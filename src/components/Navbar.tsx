@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { usePos } from '../context/PosContext';
+import {
+  usePosCatalog,
+  usePosSales,
+  usePosSync,
+  usePosUi
+} from '../context/PosContext';
 import {
   auditOldStockPrices,
   loadPriceAlerts,
@@ -57,20 +62,15 @@ import {
   signInWithGoogleWorkspace,
   WORKSPACE_AUTH_CHANGED_EVENT
 } from '../utils/googleWorkspace';
+import { QuickActionFloatingMenu } from './pos/QuickActionFloatingMenu';
 
 export const Navbar: React.FC = () => {
   const {
     currentTab,
     setCurrentTab,
-    currentShift,
-    heldTickets,
-    lowStockProducts,
-    expiringSoonProducts,
-    products,
     branches,
     activeBranch,
     setActiveBranchId,
-    criticalLowStockProducts,
     isDark,
     toggleTheme,
     language,
@@ -82,28 +82,40 @@ export const Navbar: React.FC = () => {
     isTabProtected,
     settings,
     updateSettings,
-    zakatSummary,
-    remoteOrders,
-    cpuAlerts,
     allPalettes,
     activePalette,
     selectPalette,
+    isOnline
+  } = usePosUi();
+  const {
+    lowStockProducts,
+    expiringSoonProducts,
+    products,
+    criticalLowStockProducts
+  } = usePosCatalog();
+  const {
+    currentShift,
+    heldTickets,
+    zakatSummary,
+    remoteOrders,
+    cpuAlerts,
     unresolvedTheftAlerts,
     isSirenActive,
     currentEmergencySession,
     openEmergencySession,
     closeEmergencySession,
     shopEarRequests,
-    isOnline,
+    stopActiveSecuritySiren
+  } = usePosSales();
+  const {
     cloudSyncEnabled,
     setCloudSyncEnabled,
     cloudSyncState,
     signInCloudSync,
     offlineSalesQueue,
     isSyncingOfflineSales,
-    forceCloudSyncNow,
-    stopActiveSecuritySiren
-  } = usePos();
+    forceCloudSyncNow
+  } = usePosSync();
 
   const arrivedShopEarCount = shopEarRequests.filter((r) => r.status === 'arrived').length;
   const pendingShopEarCount = shopEarRequests.filter((r) => r.status === 'pending').length;
@@ -344,6 +356,8 @@ export const Navbar: React.FC = () => {
             >
               <span>K</span>
             </button>
+
+            <QuickActionFloatingMenu placement="topbar" />
 
             <button
               type="button"

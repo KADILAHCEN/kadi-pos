@@ -1,5 +1,10 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
-import { usePos } from '../../context/PosContext';
+import {
+  usePosCart,
+  usePosCatalog,
+  usePosSales,
+  usePosUi
+} from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { CartItem, Order } from '../../types';
 import { PriceOverrideModal } from './PriceOverrideModal';
@@ -53,12 +58,10 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
   showHeaderTitle = true,
   onQuickCheckoutSuccess
 }) => {
+  const { setCurrentTab, settings, currencySymbol, language } = usePosUi();
+  const { products, categories, addProduct } = usePosCatalog();
   const {
     cart,
-    products,
-    categories,
-    orders,
-    addProduct,
     addToCart,
     addCustomItemToCart,
     updateCartItemQuantity,
@@ -66,9 +69,6 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
     removeCartItem,
     clearCart,
     overrideCartItemPrice,
-    completeCheckout,
-    setCurrentTab,
-    settings,
     cartSubtotal,
     cartDiscountTotal,
     cartTaxTotal,
@@ -76,17 +76,19 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
     cartCostTotal,
     cartProfitTotal,
     cartProfitMarginPercent,
-    currencySymbol,
     selectedCustomer,
     setSelectedCustomer,
+    orderDiscount,
+    setOrderDiscount
+  } = usePosCart();
+  const {
+    orders,
+    completeCheckout,
     customers,
     addCustomer,
-    orderDiscount,
-    setOrderDiscount,
     holdCurrentTicket,
-    heldTickets,
-    language
-  } = usePos();
+    heldTickets
+  } = usePosSales();
 
   const t = getT(language);
   const isAr = language === 'ar';

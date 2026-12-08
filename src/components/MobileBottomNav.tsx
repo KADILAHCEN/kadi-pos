@@ -18,7 +18,12 @@ import {
   Zap,
   SlidersHorizontal
 } from 'lucide-react';
-import { AppTabId, usePos } from '../context/PosContext';
+import {
+  AppTabId,
+  usePosCatalog,
+  usePosSales,
+  usePosUi
+} from '../context/PosContext';
 import {
   FOCUSED_CASHIER_TAB_IDS,
   POS_TAB_CATALOG,
@@ -33,13 +38,6 @@ interface MobileBottomNavProps {
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtectedTab }) => {
   const {
     currentTab,
-    heldTickets,
-    remoteOrders,
-    cpuAlerts,
-    lowStockProducts,
-    expiringSoonProducts,
-    zakatSummary,
-    unresolvedTheftAlerts,
     isTabProtected,
     settings,
     updateSettings,
@@ -53,12 +51,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
     users,
     currentUser,
     setCurrentUserId,
-    verifyUserPin,
+    verifyUserPin
+  } = usePosUi();
+  const { lowStockProducts, expiringSoonProducts } = usePosCatalog();
+  const {
+    heldTickets,
+    remoteOrders,
+    cpuAlerts,
+    zakatSummary,
+    unresolvedTheftAlerts,
     currentShift,
     currentEmergencySession,
     openEmergencySession,
     closeEmergencySession
-  } = usePos();
+  } = usePosSales();
 
   const [showMoreSheet, setShowMoreSheet] = useState(false);
   const [pendingSwitchUserId, setPendingSwitchUserId] = useState<string | null>(null);
