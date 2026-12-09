@@ -801,21 +801,22 @@ export const SettingsView: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2">
-              <label
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+              <div
+                className="relative overflow-hidden px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>{storeLogo ? (isAr ? 'تغيير الشعار' : 'Change Logo') : (isAr ? 'رفع شعار' : 'Upload Logo')}</span>
                 <input
                   type="file"
+                  aria-label={isAr ? 'رفع شعار المتجر' : 'Upload store logo'}
                   accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                   onClick={(e) => {
                     e.currentTarget.value = '';
                   }}
                   onChange={handleLogoUpload}
-                  className="hidden"
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                 />
-              </label>
+              </div>
               {storeLogo && (
                 <button
                   type="button"

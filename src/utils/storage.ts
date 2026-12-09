@@ -979,13 +979,15 @@ export function primeProductImageMemoryCache(vault: ProductImagesVault): void {
 }
 
 export function getMemoryCachedProductImage(productId?: string, srcUrl?: string): string | null {
+  const cleanSrc = resolveProductImageUrl(srcUrl);
+  if (cleanSrc && isInlineDataImage(cleanSrc)) {
+    return cleanSrc;
+  }
   if (productId) {
     const byId = memoryProductImagesById.get(productId);
     if (byId && isInlineDataImage(byId)) return byId;
   }
-  const cleanSrc = resolveProductImageUrl(srcUrl);
   if (cleanSrc) {
-    if (isInlineDataImage(cleanSrc)) return cleanSrc;
     const byUrl = memoryImagesByUrl.get(cleanSrc);
     if (byUrl && isInlineDataImage(byUrl)) return byUrl;
   }

@@ -40,9 +40,11 @@ import {
   PUBLIC_CATALOG_SNAPSHOT_KEY
 } from '../remoteCatalog';
 import {
+  compressImageFile,
   hasImageMagicBytes,
   isCanvasFrameSolidBlackOrEmpty,
-  isImageFileCandidate
+  isImageFileCandidate,
+  withTimeout
 } from '../imageUtils';
 import { initialSettings } from '../../data/initialData';
 
@@ -511,6 +513,24 @@ describe('imageUtils Android gallery & black-frame safeguards', () => {
       x > 8 && x < 16 && y > 8 && y < 16 ? [0, 0, 0, 255] : [0, 0, 0, 0]
     );
     expect(isCanvasFrameSolidBlackOrEmpty(blackLogoOnTransparentCtx, 24, 24)).toBe(false);
+  });
+
+  it('bounds async image operations with withTimeout and rejects empty files cleanly', async () => {
+    const fast = await withTimeout(Promise.resolve('ok'), 500, 'timeout error');
+    expect(fast).toBe('ok');
+
+    const neverResolving = new Promise<string>(() => {});
+    await expect(withTimeout(neverResolving, 25, 'image-op-timed-out')).rejects.toThrow(
+      'image-op-timed-out'
+    );
+
+    const emptyFile = new File([], 'empty.jpg', { type: 'image/jpeg' });
+    await expect(compressImageFile(emptyFile)).rejects.toThrow();
+
+    const nonImageFile = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], 'doc.pdf', {
+      type: 'application/pdf'
+    });
+    await expect(compressImageFile(nonImageFile)).rejects.toThrow();
   });
 });
 

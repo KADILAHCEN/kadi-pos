@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  AlertTriangle,
   Calendar,
   CheckCircle2,
   Ear,
@@ -11,7 +10,6 @@ import {
   Trash2
 } from 'lucide-react';
 import { Product } from '../../types';
-import { OldStockPriceIssue } from '../../utils/priceAlerts';
 import { ProductImageThumb } from './ProductImageThumb';
 import { TberkikaButton, TberkikaEntry } from './TberkikaButton';
 
@@ -26,12 +24,10 @@ export interface ProductGridCardProps {
   costLabel: string;
   isJustTapped: boolean;
   tberkika?: TberkikaEntry;
-  priceIssue?: OldStockPriceIssue;
   getUnitBadge: (unit: Product['unitType']) => string;
   onCardClick: (prod: Product) => void;
   onEdit: (prod: Product) => void;
   onDelete: (prod: Product) => void;
-  onQuickFix: (issue: OldStockPriceIssue) => void;
   onBuy: (prod: Product) => void;
 }
 
@@ -49,12 +45,10 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
     costLabel,
     isJustTapped,
     tberkika,
-    priceIssue,
     getUnitBadge,
     onCardClick,
     onEdit,
     onDelete,
-    onQuickFix,
     onBuy
   }) => {
     const profit = prod.price - prod.costPrice;
@@ -200,7 +194,7 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
             <div
               className={`absolute bottom-2 end-2 px-1.5 py-0.5 rounded-md text-[9px] font-bold flex items-center gap-1 shadow-xs backdrop-blur-xs z-10 ${
                 expiryStatus.isExpired
-                  ? 'bg-rose-600/95 text-white ring-1 ring-white/50 animate-pulse'
+                  ? 'bg-rose-600/95 text-white ring-1 ring-white/50'
                   : expiryStatus.isWarning
                   ? 'bg-amber-500/95 text-white ring-1 ring-white/40'
                   : 'bg-slate-900/80 text-slate-200'
@@ -283,41 +277,14 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
               ) : null}
             </div>
 
-            {priceIssue ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onQuickFix(priceIssue);
-                }}
-                className={`px-2 py-0.5 text-[10px] font-black text-white rounded-full shadow-2xs flex items-center gap-1 transition-transform active:scale-95 tabular-nums ${
-                  priceIssue.reason === 'zero_profit'
-                    ? 'bg-amber-500 hover:bg-amber-600'
-                    : 'bg-rose-600 hover:bg-rose-700'
-                }`}
-                title={priceIssue.message}
+            <div className="text-right rtl:text-left">
+              <span
+                className="inline-block px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 rounded tabular-nums"
+                title={`${costLabel}: ${prod.costPrice} ${currencySymbol}`}
               >
-                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                <span>
-                  {priceIssue.reason === 'zero_profit'
-                    ? isAr
-                      ? 'بلا ربح · صلح'
-                      : '0% · Fix'
-                    : isAr
-                    ? `خسارة ${profit.toFixed(1)} · صلح`
-                    : `${profit.toFixed(1)} · Fix`}
-                </span>
-              </button>
-            ) : (
-              <div className="text-right rtl:text-left">
-                <span
-                  className="inline-block px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 rounded tabular-nums"
-                  title={`${costLabel}: ${prod.costPrice} ${currencySymbol}`}
-                >
-                  +{profitMargin}%
-                </span>
-              </div>
-            )}
+                +{profitMargin}%
+              </span>
+            </div>
           </div>
 
           {/* Quick Restock Button ("شريت +") */}

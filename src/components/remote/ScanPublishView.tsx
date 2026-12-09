@@ -1015,23 +1015,23 @@ export const ScanPublishView: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <label
-                      htmlFor="edit-website-photo-input"
-                      className="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                    <div
+                      className="relative overflow-hidden flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors"
                     >
                       <Upload className="w-4 h-4 shrink-0" />
                       <span>{isAr ? 'بدل الصورة' : 'Change Photo'}</span>
                       <input
                         id="edit-website-photo-input"
                         type="file"
+                        aria-label={isAr ? 'تبديل صورة الموقع' : 'Change website photo'}
                         accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                         onClick={(e) => {
                           e.currentTarget.value = '';
                         }}
                         onChange={(e) => void handleWebsitePhotoUpload(e)}
-                        className="hidden"
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                       />
-                    </label>
+                    </div>
 
                     {draftWebsiteImage && (
                       <button
@@ -1411,42 +1411,42 @@ export const ScanPublishView: React.FC = () => {
 
                 {/* Add / Update Photo Row (Direct file inputs, no fullscreen modal) */}
                 <div className="grid grid-cols-2 gap-2">
-                  <label
-                    htmlFor="scan-publish-spotlight-gallery"
-                    className="py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  <div
+                    className="relative overflow-hidden py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   >
                     <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>{isAr ? 'صورة من الهاتف' : 'Phone Gallery'}</span>
                     <input
                       id="scan-publish-spotlight-gallery"
                       type="file"
+                      aria-label={isAr ? 'صورة من الهاتف' : 'Phone Gallery'}
                       accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                       onClick={(e) => {
                         e.currentTarget.value = '';
                       }}
                       onChange={handleSpotlightFileUpload}
-                      className="hidden"
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                     />
-                  </label>
+                  </div>
 
-                  <label
-                    htmlFor="scan-publish-spotlight-camera"
-                    className="py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  <div
+                    className="relative overflow-hidden py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   >
                     <Camera className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>{isAr ? 'تصوير بالكاميرا' : 'Take Photo'}</span>
                     <input
                       id="scan-publish-spotlight-camera"
                       type="file"
+                      aria-label={isAr ? 'تصوير بالكاميرا' : 'Take Photo'}
                       accept="image/*"
                       capture="environment"
                       onClick={(e) => {
                         e.currentTarget.value = '';
                       }}
                       onChange={handleSpotlightFileUpload}
-                      className="hidden"
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                     />
-                  </label>
+                  </div>
                 </div>
 
                 {/* Explicit Save Photo to App Button */}
@@ -1746,40 +1746,40 @@ export const ScanPublishView: React.FC = () => {
                       <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 p-2 text-center bg-stone-100 dark:bg-slate-800">
                         <ImagePlus className="w-6 h-6 text-stone-400" />
                         <div className="flex items-center gap-1">
-                          <label
-                            htmlFor={inputId}
-                            className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-emerald-500"
+                          <div
+                            className="relative overflow-hidden px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-emerald-500"
                           >
                             {isAr ? 'من الهاتف' : 'Gallery'}
                             <input
                               id={inputId}
                               type="file"
+                              aria-label={isAr ? 'اختيار صورة من الهاتف' : 'Gallery'}
                               accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                               onClick={(e) => {
                                 e.currentTarget.value = '';
                               }}
                               onChange={(e) => void handleSlotFileUpload(slotIdx, prod.id, e)}
-                              className="hidden"
+                              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                             />
-                          </label>
-                          <label
-                            htmlFor={`${inputId}-cam`}
-                            className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-emerald-600 hover:border-emerald-500 cursor-pointer"
+                          </div>
+                          <div
+                            className="relative overflow-hidden p-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-emerald-600 hover:border-emerald-500 cursor-pointer"
                             title={isAr ? 'تصوير' : 'Camera'}
                           >
                             <Camera className="w-3.5 h-3.5" />
                             <input
                               id={`${inputId}-cam`}
                               type="file"
+                              aria-label={isAr ? 'تصوير' : 'Camera'}
                               accept="image/*"
                               capture="environment"
                               onClick={(e) => {
                                 e.currentTarget.value = '';
                               }}
                               onChange={(e) => void handleSlotFileUpload(slotIdx, prod.id, e)}
-                              className="hidden"
+                              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                             />
-                          </label>
+                          </div>
                         </div>
                       </div>
                     )}

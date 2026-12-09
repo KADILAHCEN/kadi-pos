@@ -45,6 +45,11 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
     let active = true;
     setFailedSrc(null);
 
+    if (resolvedSrc && /^data:image\//i.test(resolvedSrc)) {
+      setCachedSrc(resolvedSrc);
+      return;
+    }
+
     const immediate = getMemoryCachedProductImage(productId, resolvedSrc);
     if (immediate) {
       setCachedSrc(immediate);

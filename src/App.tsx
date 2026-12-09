@@ -9,10 +9,7 @@ import { Navbar } from './components/Navbar';
 import { ProductGrid } from './components/pos/ProductGrid';
 import { CartRegister } from './components/pos/CartRegister';
 import { FloatingAiChatButton } from './components/ai/FloatingAiChatButton';
-import { StockAlertOverlay } from './components/alerts/StockAlertOverlay';
-import { TheftAlertOverlay } from './components/alerts/TheftAlertOverlay';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { classifyProductStock } from './utils/posLedgerMath';
 import { getOpenInvoiceAlertState } from './utils/openInvoiceTimer';
 
 // Lazy-loaded global modals so camera/OCR/PDF/voice engines don't bloat startup bundle
@@ -152,18 +149,14 @@ import {
 } from './utils/googleWorkspace';
 import {
   ShoppingBag,
-  AlertTriangle,
   X,
   Download,
-  Zap,
-  Lock,
   LayoutGrid,
   ArrowRight,
   ArrowLeft,
   Receipt
 } from 'lucide-react';
 
-import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { PwaUpdateBanner } from './components/pwa/PwaUpdateBanner';
 import { PinGateModal } from './components/auth/PinGateModal';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
@@ -197,10 +190,7 @@ const PosMainContent: React.FC = () => {
     settings,
     updateSettings,
     buildFullBackupObject,
-    currencySymbol,
-    currentShift,
-    currentEmergencySession,
-    closeEmergencySession
+    currencySymbol
   } = usePos();
   const isAr = language === 'ar';
   const isFr = language === 'fr';
@@ -274,8 +264,6 @@ const PosMainContent: React.FC = () => {
   }, [cart.length]);
   const mobileOpenInvoiceAlert = getOpenInvoiceAlertState(cart.length > 0, mobileTimerNow);
 
-  // Immediate post-sale alert toast
-  const [postSaleAlert, setPostSaleAlert] = useState<string | null>(null);
   const [scanFeedbackToast, setScanFeedbackToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [pdfReadyToast, setPdfReadyToast] = useState<{ blobUrl: string; filename: string } | null>(null);
   const [quickNewBarcodeReq, setQuickNewBarcodeReq] = useState<{
@@ -610,23 +598,6 @@ const PosMainContent: React.FC = () => {
     ) {
       void bluetoothPrinter.printOrderReceipt(order, settings, currencySymbol, language);
     }
-
-    // Check if any item in the order is now low in stock
-    const newlyLowItems = order.items
-      .map((it) => products.find((p) => p.id === it.productId))
-      .filter((p): p is typeof products[0] => !!p && classifyProductStock(p) !== 'healthy');
-
-    if (newlyLowItems.length > 0) {
-      const names = newlyLowItems.map((p) => `${p.name} (${isAr ? 'المتبقي' : 'left'}: ${p.stock})`).join('، ');
-      setPostSaleAlert(
-        isAr
-          ? `⚠️ تنبيه المخزون: ${names} وصل للحد الأدنى المحدد مسبقاً!`
-          : isFr
-          ? `⚠️ Alerte Stock: ${names} a atteint le seuil minimum!`
-          : `⚠️ Stock Alert: ${names} reached minimum threshold!`
-      );
-      setTimeout(() => setPostSaleAlert(null), 5000);
-    }
   };
 
   if (isCustomerDisplayMode) {
@@ -647,9 +618,6 @@ const PosMainContent: React.FC = () => {
 
   return (
     <div className="flex flex-col h-screen w-full bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans">
-      {/* Offline Status Bar */}
-      <OfflineIndicator />
-
       {/* Top Bar adhering to Top Bar Contract */}
       <Navbar />
 
@@ -691,48 +659,6 @@ const PosMainContent: React.FC = () => {
             title={isAr ? 'إغلاق' : 'Close'}
           >
             <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Floating Post-Sale Critical Stock Toast (hidden on home POS; shown in Bell alerts) */}
-      {postSaleAlert && currentTab !== 'pos' && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-5 py-3 bg-amber-900 text-amber-100 border border-amber-600 rounded-2xl shadow-2xl flex items-center gap-3 text-xs font-bold animate-in fade-in slide-in-from-top-2">
-          <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
-          <span>{postSaleAlert}</span>
-          <button
-            onClick={() => setPostSaleAlert(null)}
-            className="p-1 text-amber-300 hover:text-white"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Active Emergency Opening Bar (shown outside home POS; accessible from Bell alerts on home) */}
-      {currentTab !== 'pos' && currentShift.status === 'closed' && currentEmergencySession?.status === 'open' && (
-        <div className="bg-amber-50 dark:bg-amber-950/50 border-b border-amber-300 dark:border-amber-800 px-3 py-1 flex items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 min-w-0 text-amber-900 dark:text-amber-200 font-bold truncate">
-            <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span className="truncate">
-              {isAr
-                ? `فتح استعجالي مفتوح (بلا مدة) · الوقت بدل الضائع: ${Math.max(
-                    (currentEmergencySession.customerKeys || []).length,
-                    currentEmergencySession.ordersCount || 0
-                  )} زبون · ${(Number(currentEmergencySession.totalSales) || 0).toFixed(2)} ${currencySymbol}`
-                : `Emergency Open Active · Overtime: ${Math.max(
-                    (currentEmergencySession.customerKeys || []).length,
-                    currentEmergencySession.ordersCount || 0
-                  )} customers · ${(Number(currentEmergencySession.totalSales) || 0).toFixed(2)} ${currencySymbol}`}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => closeEmergencySession()}
-            className="px-2.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] flex items-center gap-1 shrink-0 transition-colors whitespace-nowrap"
-          >
-            <Lock className="w-3 h-3" />
-            <span>{isAr ? 'إغلاق بيدي' : 'Close'}</span>
           </button>
         </div>
       )}
@@ -1040,14 +966,6 @@ const PosMainContent: React.FC = () => {
           />
         )}
       </Suspense>
-
-      {/* Global Real-Time Low Stock Visual Push Alert Stack (hidden on home POS; shown in Bell alerts) */}
-      {currentTab !== 'pos' && (
-        <StockAlertOverlay onNavigateInventory={() => handleProtectedTab('inventory')} />
-      )}
-
-      {/* Global Real-Time Anti-Theft Visual Alert & Siren Banner (hidden on home POS; shown in Bell alerts) */}
-      {currentTab !== 'pos' && <TheftAlertOverlay />}
 
       {/* Global PWA Auto-Update Activation Toast (hidden on home POS) */}
       {currentTab !== 'pos' && <PwaUpdateBanner />}

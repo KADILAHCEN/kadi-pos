@@ -30,7 +30,6 @@ import {
 import { playSound } from '../../utils/audio';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import {
-  compressImageDataUrl,
   compressImageFile,
   MAX_PRODUCT_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_DIM
@@ -126,8 +125,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [showBarcodeScanner, setShowBarcodeScanner] = useState<boolean>(false);
   const [customCapturedImage, setCustomCapturedImage] = useState<string | null>(null);
   const [isProcessingImage, setIsProcessingImage] = useState<boolean>(false);
-  const galleryInputRef = React.useRef<HTMLInputElement>(null);
-  const nativeCameraInputRef = React.useRef<HTMLInputElement>(null);
 
   // Reset form cleanly whenever modal is opened
   React.useEffect(() => {
@@ -219,37 +216,12 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       playSound('beep');
     } catch (err) {
       console.error('Error compressing mobile image:', err);
-      try {
-        const rawUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('File read failed'));
-          reader.readAsDataURL(file);
-        });
-        if (rawUrl) {
-          const safeUrl = await compressImageDataUrl(
-            rawUrl,
-            MAX_PRODUCT_IMAGE_DIM,
-            MAX_PRODUCT_IMAGE_DIM,
-            0.6,
-            MAX_PRODUCT_IMAGE_BYTES
-          );
-          if (safeUrl && safeUrl.startsWith('data:image/') && safeUrl.length <= 350_000) {
-            setCustomCapturedImage(safeUrl);
-            setSelectedImage(safeUrl);
-            setRepType('image');
-            playSound('beep');
-            return;
-          }
-        }
-        setImageUploadError(
-          isAr ? 'تعذر قراءة الصورة المختارة من الهاتف. جرب صورة أخرى.' : 'Could not load selected photo.'
-        );
-      } catch {
-        setImageUploadError(
-          isAr ? 'تعذر تحميل الصورة من الهاتف. تأكد من صيغة الصورة.' : 'Failed to load photo from device.'
-        );
-      }
+      setImageUploadError(
+        isAr
+          ? 'تعذر تحميل الصورة المختارة من الهاتف. جرّب صورة أخرى (JPG أو PNG).'
+          : 'Could not load selected photo. Try another JPG/PNG image.'
+      );
+      playSound('error');
     } finally {
       setIsProcessingImage(false);
       if (e.target) e.target.value = '';
@@ -1422,23 +1394,44 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
-                      <label
-                        htmlFor="kadi-add-product-gallery-upload"
-                        className="py-2 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer select-none"
+                      <div
+                        className="relative overflow-hidden py-2 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer select-none"
                         title={isAr ? 'اختيار صورة مخزنة من معرض صور الهاتف' : 'Upload from phone gallery'}
                       >
                         <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
                         <span>{isAr ? 'معرض الصور' : 'Gallery'}</span>
-                      </label>
+                        <input
+                          id="kadi-add-product-gallery-upload"
+                          type="file"
+                          aria-label={isAr ? 'اختيار صورة من المعرض' : 'Choose from gallery'}
+                          onClick={(e) => {
+                            e.currentTarget.value = '';
+                          }}
+                          onChange={handleFileImageUpload}
+                          accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                        />
+                      </div>
 
-                      <label
-                        htmlFor="kadi-add-product-phone-snap"
-                        className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer select-none"
+                      <div
+                        className="relative overflow-hidden py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer select-none"
                         title={isAr ? 'التقاط فوري عبر كاميرا الهاتف' : 'Phone camera'}
                       >
                         <Smartphone className="w-4 h-4 shrink-0" />
                         <span>{isAr ? 'كاميرا الهاتف' : 'Camera'}</span>
-                      </label>
+                        <input
+                          id="kadi-add-product-phone-snap"
+                          type="file"
+                          aria-label={isAr ? 'التقاط صورة بالكاميرا' : 'Take photo with camera'}
+                          onClick={(e) => {
+                            e.currentTarget.value = '';
+                          }}
+                          onChange={handleFileImageUpload}
+                          accept="image/*"
+                          capture="environment"
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1454,30 +1447,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     {imageUploadError}
                   </div>
                 )}
-
-                <input
-                  id="kadi-add-product-phone-snap"
-                  type="file"
-                  ref={nativeCameraInputRef}
-                  onClick={(e) => {
-                    e.currentTarget.value = '';
-                  }}
-                  onChange={handleFileImageUpload}
-                  accept="image/*"
-                  capture="environment"
-                  className="hidden"
-                />
-                <input
-                  id="kadi-add-product-gallery-upload"
-                  type="file"
-                  ref={galleryInputRef}
-                  onClick={(e) => {
-                    e.currentTarget.value = '';
-                  }}
-                  onChange={handleFileImageUpload}
-                  accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
-                  className="hidden"
-                />
               </div>
             ) : (
               /* Loyverse Signature Color Palette */

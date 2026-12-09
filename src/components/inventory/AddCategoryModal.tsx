@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Category } from '../../types';
 import {
@@ -53,10 +53,6 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [imageToast, setImageToast] = useState<string | null>(null);
   const [pendingDeleteCategory, setPendingDeleteCategory] = useState<Category | null>(null);
-
-  // Dual file input refs: one for phone photo gallery, one for native phone camera
-  const galleryInputRef = useRef<HTMLInputElement>(null);
-  const nativeCameraInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -355,50 +351,45 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                 )}
               </div>
 
-              {/* Direct Gallery & Camera File Inputs (no fullscreen modal) */}
+              {/* Direct Gallery & Camera File Inputs (overlay inputs, no fullscreen modal) */}
               <div className="grid grid-cols-2 gap-2">
-                <label
-                  htmlFor="kadi-cat-gallery-upload"
-                  className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer"
+                <div
+                  className="relative overflow-hidden p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer"
                   title={isAr ? 'اختيار صورة محفوظة في ألبوم الهاتف' : 'Choose from photo album'}
                 >
                   <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>{isAr ? 'معرض الصور' : 'Gallery'}</span>
-                </label>
+                  <input
+                    id="kadi-cat-gallery-upload"
+                    type="file"
+                    accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                    onClick={(e) => {
+                      e.currentTarget.value = '';
+                    }}
+                    onChange={handleImageFileChange}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                  />
+                </div>
 
-                <label
-                  htmlFor="kadi-cat-camera-upload"
-                  className="p-2.5 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer"
+                <div
+                  className="relative overflow-hidden p-2.5 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer"
                   title={isAr ? 'التقاط فوري عبر تطبيق كاميرا الهاتف' : 'Instant phone camera'}
                 >
                   <Smartphone className="w-4 h-4 shrink-0" />
                   <span>{isAr ? 'كاميرا الهاتف' : 'Phone Snap'}</span>
-                </label>
+                  <input
+                    id="kadi-cat-camera-upload"
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onClick={(e) => {
+                      e.currentTarget.value = '';
+                    }}
+                    onChange={handleImageFileChange}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                  />
+                </div>
               </div>
-
-              <input
-                id="kadi-cat-camera-upload"
-                ref={nativeCameraInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onClick={(e) => {
-                  e.currentTarget.value = '';
-                }}
-                onChange={handleImageFileChange}
-                className="hidden"
-              />
-              <input
-                id="kadi-cat-gallery-upload"
-                ref={galleryInputRef}
-                type="file"
-                accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
-                onClick={(e) => {
-                  e.currentTarget.value = '';
-                }}
-                onChange={handleImageFileChange}
-                className="hidden"
-              />
             </div>
 
             {/* Color Badge Palette */}

@@ -26,7 +26,6 @@ import {
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
 import {
-  compressImageDataUrl,
   compressImageFile,
   MAX_PRODUCT_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_DIM
@@ -109,8 +108,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     text: string;
     imageUrl?: string;
   } | null>(null);
-  const galleryInputRef = useRef<HTMLInputElement>(null);
-  const nativeCameraInputRef = useRef<HTMLInputElement>(null);
   const lastInitKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -279,54 +276,18 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     if (!file) return;
     setImageUploadError(null);
 
-    const readAsDataUrl = (blob: File): Promise<string> =>
-      new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const res = typeof reader.result === 'string' ? reader.result : '';
-          if (res) resolve(res);
-          else reject(new Error('Empty file data'));
-        };
-        reader.onerror = () => reject(reader.error || new Error('File read error'));
-        reader.readAsDataURL(blob);
-      });
-
     try {
       setIsProcessingImage(true);
-      try {
-        const dataUrl = await compressImageFile(
-          file,
-          MAX_PRODUCT_IMAGE_DIM,
-          MAX_PRODUCT_IMAGE_DIM,
-          0.65,
-          MAX_PRODUCT_IMAGE_BYTES
-        );
-        setImage(dataUrl);
-        setRepType('image');
-        playSound('beep');
-        return;
-      } catch {
-        const rawUrl = await readAsDataUrl(file);
-        const safeUrl = await compressImageDataUrl(
-          rawUrl,
-          MAX_PRODUCT_IMAGE_DIM,
-          MAX_PRODUCT_IMAGE_DIM,
-          0.6,
-          MAX_PRODUCT_IMAGE_BYTES
-        );
-        if (safeUrl && safeUrl.startsWith('data:image/') && safeUrl.length <= 350_000) {
-          setImage(safeUrl);
-          setRepType('image');
-          playSound('beep');
-        } else {
-          setImageUploadError(
-            isAr
-              ? 'تعذر قراءة الصورة من الهاتف، جرّب صورة أخرى (JPG أو PNG).'
-              : 'Could not read photo from device. Please try another JPG/PNG image.'
-          );
-          playSound('error');
-        }
-      }
+      const dataUrl = await compressImageFile(
+        file,
+        MAX_PRODUCT_IMAGE_DIM,
+        MAX_PRODUCT_IMAGE_DIM,
+        0.65,
+        MAX_PRODUCT_IMAGE_BYTES
+      );
+      setImage(dataUrl);
+      setRepType('image');
+      playSound('beep');
     } catch {
       setImageUploadError(
         isAr
@@ -1092,7 +1053,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                   <div className="relative w-20 h-20 rounded-2xl overflow-hidden bg-slate-200 dark:bg-slate-700 shrink-0 border border-slate-300 dark:border-slate-700">
                     <ProductImageThumb
                       src={image}
-                      productId={product.id}
+                      productId={image && !image.startsWith('data:image/') ? product.id : undefined}
                       alt={name || 'Preview'}
                       color={color}
                       fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
@@ -1112,23 +1073,44 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
                   <div className="flex-1 space-y-2">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <label
-                        htmlFor="kadi-edit-product-gallery-upload"
-                        className="py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer select-none"
+                      <div
+                        className="relative overflow-hidden py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer select-none"
                         title={isAr ? 'معرض صور الهاتف' : 'Photo gallery'}
                       >
                         <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
                         <span>{isAr ? 'معرض الصور (الهاتف)' : 'Phone Gallery'}</span>
-                      </label>
+                        <input
+                          id="kadi-edit-product-gallery-upload"
+                          type="file"
+                          aria-label={isAr ? 'اختيار صورة من المعرض' : 'Choose from gallery'}
+                          onClick={(e) => {
+                            e.currentTarget.value = '';
+                          }}
+                          onChange={handleFileUpload}
+                          accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                        />
+                      </div>
 
-                      <label
-                        htmlFor="kadi-edit-product-phone-snap"
-                        className="py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer select-none"
+                      <div
+                        className="relative overflow-hidden py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer select-none"
                         title={isAr ? 'كاميرا الهاتف السريعة' : 'Phone camera'}
                       >
                         <Smartphone className="w-4 h-4 shrink-0" />
                         <span>{isAr ? 'كاميرا الهاتف' : 'Phone Snap'}</span>
-                      </label>
+                        <input
+                          id="kadi-edit-product-phone-snap"
+                          type="file"
+                          aria-label={isAr ? 'التقاط صورة بالكاميرا' : 'Take photo with camera'}
+                          onClick={(e) => {
+                            e.currentTarget.value = '';
+                          }}
+                          onChange={handleFileUpload}
+                          accept="image/*"
+                          capture="environment"
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                        />
+                      </div>
                     </div>
 
                     {isProcessingImage && (
@@ -1142,30 +1124,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                         {imageUploadError}
                       </div>
                     )}
-
-                    <input
-                      id="kadi-edit-product-phone-snap"
-                      type="file"
-                      ref={nativeCameraInputRef}
-                      onClick={(e) => {
-                        e.currentTarget.value = '';
-                      }}
-                      onChange={handleFileUpload}
-                      accept="image/*"
-                      capture="environment"
-                      className="hidden"
-                    />
-                    <input
-                      id="kadi-edit-product-gallery-upload"
-                      type="file"
-                      ref={galleryInputRef}
-                      onClick={(e) => {
-                        e.currentTarget.value = '';
-                      }}
-                      onChange={handleFileUpload}
-                      accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
-                      className="hidden"
-                    />
                   </div>
                 </div>
               </div>

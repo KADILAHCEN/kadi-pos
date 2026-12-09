@@ -1,21 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
-  usePosCatalog,
   usePosSales,
   usePosSync,
   usePosUi
 } from '../context/PosContext';
 import {
-  auditOldStockPrices,
-  loadPriceAlerts,
-  PRICE_ALERTS_CHANGED_EVENT
-} from '../utils/priceAlerts';
-import {
   Sun,
   Moon,
   Globe,
   PauseCircle,
-  Bell,
   Building2,
   ChevronDown,
   Check,
@@ -37,20 +30,12 @@ import {
   Calculator,
   ClipboardList,
   Sparkles,
-  AlertTriangle,
-  VolumeX,
-  Calendar,
-  X,
-  RefreshCw,
-  Package
+  RefreshCw
 } from 'lucide-react';
-import {
-  NOTEBOOK_UPDATED_EVENT,
-  readShopNotebookItems
-} from './pos/DailyShopNotebookModal';
 import { PinGateModal } from './auth/PinGateModal';
 import { KExecutivePanel } from './KExecutivePanel';
 import { PWAInstallButton } from './pwa/PWAInstallButton';
+import { BellAlertsButton } from './alerts/BellAlertsButton';
 import {
   FOCUSED_CASHIER_TAB_IDS,
   POS_TAB_CATALOG,
@@ -88,31 +73,18 @@ export const Navbar: React.FC = () => {
     isOnline
   } = usePosUi();
   const {
-    lowStockProducts,
-    expiringSoonProducts,
-    products,
-    criticalLowStockProducts
-  } = usePosCatalog();
-  const {
     currentShift,
     heldTickets,
-    zakatSummary,
-    remoteOrders,
-    cpuAlerts,
-    unresolvedTheftAlerts,
-    isSirenActive,
     currentEmergencySession,
     openEmergencySession,
     closeEmergencySession,
-    shopEarRequests,
-    stopActiveSecuritySiren
+    shopEarRequests
   } = usePosSales();
   const {
     cloudSyncEnabled,
     setCloudSyncEnabled,
     cloudSyncState,
     signInCloudSync,
-    offlineSalesQueue,
     isSyncingOfflineSales,
     forceCloudSyncNow
   } = usePosSync();
@@ -123,10 +95,7 @@ export const Navbar: React.FC = () => {
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
-  const newRemoteOrdersCount = remoteOrders.filter((r) => r.status === 'new').length;
-
   const [showKPanel, setShowKPanel] = useState(false);
-  const [showNotificationsPopover, setShowNotificationsPopover] = useState(false);
   const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [showBranchDropdown, setShowBranchDropdown] = useState(false);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
@@ -139,31 +108,11 @@ export const Navbar: React.FC = () => {
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [hasDriveToken, setHasDriveToken] = useState(() => Boolean(getWorkspaceAccessToken()));
   const [isReconnectingDrive, setIsReconnectingDrive] = useState(false);
-  const [loggedPriceAlertsCount, setLoggedPriceAlertsCount] = useState(() => loadPriceAlerts().length);
-  const [pendingNotebookCount, setPendingNotebookCount] = useState(
-    () => readShopNotebookItems().filter((i) => !i.done).length
-  );
 
   useEffect(() => {
     const syncDriveToken = () => setHasDriveToken(Boolean(getWorkspaceAccessToken()));
     window.addEventListener(WORKSPACE_AUTH_CHANGED_EVENT, syncDriveToken);
     return () => window.removeEventListener(WORKSPACE_AUTH_CHANGED_EVENT, syncDriveToken);
-  }, []);
-
-  useEffect(() => {
-    const syncPriceAlerts = () => setLoggedPriceAlertsCount(loadPriceAlerts().length);
-    const syncNotebook = () =>
-      setPendingNotebookCount(readShopNotebookItems().filter((i) => !i.done).length);
-    window.addEventListener(PRICE_ALERTS_CHANGED_EVENT, syncPriceAlerts);
-    window.addEventListener(NOTEBOOK_UPDATED_EVENT, syncNotebook);
-    window.addEventListener('storage', syncPriceAlerts);
-    window.addEventListener('storage', syncNotebook);
-    return () => {
-      window.removeEventListener(PRICE_ALERTS_CHANGED_EVENT, syncPriceAlerts);
-      window.removeEventListener(NOTEBOOK_UPDATED_EVENT, syncNotebook);
-      window.removeEventListener('storage', syncPriceAlerts);
-      window.removeEventListener('storage', syncNotebook);
-    };
   }, []);
 
   const handleTabClick = (tabId: typeof currentTab) => {
@@ -231,26 +180,6 @@ export const Navbar: React.FC = () => {
 
   // Ultra-compact, text-free top bar on Home POS screen: ON/OFF + Star ✨ + Bell 🔔
   if (currentTab === 'pos') {
-    const needsPriceProducts = products.filter((p) => p.needsPriceSetup);
-    const oldStockIssues = auditOldStockPrices(products);
-    const zakatAlertCount = zakatSummary.hasReachedNisab ? 1 : 0;
-    const syncIssueCount =
-      (offlineSalesQueue.length > 0 ? 1 : 0) +
-      (isOnline && cloudSyncState.enabled && cloudSyncState.isSignedIn && cloudSyncState.status === 'error' ? 1 : 0);
-    const emergencyAlertCount = currentShift.status === 'closed' && currentEmergencySession?.status === 'open' ? 1 : 0;
-    const arrivedShopEarAlertCount = arrivedShopEarCount > 0 ? 1 : 0;
-    const totalHomeAlerts =
-      oldStockIssues.length +
-      loggedPriceAlertsCount +
-      needsPriceProducts.length +
-      lowStockProducts.length +
-      expiringSoonProducts.length +
-      zakatAlertCount +
-      cpuAlerts.length +
-      unresolvedTheftAlerts.length +
-      syncIssueCount +
-      emergencyAlertCount +
-      arrivedShopEarAlertCount;
 
     const isOnlineSynced =
       cloudSyncState.enabled &&
@@ -277,7 +206,6 @@ export const Navbar: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
-                setShowNotificationsPopover(false);
                 if (!isOnline || !cloudSyncState.isSignedIn) {
                   try {
                     sessionStorage.setItem('kadi_settings_subtab', 'devices');
@@ -316,33 +244,13 @@ export const Navbar: React.FC = () => {
               ) : isOnlineSynced ? (
                 <Wifi className="w-3.5 h-3.5 text-emerald-500" />
               ) : (
-                <WifiOff
-                  className={`w-3.5 h-3.5 ${
-                    !cloudSyncState.enabled
-                      ? 'text-slate-400 dark:text-slate-500'
-                      : !isOnline
-                      ? 'text-rose-500'
-                      : 'text-amber-500'
-                  }`}
-                />
+                <WifiOff className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
               )}
-              <span
-                className={`absolute top-1 end-1 w-1.5 h-1.5 rounded-full ${
-                  isOnlineSynced
-                    ? 'bg-emerald-500'
-                    : !cloudSyncState.enabled
-                    ? 'bg-slate-400'
-                    : !isOnline
-                    ? 'bg-rose-500'
-                    : 'bg-amber-500'
-                }`}
-              />
             </button>
 
             <button
               type="button"
               onClick={() => {
-                setShowNotificationsPopover(false);
                 setShowKPanel((prev) => !prev);
               }}
               aria-expanded={showKPanel}
@@ -362,7 +270,6 @@ export const Navbar: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setShowNotificationsPopover(false);
                 setShowKPanel(false);
                 setCurrentTab('pos');
               }}
@@ -379,12 +286,11 @@ export const Navbar: React.FC = () => {
             />
           </div>
 
-          {/* Right: Tiny Star ✨ (Dream Board) + Bell 🔔 (All Alerts Popover) */}
+          {/* Right: Tiny Star ✨ (Dream Board) + Clean Bell 🔔 (All Alerts Popover) */}
           <div className="flex items-center gap-1.5 relative">
             <button
               type="button"
               onClick={() => {
-                setShowNotificationsPopover(false);
                 setShowKPanel(false);
                 handleTabClick('dream');
               }}
@@ -395,335 +301,10 @@ export const Navbar: React.FC = () => {
               <Sparkles className="w-4 h-4" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowKPanel(false);
-                setShowNotificationsPopover((prev) => !prev);
-              }}
-              aria-label={isAr ? 'التنبيهات' : 'Notifications'}
-              title={isAr ? 'التنبيهات والإشعارات' : 'Notifications'}
-              className={`relative w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
-                showNotificationsPopover
-                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Bell className={`w-4 h-4 ${isSirenActive ? 'text-rose-500 animate-bounce' : ''}`} />
-              {(totalHomeAlerts > 0 || isSirenActive) && (
-                <span className="absolute top-1 end-1 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900" />
-              )}
-            </button>
-
-            {showNotificationsPopover && (
-              <>
-                <div
-                  className="fixed inset-0 z-40"
-                  onClick={() => setShowNotificationsPopover(false)}
-                />
-                <div className="absolute top-full end-0 mt-1.5 z-50 w-[min(92vw,340px)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in">
-                  <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-black text-slate-900 dark:text-white">
-                      <Bell className="w-4 h-4 text-rose-500" />
-                      <span>
-                        {isAr
-                          ? `الإشعارات والتنبيهات (${totalHomeAlerts})`
-                          : isFr
-                          ? `Notifications (${totalHomeAlerts})`
-                          : `Notifications (${totalHomeAlerts})`}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowNotificationsPopover(false)}
-                      className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="max-h-[65vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                    {totalHomeAlerts === 0 && !isSirenActive && (
-                      <div className="p-6 text-center text-slate-500 dark:text-slate-400 font-bold">
-                        {isAr
-                          ? '✅ لا توجد تنبيهات حالياً — كل شيء على ما يرام'
-                          : isFr
-                          ? '✅ Aucune alerte pour le moment'
-                          : '✅ No alerts right now'}
-                      </div>
-                    )}
-
-                    {isSirenActive && (
-                      <div className="p-3 bg-rose-50 dark:bg-rose-950/50 flex items-center justify-between gap-2">
-                        <span className="font-black text-rose-700 dark:text-rose-300">
-                          {isAr ? '🚨 صافرة إنذار السرقة مفعّلة!' : '🚨 Anti-theft siren active!'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => stopActiveSecuritySiren()}
-                          className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-black text-[11px] flex items-center gap-1"
-                        >
-                          <VolumeX className="w-3.5 h-3.5" />
-                          <span>{isAr ? 'إيقاف' : 'Mute'}</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {unresolvedTheftAlerts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNotificationsPopover(false);
-                          window.dispatchEvent(new CustomEvent('kadi:open-theft-security'));
-                        }}
-                        className="w-full p-3 text-start hover:bg-rose-50/70 dark:hover:bg-rose-950/30 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
-                          <div className="truncate font-bold text-slate-900 dark:text-white">
-                            {isAr
-                              ? `تنبيهات الأمان والسرقة (${unresolvedTheftAlerts.length})`
-                              : `Security alerts (${unresolvedTheftAlerts.length})`}
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-black text-rose-600 shrink-0">
-                          {isAr ? 'فتح' : 'Open'}
-                        </span>
-                      </button>
-                    )}
-
-                    {needsPriceProducts.map((np) => (
-                      <button
-                        key={np.id}
-                        type="button"
-                        onClick={() => {
-                          setShowNotificationsPopover(false);
-                          window.dispatchEvent(new CustomEvent('kadi:edit-product-price', { detail: np }));
-                        }}
-                        className="w-full p-3 text-start hover:bg-rose-50/70 dark:hover:bg-rose-950/30 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Tag className="w-4 h-4 text-rose-600 shrink-0" />
-                          <div className="truncate font-bold text-slate-900 dark:text-white">
-                            {np.name} — {isAr ? 'تحتاج ضبط الثمن' : 'Needs price setup'}
-                          </div>
-                        </div>
-                        <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black shrink-0">
-                          {isAr ? 'تعديل' : 'Fix'}
-                        </span>
-                      </button>
-                    ))}
-
-                    {(oldStockIssues.length > 0 || loggedPriceAlertsCount > 0) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNotificationsPopover(false);
-                          setCurrentTab('alerts');
-                        }}
-                        className="w-full p-3 text-start hover:bg-amber-50/70 dark:hover:bg-amber-950/30 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
-                          <div className="truncate font-bold text-slate-900 dark:text-white">
-                            {isAr
-                              ? `تنبيهات الأثمنة والخسارة (${oldStockIssues.length + loggedPriceAlertsCount})`
-                              : `Price & loss alerts (${oldStockIssues.length + loggedPriceAlertsCount})`}
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-black text-amber-600 shrink-0">
-                          {isAr ? 'عرض' : 'View'}
-                        </span>
-                      </button>
-                    )}
-
-                    {lowStockProducts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNotificationsPopover(false);
-                          handleTabClick('inventory');
-                        }}
-                        className="w-full p-3 text-start hover:bg-amber-50/70 dark:hover:bg-amber-950/30 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
-                            <Package className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span>
-                              {isAr
-                                ? `تنبيه المخزون (${lowStockProducts.length} منتجات)`
-                                : isFr
-                                ? `Alerte Stock (${lowStockProducts.length} produits)`
-                                : `Low Stock (${lowStockProducts.length} items)`}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 ps-6">
-                            {lowStockProducts.slice(0, 3).map((p) => `${p.name} (${p.stock})`).join(' · ')}
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-black text-amber-600 shrink-0">
-                          {isAr ? 'المخزون' : 'Stock'}
-                        </span>
-                      </button>
-                    )}
-
-                    {expiringSoonProducts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNotificationsPopover(false);
-                          setCurrentTab('alerts');
-                        }}
-                        className="w-full p-3 text-start hover:bg-amber-50/70 dark:hover:bg-amber-950/30 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Calendar className="w-4 h-4 text-amber-600 shrink-0" />
-                          <span className="truncate font-bold text-slate-900 dark:text-white">
-                            {isAr
-                              ? `قرب انتهاء الصلاحية (${expiringSoonProducts.length})`
-                              : `Expiring soon (${expiringSoonProducts.length})`}
-                          </span>
-                        </div>
-                        <span className="text-[10px] font-black text-amber-600 shrink-0">
-                          {isAr ? 'عرض' : 'View'}
-                        </span>
-                      </button>
-                    )}
-
-                    {cpuAlerts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNotificationsPopover(false);
-                          handleTabClick('cpu_tax');
-                        }}
-                        className="w-full p-3 text-start hover:bg-amber-50/70 dark:hover:bg-amber-950/30 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-                          <span className="truncate font-bold text-slate-900 dark:text-white">
-                            {isAr ? `تنبيهات الضريبة CPU (${cpuAlerts.length})` : `CPU Tax Alerts (${cpuAlerts.length})`}
-                          </span>
-                        </div>
-                        <span className="text-[10px] font-black text-amber-600 shrink-0">
-                          {isAr ? 'عرض' : 'View'}
-                        </span>
-                      </button>
-                    )}
-
-                    {zakatAlertCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNotificationsPopover(false);
-                          setCurrentTab('alerts');
-                        }}
-                        className="w-full p-3 text-start hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
-                          <span className="truncate font-bold text-slate-900 dark:text-white">
-                            {isAr ? 'بلغ المال نصاب الزكاة' : 'Zakat Nisab Reached'}
-                          </span>
-                        </div>
-                        <span className="text-[10px] font-black text-emerald-600 shrink-0">
-                          {isAr ? 'عرض' : 'View'}
-                        </span>
-                      </button>
-                    )}
-
-                    {arrivedShopEarCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNotificationsPopover(false);
-                          handleTabClick('shop_ear');
-                        }}
-                        className="w-full p-3 text-start hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Ear className="w-4 h-4 text-emerald-600 shrink-0" />
-                          <span className="truncate font-bold text-slate-900 dark:text-white">
-                            {isAr
-                              ? `ودن الحانوت: وصلت ${arrivedShopEarCount} سلع`
-                              : `Shop Ear: ${arrivedShopEarCount} arrived`}
-                          </span>
-                        </div>
-                        <span className="text-[10px] font-black text-emerald-600 shrink-0">
-                          {isAr ? 'فتح' : 'Open'}
-                        </span>
-                      </button>
-                    )}
-
-                    {emergencyAlertCount > 0 && (
-                      <div className="p-3 bg-amber-50/60 dark:bg-amber-950/40 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Zap className="w-4 h-4 text-amber-600 shrink-0" />
-                          <span className="truncate font-bold text-amber-900 dark:text-amber-200">
-                            {isAr ? 'الفتح الاستعجالي للصندوق مفعّل' : 'Emergency open active'}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            closeEmergencySession();
-                            setShowNotificationsPopover(false);
-                          }}
-                          className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-black shrink-0"
-                        >
-                          {isAr ? 'إغلاق' : 'Close'}
-                        </button>
-                      </div>
-                    )}
-
-                    {syncIssueCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNotificationsPopover(false);
-                          try {
-                            sessionStorage.setItem('kadi_settings_subtab', 'devices');
-                          } catch {
-                            // ignore
-                          }
-                          handleTabClick('settings');
-                        }}
-                        className="w-full p-3 text-start hover:bg-blue-50/70 dark:hover:bg-blue-950/30 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
-                          <span className="truncate font-bold text-slate-900 dark:text-white">
-                            {offlineSalesQueue.length > 0
-                              ? isAr
-                                ? `${offlineSalesQueue.length} فواتير بانتظار المزامنة`
-                                : `${offlineSalesQueue.length} queued offline sales`
-                              : isAr
-                              ? 'تحتاج مراجعة مزامنة السحابة'
-                              : 'Cloud sync attention needed'}
-                          </span>
-                        </div>
-                        <span className="text-[10px] font-black text-blue-600 shrink-0">
-                          {isAr ? 'تفاصيل' : 'Details'}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowNotificationsPopover(false);
-                        setCurrentTab('alerts');
-                      }}
-                      className="w-full py-2 rounded-xl bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white text-xs font-black transition-colors"
-                    >
-                      {isAr ? 'فتح مركز التنبيهات الكامل' : isFr ? 'Voir toutes les alertes' : 'Open Full Alerts Center'}
-                    </button>
-                  </div>
-                </div>
-              </>
-            )}
+            <BellAlertsButton
+              onNavigateTab={handleTabClick}
+              buttonClassName="w-7 h-7 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            />
           </div>
         </header>
         {pinGateModalNode}
@@ -876,38 +457,8 @@ export const Navbar: React.FC = () => {
             >
               <IconComponent className={`w-3.5 h-3.5 shrink-0 ${isActive ? '' : colorPreset.iconTintClass}`} />
               <span>{label}</span>
-              {item.id === 'bourse' && (
-                <span
-                  className="relative flex h-2 w-2 shrink-0"
-                  title={isAr ? 'بث مباشر لحظي للبورصة' : 'Live Bourse Market Feed'}
-                >
-                  <span
-                    className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                      isActive ? 'bg-white' : 'bg-emerald-400'
-                    }`}
-                  />
-                  <span
-                    className={`relative inline-flex rounded-full h-2 w-2 ${
-                      isActive ? 'bg-white' : 'bg-emerald-500'
-                    }`}
-                  />
-                </span>
-              )}
               {isProtected && (
                 <Lock className="w-3 h-3 text-amber-500 opacity-80" />
-              )}
-              {item.id === 'pos' && heldTickets.length > 0 && (
-                <span className="px-1.5 py-0.2 text-[10px] bg-amber-500 text-white rounded-full font-bold">
-                  {heldTickets.length}
-                </span>
-              )}
-              {item.id === 'remote_sales' && newRemoteOrdersCount > 0 && (
-                <span className="px-1.5 py-0.2 text-[10px] bg-rose-500 text-white rounded-full font-black animate-pulse">
-                  {newRemoteOrdersCount}
-                </span>
-              )}
-              {item.id === 'cpu_tax' && cpuAlerts.length > 0 && (
-                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
               )}
             </button>
           );
@@ -928,25 +479,6 @@ export const Navbar: React.FC = () => {
           const isSyncPaused = !cloudSyncState.enabled;
           const count = cloudSyncState.activeDevicesCount;
           const shortEmail = cloudSyncState.userEmail ? cloudSyncState.userEmail.split('@')[0] : '';
-          const label = isSyncPaused
-            ? isAr
-              ? 'محلي 100% (OFF)'
-              : 'Local 100% (OFF)'
-            : isCloudSynced
-            ? isAr
-              ? `متصل (${count} ${count > 1 ? 'أجهزة' : shortEmail || 'جهاز'}) ✅`
-              : `Synced (${count}) ✅`
-            : !isOnline
-            ? isAr
-              ? 'أوفلاين ⚠️'
-              : 'Offline ⚠️'
-            : hasSyncError
-            ? isAr
-              ? 'خطأ مزامنة ⚠️'
-              : 'Sync Error ⚠️'
-            : isAr
-            ? 'غير متصل ⚠️'
-            : 'Not signed in ⚠️';
           return (
             <div className="flex items-center gap-1 shrink-0">
               <button
@@ -966,49 +498,33 @@ export const Navbar: React.FC = () => {
                     window.dispatchEvent(new CustomEvent('kadi:open-connected-devices'));
                   }, 40);
                 }}
+                aria-label={isCloudSynced ? (isAr ? 'متصل بالسحابة' : 'Synced') : (isAr ? 'المزامنة والأجهزة' : 'Sync & Devices')}
                 title={
                   isSyncPaused
                     ? isAr
-                      ? 'التطبيق يعمل 100% محلياً من الجهاز. المزامنة السحابية متوقفة اختيارياً — اضغط لتفعيلها أو رفع نسخة احتياطية.'
-                      : '100% Local Offline-First mode — Cloud sync is optionally OFF.'
+                      ? 'التطبيق يعمل 100% محلياً من الجهاز. المزامنة السحابية متوقفة اختيارياً — اضغط لتفعيلها.'
+                      : '100% Local Offline-First mode.'
                     : isCloudSynced
                     ? isAr
-                      ? `متصل: ${cloudSyncState.userEmail || cloudSyncState.deviceName} · متزامن مع ${count} أجهزة`
+                      ? `متصل: ${cloudSyncState.userEmail || shortEmail || cloudSyncState.deviceName} · متزامن مع ${count} أجهزة`
                       : `Synced live across ${count} devices`
                     : !isOnline
                     ? isAr
-                      ? 'لا يوجد إنترنت — العمل محفوظ محلياً. اضغط لإدارة الأجهزة'
+                      ? 'لا يوجد إنترنت — العمل محفوظ محلياً'
                       : 'Offline — working from local cache'
                     : hasSyncError
                     ? formatFriendlySyncError(cloudSyncState.lastError, isAr)
                     : isAr
-                    ? 'غير متصل بالسحابة — سجل الدخول بـ Google لتفعيل المزامنة'
-                    : 'Click to connect Google & enable live Firestore sync'
+                    ? 'إعدادات المزامنة والأجهزة'
+                    : 'Sync & Connected Devices'
                 }
-                className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-extrabold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                  isSyncPaused
-                    ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                    : isCloudSynced
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
-                    : hasSyncError
-                    ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100'
-                    : 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-100'
-                }`}
+                className="p-2 rounded-lg text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shrink-0"
               >
                 {isCloudSynced ? (
                   <Wifi className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 ) : (
-                  <WifiOff
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      isSyncPaused
-                        ? 'text-slate-500 dark:text-slate-400'
-                        : hasSyncError
-                        ? 'text-rose-600 dark:text-rose-400'
-                        : 'text-amber-600 dark:text-amber-400'
-                    }`}
-                  />
+                  <WifiOff className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                 )}
-                <span>{label}</span>
               </button>
 
               {cloudSyncState.enabled && isOnline && (!cloudSyncState.isSignedIn || hasSyncError) && (
@@ -1023,7 +539,7 @@ export const Navbar: React.FC = () => {
                       setIsSigningInGoogle(false);
                     }
                   }}
-                  className="px-2.5 py-1 text-[11px] font-black rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
+                  className="px-2.5 py-1 text-[11px] font-black rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-60 text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
                   title={
                     hasSyncError
                       ? isAr
@@ -1088,55 +604,8 @@ export const Navbar: React.FC = () => {
           );
         })()}
 
-        {/* Alerts Center Button -> Navigates directly to in-app AlertsView page */}
-        {(() => {
-          const zakatAlertCount = zakatSummary.hasReachedNisab ? 1 : 0;
-          const oldStockIssuesCount = auditOldStockPrices(products).length;
-          const priceAlertsCount = oldStockIssuesCount + loggedPriceAlertsCount;
-          const totalAlerts =
-            priceAlertsCount +
-            lowStockProducts.length +
-            expiringSoonProducts.length +
-            zakatAlertCount +
-            cpuAlerts.length +
-            unresolvedTheftAlerts.length;
-          const hasAlerts = totalAlerts > 0;
-          const hasCritical = criticalLowStockProducts.length > 0 || oldStockIssuesCount > 0;
-          const alertsVisual = resolveTabVisual('alerts', settings.tabCustomizations);
-          const AlertsIcon = alertsVisual.IconComponent;
-          const isAlertsActive = currentTab === 'alerts';
-
-          return (
-            <button
-              type="button"
-              onClick={() => {
-                setShowKPanel(false);
-                setShowBranchDropdown(false);
-                setShowUserDropdown(false);
-                setShowPaletteDropdown(false);
-                setCurrentTab('alerts');
-              }}
-              aria-current={isAlertsActive ? 'page' : undefined}
-              className={`relative p-2 rounded-xl transition-all ${
-                isAlertsActive
-                  ? `${alertsVisual.colorPreset.activeNavClass} ${alertsVisual.colorPreset.ringClass}`
-                  : hasCritical
-                  ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 ring-2 ring-rose-400/25'
-                  : hasAlerts
-                  ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 ring-2 ring-amber-400/20'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-              title={isAr ? `مركز التنبيهات (${totalAlerts})` : `Alerts Center (${totalAlerts})`}
-            >
-              <AlertsIcon className="w-4 h-4" />
-              {hasAlerts && (
-                <span className="absolute -top-1 -end-1 px-1.5 py-0.2 text-[9px] font-black bg-rose-500 text-white rounded-full shadow-xs tabular-nums">
-                  {totalAlerts}
-                </span>
-              )}
-            </button>
-          );
-        })()}
+        {/* Clean Bell Alerts Button (all alerts grouped strictly inside popover) */}
+        <BellAlertsButton onNavigateTab={handleTabClick} />
 
         {/* Held Orders quick trigger */}
         {heldTickets.length > 0 && (
@@ -1484,23 +953,10 @@ export const Navbar: React.FC = () => {
             window.dispatchEvent(new CustomEvent('kadi:open-theft-security'));
           }}
           aria-label={isAr ? 'مركز تنبيهات السرقة والأمان' : 'Anti-Theft Security Center'}
-          title={
-            isAr
-              ? `مركز تنبيهات السرقة (${unresolvedTheftAlerts.length} غير مراجعة)`
-              : `Anti-Theft Security (${unresolvedTheftAlerts.length} open)`
-          }
-          className={`relative p-2 rounded-lg border transition-colors ${
-            isSirenActive || unresolvedTheftAlerts.length > 0
-              ? 'text-white bg-rose-600 border-rose-500 hover:bg-rose-700 ring-2 ring-rose-500/40 animate-pulse'
-              : 'hidden sm:inline-flex text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border-rose-200/80 dark:border-rose-800/70 hover:bg-rose-100 dark:hover:bg-rose-900/50'
-          }`}
+          title={isAr ? 'مركز تنبيهات السرقة والأمان' : 'Anti-Theft Security'}
+          className="hidden sm:inline-flex p-2 rounded-lg text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
         >
           <ShieldAlert className="w-4 h-4" />
-          {unresolvedTheftAlerts.length > 0 && (
-            <span className="absolute -top-1 -end-1 px-1.5 py-0.2 text-[9px] font-black bg-slate-950 text-white border border-rose-300 rounded-full tabular-nums">
-              {unresolvedTheftAlerts.length}
-            </span>
-          )}
         </button>
 
         {/* Compact Top Customer Display (Dual Screen) Launcher */}
@@ -1545,17 +1001,6 @@ export const Navbar: React.FC = () => {
           className="relative p-2 rounded-lg text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
         >
           <Ear className="w-4 h-4" />
-          {(arrivedShopEarCount > 0 || pendingShopEarCount > 0) && (
-            <span
-              className={`absolute -top-1 -end-1 px-1 py-0.2 text-[9px] font-black rounded-full tabular-nums ${
-                arrivedShopEarCount > 0
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-amber-500 text-slate-950'
-              }`}
-            >
-              {arrivedShopEarCount > 0 ? arrivedShopEarCount : pendingShopEarCount}
-            </span>
-          )}
         </button>
 
         {/* Quick 1-Tap Purchase Invoice Camera Scanner (صور الفاتورة) */}
@@ -1627,11 +1072,6 @@ export const Navbar: React.FC = () => {
           className="relative p-2 rounded-lg text-amber-600 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors shrink-0"
         >
           <ClipboardList className="w-4 h-4" />
-          {pendingNotebookCount > 0 && (
-            <span className="absolute -top-1 -end-1 px-1 py-0.2 text-[9px] font-black rounded-full bg-amber-500 text-slate-950 tabular-nums">
-              {pendingNotebookCount}
-            </span>
-          )}
         </button>
 
         {/* Compact Top Voice Assistant Trigger */}
@@ -1649,7 +1089,6 @@ export const Navbar: React.FC = () => {
           className="relative p-2 rounded-lg text-emerald-600 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors"
         >
           <Mic className="w-4 h-4" />
-          <span className="absolute -top-0.5 -end-0.5 w-2 h-2 rounded-full bg-rose-500 border border-white dark:border-slate-900" />
         </button>
 
         {/* Compact Top AI Chat Trigger */}
@@ -1667,7 +1106,6 @@ export const Navbar: React.FC = () => {
           className="hidden sm:inline-flex relative p-2 rounded-lg text-violet-600 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/50 border border-violet-200/80 dark:border-violet-800/70 hover:bg-violet-100 dark:hover:bg-violet-900/60 transition-colors"
         >
           <MessageSquare className="w-4 h-4" />
-          <span className="absolute -top-0.5 -end-0.5 w-2 h-2 rounded-full bg-emerald-500 border border-white dark:border-slate-900" />
         </button>
 
         {/* Focused Cashier Mode vs Full Manager Mode Toggle */}

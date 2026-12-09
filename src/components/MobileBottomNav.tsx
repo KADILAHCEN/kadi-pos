@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import {
   AppTabId,
-  usePosCatalog,
   usePosSales,
   usePosUi
 } from '../context/PosContext';
@@ -53,13 +52,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
     setCurrentUserId,
     verifyUserPin
   } = usePosUi();
-  const { lowStockProducts, expiringSoonProducts } = usePosCatalog();
   const {
-    heldTickets,
-    remoteOrders,
-    cpuAlerts,
-    zakatSummary,
-    unresolvedTheftAlerts,
     currentShift,
     currentEmergencySession,
     openEmergencySession,
@@ -74,14 +67,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
   const isAr = language === 'ar';
   const isFr = language === 'fr';
   const customizations = settings.tabCustomizations;
-
-  const newRemoteOrdersCount = remoteOrders.filter((r) => r.status === 'new').length;
-  const totalAlertsCount =
-    lowStockProducts.length +
-    expiringSoonProducts.length +
-    (zakatSummary.hasReachedNisab ? 1 : 0) +
-    cpuAlerts.length +
-    unresolvedTheftAlerts.length;
 
   const primaryTabs: AppTabId[] = ['home_summary', 'pos', 'inventory', 'customers'];
   const isMoreTabActive = !primaryTabs.includes(currentTab);
@@ -124,11 +109,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
                   {isProtected && (
                     <Lock className="w-2.5 h-2.5 text-amber-500 absolute -top-1 -end-1.5" />
                   )}
-                  {tabId === 'pos' && heldTickets.length > 0 && (
-                    <span className="absolute -top-1.5 -end-2.5 px-1 min-w-[14px] h-3.5 flex items-center justify-center rounded-full bg-amber-500 text-white text-[8px] font-black tabular-nums">
-                      {heldTickets.length}
-                    </span>
-                  )}
                 </div>
                 <span className="text-[9px] leading-tight whitespace-nowrap truncate max-w-full">
                   {label}
@@ -167,9 +147,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
         >
           <div className="relative">
             <Grid className="w-4 h-4" />
-            {(newRemoteOrdersCount > 0 || totalAlertsCount > 0) && (
-              <span className="absolute -top-1 -end-1.5 w-2 h-2 rounded-full bg-rose-500 border border-white dark:border-slate-900" />
-            )}
           </div>
           <span className="text-[9px] leading-tight whitespace-nowrap">
             {isAr ? 'المزيد' : isFr ? 'Plus' : 'More'}
@@ -280,24 +257,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
                         {label}
                       </span>
 
-                      {tabId === 'bourse' && (
-                        <span className="absolute top-2 start-2 flex h-2 w-2">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                        </span>
-                      )}
                       {isProtected && (
                         <Lock className="w-3 h-3 text-amber-500 absolute top-2 end-2" />
-                      )}
-                      {tabId === 'remote_sales' && newRemoteOrdersCount > 0 && (
-                        <span className="absolute top-1.5 start-1.5 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-black">
-                          {newRemoteOrdersCount}
-                        </span>
-                      )}
-                      {tabId === 'alerts' && totalAlertsCount > 0 && (
-                        <span className="absolute top-1.5 start-1.5 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-black">
-                          {totalAlertsCount}
-                        </span>
                       )}
                     </button>
                   );
@@ -340,17 +301,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
                       setShowMoreSheet(false);
                       window.dispatchEvent(new CustomEvent('kadi:open-theft-security'));
                     }}
-                    className="min-h-[44px] px-3 py-2 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 text-rose-700 dark:text-rose-300 text-xs font-extrabold flex items-center justify-between gap-2"
+                    className="min-h-[44px] px-3 py-2 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-extrabold flex items-center gap-2"
                   >
-                    <span className="flex items-center gap-2 truncate">
-                      <ShieldAlert className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{isAr ? 'تنبيهات السرقة' : 'Anti-Theft'}</span>
-                    </span>
-                    {unresolvedTheftAlerts.length > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-black">
-                        {unresolvedTheftAlerts.length}
-                      </span>
-                    )}
+                    <ShieldAlert className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{isAr ? 'تنبيهات السرقة' : 'Anti-Theft'}</span>
                   </button>
 
                   <button
@@ -524,10 +478,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
                 <button
                   type="button"
                   onClick={() => navigateTab('alerts')}
-                  className="min-h-[44px] flex-1 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-bold flex items-center justify-center gap-1.5"
+                  className="min-h-[44px] flex-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5"
                 >
                   <Bell className="w-4 h-4" />
-                  <span>{isAr ? `التنبيهات (${totalAlertsCount})` : `Alerts (${totalAlertsCount})`}</span>
+                  <span>{isAr ? 'التنبيهات' : 'Alerts'}</span>
                 </button>
               </div>
 

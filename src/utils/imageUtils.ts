@@ -10,6 +10,36 @@ export const MAX_PRODUCT_IMAGE_DIM = 300;
 export const MAX_PRODUCT_IMAGE_BYTES = 95 * 1024; // Strictly under 100KB
 
 const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif|dng)$/i;
+const MAX_FILEREADER_BYTES = 20 * 1024 * 1024;
+
+export function withTimeout<T>(promise: Promise<T>, ms: number, errMsg: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timerId = setTimeout(() => {
+      reject(new Error(errMsg));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timerId);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timerId);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function settleMobileWebViewFrame(): Promise<void> {
+  if (
+    typeof window === 'undefined' ||
+    typeof navigator === 'undefined' ||
+    !/Android|Mobile/i.test(navigator.userAgent || '')
+  ) {
+    return;
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, 65));
+}
 
 export function isImageFileCandidate(file: Pick<File, 'type' | 'name'>): boolean {
   const isImageByType = Boolean(file.type && file.type.startsWith('image/'));
@@ -141,91 +171,107 @@ function renderSourceToCompressedDataUrl(
   ).sort((a, b) => b - a);
 
   let verifiedFrame = false;
+  const canvas = document.createElement('canvas');
 
   const encodeAt = (w: number, h: number, q: number): string => {
-    const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, w);
     canvas.height = Math.max(1, h);
     const ctx = canvas.getContext('2d', { willReadFrequently: rejectSolidBlack && !verifiedFrame });
     if (!ctx) return '';
 
-    try {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
 
-      if (rejectSolidBlack && !verifiedFrame) {
-        if (isCanvasFrameSolidBlackOrEmpty(ctx, canvas.width, canvas.height)) {
-          return '';
-        }
-        verifiedFrame = true;
-      }
-
-      // Paint white behind any transparent areas before encoding JPEG
-      ctx.save();
-      ctx.globalCompositeOperation = 'destination-over';
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.restore();
-
-      const result = canvas.toDataURL('image/jpeg', q);
-      if (!result || result === 'data:,' || !result.startsWith('data:image/')) {
+    if (rejectSolidBlack && !verifiedFrame) {
+      if (isCanvasFrameSolidBlackOrEmpty(ctx, canvas.width, canvas.height)) {
         return '';
       }
-      return result;
-    } finally {
-      canvas.width = 0;
-      canvas.height = 0;
+      verifiedFrame = true;
     }
+
+    // Paint white behind any transparent areas before encoding JPEG
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-over';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
+
+    const result = canvas.toDataURL('image/jpeg', q);
+    if (!result || result === 'data:,' || !result.startsWith('data:image/')) {
+      return '';
+    }
+    return result;
   };
 
-  let bestDataUrl = '';
-  for (const q of qualitySteps) {
-    const candidate = encodeAt(outW, outH, q);
-    if (!candidate) break;
-    bestDataUrl = candidate;
-    if (estimateDataUrlBytes(candidate) <= maxBytes && candidate.length <= 132_000) {
-      return candidate;
-    }
-  }
-
-  if (!bestDataUrl) return '';
-
-  // Step down dimensions slightly if image detail is still > maxBytes
-  for (const scaleDown of [0.8, 0.65]) {
-    const w2 = Math.max(48, Math.round(outW * scaleDown));
-    const h2 = Math.max(48, Math.round(outH * scaleDown));
-    const candidate = encodeAt(w2, h2, 0.45);
-    if (candidate) {
+  try {
+    let bestDataUrl = '';
+    for (const q of qualitySteps) {
+      const candidate = encodeAt(outW, outH, q);
+      if (!candidate) break;
       bestDataUrl = candidate;
-      if (estimateDataUrlBytes(candidate) <= maxBytes) {
+      if (estimateDataUrlBytes(candidate) <= maxBytes && candidate.length <= 132_000) {
         return candidate;
       }
     }
-  }
 
-  return bestDataUrl;
+    if (!bestDataUrl) return '';
+
+    // Step down dimensions slightly if image detail is still > maxBytes
+    for (const scaleDown of [0.8, 0.65]) {
+      const w2 = Math.max(48, Math.round(outW * scaleDown));
+      const h2 = Math.max(48, Math.round(outH * scaleDown));
+      const candidate = encodeAt(w2, h2, 0.45);
+      if (candidate) {
+        bestDataUrl = candidate;
+        if (estimateDataUrlBytes(candidate) <= maxBytes) {
+          return candidate;
+        }
+      }
+    }
+
+    return bestDataUrl;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 async function decodeImageElementFromSrc(src: string): Promise<HTMLImageElement> {
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    if (/^https?:\/\//i.test(src)) {
-      el.crossOrigin = 'anonymous';
-      el.referrerPolicy = 'no-referrer';
-    }
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error('فشل معالجة أبعاد الصورة'));
-    el.src = src;
-  });
+  const img = await withTimeout(
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.decoding = 'async';
+      if (/^https?:\/\//i.test(src)) {
+        el.crossOrigin = 'anonymous';
+        el.referrerPolicy = 'no-referrer';
+      }
+      el.onload = () => {
+        el.onload = null;
+        el.onerror = null;
+        resolve(el);
+      };
+      el.onerror = () => {
+        el.onload = null;
+        el.onerror = null;
+        reject(new Error('فشل معالجة أبعاد الصورة'));
+      };
+      el.src = src;
+    }),
+    12000,
+    'انتهت مهلة تحميل الصورة من الهاتف'
+  );
 
   if (typeof img.decode === 'function') {
     try {
-      await img.decode();
+      await withTimeout(img.decode(), 5000, 'انتهت مهلة فك تشفير الصورة');
     } catch {
       if (!img.naturalWidth && !img.width) {
         throw new Error('فشل فك تشفير الصورة');
       }
     }
+  }
+  if (!img.naturalWidth && !img.width) {
+    throw new Error('أبعاد الصورة غير صالحة');
   }
   return img;
 }
@@ -241,19 +287,50 @@ export async function compressImageBlobToDataUrl(
     throw new Error('ملف الصورة المختار فارغ');
   }
 
-  // Path 1: Downscaled createImageBitmap prevents 48MP GPU texture OOM & rejects Android black GPU frames
+  // Path 1 (Safest on Android WebView): ObjectURL + <img decoding="async"> without GPU getImageData readback stall
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const img = await decodeImageElementFromSrc(objectUrl);
+      const out = renderSourceToCompressedDataUrl(
+        img,
+        img.naturalWidth || img.width || 1,
+        img.naturalHeight || img.height || 1,
+        maxWidth,
+        maxHeight,
+        quality,
+        maxBytes,
+        { rejectSolidBlackOrEmpty: false }
+      );
+      if (out) return out;
+    } catch {
+      // Fall through cleanly to bounded createImageBitmap or FileReader
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  // Path 2: Downscaled createImageBitmap with strict timeout & solid-black GPU rejection
   if (typeof createImageBitmap === 'function') {
     let bitmap: ImageBitmap | null = null;
     try {
       const decodeTarget = Math.max(maxWidth, maxHeight, 300) * 2;
       try {
-        bitmap = await createImageBitmap(blob, {
-          imageOrientation: 'from-image',
-          resizeWidth: decodeTarget,
-          resizeQuality: 'medium'
-        });
+        bitmap = await withTimeout(
+          createImageBitmap(blob, {
+            imageOrientation: 'from-image',
+            resizeWidth: decodeTarget,
+            resizeQuality: 'medium'
+          }),
+          8000,
+          'ImageBitmap resize timeout'
+        );
       } catch {
-        bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+        bitmap = await withTimeout(
+          createImageBitmap(blob, { imageOrientation: 'from-image' }),
+          8000,
+          'ImageBitmap timeout'
+        );
       }
       const dataUrl = renderSourceToCompressedDataUrl(
         bitmap,
@@ -267,17 +344,17 @@ export async function compressImageBlobToDataUrl(
       );
       if (dataUrl) return dataUrl;
     } catch {
-      // Fall through cleanly to <img> decoders when ImageBitmap fails or produces black GPU texture
+      // Fall through to bounded FileReader DataURL decoder
     } finally {
       bitmap?.close();
     }
   }
 
-  // Path 2: ObjectURL + <img> + img.decode() (URL kept alive until canvas.toDataURL completes)
-  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-    const objectUrl = URL.createObjectURL(blob);
-    try {
-      const img = await decodeImageElementFromSrc(objectUrl);
+  // Path 3: FileReader DataURL -> <img> (bounded by size & timeout for Android content:// URIs)
+  if (blob.size <= MAX_FILEREADER_BYTES) {
+    const rawDataUrl = await blobToDataUrl(blob);
+    if (rawDataUrl && rawDataUrl.startsWith('data:')) {
+      const img = await decodeImageElementFromSrc(rawDataUrl);
       const out = renderSourceToCompressedDataUrl(
         img,
         img.naturalWidth || img.width || 1,
@@ -286,31 +363,10 @@ export async function compressImageBlobToDataUrl(
         maxHeight,
         quality,
         maxBytes,
-        { rejectSolidBlackOrEmpty: true }
+        { rejectSolidBlackOrEmpty: false }
       );
       if (out) return out;
-    } catch {
-      // Fall through to FileReader DataURL decoder for Android content:// URIs
-    } finally {
-      URL.revokeObjectURL(objectUrl);
     }
-  }
-
-  // Path 3: FileReader DataURL -> <img> + img.decode() (works reliably on Android WebView content:// files)
-  const rawDataUrl = await blobToDataUrl(blob);
-  if (rawDataUrl && rawDataUrl.startsWith('data:')) {
-    const img = await decodeImageElementFromSrc(rawDataUrl);
-    const out = renderSourceToCompressedDataUrl(
-      img,
-      img.naturalWidth || img.width || 1,
-      img.naturalHeight || img.height || 1,
-      maxWidth,
-      maxHeight,
-      quality,
-      maxBytes,
-      { rejectSolidBlackOrEmpty: false }
-    );
-    if (out) return out;
   }
 
   throw new Error('تعذر قراءة أو ضغط الصورة المختارة (جرّب JPG أو PNG)');
@@ -435,8 +491,13 @@ export const compressImageFile = async (
   quality = 0.65,
   maxBytes = MAX_PRODUCT_IMAGE_BYTES
 ): Promise<string> => {
+  await settleMobileWebViewFrame();
   if (!isImageFileCandidate(file)) {
-    const isMagicImage = await hasImageMagicBytes(file);
+    const isMagicImage = await withTimeout(
+      hasImageMagicBytes(file),
+      4000,
+      'انتهت مهلة قراءة بيانات الصورة'
+    );
     if (!isMagicImage) {
       throw new Error('الملف المحدد ليس صورة صالحة');
     }
@@ -487,32 +548,40 @@ function dataUrlToBlob(dataUrl: string, mime = 'image/jpeg'): Blob {
 }
 
 function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
-  return new Promise((resolve) => {
-    if (typeof canvas.toBlob === 'function') {
-      canvas.toBlob(
-        (b) => {
-          if (b) {
-            resolve(b);
-          } else {
-            resolve(dataUrlToBlob(canvas.toDataURL('image/jpeg', quality), 'image/jpeg'));
-          }
-        },
-        'image/jpeg',
-        quality
-      );
-    } else {
-      resolve(dataUrlToBlob(canvas.toDataURL('image/jpeg', quality), 'image/jpeg'));
-    }
-  });
+  return withTimeout(
+    new Promise<Blob>((resolve) => {
+      if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob(
+          (b) => {
+            if (b) {
+              resolve(b);
+            } else {
+              resolve(dataUrlToBlob(canvas.toDataURL('image/jpeg', quality), 'image/jpeg'));
+            }
+          },
+          'image/jpeg',
+          quality
+        );
+      } else {
+        resolve(dataUrlToBlob(canvas.toDataURL('image/jpeg', quality), 'image/jpeg'));
+      }
+    }),
+    5000,
+    'انتهت مهلة تجهيز ملف الصورة'
+  ).catch(() => dataUrlToBlob(canvas.toDataURL('image/jpeg', quality), 'image/jpeg'));
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-    reader.onerror = () => reject(new Error('Failed to encode compressed image'));
-    reader.readAsDataURL(blob);
-  });
+  return withTimeout(
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => reject(new Error('Failed to encode compressed image'));
+      reader.readAsDataURL(blob);
+    }),
+    10000,
+    'انتهت مهلة قراءة ملف الصورة'
+  );
 }
 
 async function inputToBlob(input: Blob | File | string): Promise<Blob> {

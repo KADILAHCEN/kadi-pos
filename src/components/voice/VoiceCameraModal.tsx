@@ -131,24 +131,15 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
         MAX_PRODUCT_IMAGE_BYTES
       );
       setCapturedDataUrl(compressed);
+      setCameraError(null);
     } catch {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const result = reader.result as string;
-        if (result) {
-          const safe = await compressImageDataUrl(
-            result,
-            MAX_PRODUCT_IMAGE_DIM,
-            MAX_PRODUCT_IMAGE_DIM,
-            0.65,
-            MAX_PRODUCT_IMAGE_BYTES
-          );
-          if (safe && safe.startsWith('data:image/') && safe.length <= 350_000) {
-            setCapturedDataUrl(safe);
-          }
-        }
-      };
-      reader.readAsDataURL(file);
+      setCameraError(
+        isAr
+          ? 'تعذر قراءة الصورة المختارة من الهاتف. جرّب صورة أخرى (JPG أو PNG).'
+          : 'Could not load selected photo. Try another JPG/PNG image.'
+      );
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -251,22 +242,22 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
                     <span>{isAr ? 'التقاط الصورة الآن' : 'Snap Photo'}</span>
                   </button>
                 )}
-                <label
-                  className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                <div
+                  className="relative overflow-hidden flex-1 py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Upload className="w-4 h-4 text-blue-600" />
                   <span>{isAr ? 'اختر صورة / كاميرا الهاتف' : 'Upload / Device Camera'}</span>
                   <input
                     type="file"
-                    accept="image/*"
-                    capture="environment"
+                    aria-label={isAr ? 'اختر صورة أو كاميرا الهاتف' : 'Upload or Device Camera'}
+                    accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                     onClick={(e) => {
                       e.currentTarget.value = '';
                     }}
                     onChange={handleFilePick}
-                    className="hidden"
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                   />
-                </label>
+                </div>
               </>
             ) : (
               <>

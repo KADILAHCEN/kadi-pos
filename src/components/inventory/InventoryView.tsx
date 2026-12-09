@@ -1887,7 +1887,7 @@ export const InventoryView: React.FC = () => {
                           );
                         } else if (diffDays <= 30) {
                           expiryBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800 animate-pulse" title={p.expiryDate}>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800" title={p.expiryDate}>
                               <Calendar className="w-3 h-3 text-amber-600 shrink-0" />
                               <span>{isAr ? `ينتهي خلال ${diffDays} يوم` : `${diffDays}d left`}</span>
                             </span>
