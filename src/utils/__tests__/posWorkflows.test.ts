@@ -32,7 +32,18 @@ import {
   savePublishedWebProductIds,
   writeLocalPublicCatalogSnapshot
 } from '../webPublishSync';
-import { DEFAULT_DELIVERY_ZONES, PUBLIC_CATALOG_SNAPSHOT_KEY } from '../remoteCatalog';
+import {
+  buildCatalogLink,
+  DEFAULT_DELIVERY_ZONES,
+  OFFICIAL_APP_URL,
+  OFFICIAL_WEBSITE_URL,
+  PUBLIC_CATALOG_SNAPSHOT_KEY
+} from '../remoteCatalog';
+import {
+  hasImageMagicBytes,
+  isCanvasFrameSolidBlackOrEmpty,
+  isImageFileCandidate
+} from '../imageUtils';
 import { initialSettings } from '../../data/initialData';
 
 const createLocalStorageMock = () => {
@@ -438,4 +449,68 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
     expect(stored.storeDescription).toBe('مواد غذائية طرية وتوصيل سريع يومياً');
     expect(stored.storeImage).toBe('data:image/jpeg;base64,ABC123WEBSITEPHOTO');
   });
+
+  it('targets https://kadi-pos-website-v2.vercel.app for storefront links', () => {
+    const { url } = buildCatalogLink(
+      [makeProduct({ id: 'p-tea', name: 'شاي أخضر', price: 15, stock: 10 })],
+      DEFAULT_DELIVERY_ZONES,
+      { ...baseSettings, publicAppUrl: OFFICIAL_APP_URL },
+      'د.م'
+    );
+    expect(url.startsWith(`${OFFICIAL_WEBSITE_URL}?`)).toBe(true);
+  });
 });
+
+describe('imageUtils Android gallery & black-frame safeguards', () => {
+  it('accepts Android images with empty file.type by extension and checks magic bytes', async () => {
+    expect(isImageFileCandidate({ type: '', name: 'IMG_2026.jpg' })).toBe(true);
+    expect(isImageFileCandidate({ type: '', name: 'photo.HEIC' })).toBe(true);
+    expect(isImageFileCandidate({ type: 'image/webp', name: 'blob' })).toBe(true);
+    expect(isImageFileCandidate({ type: 'application/pdf', name: 'invoice.pdf' })).toBe(false);
+
+    const jpegBlob = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])]);
+    expect(await hasImageMagicBytes(jpegBlob)).toBe(true);
+
+    const pngBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])]);
+    expect(await hasImageMagicBytes(pngBlob)).toBe(true);
+
+    const pdfBlob = new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])]);
+    expect(await hasImageMagicBytes(pdfBlob)).toBe(false);
+  });
+
+  it('detects solid opaque black GPU frames & empty frames without rejecting valid colored or logo images', () => {
+    const makeCtx = (fillFn: (x: number, y: number) => [number, number, number, number]) => {
+      const w = 24;
+      const h = 24;
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const [r, g, b, a] = fillFn(x, y);
+          const idx = (y * w + x) * 4;
+          data[idx] = r;
+          data[idx + 1] = g;
+          data[idx + 2] = b;
+          data[idx + 3] = a;
+        }
+      }
+      return {
+        getImageData: () => ({ data })
+      } as unknown as CanvasRenderingContext2D;
+    };
+
+    const solidBlackCtx = makeCtx(() => [0, 0, 0, 255]);
+    expect(isCanvasFrameSolidBlackOrEmpty(solidBlackCtx, 24, 24)).toBe(true);
+
+    const emptyTransparentCtx = makeCtx(() => [0, 0, 0, 0]);
+    expect(isCanvasFrameSolidBlackOrEmpty(emptyTransparentCtx, 24, 24)).toBe(true);
+
+    const validPhotoCtx = makeCtx((x) => [x * 10, 120, 90, 255]);
+    expect(isCanvasFrameSolidBlackOrEmpty(validPhotoCtx, 24, 24)).toBe(false);
+
+    const blackLogoOnTransparentCtx = makeCtx((x, y) =>
+      x > 8 && x < 16 && y > 8 && y < 16 ? [0, 0, 0, 255] : [0, 0, 0, 0]
+    );
+    expect(isCanvasFrameSolidBlackOrEmpty(blackLogoOnTransparentCtx, 24, 24)).toBe(false);
+  });
+});
+

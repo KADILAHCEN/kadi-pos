@@ -9,6 +9,101 @@
 export const MAX_PRODUCT_IMAGE_DIM = 300;
 export const MAX_PRODUCT_IMAGE_BYTES = 95 * 1024; // Strictly under 100KB
 
+const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif|dng)$/i;
+
+export function isImageFileCandidate(file: Pick<File, 'type' | 'name'>): boolean {
+  const isImageByType = Boolean(file.type && file.type.startsWith('image/'));
+  const isImageByName = IMAGE_EXT_REGEX.test(file.name || '');
+  return isImageByType || isImageByName;
+}
+
+export async function hasImageMagicBytes(blob: Blob): Promise<boolean> {
+  if (!blob || blob.size < 4 || typeof blob.slice !== 'function') return false;
+  try {
+    const header = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    if (header.length < 4) return false;
+    // JPEG: FF D8 FF
+    if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) return true;
+    // PNG: 89 50 4E 47
+    if (header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47) return true;
+    // GIF: GIF8
+    if (header[0] === 0x47 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x38) return true;
+    // BMP: BM
+    if (header[0] === 0x42 && header[1] === 0x4d) return true;
+    // WebP: RIFF....WEBP
+    if (
+      header.length >= 12 &&
+      header[0] === 0x52 &&
+      header[1] === 0x49 &&
+      header[2] === 0x46 &&
+      header[3] === 0x46 &&
+      header[8] === 0x57 &&
+      header[9] === 0x45 &&
+      header[10] === 0x42 &&
+      header[11] === 0x50
+    ) {
+      return true;
+    }
+    // HEIC / HEIF / AVIF ISO BMFF: ....ftyp
+    if (
+      header.length >= 12 &&
+      header[4] === 0x66 &&
+      header[5] === 0x74 &&
+      header[6] === 0x79 &&
+      header[7] === 0x70
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isCanvasFrameSolidBlackOrEmpty(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): boolean {
+  if (width <= 0 || height <= 0) return true;
+  try {
+    const imgData = ctx.getImageData(0, 0, width, height).data;
+    if (!imgData || imgData.length < 4) return true;
+
+    const sampleCols = Math.min(12, width);
+    const sampleRows = Math.min(12, height);
+    let allEmpty = true;
+    let allOpaqueBlack = true;
+
+    for (let ry = 0; ry < sampleRows; ry++) {
+      const y = Math.min(height - 1, Math.floor(((ry + 0.5) * height) / sampleRows));
+      for (let cx = 0; cx < sampleCols; cx++) {
+        const x = Math.min(width - 1, Math.floor(((cx + 0.5) * width) / sampleCols));
+        const idx = (y * width + x) * 4;
+        const r = imgData[idx];
+        const g = imgData[idx + 1];
+        const b = imgData[idx + 2];
+        const a = imgData[idx + 3];
+
+        if (a > 4) {
+          allEmpty = false;
+        }
+        if (r > 4 || g > 4 || b > 4 || a < 240) {
+          allOpaqueBlack = false;
+        }
+        if (!allEmpty && !allOpaqueBlack) {
+          return false;
+        }
+      }
+    }
+
+    return allEmpty || allOpaqueBlack;
+  } catch {
+    // Cross-origin tainted canvas throws on getImageData; do not misclassify as black
+    return false;
+  }
+}
+
 export function estimateDataUrlBytes(dataUrl: string): number {
   if (!dataUrl) return 0;
   const commaIdx = dataUrl.indexOf(',');
@@ -24,13 +119,15 @@ function renderSourceToCompressedDataUrl(
   maxWidth = MAX_PRODUCT_IMAGE_DIM,
   maxHeight = MAX_PRODUCT_IMAGE_DIM,
   initialQuality = 0.68,
-  maxBytes = MAX_PRODUCT_IMAGE_BYTES
+  maxBytes = MAX_PRODUCT_IMAGE_BYTES,
+  options?: { rejectSolidBlackOrEmpty?: boolean }
 ): string {
   const safeW = Math.max(1, srcW);
   const safeH = Math.max(1, srcH);
   const ratio = Math.min(1, maxWidth / safeW, maxHeight / safeH);
-  let outW = Math.max(1, Math.round(safeW * ratio));
-  let outH = Math.max(1, Math.round(safeH * ratio));
+  const outW = Math.max(1, Math.round(safeW * ratio));
+  const outH = Math.max(1, Math.round(safeH * ratio));
+  const rejectSolidBlack = options?.rejectSolidBlackOrEmpty ?? false;
 
   const qualitySteps = Array.from(
     new Set([
@@ -43,19 +140,42 @@ function renderSourceToCompressedDataUrl(
     ])
   ).sort((a, b) => b - a);
 
+  let verifiedFrame = false;
+
   const encodeAt = (w: number, h: number, q: number): string => {
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, w);
     canvas.height = Math.max(1, h);
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: rejectSolidBlack && !verifiedFrame });
     if (!ctx) return '';
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-    const result = canvas.toDataURL('image/jpeg', q);
-    canvas.width = 0;
-    canvas.height = 0;
-    return result;
+
+    try {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+
+      if (rejectSolidBlack && !verifiedFrame) {
+        if (isCanvasFrameSolidBlackOrEmpty(ctx, canvas.width, canvas.height)) {
+          return '';
+        }
+        verifiedFrame = true;
+      }
+
+      // Paint white behind any transparent areas before encoding JPEG
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-over';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+
+      const result = canvas.toDataURL('image/jpeg', q);
+      if (!result || result === 'data:,' || !result.startsWith('data:image/')) {
+        return '';
+      }
+      return result;
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   };
 
   let bestDataUrl = '';
@@ -67,6 +187,8 @@ function renderSourceToCompressedDataUrl(
       return candidate;
     }
   }
+
+  if (!bestDataUrl) return '';
 
   // Step down dimensions slightly if image detail is still > maxBytes
   for (const scaleDown of [0.8, 0.65]) {
@@ -84,6 +206,30 @@ function renderSourceToCompressedDataUrl(
   return bestDataUrl;
 }
 
+async function decodeImageElementFromSrc(src: string): Promise<HTMLImageElement> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    if (/^https?:\/\//i.test(src)) {
+      el.crossOrigin = 'anonymous';
+      el.referrerPolicy = 'no-referrer';
+    }
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('فشل معالجة أبعاد الصورة'));
+    el.src = src;
+  });
+
+  if (typeof img.decode === 'function') {
+    try {
+      await img.decode();
+    } catch {
+      if (!img.naturalWidth && !img.width) {
+        throw new Error('فشل فك تشفير الصورة');
+      }
+    }
+  }
+  return img;
+}
+
 export async function compressImageBlobToDataUrl(
   blob: Blob,
   maxWidth = MAX_PRODUCT_IMAGE_DIM,
@@ -91,10 +237,24 @@ export async function compressImageBlobToDataUrl(
   quality = 0.68,
   maxBytes = MAX_PRODUCT_IMAGE_BYTES
 ): Promise<string> {
-  let bitmap: ImageBitmap | null = null;
+  if (!blob || blob.size === 0) {
+    throw new Error('ملف الصورة المختار فارغ');
+  }
+
+  // Path 1: Downscaled createImageBitmap prevents 48MP GPU texture OOM & rejects Android black GPU frames
   if (typeof createImageBitmap === 'function') {
+    let bitmap: ImageBitmap | null = null;
     try {
-      bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      const decodeTarget = Math.max(maxWidth, maxHeight, 300) * 2;
+      try {
+        bitmap = await createImageBitmap(blob, {
+          imageOrientation: 'from-image',
+          resizeWidth: decodeTarget,
+          resizeQuality: 'medium'
+        });
+      } catch {
+        bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      }
       const dataUrl = renderSourceToCompressedDataUrl(
         bitmap,
         bitmap.width,
@@ -102,24 +262,44 @@ export async function compressImageBlobToDataUrl(
         maxWidth,
         maxHeight,
         quality,
-        maxBytes
+        maxBytes,
+        { rejectSolidBlackOrEmpty: true }
       );
       if (dataUrl) return dataUrl;
     } catch {
-      // Fallback to <img> element below
+      // Fall through cleanly to <img> decoders when ImageBitmap fails or produces black GPU texture
     } finally {
       bitmap?.close();
     }
   }
 
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('فشل معالجة أبعاد الصورة'));
-      el.src = objectUrl;
-    });
+  // Path 2: ObjectURL + <img> + img.decode() (URL kept alive until canvas.toDataURL completes)
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const img = await decodeImageElementFromSrc(objectUrl);
+      const out = renderSourceToCompressedDataUrl(
+        img,
+        img.naturalWidth || img.width || 1,
+        img.naturalHeight || img.height || 1,
+        maxWidth,
+        maxHeight,
+        quality,
+        maxBytes,
+        { rejectSolidBlackOrEmpty: true }
+      );
+      if (out) return out;
+    } catch {
+      // Fall through to FileReader DataURL decoder for Android content:// URIs
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  // Path 3: FileReader DataURL -> <img> + img.decode() (works reliably on Android WebView content:// files)
+  const rawDataUrl = await blobToDataUrl(blob);
+  if (rawDataUrl && rawDataUrl.startsWith('data:')) {
+    const img = await decodeImageElementFromSrc(rawDataUrl);
     const out = renderSourceToCompressedDataUrl(
       img,
       img.naturalWidth || img.width || 1,
@@ -127,15 +307,13 @@ export async function compressImageBlobToDataUrl(
       maxWidth,
       maxHeight,
       quality,
-      maxBytes
+      maxBytes,
+      { rejectSolidBlackOrEmpty: false }
     );
-    if (!out) {
-      throw new Error('تعذر ضغط الصورة');
-    }
-    return out;
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+    if (out) return out;
   }
+
+  throw new Error('تعذر قراءة أو ضغط الصورة المختارة (جرّب JPG أو PNG)');
 }
 
 export async function compressImageDataUrl(
@@ -150,24 +328,17 @@ export async function compressImageDataUrl(
 
   if (clean.startsWith('data:image/')) {
     const currentBytes = estimateDataUrlBytes(clean);
-    // Keep already-compact thumbnails unless oversized or over dimensions check unavailable
-    const blob = dataUrlToBlob(clean);
-    const compressed = await compressImageBlobToDataUrl(blob, maxWidth, maxHeight, quality, maxBytes);
-    if (compressed) return compressed;
+    try {
+      const blob = dataUrlToBlob(clean);
+      const compressed = await compressImageBlobToDataUrl(blob, maxWidth, maxHeight, quality, maxBytes);
+      if (compressed) return compressed;
+    } catch {
+      // Fallback to direct <img> decode on the Data URL
+    }
     if (currentBytes <= maxBytes) return clean;
   }
 
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    if (/^https?:\/\//i.test(clean)) {
-      el.crossOrigin = 'anonymous';
-      el.referrerPolicy = 'no-referrer';
-    }
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error('فشل تحميل الصورة'));
-    el.src = clean;
-  });
-
+  const img = await decodeImageElementFromSrc(clean);
   const out = renderSourceToCompressedDataUrl(
     img,
     img.naturalWidth || img.width || 1,
@@ -211,7 +382,7 @@ export async function fetchAndCompressImageToDataUrl(
   if (existing) return existing;
 
   const task = (async (): Promise<string | null> => {
-    // 1. Prefer CORS fetch -> Blob -> createImageBitmap/Canvas compression
+    // 1. Prefer CORS fetch -> Blob -> verified Canvas compression
     try {
       const controller = new AbortController();
       const timeoutId = window.setTimeout(() => controller.abort(), 7000);
@@ -264,10 +435,11 @@ export const compressImageFile = async (
   quality = 0.65,
   maxBytes = MAX_PRODUCT_IMAGE_BYTES
 ): Promise<string> => {
-    const isImageByType = file.type ? file.type.startsWith('image/') : false;
-const isImageByName = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name || '');
-if (!isImageByType && !isImageByName) {
-    throw new Error('الملف المحدد ليس صورة صالحة');
+  if (!isImageFileCandidate(file)) {
+    const isMagicImage = await hasImageMagicBytes(file);
+    if (!isMagicImage) {
+      throw new Error('الملف المحدد ليس صورة صالحة');
+    }
   }
   return compressImageBlobToDataUrl(file, maxWidth, maxHeight, quality, maxBytes);
 };
@@ -389,8 +561,14 @@ export async function compressInvoiceOcrImage(
   if (typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(sourceBlob, {
-        imageOrientation: 'from-image'
-      });
+        imageOrientation: 'from-image',
+        resizeWidth: maxDim,
+        resizeQuality: 'medium'
+      }).catch(() =>
+        createImageBitmap(sourceBlob, {
+          imageOrientation: 'from-image'
+        })
+      );
       source = bitmap;
       srcW = Math.max(1, bitmap.width);
       srcH = Math.max(1, bitmap.height);
@@ -403,12 +581,7 @@ export async function compressInvoiceOcrImage(
   if (!closeBitmap) {
     const objectUrl = URL.createObjectURL(sourceBlob);
     revokeUrl = () => URL.revokeObjectURL(objectUrl);
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('صيغة الصورة غير مدعومة'));
-      el.src = objectUrl;
-    });
+    const img = await decodeImageElementFromSrc(objectUrl);
     source = img;
     srcW = Math.max(1, img.naturalWidth || img.width || 1);
     srcH = Math.max(1, img.naturalHeight || img.height || 1);
@@ -430,21 +603,45 @@ export async function compressInvoiceOcrImage(
       throw new Error('Canvas unavailable');
     }
 
-    // White background guarantees clean OCR contrast for transparent uploads
+    const drawRotated = (imgSrc: CanvasImageSource, wSrc: number, hSrc: number, sc: number) => {
+      ctx.clearRect(0, 0, outW, outH);
+      ctx.save();
+      ctx.translate(outW / 2, outH / 2);
+      if (rotationDeg !== 0) {
+        ctx.rotate((rotationDeg * Math.PI) / 180);
+      }
+      if (enhanceContrast && 'filter' in ctx) {
+        ctx.filter = 'contrast(1.22) brightness(1.06)';
+      }
+      const drawW = Math.round(wSrc * sc);
+      const drawH = Math.round(hSrc * sc);
+      ctx.drawImage(imgSrc, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.restore();
+    };
+
+    drawRotated(source!, srcW, srcH, scale);
+
+    if (closeBitmap && isCanvasFrameSolidBlackOrEmpty(ctx, outW, outH)) {
+      const objectUrl = URL.createObjectURL(sourceBlob);
+      revokeUrl = () => URL.revokeObjectURL(objectUrl);
+      const fallbackImg = await decodeImageElementFromSrc(objectUrl);
+      const fbW = Math.max(1, fallbackImg.naturalWidth || fallbackImg.width || 1);
+      const fbH = Math.max(1, fallbackImg.naturalHeight || fallbackImg.height || 1);
+      const fbOrientedW = rotated ? fbH : fbW;
+      const fbOrientedH = rotated ? fbW : fbH;
+      const fbScale = Math.min(1, maxDim / Math.max(fbOrientedW, fbOrientedH));
+      outW = Math.max(1, Math.round(fbOrientedW * fbScale));
+      outH = Math.max(1, Math.round(fbOrientedH * fbScale));
+      canvas.width = outW;
+      canvas.height = outH;
+      drawRotated(fallbackImg, fbW, fbH, fbScale);
+    }
+
+    // Paint white behind any transparent areas for clean OCR contrast
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-over';
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, outW, outH);
-
-    ctx.save();
-    ctx.translate(outW / 2, outH / 2);
-    if (rotationDeg !== 0) {
-      ctx.rotate((rotationDeg * Math.PI) / 180);
-    }
-    if (enhanceContrast && 'filter' in ctx) {
-      ctx.filter = 'contrast(1.22) brightness(1.06)';
-    }
-    const drawW = Math.round(srcW * scale);
-    const drawH = Math.round(srcH * scale);
-    ctx.drawImage(source!, -drawW / 2, -drawH / 2, drawW, drawH);
     ctx.restore();
 
     if (autoBrightenDarkScene) {

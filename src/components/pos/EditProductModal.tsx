@@ -31,6 +31,10 @@ import {
   MAX_PRODUCT_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_DIM
 } from '../../utils/imageUtils';
+import {
+  isNativeCameraPluginAvailable,
+  pickPhotoWithCapacitorCamera
+} from '../../utils/mobilePhotoPicker';
 import { ProductCameraModal } from './ProductCameraModal';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ShelfLabelPrintModal } from '../inventory/ShelfLabelPrintModal';
@@ -281,6 +285,34 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setImage(dataUrl);
     setRepType('image');
     playSound('beep');
+  };
+
+  const handleNativeDevicePhoto = async (source: 'photos' | 'camera') => {
+    if (isProcessingImage) return;
+    setImageUploadError(null);
+    setIsProcessingImage(true);
+    try {
+      const dataUrl = await pickPhotoWithCapacitorCamera({
+        source,
+        maxDim: MAX_PRODUCT_IMAGE_DIM,
+        quality: 0.65,
+        maxBytes: MAX_PRODUCT_IMAGE_BYTES
+      });
+      if (dataUrl) {
+        setImage(dataUrl);
+        setRepType('image');
+        playSound('beep');
+      }
+    } catch {
+      setImageUploadError(
+        isAr
+          ? 'تعذر فتح الكاميرا أو معرض الصور. تأكد من منح الإذن في إعدادات الهاتف.'
+          : 'Could not open device camera or gallery.'
+      );
+      playSound('error');
+    } finally {
+      setIsProcessingImage(false);
+    }
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1123,6 +1155,12 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
                       <label
                         htmlFor="kadi-edit-product-phone-snap"
+                        onClick={(e) => {
+                          if (isNativeCameraPluginAvailable()) {
+                            e.preventDefault();
+                            void handleNativeDevicePhoto('camera');
+                          }
+                        }}
                         className="py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer select-none"
                         title={isAr ? 'كاميرا الهاتف السريعة' : 'Phone camera'}
                       >
@@ -1132,6 +1170,12 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
                       <label
                         htmlFor="kadi-edit-product-gallery-upload"
+                        onClick={(e) => {
+                          if (isNativeCameraPluginAvailable()) {
+                            e.preventDefault();
+                            void handleNativeDevicePhoto('photos');
+                          }
+                        }}
                         className="py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer select-none"
                         title={isAr ? 'معرض صور الهاتف' : 'Photo gallery'}
                       >

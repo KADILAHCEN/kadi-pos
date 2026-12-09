@@ -8,6 +8,10 @@ import {
   MAX_PRODUCT_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_DIM
 } from '../../utils/imageUtils';
+import {
+  isNativeCameraPluginAvailable,
+  pickPhotoWithCapacitorCamera
+} from '../../utils/mobilePhotoPicker';
 
 interface ProductCameraModalProps {
   isOpen: boolean;
@@ -182,6 +186,33 @@ export const ProductCameraModal: React.FC<ProductCameraModalProps> = ({
     }
   };
 
+  const triggerDevicePhoto = async (source: 'camera' | 'photos') => {
+    if (isNativeCameraPluginAvailable()) {
+      try {
+        const dataUrl = await pickPhotoWithCapacitorCamera({
+          source,
+          maxDim: MAX_PRODUCT_IMAGE_DIM,
+          quality: 0.68,
+          maxBytes: MAX_PRODUCT_IMAGE_BYTES
+        });
+        if (dataUrl) {
+          setCapturedImage(dataUrl);
+          if (stream) {
+            stream.getTracks().forEach((t) => t.stop());
+            setStream(null);
+          }
+          playSound('beep');
+        }
+      } catch {
+        setCameraError(
+          isAr ? 'تعذر فتح كاميرا الهاتف أو معرض الصور' : 'Could not open device camera/gallery'
+        );
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
   // Mobile native camera file input fallback
   const handleNativeFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -270,7 +301,7 @@ export const ProductCameraModal: React.FC<ProductCameraModalProps> = ({
               </p>
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => void triggerDevicePhoto('camera')}
                 className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md transition-all active:scale-95 inline-flex items-center gap-2"
               >
                 <Camera className="w-4 h-4" />
@@ -352,7 +383,7 @@ export const ProductCameraModal: React.FC<ProductCameraModalProps> = ({
               {/* Native Mobile Camera / Gallery Fallback */}
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => void triggerDevicePhoto('photos')}
                 className="p-3 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 transition-colors"
                 title={isAr ? 'التقاط عبر تطبيق كاميرا الهاتف أو المعرض' : 'Open device camera or gallery'}
               >

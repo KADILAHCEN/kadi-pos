@@ -53,6 +53,11 @@ import {
   PackageCheck
 } from 'lucide-react';
 import { OFFICIAL_APP_URL, buildQrImageUrl, openExternalLinkSafely } from '../../utils/remoteCatalog';
+import { compressImageFile } from '../../utils/imageUtils';
+import {
+  isNativeCameraPluginAvailable,
+  pickPhotoWithCapacitorCamera
+} from '../../utils/mobilePhotoPicker';
 import { saveOrShareFileToDevice } from '../../utils/fileExport';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { BluetoothScannerModal } from '../scanner/BluetoothScannerModal';
@@ -670,60 +675,40 @@ export const SettingsView: React.FC = () => {
     e.target.value = '';
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setLogoError(isAr ? 'الرجاء اختيار ملف صورة صالح (PNG, JPG, WEBP)' : 'Please choose a valid image file');
-      return;
+  const handleNativeLogoPick = async () => {
+    setLogoError(null);
+    try {
+      const compressed = await pickPhotoWithCapacitorCamera({
+        source: 'photos',
+        maxDim: 320,
+        quality: 0.78,
+        maxBytes: 62 * 1024
+      });
+      if (compressed) {
+        setStoreLogo(compressed);
+        updateSettings({ storeLogo: compressed });
+      }
+    } catch {
+      setLogoError(isAr ? 'تعذر اختيار الشعار من معرض الصور' : 'Could not pick logo from gallery');
     }
-    if (file.size > 8 * 1024 * 1024) {
-      setLogoError(isAr ? 'حجم الصورة كبير جداً (الحد الأقصى 8 ميغابايت)' : 'Image too large (max 8MB)');
-      e.target.value = '';
+  };
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      setLogoError(isAr ? 'حجم الصورة كبير جداً (الحد الأقصى 15 ميغابايت)' : 'Image too large (max 15MB)');
       return;
     }
     setLogoError(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const src = reader.result as string;
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 260;
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-        const targetW = Math.max(1, Math.round(img.width * scale));
-        const targetH = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.clearRect(0, 0, targetW, targetH);
-          ctx.drawImage(img, 0, 0, targetW, targetH);
-          let compressed = canvas.toDataURL('image/png');
-          // Protect Firestore 1MiB document budget if PNG transparency isn't small enough
-          if (compressed.length > 85_000) {
-            const whiteCanvas = document.createElement('canvas');
-            whiteCanvas.width = targetW;
-            whiteCanvas.height = targetH;
-            const wctx = whiteCanvas.getContext('2d');
-            if (wctx) {
-              wctx.fillStyle = '#FFFFFF';
-              wctx.fillRect(0, 0, targetW, targetH);
-              wctx.drawImage(img, 0, 0, targetW, targetH);
-              compressed = whiteCanvas.toDataURL('image/jpeg', 0.78);
-            }
-          }
-          setStoreLogo(compressed);
-          updateSettings({ storeLogo: compressed });
-        }
-      };
-      img.onerror = () => {
-        setLogoError(isAr ? 'تعذر قراءة الصورة المختارة' : 'Could not decode selected image');
-      };
-      img.src = src;
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    try {
+      const compressed = await compressImageFile(file, 320, 320, 0.78, 62 * 1024);
+      setStoreLogo(compressed);
+      updateSettings({ storeLogo: compressed });
+    } catch {
+      setLogoError(isAr ? 'تعذر قراءة الصورة المختارة (جرّب JPG أو PNG)' : 'Could not decode selected image');
+    }
   };
 
   const handleRemoveLogo = () => {
@@ -836,7 +821,15 @@ export const SettingsView: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2">
-              <label className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors">
+              <label
+                onClick={(e) => {
+                  if (isNativeCameraPluginAvailable()) {
+                    e.preventDefault();
+                    void handleNativeLogoPick();
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
                 <Upload className="w-3.5 h-3.5" />
                 <span>{storeLogo ? (isAr ? 'تغيير الشعار' : 'Change Logo') : (isAr ? 'رفع شعار' : 'Upload Logo')}</span>
                 <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />

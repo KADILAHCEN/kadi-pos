@@ -114,6 +114,7 @@ export function decodeCatalogFromHash(): SharedCatalogPayload | null {
 }
 
 export const OFFICIAL_APP_URL = 'https://kadi-pos.vercel.app';
+export const OFFICIAL_WEBSITE_URL = 'https://kadi-pos-website-v2.vercel.app';
 export const DEFAULT_APP_QR_IMAGE_URL =
   'https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=https://kadi-pos.vercel.app';
 
@@ -165,9 +166,13 @@ export function buildCatalogLink(
     // ignore storage quota
   }
 
-  let baseUrl = OFFICIAL_APP_URL;
+  let baseUrl = OFFICIAL_WEBSITE_URL;
   const savedPublicUrl = settings.publicAppUrl?.trim().replace(/\/+$/, '') || '';
-  if (savedPublicUrl && !savedPublicUrl.includes('kadi-pos-r433')) {
+  if (
+    savedPublicUrl &&
+    !savedPublicUrl.includes('kadi-pos-r433') &&
+    savedPublicUrl !== OFFICIAL_APP_URL
+  ) {
     baseUrl = savedPublicUrl;
   } else if (typeof window !== 'undefined' && window.location) {
     const origin = window.location.origin;
@@ -175,9 +180,10 @@ export function buildCatalogLink(
       origin.includes('localhost') ||
       origin.includes('127.0.0.1') ||
       origin.includes('run.app') ||
-      origin.includes('kadi-pos-r433');
+      origin.includes('kadi-pos-r433') ||
+      origin === OFFICIAL_APP_URL;
     if (!isLocalOrPreview && origin.startsWith('https://')) {
-      baseUrl = `${origin}${window.location.pathname}`;
+      baseUrl = `${origin}${window.location.pathname}`.replace(/\/+$/, '');
     }
   }
 

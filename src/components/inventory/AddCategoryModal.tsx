@@ -20,6 +20,10 @@ import {
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
 import { compressImageFile } from '../../utils/imageUtils';
+import {
+  isNativeCameraPluginAvailable,
+  pickPhotoWithCapacitorCamera
+} from '../../utils/mobilePhotoPicker';
 import { ProductCameraModal } from '../pos/ProductCameraModal';
 import { resolveProductImageUrl } from '../../utils/productImages';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
@@ -96,6 +100,38 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
     playSound('beep');
     setImageToast(isAr ? 'تم التقاط صورة الصنف بنجاح' : 'Category photo captured');
     setTimeout(() => setImageToast(null), 3000);
+  };
+
+  // Native Capacitor Camera / Gallery handler for Android APK
+  const handlePickDevicePhoto = async (source: 'photos' | 'camera') => {
+    if (isNativeCameraPluginAvailable()) {
+      try {
+        setIsProcessingImage(true);
+        const dataUrl = await pickPhotoWithCapacitorCamera({
+          source,
+          maxDim: 300,
+          quality: 0.65
+        });
+        if (dataUrl) {
+          setSelectedImage(dataUrl);
+          playSound('beep');
+          setImageToast(isAr ? 'تم تحميل صورة الصنف من الهاتف بنجاح' : 'Photo uploaded from phone');
+          setTimeout(() => setImageToast(null), 3000);
+        }
+      } catch {
+        setImageToast(isAr ? 'تعذر فتح معرض الصور أو الكاميرا' : 'Could not open gallery/camera');
+        setTimeout(() => setImageToast(null), 3000);
+      } finally {
+        setIsProcessingImage(false);
+      }
+      return;
+    }
+
+    if (source === 'camera') {
+      nativeCameraInputRef.current?.click();
+    } else {
+      galleryInputRef.current?.click();
+    }
   };
 
   // Handle image upload from Gallery or Phone Camera
@@ -389,7 +425,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                 {/* 2. Fast Mobile Shutter Camera */}
                 <button
                   type="button"
-                  onClick={() => nativeCameraInputRef.current?.click()}
+                  onClick={() => void handlePickDevicePhoto('camera')}
                   className="p-2.5 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95"
                   title={isAr ? 'التقاط فوري عبر تطبيق كاميرا الهاتف' : 'Instant phone camera'}
                 >
@@ -400,7 +436,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                 {/* 3. Phone Photo Gallery / Device Album */}
                 <button
                   type="button"
-                  onClick={() => galleryInputRef.current?.click()}
+                  onClick={() => void handlePickDevicePhoto('photos')}
                   className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 text-xs font-bold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95"
                   title={isAr ? 'اختيار صورة محفوظة في ألبوم الهاتف' : 'Choose from photo album'}
                 >

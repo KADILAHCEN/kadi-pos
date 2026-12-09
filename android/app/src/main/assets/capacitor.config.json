@@ -7,6 +7,7 @@
 		"hostname": "kadi-pos.vercel.app",
 		"allowNavigation": [
 			"kadi-pos.vercel.app",
+			"kadi-pos-website-v2.vercel.app",
 			"kadi-pos.firebaseapp.com",
 			"*.firebaseapp.com",
 			"*.googleapis.com",
