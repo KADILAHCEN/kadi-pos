@@ -49,7 +49,6 @@ import {
 } from '../types';
 import { resolveOrderPaymentStatus } from '../utils/invoiceArchive';
 import {
-  initialProducts,
   initialCategories,
   initialCustomers,
   initialCreditTransactions,
@@ -122,11 +121,14 @@ import {
   clearDeletedProductSnapshotFromKadiDB,
   type DeletedProductSnapshot,
   flushProductsDBWrites,
+  loadAllProductsFromProductsDB,
   loadDeletedProductSnapshotsFromKadiDB,
   recordDeletedProductSnapshotInKadiDB
 } from '../utils/productsDb';
 import {
+  isSupabaseAutoSyncEnabled,
   isSupabaseConfigured,
+  pushDeletedProductsBatchToSupabase,
   pushDeletedProductToSupabase,
   SUPABASE_AUTO_SYNC_INTERVAL_MS,
   syncProductsWithSupabase
@@ -149,10 +151,10 @@ import { getExpenseCategoryLabel, getLocalTodayYMD } from '../utils/expenses';
 import { addBatchFefo, deductStockFefo } from '../utils/fefoBatches';
 import { matchEntityByName } from '../utils/darijaVoiceParser';
 import {
-  isLegacyDefaultDemoProduct,
   isProductDeletedByTombstones,
+  isSyntheticOrDemoProduct,
   mergeProductTombstones,
-  splitOutLegacyDefaultDemoProducts
+  splitOutAllDemoAndSyntheticProducts
 } from '../utils/defaultProductsCleanup';
 
 const sanitizeCategoryImages = (cats: Category[]): Category[] =>
@@ -220,6 +222,7 @@ import {
   loadDeletedProductTombstones,
   loadKnownCloudProductIds,
   deleteProductFromFirestorePrimary,
+  deleteProductsBatchFromFirestorePrimary,
   fetchRemoteStoreOnce,
   loadLocalCloudBackup,
   loadMonthlyArchiveFromFirestore,
@@ -386,7 +389,7 @@ interface PosContextType {
     mode: 'merge' | 'append' | 'replace',
     newCategories?: { name: string; nameEn?: string; color?: string }[]
   ) => { added: number; updated: number; categoriesCreated: number };
-  seedLargeCatalogDemo: (count?: number) => void;
+  purgeDemoProducts: () => Promise<{ removedCount: number; remainingCount: number }>;
   stockMovements: StockMovement[];
   stocktakeHistory: StocktakeSessionRecord[];
   applyStocktakeSession: (
@@ -914,7 +917,7 @@ export type PosCatalogContextType = Pick<
   | 'addProductBatch'
   | 'unpackBoxProduct'
   | 'importProductsBulk'
-  | 'seedLargeCatalogDemo'
+  | 'purgeDemoProducts'
   | 'lowStockProducts'
   | 'criticalLowStockProducts'
   | 'expiringSoonProducts'
@@ -1918,24 +1921,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           isAppBootstrappedSync() || idbBootstrapped || hasAnyIDBData || hasAnyLocalBackupData;
 
         if (!isAlreadyInitialized) {
-          // Brand-new first run only: seed defaults once and lock bootstrap markers
-          const seededProducts = hydrateProductsWithImageVault(initialProducts, loadedVault);
-          const seedEntries = seededProducts
-            .filter((p) => Boolean(p && p.id && p.image))
-            .map((p) => ({
-              productId: p.id,
-              image: p.image,
-              updatedAt: p.updatedAt || Date.now()
-            }));
-          if (seedEntries.length > 0) {
-            const { nextVault, changed } = applyVaultUpsertInMemory(loadedVault, seedEntries);
-            if (changed) {
-              productImagesVaultRef.current = nextVault;
-              void saveProductImagesVault(nextVault);
-            }
-          }
-
-          setProducts(seededProducts);
+          // Brand-new first run: start with an empty product catalog (zero demo/seed products)
+          setProducts([]);
           setCategories(initialCategories);
           setOrders([]);
           setCustomers(initialCustomers);
@@ -1962,7 +1949,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.activityLogs);
           markAppBootstrappedSync();
 
-          void saveProductsToIndexedDB(seededProducts);
+          void saveProductsToIndexedDB([]);
           void saveCategoriesToIndexedDB(initialCategories);
           void saveOrdersToIndexedDB([]);
           void saveCustomersToIndexedDB(initialCustomers);
@@ -1985,12 +1972,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             resolvedProducts = localCloudBackup.products;
           }
 
-          // Strip any unwanted legacy default demo products and apply durable kadi_db + localStorage tombstones
+          // Strip any demo, seed, empty-name, or auto-ID (`prod-17948...`) products while preserving real items
           const { clean: nonDemoProducts, removed: removedDefaultProducts } =
-            splitOutLegacyDefaultDemoProducts(resolvedProducts);
+            splitOutAllDemoAndSyntheticProducts(resolvedProducts);
 
           if (removedDefaultProducts.length > 0) {
             const delTs = Date.now();
+            const removedSnaps: DeletedProductSnapshot[] = [];
             for (const rem of removedDefaultProducts) {
               if (!rem.id) continue;
               const snap: DeletedProductSnapshot = {
@@ -2000,15 +1988,19 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                 barcode: rem.barcode
               };
               deletedProductSnapshotsRef.current[rem.id] = snap;
+              removedSnaps.push(snap);
               recordDeletedProductTombstone(rem.id, rem.barcode);
               void recordDeletedProductSnapshotInKadiDB(snap, delTs);
-              if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-                void pushDeletedProductToSupabase(snap);
-              }
               if (rem.id in loadedVault) {
                 delete loadedVault[rem.id];
                 void purgeProductImageFromVault(rem.id, loadedVault);
               }
+            }
+            if (
+              removedSnaps.length > 0 &&
+              (typeof navigator === 'undefined' || navigator.onLine !== false)
+            ) {
+              void pushDeletedProductsBatchToSupabase(removedSnaps);
             }
           }
 
@@ -2221,9 +2213,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     void saveCategoriesToIndexedDB(categories);
   }, [categories]);
 
-  const seedLargeCatalogDemo = (_count: number = 0) => {
-    // Demo product seeding permanently disabled so default products are never injected.
-  };
 
   const addCategory = (catData: Omit<Category, 'id'>): Category => {
     const newCategory: Category = {
@@ -3552,6 +3541,95 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  const purgeDemoProducts = async (): Promise<{ removedCount: number; remainingCount: number }> => {
+    const dbSnapshot = await loadAllProductsFromProductsDB().catch(() => null);
+    const mergedMap = new Map<string, Product>();
+    for (const p of dbSnapshot || []) {
+      if (p && p.id) mergedMap.set(p.id, p);
+    }
+    for (const p of latestProductsRef.current) {
+      if (p && p.id) mergedMap.set(p.id, p);
+    }
+    const allKnown = Array.from(mergedMap.values());
+    const { clean, removed } = splitOutAllDemoAndSyntheticProducts(allKnown);
+    const remainingFromLive = latestProductsRef.current.filter((p) => !isSyntheticOrDemoProduct(p));
+    const finalClean = clean.length >= remainingFromLive.length ? clean : remainingFromLive;
+
+    if (removed.length === 0) {
+      return { removedCount: 0, remainingCount: finalClean.length };
+    }
+
+    const delTs = Date.now();
+    const removedIds: string[] = [];
+    const removedIdSet = new Set<string>();
+    const removedSnaps: DeletedProductSnapshot[] = [];
+    const nextVault = { ...productImagesVaultRef.current };
+    let vaultChanged = false;
+
+    for (const rem of removed) {
+      if (!rem.id) continue;
+      removedIds.push(rem.id);
+      removedIdSet.add(rem.id);
+      recordDeletedProductTombstone(rem.id, rem.barcode);
+      const snap: DeletedProductSnapshot = {
+        id: rem.id,
+        deletedAt: delTs,
+        name: rem.name || rem.id,
+        barcode: rem.barcode,
+        price: rem.price,
+        costPrice: rem.costPrice,
+        stock: rem.stock,
+        categoryId: rem.categoryId,
+        unitType: rem.unitType,
+        sku: rem.sku
+      };
+      deletedProductSnapshotsRef.current[rem.id] = snap;
+      removedSnaps.push(snap);
+      void recordDeletedProductSnapshotInKadiDB(snap, delTs);
+      if (rem.id in nextVault) {
+        delete nextVault[rem.id];
+        vaultChanged = true;
+        void purgeProductImageFromVault(rem.id, nextVault);
+      }
+    }
+
+    if (vaultChanged) {
+      productImagesVaultRef.current = nextVault;
+    }
+
+    if (cachedRemoteDocRef.current?.products) {
+      cachedRemoteDocRef.current = {
+        ...cachedRemoteDocRef.current,
+        products: cachedRemoteDocRef.current.products.filter((p) => !removedIdSet.has(p.id))
+      };
+    }
+
+    skipNextSupabaseAutoPushRef.current = true;
+    persistProductsNow(finalClean);
+    setProducts(finalClean);
+    saveKnownCloudProductIds(finalClean.map((p) => p.id));
+
+    const prevPublished = loadPublishedWebProductIds();
+    const filteredPub = prevPublished.filter((pid) => !removedIdSet.has(pid));
+    if (filteredPub.length !== prevPublished.length) {
+      const nextPublished = savePublishedWebProductIds(filteredPub);
+      setPublishedWebProductIds(nextPublished);
+      void syncWebCatalogWithProductsRef.current(finalClean, nextPublished);
+    }
+
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void pushDeletedProductsBatchToSupabase(removedSnaps);
+      if (auth.currentUser?.emailVerified) {
+        void deleteProductsBatchFromFirestorePrimary({
+          storeDocId: activeStoreDocIdRef.current,
+          productIds: removedIds
+        }).catch(() => {});
+      }
+    }
+
+    return { removedCount: removed.length, remainingCount: finalClean.length };
+  };
+
   const importProductsBulk = (
     items: Omit<Product, 'id'>[],
     mode: 'merge' | 'append' | 'replace',
@@ -3591,7 +3669,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (mode === 'replace') {
       const formatted: Product[] = items
-        .filter((it) => !isLegacyDefaultDemoProduct(it))
+        .filter((it) => !isSyntheticOrDemoProduct(it))
         .map((it, idx) => ({
           ...it,
           id: `prod-import-${timestamp}-${idx}`
@@ -8430,14 +8508,23 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   };
 
-  // Reset to Demo Data
+  // Reset Store Data (keeps deletion tombstones & never injects demo products)
   const resetToDemoData = () => {
     const prevSyncEnabled = cloudSyncEnabledRef.current;
+    let savedTombstones: string | null = null;
+    try {
+      savedTombstones = localStorage.getItem('kadi_pos_deleted_products_v1');
+    } catch {
+      savedTombstones = null;
+    }
     localStorage.clear();
+    if (savedTombstones) {
+      safeLocalStorageSet('kadi_pos_deleted_products_v1', savedTombstones);
+    }
     stopSecuritySiren();
     setIsSirenActive(false);
 
-    setProducts(initialProducts);
+    setProducts([]);
     setCategories(initialCategories);
     setCustomers(initialCustomers);
     void saveCustomersToIndexedDB(initialCustomers);
@@ -8481,7 +8568,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setDailyVisitorsByDate({});
     setShopEarRequests([]);
 
-    persistProductsNow(initialProducts);
+    persistProductsNow([]);
     void saveCategoriesToIndexedDB(initialCategories);
     void saveOrdersToIndexedDB([]);
     safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(initialCategories));
@@ -8882,7 +8969,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         isFullStoreBackup
           ? normalizedImported
           : hydrateProductsWithImageVault(normalizedImported, nextVault)
-      ).filter((p) => !isLegacyDefaultDemoProduct(p));
+      ).filter((p) => !isSyntheticOrDemoProduct(p));
 
       if (isFullStoreBackup) {
         clearAllDeletionTombstones();
@@ -9677,7 +9764,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           updatedAt: nowMs
         };
       });
-      const filteredNextProducts = nextProducts.filter((p) => !isLegacyDefaultDemoProduct(p));
+      const filteredNextProducts = nextProducts.filter((p) => !isSyntheticOrDemoProduct(p));
       const nextIds = new Set(filteredNextProducts.map((p) => p.id));
       latestProductsRef.current.forEach((oldProd) => {
         if (oldProd && oldProd.id && !nextIds.has(oldProd.id)) {
@@ -10283,7 +10370,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         deletedProductSnapshotsRef.current
       );
       const filtered = remoteProds.filter(
-        (p) => !isLegacyDefaultDemoProduct(p) && !isProductDeletedByTombstones(p, tombstones)
+        (p) => !isSyntheticOrDemoProduct(p) && !isProductDeletedByTombstones(p, tombstones)
       );
 
       // Update local image vault from Firestore product photos when newer/present
@@ -10332,6 +10419,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const bootFirestoreProductsFirst = async () => {
       try {
+        const bootTombstones = mergeProductTombstones(
+          loadDeletedProductTombstones(),
+          deletedProductSnapshotsRef.current
+        );
+        const migratedKey = `kadi_firestore_products_migrated_v1_${targetStoreDocId}`;
+        let alreadyMigratedParent = false;
+        try {
+          alreadyMigratedParent = localStorage.getItem(migratedKey) === '1';
+        } catch {
+          alreadyMigratedParent = false;
+        }
+
         // Resolve authoritative store owner UID (e.g. from parent doc or authenticated user)
         let ownerUidForQuery = cachedRemoteDocRef.current?.ownerUid || firebaseUser.uid;
         let legacyParentProducts: Product[] = [];
@@ -10342,8 +10441,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           if (parentDoc.ownerUid) {
             ownerUidForQuery = parentDoc.ownerUid;
           }
-          if (Array.isArray(parentDoc.products)) {
-            legacyParentProducts = parentDoc.products.filter((p) => !isLegacyDefaultDemoProduct(p));
+          if (!alreadyMigratedParent && Array.isArray(parentDoc.products)) {
+            legacyParentProducts = parentDoc.products.filter(
+              (p) => !isSyntheticOrDemoProduct(p) && !isProductDeletedByTombstones(p, bootTombstones)
+            );
           }
         }
 
@@ -10357,20 +10458,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         firestorePrimaryProductsReadyRef.current = true;
 
         if (firestoreProducts.length > 0) {
+          safeLocalStorageSet(migratedKey, '1');
           applyAuthoritativeFirestoreProducts(firestoreProducts);
           setCloudLastSyncedAtIso(new Date().toISOString());
           setCloudSyncError(null);
-        } else {
+        } else if (!alreadyMigratedParent) {
           // One-time seed migration from existing local/legacy catalog into primary subcollection
           const candidateSeedMap = new Map<string, Product>();
           legacyParentProducts.forEach((p) => candidateSeedMap.set(p.id, p));
           latestProductsRef.current
-            .filter((p) => !isLegacyDefaultDemoProduct(p))
+            .filter((p) => !isSyntheticOrDemoProduct(p) && !isProductDeletedByTombstones(p, bootTombstones))
             .forEach((p) => candidateSeedMap.set(p.id, p));
           const seedList = hydrateProductsWithImageVault(
             Array.from(candidateSeedMap.values()),
             productImagesVaultRef.current
           );
+          safeLocalStorageSet(migratedKey, '1');
           if (seedList.length > 0) {
             await syncProductsBatchToFirestore({
               user: firebaseUser,
@@ -10492,12 +10595,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           return;
         }
 
-        // Auto-purge the 2 unwanted legacy default demo products if present in Firestore without touching real user products
+        // Auto-purge demo/synthetic/auto-ID products if present in Firestore without touching real user products
         const remoteDemoProducts = remoteDoc.products.filter((rp) =>
-          isLegacyDefaultDemoProduct(rp)
+          isSyntheticOrDemoProduct(rp)
         );
         if (remoteDemoProducts.length > 0) {
           const delTs = Date.now();
+          const demoSnaps: DeletedProductSnapshot[] = [];
+          const demoIds: string[] = [];
           for (const remDemo of remoteDemoProducts) {
             if (!remDemo.id) continue;
             const snap: DeletedProductSnapshot = {
@@ -10507,10 +10612,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               barcode: remDemo.barcode
             };
             deletedProductSnapshotsRef.current[remDemo.id] = snap;
+            demoSnaps.push(snap);
+            demoIds.push(remDemo.id);
             recordDeletedProductTombstone(remDemo.id, remDemo.barcode);
             void recordDeletedProductSnapshotInKadiDB(snap, delTs);
-            if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-              void pushDeletedProductToSupabase(snap);
+          }
+          if (demoSnaps.length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+            void pushDeletedProductsBatchToSupabase(demoSnaps);
+            if (firebaseUser?.emailVerified) {
+              void deleteProductsBatchFromFirestorePrimary({
+                storeDocId: activeStoreDocIdRef.current,
+                productIds: demoIds
+              }).catch(() => {});
             }
           }
         }
@@ -11635,7 +11748,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
           const res = await syncProductsWithSupabase({
             localProducts: latestProductsRef.current.filter(
-              (p) => !isLegacyDefaultDemoProduct(p)
+              (p) => !isSyntheticOrDemoProduct(p)
             ),
             localDeletedMap: combinedDeletedMap
           });
@@ -11659,7 +11772,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
           // Hydrate & save merged catalog into `kadi_db` + React state when changed
           const cleanMergedFromSupabase = res.mergedProducts.filter(
-            (p) => !isLegacyDefaultDemoProduct(p)
+            (p) => !isSyntheticOrDemoProduct(p)
           );
           const nextHydrated = hydrateProductsWithImageVault(
             cleanMergedFromSupabase,
@@ -11730,9 +11843,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     []
   );
 
-  // Automatic Supabase sync: initial hydrate sync + strict 30-second interval + online reconnect
+  // Automatic Supabase sync: runs ONLY when explicitly enabled via custom env or merchant opt-in
   useEffect(() => {
-    if (!productsHydrated || !isSupabaseConfigured()) return;
+    if (!productsHydrated || !isSupabaseAutoSyncEnabled()) return;
 
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
       void syncSupabaseNow({ silent: true });
@@ -11755,9 +11868,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [productsHydrated, syncSupabaseNow]);
 
-  // Quick debounced push when local catalog changes while online
+  // Quick debounced push when local catalog changes while online (only if Supabase auto-sync is enabled)
   useEffect(() => {
-    if (!productsHydrated || !isSupabaseConfigured()) return;
+    if (!productsHydrated || !isSupabaseAutoSyncEnabled()) return;
     if (skipNextSupabaseAutoPushRef.current) {
       skipNextSupabaseAutoPushRef.current = false;
       return;
@@ -12332,7 +12445,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addProductBatch,
     unpackBoxProduct,
     importProductsBulk,
-    seedLargeCatalogDemo,
+    purgeDemoProducts,
     applyStocktakeSession,
     requestNotificationPermission,
     dismissLowStockToast,
@@ -12490,7 +12603,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addProductBatch,
     unpackBoxProduct,
     importProductsBulk,
-    seedLargeCatalogDemo,
+    purgeDemoProducts,
     applyStocktakeSession,
     requestNotificationPermission,
     dismissLowStockToast,
@@ -12649,7 +12762,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addProductBatch: (...args: Parameters<PosContextType['addProductBatch']>) => liveActionsRef.current.addProductBatch(...args),
       unpackBoxProduct: (...args: Parameters<PosContextType['unpackBoxProduct']>) => liveActionsRef.current.unpackBoxProduct(...args),
       importProductsBulk: (...args: Parameters<PosContextType['importProductsBulk']>) => liveActionsRef.current.importProductsBulk(...args),
-      seedLargeCatalogDemo: (...args: Parameters<PosContextType['seedLargeCatalogDemo']>) => liveActionsRef.current.seedLargeCatalogDemo(...args),
+      purgeDemoProducts: () => liveActionsRef.current.purgeDemoProducts(),
       applyStocktakeSession: (...args: Parameters<PosContextType['applyStocktakeSession']>) => liveActionsRef.current.applyStocktakeSession(...args),
       requestNotificationPermission: () => liveActionsRef.current.requestNotificationPermission(),
       dismissLowStockToast: (...args: Parameters<PosContextType['dismissLowStockToast']>) => liveActionsRef.current.dismissLowStockToast(...args),
@@ -12846,7 +12959,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addProductBatch: stableActions.addProductBatch,
       unpackBoxProduct: stableActions.unpackBoxProduct,
       importProductsBulk: stableActions.importProductsBulk,
-      seedLargeCatalogDemo: stableActions.seedLargeCatalogDemo,
+      purgeDemoProducts: stableActions.purgeDemoProducts,
       lowStockProducts,
       criticalLowStockProducts,
       expiringSoonProducts,

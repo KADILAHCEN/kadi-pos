@@ -60,18 +60,22 @@ import {
   DEFAULT_SUPABASE_URL,
   formatSupabaseSyncError,
   getSupabaseClient,
+  isSupabaseAutoSyncEnabled,
   isSupabaseConfigured,
   mapProductToSupabaseRow,
   mapSupabaseRowToProduct,
   mergeLocalAndSupabaseProducts,
   resetSupabaseSyncStateForTests,
+  setSupabaseAutoSyncEnabled,
   SUPABASE_AUTO_SYNC_INTERVAL_MS,
   SUPABASE_PRODUCTS_TABLE
 } from '../supabaseSync';
 import {
   isLegacyDefaultDemoProduct,
   isProductDeletedByTombstones,
+  isSyntheticOrDemoProduct,
   mergeProductTombstones,
+  splitOutAllDemoAndSyntheticProducts,
   splitOutLegacyDefaultDemoProducts
 } from '../defaultProductsCleanup';
 import { generate2000MoroccanProducts } from '../catalogGenerator';
@@ -3338,6 +3342,93 @@ describe('Default Demo Product Removal, Non-Resurrection After Deletion & Firest
     expect(merged.mergedProducts.map((p) => p.id)).toEqual(['user-real-1']);
     expect(merged.deletedToPush.map((d) => d.id).sort()).toEqual(['sup-demo-1', 'sup-demo-2']);
     expect(merged.newlyDeletedIds.sort()).toEqual(['sup-demo-1', 'sup-demo-2']);
+  });
+
+  it('catches auto-ID prod-17948... & demo products while strictly preserving real user-added products with prod-* IDs', () => {
+    const autoIdNamed = makeProduct({ id: 'prod-17948123456', name: 'prod-17948123456', price: 0 });
+    const emptyName = makeProduct({ id: 'prod-17948999', name: '   ', price: 10 });
+    const demoLabel = makeProduct({ id: 'prod-17948000', name: 'منتج تجريبي 1', price: 15 });
+    const demoId = makeProduct({ id: 'prod-demo-99', name: 'شاي عادي', price: 12 });
+    const realMerchant1 = makeProduct({ id: 'prod-17948123457', name: 'أتاي السبع 200غ', price: 18 });
+    const realMerchant2 = makeProduct({ id: 'prod-1796800001', name: 'كوكا كولا 1 لتر', price: 10 });
+
+    expect(isSyntheticOrDemoProduct(autoIdNamed)).toBe(true);
+    expect(isSyntheticOrDemoProduct(emptyName)).toBe(true);
+    expect(isSyntheticOrDemoProduct(demoLabel)).toBe(true);
+    expect(isSyntheticOrDemoProduct(demoId)).toBe(true);
+
+    // Real user products (even when ID starts with prod-17948... or prod-1796...) MUST NEVER be matched
+    expect(isSyntheticOrDemoProduct(realMerchant1)).toBe(false);
+    expect(isSyntheticOrDemoProduct(realMerchant2)).toBe(false);
+
+    const split = splitOutAllDemoAndSyntheticProducts([
+      autoIdNamed,
+      realMerchant1,
+      emptyName,
+      demoLabel,
+      demoId,
+      realMerchant2
+    ]);
+    expect(split.clean.map((p) => p.id)).toEqual(['prod-17948123457', 'prod-1796800001']);
+    expect(split.removed.map((p) => p.id)).toEqual([
+      'prod-17948123456',
+      'prod-17948999',
+      'prod-17948000',
+      'prod-demo-99'
+    ]);
+  });
+
+  it('never fabricates name=id or Date.now() timestamp in Supabase rows and never resurrects deleted items', () => {
+    // 1. Nameless Supabase row MUST NOT fabricate `name: "prod-17948..."`
+    const namelessRow = mapSupabaseRowToProduct({
+      id: 'prod-17948777',
+      name: '',
+      price: 5,
+      deleted: false
+    });
+    expect(namelessRow.product).toBeNull();
+    expect(namelessRow.deleted).toBe(false);
+
+    // 2. Row without updated_at keeps updatedAt=0 (NOT Date.now()) so local delete tombstones always win
+    const noTimestampRow = mapSupabaseRowToProduct({
+      id: 'sup-real-old',
+      name: 'قهوة قديمة',
+      price: 25,
+      deleted: false
+    });
+    expect(noTimestampRow.product?.updatedAt).toBe(0);
+
+    const realLocal = makeProduct({ id: 'prod-1796800002', name: 'دقيق الفينو 5 كغ', price: 45, updatedAt: 5000 });
+    const merged = mergeLocalAndSupabaseProducts({
+      localProducts: [realLocal],
+      remoteRows: [
+        { id: 'prod-17948777', name: '', price: 0, deleted: false },
+        { id: 'prod-17948888', name: 'prod-17948888', price: 0, deleted: false },
+        { id: 'sup-real-old', name: 'قهوة قديمة', price: 25, deleted: false } // no updated_at!
+      ],
+      localDeletedMap: {
+        'sup-real-old': { id: 'sup-real-old', deletedAt: 1000, name: 'قهوة قديمة' }
+      }
+    });
+
+    // Only the real merchant product remains; nameless, auto-ID, and locally deleted items never appear or resurrect
+    expect(merged.mergedProducts.map((p) => p.id)).toEqual(['prod-1796800002']);
+    expect(merged.clearedLocalDeletedIds).toEqual([]);
+    expect(merged.deletedToPush.map((d) => d.id).sort()).toEqual([
+      'prod-17948777',
+      'prod-17948888',
+      'sup-real-old'
+    ]);
+  });
+
+  it('disables unsolicited shared Supabase background auto-sync by default until explicitly opted in', () => {
+    setSupabaseAutoSyncEnabled(false);
+    expect(isSupabaseConfigured()).toBe(true);
+    expect(isSupabaseAutoSyncEnabled()).toBe(false);
+    setSupabaseAutoSyncEnabled(true);
+    expect(isSupabaseAutoSyncEnabled()).toBe(true);
+    setSupabaseAutoSyncEnabled(false);
+    expect(isSupabaseAutoSyncEnabled()).toBe(false);
   });
 });
 

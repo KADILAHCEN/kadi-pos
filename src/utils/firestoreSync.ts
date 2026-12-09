@@ -37,7 +37,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { safeLocalStorageSet } from './storage';
 import { RemiseBoxData, RemiseHistoryEntry, RemiseWallet } from './remiseVault';
-import { isLegacyDefaultDemoProduct, mergeProductTombstones } from './defaultProductsCleanup';
+import { isSyntheticOrDemoProduct, mergeProductTombstones } from './defaultProductsCleanup';
 
 export const FIRESTORE_COLLECTION = 'kadi_pos';
 export const FIRESTORE_STORE_DOC_ID = 'store';
@@ -999,14 +999,14 @@ export function mergePosStoreData(
   // 1. Merge Products by ID (respecting both local deletions, remote deletions & legacy demo purge)
   const localProductMap = new Map<string, Product>();
   local.products.forEach((p) => {
-    if (!isLegacyDefaultDemoProduct(p)) {
+    if (!isSyntheticOrDemoProduct(p)) {
       localProductMap.set(p.id, p);
     }
   });
 
   const remoteProductMap = new Map<string, Product>();
   remote.products.forEach((p) => {
-    if (!isLegacyDefaultDemoProduct(p)) {
+    if (!isSyntheticOrDemoProduct(p)) {
       remoteProductMap.set(p.id, p);
     }
   });
@@ -1014,7 +1014,7 @@ export function mergePosStoreData(
   const mergedProductsMap = new Map<string, Product>();
 
   remote.products.forEach((rp) => {
-    if (isLegacyDefaultDemoProduct(rp)) {
+    if (isSyntheticOrDemoProduct(rp)) {
       return;
     }
     const cleanBc = (rp.barcode || '').trim().toLowerCase();
@@ -1050,7 +1050,7 @@ export function mergePosStoreData(
     remote.products.length >= 200 || remote.products.length === 0;
 
   local.products.forEach((lp) => {
-    if (isLegacyDefaultDemoProduct(lp)) return;
+    if (isSyntheticOrDemoProduct(lp)) return;
     if (mergedProductsMap.has(lp.id) || remoteProductMap.has(lp.id)) return;
 
     const cleanBc = (lp.barcode || '').trim().toLowerCase();
@@ -1716,7 +1716,7 @@ export async function pushMergedStoreToFirestore(params: {
             })
           : {
               ...localPayload,
-              products: localPayload.products.filter((p) => !isLegacyDefaultDemoProduct(p))
+              products: localPayload.products.filter((p) => !isSyntheticOrDemoProduct(p))
             };
 
       const nowMs = Date.now();
@@ -2347,7 +2347,7 @@ export async function loadProductsFromFirestorePrimary(params: {
     const items: Product[] = [];
     snap.docs.forEach((d) => {
       const parsed = parseFirestoreProductDoc(d.data() as Record<string, unknown>, d.id);
-      if (parsed && !isLegacyDefaultDemoProduct(parsed)) {
+      if (parsed && !isSyntheticOrDemoProduct(parsed)) {
         items.push(parsed);
       }
     });
@@ -2383,7 +2383,7 @@ export function subscribeProductsSubcollection(params: {
       const items: Product[] = [];
       snapshot.docs.forEach((d) => {
         const parsed = parseFirestoreProductDoc(d.data() as Record<string, unknown>, d.id);
-        if (parsed && !isLegacyDefaultDemoProduct(parsed)) {
+        if (parsed && !isSyntheticOrDemoProduct(parsed)) {
           items.push(parsed);
         }
       });
@@ -2488,7 +2488,7 @@ export async function syncProductsBatchToFirestore(params: {
     });
 
     const filtered = params.products
-      .filter((p) => !isLegacyDefaultDemoProduct(p))
+      .filter((p) => !isSyntheticOrDemoProduct(p))
       .slice(0, 2500);
 
     let saved = 0;
@@ -2532,6 +2532,34 @@ export async function deleteProductFromFirestorePrimary(params: {
     await deleteDoc(doc(db, FIRESTORE_COLLECTION, targetDocId, 'products', safeId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, targetPath);
+  }
+}
+
+export async function deleteProductsBatchFromFirestorePrimary(params: {
+  storeDocId: string;
+  productIds: string[];
+}): Promise<number> {
+  if (!params.productIds || params.productIds.length === 0) return 0;
+  const targetDocId = isValidStoreDocIdString(params.storeDocId)
+    ? params.storeDocId
+    : FIRESTORE_STORE_DOC_ID;
+  const targetColPath = `${FIRESTORE_COLLECTION}/${targetDocId}/products`;
+  try {
+    let deleted = 0;
+    const CHUNK = 350;
+    for (let i = 0; i < params.productIds.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      const slice = params.productIds.slice(i, i + CHUNK);
+      slice.forEach((rawId) => {
+        const safeId = normalizeProductDocId(rawId);
+        batch.delete(doc(db, FIRESTORE_COLLECTION, targetDocId, 'products', safeId));
+        deleted++;
+      });
+      await batch.commit();
+    }
+    return deleted;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, targetColPath);
   }
 }
 

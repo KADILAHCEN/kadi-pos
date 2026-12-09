@@ -9,6 +9,7 @@ import {
 } from 'firebase/database';
 import { activeFirebaseConfig, getFirebaseApp } from '../firebase';
 import { safeLocalStorageSet } from './storage';
+import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
 
 export type BranchKey = 'sefrou' | 'branche2' | 'branche3';
 
@@ -437,9 +438,12 @@ function normalizeRtdbProducts(
   Object.entries(rawProducts as Record<string, unknown>).forEach(([id, val]) => {
     if (!val || typeof val !== 'object') return;
     const item = val as Partial<BranchProductItem>;
+    const cleanName = typeof item.name === 'string' ? item.name.trim() : '';
+    const cleanId = item.id || id;
+    if (!cleanName || isSyntheticOrDemoProduct({ id: cleanId, name: cleanName })) return;
     out[id] = {
-      id: item.id || id,
-      name: typeof item.name === 'string' && item.name.trim() ? item.name : id,
+      id: cleanId,
+      name: cleanName,
       stock: typeof item.stock === 'number' && Number.isFinite(item.stock) ? Math.max(0, item.stock) : 0,
       initialStock: typeof item.initialStock === 'number' ? item.initialStock : 0,
       updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
@@ -543,9 +547,19 @@ export function subscribeBranchData(
       (snap) => {
         if (!active) return;
         if (!snap.exists()) {
-          // Seed initial products into RTDB path branches/{branchKey}/products
-          const seedMap = current.products || buildDefaultProductsMap();
-          void set(productsRef, seedMap)
+          const existingProducts = current.products && Object.keys(current.products).length > 0
+            ? current.products
+            : null;
+          if (!existingProducts) {
+            onSyncState({
+              mode: 'rtdb',
+              rtdbConnected: true,
+              rtdbUrl,
+              error: null
+            });
+            return;
+          }
+          void set(productsRef, existingProducts)
             .then(() => {
               if (!active) return;
               onSyncState({

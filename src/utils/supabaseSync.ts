@@ -20,10 +20,11 @@ import {
   MAX_PRODUCT_IMAGE_DIM
 } from './imageUtils';
 import { resolveProductImageUrl } from './productImages';
-import { isLegacyDefaultDemoProduct } from './defaultProductsCleanup';
+import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
 
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_AUTO_SYNC_INTERVAL_MS = 30_000;
+export const SUPABASE_AUTO_SYNC_OPT_IN_KEY = 'kadi_supabase_auto_sync_v1';
 
 export type DeletedProductInput = Record<string, DeletedProductSnapshot | number>;
 
@@ -76,6 +77,38 @@ function getSupabaseConfig(): { url: string; key: string } {
 export function isSupabaseConfigured(): boolean {
   const { url, key } = getSupabaseConfig();
   return Boolean(url && /^https?:\/\//i.test(url) && key);
+}
+
+/**
+ * Automatic 30s background polling of the shared Supabase table only runs when
+ * a private custom VITE_SUPABASE_URL (different from DEFAULT_SUPABASE_URL) is configured
+ * or the merchant explicitly enabled Supabase sync.
+ */
+export function isSupabaseAutoSyncEnabled(): boolean {
+  if (!isSupabaseConfigured()) return false;
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const rawEnvUrl = String(env?.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  if (rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) && rawEnvUrl !== DEFAULT_SUPABASE_URL) {
+    return true;
+  }
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(SUPABASE_AUTO_SYNC_OPT_IN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setSupabaseAutoSyncEnabled(enabled: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (enabled) {
+      localStorage.setItem(SUPABASE_AUTO_SYNC_OPT_IN_KEY, '1');
+    } else {
+      localStorage.removeItem(SUPABASE_AUTO_SYNC_OPT_IN_KEY);
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export function getSupabaseClient(): SupabaseClient | null {
@@ -176,14 +209,14 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
   );
 
   const name = String(row.name ?? '').trim();
-  if (!name && deleted) {
-    return { product: null, deleted: true, updatedAt };
+  if (!name) {
+    return { product: null, deleted, updatedAt };
   }
 
   const product: Product = {
     id,
-    name: name || id,
-    nameEn: String(row.name_en ?? row.nameEn ?? name ?? id),
+    name,
+    nameEn: String(row.name_en ?? row.nameEn ?? name),
     sku: String(row.sku ?? ''),
     barcode: String(row.barcode ?? ''),
     categoryId: String(row.category_id ?? row.categoryId ?? row.category ?? 'cat-1'),
@@ -209,10 +242,10 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
     ...(typeof row.needs_price_setup === 'boolean' || typeof row.needsPriceSetup === 'boolean'
       ? { needsPriceSetup: Boolean(row.needs_price_setup ?? row.needsPriceSetup) }
       : {}),
-    updatedAt: updatedAt || Date.now()
+    updatedAt
   };
 
-  return { product, deleted, updatedAt: product.updatedAt || 0 };
+  return { product, deleted, updatedAt };
 }
 
 export function mapProductToSupabaseRow(
@@ -323,7 +356,7 @@ export function mergeLocalAndSupabaseProducts(params: {
 } {
   const localMap = new Map<string, Product>();
   for (const prod of params.localProducts) {
-    if (prod && typeof prod === 'object' && prod.id && !isLegacyDefaultDemoProduct(prod)) {
+    if (prod && typeof prod === 'object' && prod.id && !isSyntheticOrDemoProduct(prod)) {
       localMap.set(prod.id, prod);
     }
   }
@@ -349,13 +382,16 @@ export function mergeLocalAndSupabaseProducts(params: {
     const id = String(raw?.id ?? parsed.product?.id ?? '').trim();
     if (!id) continue;
 
-    if (parsed.product && isLegacyDefaultDemoProduct(parsed.product)) {
+    if (
+      (parsed.product && isSyntheticOrDemoProduct(parsed.product)) ||
+      (!parsed.product && !parsed.deleted)
+    ) {
       if (!parsed.deleted) {
         legacyDemoToSoftDelete.set(id, {
           id,
           deletedAt: Date.now(),
-          name: parsed.product.name,
-          barcode: parsed.product.barcode
+          name: parsed.product?.name || id,
+          barcode: parsed.product?.barcode
         });
       }
       remoteActive.delete(id);
@@ -416,7 +452,7 @@ export function mergeLocalAndSupabaseProducts(params: {
 
     // 2. Check local soft delete tombstone
     if (localDel && localDelTs >= localProdTs) {
-      if (remProd && remProdTs > localDelTs) {
+      if (remProd && remProdTs > 0 && remProdTs > localDelTs && !isSyntheticOrDemoProduct(remProd)) {
         // Remote edit happened strictly after local delete -> resurrect
         clearedLocalDeletedIds.push(id);
       } else {
@@ -619,6 +655,33 @@ export async function pushDeletedProductToSupabase(
     }
   ]);
   return { success: res.ok, error: res.error };
+}
+
+export async function pushDeletedProductsBatchToSupabase(
+  snapshots: DeletedProductSnapshot[]
+): Promise<{ success: boolean; pushed: number; error?: string }> {
+  if (!snapshots || snapshots.length === 0) {
+    return { success: true, pushed: 0 };
+  }
+  const client = getSupabaseClient();
+  if (!client || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return { success: false, pushed: 0, error: 'offline' };
+  }
+  const CHUNK_SIZE = 40;
+  let pushed = 0;
+  for (let i = 0; i < snapshots.length; i += CHUNK_SIZE) {
+    const chunk = snapshots.slice(i, i + CHUNK_SIZE).map((snap) => ({
+      product: snap,
+      deleted: true,
+      updatedAtMs: snap.deletedAt || Date.now()
+    }));
+    const res = await adaptiveUpsertChunk(client, chunk);
+    if (!res.ok) {
+      return { success: false, pushed, error: res.error };
+    }
+    pushed += chunk.length;
+  }
+  return { success: true, pushed };
 }
 
 export async function syncProductsWithSupabase(params: {

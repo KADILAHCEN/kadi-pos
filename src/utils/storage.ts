@@ -34,7 +34,7 @@ import {
   setProductsDBMeta
 } from './productsDb';
 import {
-  isLegacyDefaultDemoProduct,
+  isSyntheticOrDemoProduct,
   isProductDeletedByTombstones,
   mergeProductTombstones,
   type MinimalDeletedProductTombstoneMap
@@ -564,7 +564,7 @@ export async function migrateLegacyProductsIntoProductsDB(params?: {
 
   const filteredCombined: Product[] = [];
   for (const prod of combined) {
-    if (isLegacyDefaultDemoProduct(prod)) {
+    if (isSyntheticOrDemoProduct(prod)) {
       void recordDeletedProductSnapshotInKadiDB(prod, Date.now());
       continue;
     }

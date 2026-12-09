@@ -161,6 +161,7 @@ export const InventoryView: React.FC = () => {
     restoreCompleteBackupFile,
     supabaseSyncState,
     syncSupabaseNow,
+    purgeDemoProducts,
     currencySymbol,
     language
   } = usePos();
@@ -244,6 +245,7 @@ export const InventoryView: React.FC = () => {
   const [selectedProductForAdjust, setSelectedProductForAdjust] = useState<Product | null>(null);
   const [productToast, setProductToast] = useState<string | null>(null);
   const [isRestoringInventoryBackup, setIsRestoringInventoryBackup] = useState(false);
+  const [isPurgingDemoProducts, setIsPurgingDemoProducts] = useState(false);
   const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
   const [showMobileTools, setShowMobileTools] = useState(false);
   const [priceLabelQueueIds, setPriceLabelQueueIds] = useState<string[]>(() => loadPriceLabelQueue());
@@ -1168,7 +1170,7 @@ export const InventoryView: React.FC = () => {
                     ? `مزامنة فورية مع Supabase kadi_products (آخر مزامنة: ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString('ar-MA')})`
                     : `Sync now with Supabase kadi_products (Last: ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString()})`
                   : isAr
-                  ? 'مزامنة فورية للسلع والصور مع Supabase (تعمل تلقائياً كل 30 ثانية)'
+                  ? 'مزامنة فورية للسلع والصور مع Supabase'
                   : 'Sync products & photos with Supabase now'
               }
             >
@@ -1314,6 +1316,50 @@ export const InventoryView: React.FC = () => {
 
             {/* Filter toolbar */}
             <div className="p-2 sm:px-2.5 sm:py-2 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5 sm:gap-2 bg-slate-50/50 dark:bg-slate-900/50">
+              <button
+                type="button"
+                disabled={isPurgingDemoProducts}
+                onClick={async () => {
+                  if (isPurgingDemoProducts) return;
+                  setIsPurgingDemoProducts(true);
+                  try {
+                    const res = await purgeDemoProducts();
+                    if (res.removedCount > 0) {
+                      setProductToast(
+                        isAr
+                          ? `✅ تم مسح ${res.removedCount} منتج تجريبي نهائياً ولن يعود (تم الاحتفاظ بـ ${res.remainingCount} منتج حقيقي)`
+                          : `✅ Permanently deleted ${res.removedCount} demo product(s); kept ${res.remainingCount} real product(s)`
+                      );
+                    } else {
+                      setProductToast(
+                        isAr
+                          ? `✅ لا توجد أي منتجات تجريبية — جميع منتجاتك (${res.remainingCount}) محفوظة`
+                          : `✅ No demo products found — all ${res.remainingCount} real product(s) preserved`
+                      );
+                    }
+                  } finally {
+                    setIsPurgingDemoProducts(false);
+                    setTimeout(() => setProductToast(null), 5000);
+                  }
+                }}
+                className="px-3 py-1.5 min-h-[34px] text-xs leading-tight font-black rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 transition-colors flex items-center gap-1.5 shadow-2xs shrink-0 whitespace-nowrap disabled:opacity-60"
+                title={
+                  isAr
+                    ? 'مسح نهائي لكل المنتجات التجريبية والوهمية (مثل prod-17948...) دون المساس بمنتجاتك الحقيقية'
+                    : 'Permanently delete all demo/auto-generated products without touching real products'
+                }
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isPurgingDemoProducts
+                    ? isAr
+                      ? 'جاري المسح...'
+                      : 'Clearing...'
+                    : isAr
+                    ? 'مسح كل المنتجات التجريبية'
+                    : 'Clear All Demo Products'}
+                </span>
+              </button>
 
               {/* Category filter */}
               <select

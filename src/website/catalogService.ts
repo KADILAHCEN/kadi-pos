@@ -19,7 +19,7 @@ import {
   StorefrontProduct,
   StorefrontUnitType
 } from './types';
-import { isLegacyDefaultDemoProduct } from '../utils/defaultProductsCleanup';
+import { isSyntheticOrDemoProduct } from '../utils/defaultProductsCleanup';
 
 const KADI_POS_COLLECTION = 'kadi_pos';
 const PUBLIC_CATALOG_COLLECTION = 'public_catalog';
@@ -77,7 +77,7 @@ function mapRawProducts(rawProducts: unknown): StorefrontProduct[] {
     const id = typeof p.id === 'string' ? p.id.trim().slice(0, 128) : '';
     const name = typeof p.name === 'string' ? p.name.trim().slice(0, 160) : '';
     const nameEn = typeof p.nameEn === 'string' ? p.nameEn.trim().slice(0, 160) : '';
-    if (!id || !name || isLegacyDefaultDemoProduct({ name, nameEn })) continue;
+    if (!id || !name || isSyntheticOrDemoProduct({ id, name, nameEn })) continue;
 
     const priceNum = Number(p.price);
     const stockNum = Number(p.stock);
@@ -409,7 +409,7 @@ export function subscribePublicStorefrontCatalog(
  */
 function compactCatalogProductsForPublish(products: StorefrontProduct[]): StorefrontProduct[] {
   const sanitized = products
-    .filter((p) => !isLegacyDefaultDemoProduct(p))
+    .filter((p) => !isSyntheticOrDemoProduct(p))
     .slice(0, 2500)
     .map((p) => {
     const out: Record<string, unknown> = {

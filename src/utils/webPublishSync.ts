@@ -8,7 +8,7 @@ import {
 } from './remoteCatalog';
 import { publishCatalogSnapshot, resolveCurrencyLabel } from '../website/catalogService';
 import { StorefrontCatalog, StorefrontProduct } from '../website/types';
-import { isLegacyDefaultDemoProduct } from './defaultProductsCleanup';
+import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
 
 export const PUBLISHED_WEB_IDS_KEY = 'kadi_pos_published_web_product_ids_v1';
 export const REMOTE_CATALOG_BROADCAST_CHANNEL = 'kadi_pos_remote_catalog';
@@ -78,7 +78,7 @@ export function resolvePublishedProductsList(
   const ids = publishedIds ?? loadPublishedWebProductIds();
   const byId = new Map<string, Product>();
   for (const p of allProducts) {
-    if (p && p.id && !isLegacyDefaultDemoProduct(p)) {
+    if (p && p.id && !isSyntheticOrDemoProduct(p)) {
       byId.set(p.id, p);
     }
   }
@@ -95,7 +95,7 @@ export function resolvePublishedProductsList(
 
 async function prepareWebStorefrontProducts(products: Product[]): Promise<StorefrontProduct[]> {
   const mapped: StorefrontProduct[] = products
-    .filter((p) => p && p.id && p.name && !isLegacyDefaultDemoProduct(p))
+    .filter((p) => p && p.id && p.name && !isSyntheticOrDemoProduct(p))
     .slice(0, 2500)
     .map((p) => ({
       id: p.id,
