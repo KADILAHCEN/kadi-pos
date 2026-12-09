@@ -14,7 +14,6 @@
   },
   "dependencies": {
     "@capacitor/android": "^7.6.11",
-    "@capacitor/camera": "^7.0.0",
     "@capacitor/cli": "^7.6.11",
     "@capacitor/core": "^7.6.11",
     "@google/genai": "^3.3.0",

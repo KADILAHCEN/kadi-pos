@@ -28,7 +28,6 @@ import {
   Globe
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
-import { ProductCameraModal } from './ProductCameraModal';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import {
   compressImageDataUrl,
@@ -36,10 +35,6 @@ import {
   MAX_PRODUCT_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_DIM
 } from '../../utils/imageUtils';
-import {
-  isNativeCameraPluginAvailable,
-  pickPhotoWithCapacitorCamera
-} from '../../utils/mobilePhotoPicker';
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
@@ -128,7 +123,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [repType, setRepType] = useState<'image' | 'color'>('image');
   const [selectedImage, setSelectedImage] = useState<string>('');
   const [selectedColor, setSelectedColor] = useState<string>(loyverseColors[0].hex);
-  const [showCameraModal, setShowCameraModal] = useState<boolean>(false);
   const [showBarcodeScanner, setShowBarcodeScanner] = useState<boolean>(false);
   const [customCapturedImage, setCustomCapturedImage] = useState<string | null>(null);
   const [isProcessingImage, setIsProcessingImage] = useState<boolean>(false);
@@ -205,42 +199,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
   const formBodyRef = useRef<HTMLFormElement>(null);
 
-  const handleCaptureFromCamera = (dataUrl: string) => {
-    setImageUploadError(null);
-    setCustomCapturedImage(dataUrl);
-    setSelectedImage(dataUrl);
-    setRepType('image');
-  };
-
-  const handleNativeDevicePhoto = async (source: 'photos' | 'camera') => {
-    if (isProcessingImage) return;
-    setImageUploadError(null);
-    setIsProcessingImage(true);
-    try {
-      const dataUrl = await pickPhotoWithCapacitorCamera({
-        source,
-        maxDim: MAX_PRODUCT_IMAGE_DIM,
-        quality: 0.65,
-        maxBytes: MAX_PRODUCT_IMAGE_BYTES
-      });
-      if (dataUrl) {
-        setCustomCapturedImage(dataUrl);
-        setSelectedImage(dataUrl);
-        setRepType('image');
-        playSound('beep');
-      }
-    } catch {
-      setImageUploadError(
-        isAr
-          ? 'تعذر فتح الكاميرا أو معرض الصور. تأكد من منح الإذن في إعدادات الهاتف.'
-          : 'Could not open device camera or gallery.'
-      );
-      playSound('error');
-    } finally {
-      setIsProcessingImage(false);
-    }
-  };
-
   const handleFileImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -275,16 +233,18 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             MAX_PRODUCT_IMAGE_DIM,
             0.6,
             MAX_PRODUCT_IMAGE_BYTES
-          ).catch(() => rawUrl);
-          setCustomCapturedImage(safeUrl);
-          setSelectedImage(safeUrl);
-          setRepType('image');
-          playSound('beep');
-        } else {
-          setImageUploadError(
-            isAr ? 'تعذر قراءة الصورة المختارة من الهاتف. جرب صورة أخرى.' : 'Could not load selected photo.'
           );
+          if (safeUrl && safeUrl.startsWith('data:image/') && safeUrl.length <= 350_000) {
+            setCustomCapturedImage(safeUrl);
+            setSelectedImage(safeUrl);
+            setRepType('image');
+            playSound('beep');
+            return;
+          }
         }
+        setImageUploadError(
+          isAr ? 'تعذر قراءة الصورة المختارة من الهاتف. جرب صورة أخرى.' : 'Could not load selected photo.'
+        );
       } catch {
         setImageUploadError(
           isAr ? 'تعذر تحميل الصورة من الهاتف. تأكد من صيغة الصورة.' : 'Failed to load photo from device.'
@@ -614,7 +574,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75">
       <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-2xl w-full overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col max-h-[94vh]">
         {/* Loyverse Modal Header */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/90 dark:bg-slate-800/60">
@@ -1426,145 +1386,98 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             </div>
 
             {repType === 'image' ? (
-              <div className="space-y-3">
-                {/* Custom Camera / Gallery Capture Card / Trigger */}
-                {customCapturedImage ? (
-                  <div className="p-3 rounded-2xl bg-white dark:bg-slate-800 border-2 border-emerald-500 shadow-sm flex items-center gap-3">
-                    <div className="relative w-16 h-16 rounded-xl overflow-hidden shrink-0 border border-emerald-200 dark:border-emerald-700">
-                      <img
-                        src={customCapturedImage}
-                        alt="Captured product"
-                        className="w-full h-full object-cover"
-                      />
-                      <div className="absolute bottom-0 inset-x-0 bg-emerald-600/90 text-white text-[9px] font-bold text-center py-0.5">
-                        {isAr ? 'صورة' : 'Photo'}
-                      </div>
-                    </div>
-
-                    <div className="flex-1 min-w-0">
-                      <div className="font-extrabold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
-                        <Camera className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>{isAr ? 'تم اختيار صورة المنتج بنجاح' : 'Product photo ready'}</span>
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        {isAr ? 'ستظهر هذه الصورة في الكاشير والفاتورة والمخزون وتُحفظ في السحابة' : 'Synced & saved with product'}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 mt-2">
-                        <label
-                          onClick={(e) => {
-                            if (isNativeCameraPluginAvailable()) {
-                              e.preventDefault();
-                              void handleNativeDevicePhoto('photos');
-                            }
-                          }}
-                          className="px-2.5 py-1 text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
-                        >
-                          <Upload className="w-3 h-3" />
-                          <span>{isAr ? 'تغيير من الهاتف' : 'Change photo'}</span>
-                          <input
-                            type="file"
-                            onChange={handleFileImageUpload}
-                            accept="image/*"
-                            className="sr-only"
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setShowCameraModal(true)}
-                          className="px-2.5 py-1 text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200 rounded-lg transition-colors flex items-center gap-1"
-                        >
-                          <RefreshCw className="w-3 h-3" />
-                          <span>{isAr ? 'الكاميرا' : 'Camera'}</span>
-                        </button>
+              <div className="space-y-2.5">
+                <div className="p-3 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-3">
+                  {/* Small inline thumbnail inside the same form (no fullscreen modal/preview) */}
+                  <div className="relative w-16 h-16 rounded-xl overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 flex items-center justify-center">
+                    {customCapturedImage ? (
+                      <>
+                        <img
+                          src={customCapturedImage}
+                          alt={name || 'Product thumbnail'}
+                          className="w-full h-full object-cover"
+                        />
                         <button
                           type="button"
                           onClick={() => {
                             setCustomCapturedImage(null);
                             setSelectedImage('');
                           }}
-                          className="px-2 py-1 text-[11px] text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors"
+                          title={isAr ? 'حذف الصورة' : 'Remove photo'}
+                          className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700"
                         >
-                          {isAr ? 'حذف' : 'Remove'}
+                          <X className="w-3 h-3" />
                         </button>
-                      </div>
-                    </div>
+                      </>
+                    ) : (
+                      <ImageIcon className="w-6 h-6 text-slate-400" />
+                    )}
                   </div>
-                ) : (
-                  /* 3 Direct Camera & Mobile Gallery Native Label Pickers */
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowCameraModal(true)}
-                        className="py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 border border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95"
-                      >
-                        <Camera className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>{isAr ? 'كاميرا مباشرة' : 'Live Camera'}</span>
-                      </button>
 
-                      <label
-                        htmlFor="kadi-add-product-phone-snap"
-                        onClick={(e) => {
-                          if (isNativeCameraPluginAvailable()) {
-                            e.preventDefault();
-                            void handleNativeDevicePhoto('camera');
-                          }
-                        }}
-                        className="py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer select-none"
-                        title={isAr ? 'التقاط فوري عبر كاميرا الهاتف' : 'Instant phone camera'}
-                      >
-                        <Smartphone className="w-4 h-4 shrink-0" />
-                        <span>{isAr ? 'كاميرا الهاتف' : 'Phone Snap'}</span>
-                      </label>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200 truncate">
+                      {customCapturedImage
+                        ? (isAr ? 'تم اختيار صورة المنتج' : 'Product photo selected')
+                        : (isAr ? 'اختر صورة صغيرة من المعرض أو الكاميرا' : 'Pick photo from gallery or camera')}
+                    </div>
 
+                    <div className="grid grid-cols-2 gap-2">
                       <label
                         htmlFor="kadi-add-product-gallery-upload"
-                        onClick={(e) => {
-                          if (isNativeCameraPluginAvailable()) {
-                            e.preventDefault();
-                            void handleNativeDevicePhoto('photos');
-                          }
-                        }}
-                        className="py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer select-none"
+                        className="py-2 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer select-none"
                         title={isAr ? 'اختيار صورة مخزنة من معرض صور الهاتف' : 'Upload from phone gallery'}
                       >
                         <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>{isAr ? 'معرض الصور (الهاتف)' : 'Phone Gallery'}</span>
+                        <span>{isAr ? 'معرض الصور' : 'Gallery'}</span>
+                      </label>
+
+                      <label
+                        htmlFor="kadi-add-product-phone-snap"
+                        className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer select-none"
+                        title={isAr ? 'التقاط فوري عبر كاميرا الهاتف' : 'Phone camera'}
+                      >
+                        <Smartphone className="w-4 h-4 shrink-0" />
+                        <span>{isAr ? 'كاميرا الهاتف' : 'Camera'}</span>
                       </label>
                     </div>
+                  </div>
+                </div>
 
-                    {isProcessingImage && (
-                      <div className="text-[10px] text-emerald-600 font-bold animate-pulse text-center">
-                        {isAr ? 'جاري تحسين وضغط الصورة...' : 'Processing photo...'}
-                      </div>
-                    )}
-
-                    {imageUploadError && (
-                      <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-300 text-center">
-                        {imageUploadError}
-                      </div>
-                    )}
-
-                    <input
-                      id="kadi-add-product-phone-snap"
-                      type="file"
-                      ref={nativeCameraInputRef}
-                      onChange={handleFileImageUpload}
-                      accept="image/*"
-                      capture="environment"
-                      className="sr-only"
-                    />
-                    <input
-                      id="kadi-add-product-gallery-upload"
-                      type="file"
-                      ref={galleryInputRef}
-                      onChange={handleFileImageUpload}
-                      accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
-                      className="sr-only"
-                    />
+                {isProcessingImage && (
+                  <div className="text-[10px] text-emerald-600 font-bold animate-pulse text-center">
+                    {isAr ? 'جاري تحسين وضغط الصورة...' : 'Processing photo...'}
                   </div>
                 )}
+
+                {imageUploadError && (
+                  <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-300 text-center">
+                    {imageUploadError}
+                  </div>
+                )}
+
+                <input
+                  id="kadi-add-product-phone-snap"
+                  type="file"
+                  ref={nativeCameraInputRef}
+                  onClick={(e) => {
+                    e.currentTarget.value = '';
+                  }}
+                  onChange={handleFileImageUpload}
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                />
+                <input
+                  id="kadi-add-product-gallery-upload"
+                  type="file"
+                  ref={galleryInputRef}
+                  onClick={(e) => {
+                    e.currentTarget.value = '';
+                  }}
+                  onChange={handleFileImageUpload}
+                  accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                  className="hidden"
+                />
               </div>
             ) : (
               /* Loyverse Signature Color Palette */
@@ -1718,14 +1631,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           </div>
         </form>
       </div>
-
-      {/* Live Phone Camera Snapshot Capture Modal */}
-      <ProductCameraModal
-        isOpen={showCameraModal}
-        onClose={() => setShowCameraModal(false)}
-        onCapture={handleCaptureFromCamera}
-        isAr={isAr}
-      />
 
       {/* Camera Barcode Scanner Modal */}
       {showBarcodeScanner && (

@@ -2,10 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePos } from '../../context/PosContext';
 import { Product } from '../../types';
 import { compressImageFile, MAX_PRODUCT_IMAGE_BYTES } from '../../utils/imageUtils';
-import {
-  isNativeCameraPluginAvailable,
-  pickPhotoWithCapacitorCamera
-} from '../../utils/mobilePhotoPicker';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
 import { playSound } from '../../utils/audio';
@@ -14,7 +10,6 @@ import {
   openExternalLinkSafely
 } from '../../utils/remoteCatalog';
 import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
-import { ProductCameraModal } from '../pos/ProductCameraModal';
 import { PublicCatalogView } from './PublicCatalogView';
 import emptyShelfImg from '../../assets/images/catalog_empty_shelf_1796573053200.jpg';
 import {
@@ -194,10 +189,9 @@ export const ScanPublishView: React.FC = () => {
   const [activeSlotPickerIndex, setActiveSlotPickerIndex] = useState<number | null>(null);
   const [slotPickerQuery, setSlotPickerQuery] = useState('');
 
-  // Scanners & Camera & Modals
+  // Scanners & Modals
   const [showBarcodeModal, setShowBarcodeModal] = useState(false);
   const [barcodeScanTarget, setBarcodeScanTarget] = useState<'spotlight' | number>('spotlight');
-  const [cameraTarget, setCameraTarget] = useState<'spotlight' | { slotIndex: number } | null>(null);
   const [showWebsitePreview, setShowWebsitePreview] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -433,7 +427,7 @@ export const ScanPublishView: React.FC = () => {
 
   // Capture physical USB / Bluetooth HID scanner while Scan & Publish is active
   useEffect(() => {
-    if (showBarcodeModal || cameraTarget !== null || activeSlotPickerIndex !== null) {
+    if (showBarcodeModal || activeSlotPickerIndex !== null) {
       bluetoothScanner.popScope('scan_publish');
       return;
     }
@@ -446,7 +440,7 @@ export const ScanPublishView: React.FC = () => {
       unsub();
       bluetoothScanner.popScope('scan_publish');
     };
-  }, [showBarcodeModal, cameraTarget, activeSlotPickerIndex, handleBarcodeLookup]);
+  }, [showBarcodeModal, activeSlotPickerIndex, handleBarcodeLookup]);
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -469,32 +463,9 @@ export const ScanPublishView: React.FC = () => {
     [products]
   );
 
-  // Spotlight native Capacitor photo picker for Android APK
-  const handlePickSpotlightPhotoNative = async () => {
-    if (isCompressingPhoto) return;
-    setIsCompressingPhoto(true);
-    try {
-      const compressed = await pickPhotoWithCapacitorCamera({
-        source: 'photos',
-        maxDim: 300,
-        quality: 0.72,
-        maxBytes: MAX_PRODUCT_IMAGE_BYTES
-      });
-      if (compressed) {
-        setPendingPhoto(compressed);
-        playSound('click');
-      }
-    } catch {
-      showToast(isAr ? 'تعذر اختيار الصورة من الهاتف' : 'Failed to pick selected image', false);
-    } finally {
-      setIsCompressingPhoto(false);
-    }
-  };
-
-  // Spotlight photo upload from mobile gallery
+  // Spotlight photo upload from mobile gallery or camera
   const handleSpotlightFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    e.target.value = '';
     if (!file) return;
     setIsCompressingPhoto(true);
     try {
@@ -505,6 +476,7 @@ export const ScanPublishView: React.FC = () => {
       showToast(isAr ? 'تعذر معالجة الصورة المختارة' : 'Failed to process selected image', false);
     } finally {
       setIsCompressingPhoto(false);
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -606,30 +578,6 @@ export const ScanPublishView: React.FC = () => {
     }
   };
 
-  const handlePickSlotPhotoNative = async (slotIndex: number, productId: string) => {
-    try {
-      const compressed = await pickPhotoWithCapacitorCamera({
-        source: 'photos',
-        maxDim: 300,
-        quality: 0.72,
-        maxBytes: MAX_PRODUCT_IMAGE_BYTES
-      });
-      if (!compressed) return;
-      updateProduct(productId, { image: compressed });
-      if (selectedProductId === productId) {
-        setPendingPhoto(compressed);
-      }
-      playSound('beep');
-      showToast(
-        isAr
-          ? `تحفظات الصورة فالتطبيق (البلاصة #${slotIndex + 1})`
-          : `Saved photo to app (Slot #${slotIndex + 1})`
-      );
-    } catch {
-      showToast(isAr ? 'تعذر اختيار الصورة من الهاتف' : 'Failed to pick photo', false);
-    }
-  };
-
   // Batch slot photo upload right inside any of the 30+ cards
   const handleSlotFileUpload = async (
     slotIndex: number,
@@ -637,7 +585,6 @@ export const ScanPublishView: React.FC = () => {
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
-    e.target.value = '';
     if (!file) return;
     try {
       const compressed = await compressImageFile(file, 300, 300, 0.72, MAX_PRODUCT_IMAGE_BYTES);
@@ -653,6 +600,8 @@ export const ScanPublishView: React.FC = () => {
       );
     } catch {
       showToast(isAr ? 'تعذر معالجة الصورة' : 'Image compression failed', false);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -767,36 +716,8 @@ export const ScanPublishView: React.FC = () => {
 
   const liveWebsiteUrl = `${OFFICIAL_WEBSITE_URL}/`;
 
-  const handlePickWebsitePhotoNative = async () => {
-    if (isCompressingWebsiteImage) return;
-    setIsCompressingWebsiteImage(true);
-    try {
-      const compressed = await pickPhotoWithCapacitorCamera({
-        source: 'photos',
-        maxDim: 480,
-        quality: 0.74,
-        maxBytes: 65 * 1024
-      });
-      if (compressed) {
-        setDraftWebsiteImage(compressed);
-        setIsWebsiteDraftDirty(true);
-        playSound('click');
-        showToast(
-          isAr
-            ? 'تجهزات الصورة، ضغط على "حفظ التعديلات" باش تبان في الموقع'
-            : 'Photo ready. Click Save Changes to update the website.'
-        );
-      }
-    } catch {
-      showToast(isAr ? 'تعذر اختيار الصورة من الهاتف' : 'Failed to pick photo', false);
-    } finally {
-      setIsCompressingWebsiteImage(false);
-    }
-  };
-
   const handleWebsitePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    e.target.value = '';
     if (!file) return;
     setIsCompressingWebsiteImage(true);
     try {
@@ -813,6 +734,7 @@ export const ScanPublishView: React.FC = () => {
       showToast(isAr ? 'تعذر معالجة الصورة المختارة' : 'Failed to process image', false);
     } finally {
       setIsCompressingWebsiteImage(false);
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -1095,12 +1017,6 @@ export const ScanPublishView: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <label
                       htmlFor="edit-website-photo-input"
-                      onClick={(e) => {
-                        if (isNativeCameraPluginAvailable()) {
-                          e.preventDefault();
-                          void handlePickWebsitePhotoNative();
-                        }
-                      }}
                       className="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors"
                     >
                       <Upload className="w-4 h-4 shrink-0" />
@@ -1108,9 +1024,12 @@ export const ScanPublishView: React.FC = () => {
                       <input
                         id="edit-website-photo-input"
                         type="file"
-                        accept="image/*"
+                        accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                        onClick={(e) => {
+                          e.currentTarget.value = '';
+                        }}
                         onChange={(e) => void handleWebsitePhotoUpload(e)}
-                        className="sr-only"
+                        className="hidden"
                       />
                     </label>
 
@@ -1490,16 +1409,10 @@ export const ScanPublishView: React.FC = () => {
                   )}
                 </div>
 
-                {/* Add / Update Photo Row (Works reliably on Mobile Gallery & Live Camera) */}
+                {/* Add / Update Photo Row (Direct file inputs, no fullscreen modal) */}
                 <div className="grid grid-cols-2 gap-2">
                   <label
                     htmlFor="scan-publish-spotlight-gallery"
-                    onClick={(e) => {
-                      if (isNativeCameraPluginAvailable()) {
-                        e.preventDefault();
-                        void handlePickSpotlightPhotoNative();
-                      }
-                    }}
                     className="py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   >
                     <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -1507,20 +1420,33 @@ export const ScanPublishView: React.FC = () => {
                     <input
                       id="scan-publish-spotlight-gallery"
                       type="file"
-                      accept="image/*"
+                      accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                      onClick={(e) => {
+                        e.currentTarget.value = '';
+                      }}
                       onChange={handleSpotlightFileUpload}
-                      className="sr-only"
+                      className="hidden"
                     />
                   </label>
 
-                  <button
-                    type="button"
-                    onClick={() => setCameraTarget('spotlight')}
-                    className="py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors"
+                  <label
+                    htmlFor="scan-publish-spotlight-camera"
+                    className="py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   >
                     <Camera className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>{isAr ? 'تصوير بالكاميرا' : 'Take Photo'}</span>
-                  </button>
+                    <input
+                      id="scan-publish-spotlight-camera"
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onClick={(e) => {
+                        e.currentTarget.value = '';
+                      }}
+                      onChange={handleSpotlightFileUpload}
+                      className="hidden"
+                    />
+                  </label>
                 </div>
 
                 {/* Explicit Save Photo to App Button */}
@@ -1822,31 +1748,38 @@ export const ScanPublishView: React.FC = () => {
                         <div className="flex items-center gap-1">
                           <label
                             htmlFor={inputId}
-                            onClick={(e) => {
-                              if (isNativeCameraPluginAvailable()) {
-                                e.preventDefault();
-                                void handlePickSlotPhotoNative(slotIdx, prod.id);
-                              }
-                            }}
                             className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-emerald-500"
                           >
                             {isAr ? 'من الهاتف' : 'Gallery'}
                             <input
                               id={inputId}
                               type="file"
-                              accept="image/*"
+                              accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                              onClick={(e) => {
+                                e.currentTarget.value = '';
+                              }}
                               onChange={(e) => void handleSlotFileUpload(slotIdx, prod.id, e)}
-                              className="sr-only"
+                              className="hidden"
                             />
                           </label>
-                          <button
-                            type="button"
-                            onClick={() => setCameraTarget({ slotIndex: slotIdx })}
-                            className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-emerald-600 hover:border-emerald-500"
+                          <label
+                            htmlFor={`${inputId}-cam`}
+                            className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-emerald-600 hover:border-emerald-500 cursor-pointer"
                             title={isAr ? 'تصوير' : 'Camera'}
                           >
                             <Camera className="w-3.5 h-3.5" />
-                          </button>
+                            <input
+                              id={`${inputId}-cam`}
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              onClick={(e) => {
+                                e.currentTarget.value = '';
+                              }}
+                              onChange={(e) => void handleSlotFileUpload(slotIdx, prod.id, e)}
+                              className="hidden"
+                            />
+                          </label>
                         </div>
                       </div>
                     )}
@@ -2156,31 +2089,6 @@ export const ScanPublishView: React.FC = () => {
           onScanned={(code) => handleBarcodeLookup(code, barcodeScanTarget)}
         />
       )}
-
-      {/* Product Camera Capture Modal */}
-      <ProductCameraModal
-        isOpen={cameraTarget !== null}
-        isAr={isAr}
-        title={isAr ? 'تصوير السلعة للنشر في الموقع' : 'Capture Product Photo'}
-        onClose={() => setCameraTarget(null)}
-        onCapture={(dataUrl) => {
-          if (cameraTarget === 'spotlight') {
-            setPendingPhoto(dataUrl);
-            playSound('beep');
-          } else if (cameraTarget && typeof cameraTarget === 'object') {
-            const slotItem = slots[cameraTarget.slotIndex];
-            if (slotItem?.productId) {
-              updateProduct(slotItem.productId, { image: dataUrl });
-              if (selectedProductId === slotItem.productId) {
-                setPendingPhoto(dataUrl);
-              }
-              playSound('beep');
-              showToast(isAr ? 'تحفظات الصورة فالتطبيق بنجاح' : 'Photo saved to app');
-            }
-          }
-          setCameraTarget(null);
-        }}
-      />
 
       {/* Live Website Storefront Preview Modal */}
       {showWebsitePreview && (

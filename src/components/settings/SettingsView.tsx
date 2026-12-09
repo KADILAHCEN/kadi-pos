@@ -54,10 +54,6 @@ import {
 } from 'lucide-react';
 import { OFFICIAL_APP_URL, buildQrImageUrl, openExternalLinkSafely } from '../../utils/remoteCatalog';
 import { compressImageFile } from '../../utils/imageUtils';
-import {
-  isNativeCameraPluginAvailable,
-  pickPhotoWithCapacitorCamera
-} from '../../utils/mobilePhotoPicker';
 import { saveOrShareFileToDevice } from '../../utils/fileExport';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { BluetoothScannerModal } from '../scanner/BluetoothScannerModal';
@@ -675,30 +671,12 @@ export const SettingsView: React.FC = () => {
     e.target.value = '';
   };
 
-  const handleNativeLogoPick = async () => {
-    setLogoError(null);
-    try {
-      const compressed = await pickPhotoWithCapacitorCamera({
-        source: 'photos',
-        maxDim: 320,
-        quality: 0.78,
-        maxBytes: 62 * 1024
-      });
-      if (compressed) {
-        setStoreLogo(compressed);
-        updateSettings({ storeLogo: compressed });
-      }
-    } catch {
-      setLogoError(isAr ? 'تعذر اختيار الشعار من معرض الصور' : 'Could not pick logo from gallery');
-    }
-  };
-
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    e.target.value = '';
     if (!file) return;
     if (file.size > 15 * 1024 * 1024) {
       setLogoError(isAr ? 'حجم الصورة كبير جداً (الحد الأقصى 15 ميغابايت)' : 'Image too large (max 15MB)');
+      if (e.target) e.target.value = '';
       return;
     }
     setLogoError(null);
@@ -708,6 +686,8 @@ export const SettingsView: React.FC = () => {
       updateSettings({ storeLogo: compressed });
     } catch {
       setLogoError(isAr ? 'تعذر قراءة الصورة المختارة (جرّب JPG أو PNG)' : 'Could not decode selected image');
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -822,17 +802,19 @@ export const SettingsView: React.FC = () => {
 
             <div className="flex items-center gap-2">
               <label
-                onClick={(e) => {
-                  if (isNativeCameraPluginAvailable()) {
-                    e.preventDefault();
-                    void handleNativeLogoPick();
-                  }
-                }}
                 className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>{storeLogo ? (isAr ? 'تغيير الشعار' : 'Change Logo') : (isAr ? 'رفع شعار' : 'Upload Logo')}</span>
-                <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                <input
+                  type="file"
+                  accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                  onClick={(e) => {
+                    e.currentTarget.value = '';
+                  }}
+                  onChange={handleLogoUpload}
+                  className="hidden"
+                />
               </label>
               {storeLogo && (
                 <button

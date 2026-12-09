@@ -7,10 +7,6 @@ import {
   MAX_PRODUCT_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_DIM
 } from '../../utils/imageUtils';
-import {
-  isNativeCameraPluginAvailable,
-  pickPhotoWithCapacitorCamera
-} from '../../utils/mobilePhotoPicker';
 
 interface VoiceCameraModalProps {
   isOpen: boolean;
@@ -146,8 +142,10 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
             MAX_PRODUCT_IMAGE_DIM,
             0.65,
             MAX_PRODUCT_IMAGE_BYTES
-          ).catch(() => result);
-          setCapturedDataUrl(safe);
+          );
+          if (safe && safe.startsWith('data:image/') && safe.length <= 350_000) {
+            setCapturedDataUrl(safe);
+          }
         }
       };
       reader.readAsDataURL(file);
@@ -254,21 +252,6 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
                   </button>
                 )}
                 <label
-                  onClick={(e) => {
-                    if (isNativeCameraPluginAvailable()) {
-                      e.preventDefault();
-                      void pickPhotoWithCapacitorCamera({
-                        source: 'photos',
-                        maxDim: MAX_PRODUCT_IMAGE_DIM,
-                        quality: 0.65,
-                        maxBytes: MAX_PRODUCT_IMAGE_BYTES
-                      })
-                        .then((dataUrl) => {
-                          if (dataUrl) setCapturedDataUrl(dataUrl);
-                        })
-                        .catch(() => {});
-                    }
-                  }}
                   className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Upload className="w-4 h-4 text-blue-600" />
@@ -277,6 +260,9 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
                     type="file"
                     accept="image/*"
                     capture="environment"
+                    onClick={(e) => {
+                      e.currentTarget.value = '';
+                    }}
                     onChange={handleFilePick}
                     className="hidden"
                   />

@@ -20,11 +20,6 @@ import {
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
 import { compressImageFile } from '../../utils/imageUtils';
-import {
-  isNativeCameraPluginAvailable,
-  pickPhotoWithCapacitorCamera
-} from '../../utils/mobilePhotoPicker';
-import { ProductCameraModal } from '../pos/ProductCameraModal';
 import { resolveProductImageUrl } from '../../utils/productImages';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
 
@@ -54,8 +49,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
   const [selectedColor, setSelectedColor] = useState('#059669');
   const [selectedImage, setSelectedImage] = useState<string>('');
 
-  // Camera & Image state
-  const [showCameraModal, setShowCameraModal] = useState(false);
+  // Image upload state
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [imageToast, setImageToast] = useState<string | null>(null);
   const [pendingDeleteCategory, setPendingDeleteCategory] = useState<Category | null>(null);
@@ -93,47 +87,6 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Handle direct snapshot from live Camera Viewfinder
-  const handleCaptureCamera = (dataUrl: string) => {
-    setSelectedImage(dataUrl);
-    setShowCameraModal(false);
-    playSound('beep');
-    setImageToast(isAr ? 'تم التقاط صورة الصنف بنجاح' : 'Category photo captured');
-    setTimeout(() => setImageToast(null), 3000);
-  };
-
-  // Native Capacitor Camera / Gallery handler for Android APK
-  const handlePickDevicePhoto = async (source: 'photos' | 'camera') => {
-    if (isNativeCameraPluginAvailable()) {
-      try {
-        setIsProcessingImage(true);
-        const dataUrl = await pickPhotoWithCapacitorCamera({
-          source,
-          maxDim: 300,
-          quality: 0.65
-        });
-        if (dataUrl) {
-          setSelectedImage(dataUrl);
-          playSound('beep');
-          setImageToast(isAr ? 'تم تحميل صورة الصنف من الهاتف بنجاح' : 'Photo uploaded from phone');
-          setTimeout(() => setImageToast(null), 3000);
-        }
-      } catch {
-        setImageToast(isAr ? 'تعذر فتح معرض الصور أو الكاميرا' : 'Could not open gallery/camera');
-        setTimeout(() => setImageToast(null), 3000);
-      } finally {
-        setIsProcessingImage(false);
-      }
-      return;
-    }
-
-    if (source === 'camera') {
-      nativeCameraInputRef.current?.click();
-    } else {
-      galleryInputRef.current?.click();
-    }
-  };
-
   // Handle image upload from Gallery or Phone Camera
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -141,23 +94,15 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
 
     try {
       setIsProcessingImage(true);
-      // Auto compress to ultra-lightweight 300px JPEG (~8-15KB)
       const dataUrl = await compressImageFile(file, 300, 300, 0.6);
       setSelectedImage(dataUrl);
       playSound('beep');
-      setImageToast(isAr ? 'تم تحميل صورة الصنف من الهاتف وتحسينها' : 'Photo uploaded from phone');
+      setImageToast(isAr ? 'تم تحميل صورة الصنف من الهاتف بنجاح' : 'Photo uploaded from phone');
       setTimeout(() => setImageToast(null), 3000);
     } catch (err) {
-      console.warn('Image compression fallback:', err);
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
-        if (dataUrl) {
-          setSelectedImage(dataUrl);
-          playSound('beep');
-        }
-      };
-      reader.readAsDataURL(file);
+      console.warn('Image compression error:', err);
+      setImageToast(isAr ? 'تعذر قراءة الصورة المختارة من الهاتف' : 'Could not read selected photo');
+      setTimeout(() => setImageToast(null), 3000);
     } finally {
       setIsProcessingImage(false);
       if (e.target) e.target.value = '';
@@ -238,7 +183,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
   const customCategories = categories.filter((c) => c.id !== 'cat-all');
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75">
       <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
@@ -410,56 +355,47 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                 )}
               </div>
 
-              {/* 3 Dedicated Options for Mobile & Desktop */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {/* 1. Live Camera Viewfinder */}
-                <button
-                  type="button"
-                  onClick={() => setShowCameraModal(true)}
-                  className="p-2.5 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-slate-700 text-xs font-bold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95"
-                >
-                  <Camera className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{isAr ? 'كاميرا مباشرة' : 'Live Camera'}</span>
-                </button>
-
-                {/* 2. Fast Mobile Shutter Camera */}
-                <button
-                  type="button"
-                  onClick={() => void handlePickDevicePhoto('camera')}
-                  className="p-2.5 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95"
-                  title={isAr ? 'التقاط فوري عبر تطبيق كاميرا الهاتف' : 'Instant phone camera'}
-                >
-                  <Smartphone className="w-4 h-4 shrink-0" />
-                  <span>{isAr ? 'كاميرا الهاتف' : 'Phone Snap'}</span>
-                </button>
-
-                {/* 3. Phone Photo Gallery / Device Album */}
-                <button
-                  type="button"
-                  onClick={() => void handlePickDevicePhoto('photos')}
-                  className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 text-xs font-bold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95"
+              {/* Direct Gallery & Camera File Inputs (no fullscreen modal) */}
+              <div className="grid grid-cols-2 gap-2">
+                <label
+                  htmlFor="kadi-cat-gallery-upload"
+                  className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer"
                   title={isAr ? 'اختيار صورة محفوظة في ألبوم الهاتف' : 'Choose from photo album'}
                 >
                   <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>{isAr ? 'معرض الصور' : 'Gallery'}</span>
-                </button>
+                </label>
+
+                <label
+                  htmlFor="kadi-cat-camera-upload"
+                  className="p-2.5 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer"
+                  title={isAr ? 'التقاط فوري عبر تطبيق كاميرا الهاتف' : 'Instant phone camera'}
+                >
+                  <Smartphone className="w-4 h-4 shrink-0" />
+                  <span>{isAr ? 'كاميرا الهاتف' : 'Phone Snap'}</span>
+                </label>
               </div>
 
-              {/* Hidden Inputs */}
-              {/* Native Mobile Camera trigger */}
               <input
+                id="kadi-cat-camera-upload"
                 ref={nativeCameraInputRef}
                 type="file"
                 accept="image/*"
                 capture="environment"
+                onClick={(e) => {
+                  e.currentTarget.value = '';
+                }}
                 onChange={handleImageFileChange}
                 className="hidden"
               />
-              {/* Phone Gallery/Files trigger (no capture attribute to allow picking from albums) */}
               <input
+                id="kadi-cat-gallery-upload"
                 ref={galleryInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                onClick={(e) => {
+                  e.currentTarget.value = '';
+                }}
                 onChange={handleImageFileChange}
                 className="hidden"
               />
@@ -663,14 +599,6 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
         )}
       </div>
 
-      {/* Camera Capture Modal with live viewfinder & mobile support */}
-      <ProductCameraModal
-        isOpen={showCameraModal}
-        onClose={() => setShowCameraModal(false)}
-        onCapture={handleCaptureCamera}
-        isAr={isAr}
-        title={isAr ? 'التقاط صورة الصنف بالكاميرا' : 'Capture Category Photo'}
-      />
     </div>
   );
 };

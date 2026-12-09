@@ -31,11 +31,6 @@ import {
   MAX_PRODUCT_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_DIM
 } from '../../utils/imageUtils';
-import {
-  isNativeCameraPluginAvailable,
-  pickPhotoWithCapacitorCamera
-} from '../../utils/mobilePhotoPicker';
-import { ProductCameraModal } from './ProductCameraModal';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ShelfLabelPrintModal } from '../inventory/ShelfLabelPrintModal';
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
@@ -105,7 +100,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const [showLabelPrintModal, setShowLabelPrintModal] = useState(false);
 
   // Camera, Lookup & File Upload
-  const [showCameraModal, setShowCameraModal] = useState(false);
   const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
@@ -280,41 +274,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       )
     : undefined;
 
-  const handleCaptureFromCamera = (dataUrl: string) => {
-    setImageUploadError(null);
-    setImage(dataUrl);
-    setRepType('image');
-    playSound('beep');
-  };
-
-  const handleNativeDevicePhoto = async (source: 'photos' | 'camera') => {
-    if (isProcessingImage) return;
-    setImageUploadError(null);
-    setIsProcessingImage(true);
-    try {
-      const dataUrl = await pickPhotoWithCapacitorCamera({
-        source,
-        maxDim: MAX_PRODUCT_IMAGE_DIM,
-        quality: 0.65,
-        maxBytes: MAX_PRODUCT_IMAGE_BYTES
-      });
-      if (dataUrl) {
-        setImage(dataUrl);
-        setRepType('image');
-        playSound('beep');
-      }
-    } catch {
-      setImageUploadError(
-        isAr
-          ? 'تعذر فتح الكاميرا أو معرض الصور. تأكد من منح الإذن في إعدادات الهاتف.'
-          : 'Could not open device camera or gallery.'
-      );
-      playSound('error');
-    } finally {
-      setIsProcessingImage(false);
-    }
-  };
-
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -354,10 +313,19 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
           MAX_PRODUCT_IMAGE_DIM,
           0.6,
           MAX_PRODUCT_IMAGE_BYTES
-        ).catch(() => rawUrl);
-        setImage(safeUrl);
-        setRepType('image');
-        playSound('beep');
+        );
+        if (safeUrl && safeUrl.startsWith('data:image/') && safeUrl.length <= 350_000) {
+          setImage(safeUrl);
+          setRepType('image');
+          playSound('beep');
+        } else {
+          setImageUploadError(
+            isAr
+              ? 'تعذر قراءة الصورة من الهاتف، جرّب صورة أخرى (JPG أو PNG).'
+              : 'Could not read photo from device. Please try another JPG/PNG image.'
+          );
+          playSound('error');
+        }
       }
     } catch {
       setImageUploadError(
@@ -446,7 +414,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const marginPercent = price > 0 ? ((profit / price) * 100).toFixed(1) : '0';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75">
       <div className="relative w-full max-w-2xl max-h-[92vh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden text-slate-900 dark:text-white">
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-emerald-50/40 dark:bg-emerald-950/20">
@@ -1143,44 +1111,23 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                   </div>
 
                   <div className="flex-1 space-y-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowCameraModal(true)}
-                        className="py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 border border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95"
-                      >
-                        <Camera className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>{isAr ? 'كاميرا مباشرة' : 'Live Camera'}</span>
-                      </button>
-
-                      <label
-                        htmlFor="kadi-edit-product-phone-snap"
-                        onClick={(e) => {
-                          if (isNativeCameraPluginAvailable()) {
-                            e.preventDefault();
-                            void handleNativeDevicePhoto('camera');
-                          }
-                        }}
-                        className="py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer select-none"
-                        title={isAr ? 'كاميرا الهاتف السريعة' : 'Phone camera'}
-                      >
-                        <Smartphone className="w-4 h-4 shrink-0" />
-                        <span>{isAr ? 'كاميرا الهاتف' : 'Phone Snap'}</span>
-                      </label>
-
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <label
                         htmlFor="kadi-edit-product-gallery-upload"
-                        onClick={(e) => {
-                          if (isNativeCameraPluginAvailable()) {
-                            e.preventDefault();
-                            void handleNativeDevicePhoto('photos');
-                          }
-                        }}
                         className="py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer select-none"
                         title={isAr ? 'معرض صور الهاتف' : 'Photo gallery'}
                       >
                         <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
                         <span>{isAr ? 'معرض الصور (الهاتف)' : 'Phone Gallery'}</span>
+                      </label>
+
+                      <label
+                        htmlFor="kadi-edit-product-phone-snap"
+                        className="py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer select-none"
+                        title={isAr ? 'كاميرا الهاتف السريعة' : 'Phone camera'}
+                      >
+                        <Smartphone className="w-4 h-4 shrink-0" />
+                        <span>{isAr ? 'كاميرا الهاتف' : 'Phone Snap'}</span>
                       </label>
                     </div>
 
@@ -1200,18 +1147,24 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                       id="kadi-edit-product-phone-snap"
                       type="file"
                       ref={nativeCameraInputRef}
+                      onClick={(e) => {
+                        e.currentTarget.value = '';
+                      }}
                       onChange={handleFileUpload}
                       accept="image/*"
                       capture="environment"
-                      className="sr-only"
+                      className="hidden"
                     />
                     <input
                       id="kadi-edit-product-gallery-upload"
                       type="file"
                       ref={galleryInputRef}
+                      onClick={(e) => {
+                        e.currentTarget.value = '';
+                      }}
                       onChange={handleFileUpload}
                       accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
-                      className="sr-only"
+                      className="hidden"
                     />
                   </div>
                 </div>
@@ -1265,13 +1218,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             </div>
           </div>
         </form>
-
-        {/* Camera Modal */}
-        <ProductCameraModal
-          isOpen={showCameraModal}
-          onClose={() => setShowCameraModal(false)}
-          onCapture={handleCaptureFromCamera}
-        />
 
         {/* Camera Barcode Scanner Modal */}
         {showBarcodeScanner && (
