@@ -264,7 +264,7 @@ export const compressImageFile = async (
   quality = 0.65,
   maxBytes = MAX_PRODUCT_IMAGE_BYTES
 ): Promise<string> => {
-  if  const isImageByType = file.type ? file.type.startsWith('image/') : false;
+    const isImageByType = file.type ? file.type.startsWith('image/') : false;
 const isImageByName = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name || '');
 if (!isImageByType && !isImageByName) {
     throw new Error('الملف المحدد ليس صورة صالحة');
