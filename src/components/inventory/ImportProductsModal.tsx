@@ -150,6 +150,27 @@ export const ImportProductsModal: React.FC<ImportProductsModalProps> = ({
 
   const processFile = (file: File) => {
     setUploadError(null);
+    const cleanName = (file.name || '').toLowerCase();
+    const allowedExt = /\.(xlsx|xls|csv)$/i.test(cleanName);
+    if (!allowedExt) {
+      playSound('error');
+      setUploadError(
+        isAr
+          ? 'صيغة الملف غير مدعومة. المرجو اختيار ملف Excel (.xlsx / .xls) أو CSV فقط.'
+          : 'Unsupported file format. Please choose an Excel (.xlsx / .xls) or CSV file.'
+      );
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      playSound('error');
+      setUploadError(
+        isAr
+          ? 'حجم الملف كبير جداً (الحد الأقصى 10 ميغابايت).'
+          : 'File is too large (maximum 10 MB).'
+      );
+      return;
+    }
+
     setFileName(file.name);
     setFileSize((file.size / 1024).toFixed(1) + ' KB');
     setIsProcessing(true);

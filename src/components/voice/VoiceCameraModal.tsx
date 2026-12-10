@@ -5,7 +5,8 @@ import {
   compressImageDataUrl,
   compressImageFile,
   MAX_PRODUCT_IMAGE_BYTES,
-  MAX_PRODUCT_IMAGE_DIM
+  MAX_PRODUCT_IMAGE_DIM,
+  SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
 
 interface VoiceCameraModalProps {
@@ -250,7 +251,7 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
                   <input
                     type="file"
                     aria-label={isAr ? 'اختر صورة أو كاميرا الهاتف' : 'Upload or Device Camera'}
-                    accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                    accept={SAFE_RASTER_IMAGE_ACCEPT}
                     onClick={(e) => {
                       e.currentTarget.value = '';
                     }}

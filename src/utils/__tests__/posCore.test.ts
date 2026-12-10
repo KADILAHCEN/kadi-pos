@@ -3138,11 +3138,11 @@ describe('Supabase kadi_products Sync, 30s Auto-Sync, Base64 Images & Soft Delet
     resetSupabaseSyncStateForTests();
   });
 
-  it('targets kadi_products with a 30-second auto-sync interval and embedded Supabase config', () => {
-    expect(DEFAULT_SUPABASE_URL).toBe('https://bievmhnziumddtwmmgyz.supabase.co');
-    expect(DEFAULT_SUPABASE_ANON_KEY).toBe('sb_publishable_SrG37MIjMRJj3ENUSrpk7Q_P1yu1U4J');
+  it('targets kadi_products with a 30-second auto-sync interval and keeps Supabase credentials out of client code', () => {
+    expect(DEFAULT_SUPABASE_URL).toBe('');
+    expect(DEFAULT_SUPABASE_ANON_KEY).toBe('');
     expect(isSupabaseConfigured()).toBe(true);
-    expect(getSupabaseClient()).not.toBeNull();
+    expect(getSupabaseClient()).toBeNull();
     expect(SUPABASE_PRODUCTS_TABLE).toBe('kadi_products');
     expect(SUPABASE_AUTO_SYNC_INTERVAL_MS).toBe(30_000);
 

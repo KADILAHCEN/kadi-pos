@@ -12,9 +12,13 @@ export const MAX_WEB_PRODUCT_IMAGE_DIM = 300;
 export const MAX_WEB_PRODUCT_IMAGE_BYTES = 40 * 1024; // Light ~10-40KB thumbnails for fast storefront
 export const MAX_WEBSITE_IMAGE_DIM = 360;
 export const MAX_WEBSITE_IMAGE_BYTES = 45 * 1024; // Light website store header thumbnail
+export const MAX_UPLOAD_IMAGE_BYTES = 25 * 1024 * 1024; // Reject huge corrupted >25MB files
+export const SAFE_RASTER_IMAGE_ACCEPT =
+  'image/png,image/jpeg,image/webp,image/heic,image/heif,.png,.jpg,.jpeg,.webp,.heic,.heif,image/*';
 
 const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif|dng)$/i;
-const MAX_FILEREADER_BYTES = 20 * 1024 * 1024;
+const DISALLOWED_IMAGE_EXT_REGEX = /\.(svgz?|html?|xhtml|xml|js|mjs)$/i;
+const MAX_FILEREADER_BYTES = MAX_UPLOAD_IMAGE_BYTES;
 
 export function withTimeout<T>(promise: Promise<T>, ms: number, errMsg: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -45,8 +49,24 @@ async function settleMobileWebViewFrame(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 65));
 }
 
+export function isUnsafeActiveImageType(file: Pick<File, 'type' | 'name'>): boolean {
+  const mime = (file.type || '').trim().toLowerCase();
+  const name = (file.name || '').trim().toLowerCase();
+  if (
+    mime.includes('svg') ||
+    mime.includes('html') ||
+    mime.includes('xml') ||
+    mime.includes('javascript')
+  ) {
+    return true;
+  }
+  return DISALLOWED_IMAGE_EXT_REGEX.test(name);
+}
+
 export function isImageFileCandidate(file: Pick<File, 'type' | 'name'>): boolean {
-  const isImageByType = Boolean(file.type && file.type.startsWith('image/'));
+  if (isUnsafeActiveImageType(file)) return false;
+  const mime = (file.type || '').trim().toLowerCase();
+  const isImageByType = Boolean(mime && mime.startsWith('image/'));
   const isImageByName = IMAGE_EXT_REGEX.test(file.name || '');
   return isImageByType || isImageByName;
 }
@@ -54,9 +74,22 @@ export function isImageFileCandidate(file: Pick<File, 'type' | 'name'>): boolean
 export async function hasImageMagicBytes(blob: Blob): Promise<boolean> {
   if (!blob || blob.size < 4 || typeof blob.slice !== 'function') return false;
   try {
-    const header = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    const header = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
     if (header.length < 4) return false;
-    // JPEG: FF D8 FF
+    // Reject SVG/XML/HTML disguised payloads before raster signature checks
+    const asciiPrefix = String.fromCharCode(...header.slice(0, Math.min(64, header.length)))
+      .trimStart()
+      .toLowerCase();
+    if (
+      asciiPrefix.startsWith('<svg') ||
+      asciiPrefix.startsWith('<?xml') ||
+      asciiPrefix.startsWith('<!doctype') ||
+      asciiPrefix.startsWith('<html') ||
+      asciiPrefix.startsWith('<script')
+    ) {
+      return false;
+    }
+    // JPEG: FF D8 FF (standard camera, gallery, WhatsApp JPEG)
     if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) return true;
     // PNG: 89 50 4E 47
     if (header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47) return true;
@@ -64,7 +97,7 @@ export async function hasImageMagicBytes(blob: Blob): Promise<boolean> {
     if (header[0] === 0x47 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x38) return true;
     // BMP: BM
     if (header[0] === 0x42 && header[1] === 0x4d) return true;
-    // WebP: RIFF....WEBP
+    // WebP: RIFF....WEBP (common on WhatsApp & modern browsers)
     if (
       header.length >= 12 &&
       header[0] === 0x52 &&
@@ -91,6 +124,35 @@ export async function hasImageMagicBytes(blob: Blob): Promise<boolean> {
     return false;
   } catch {
     return false;
+  }
+}
+
+export async function assertValidRasterImageFile(file: File): Promise<void> {
+  if (!file || file.size <= 0) {
+    throw new Error('ملف الصورة المختار فارغ');
+  }
+  if (file.size > MAX_UPLOAD_IMAGE_BYTES) {
+    throw new Error('حجم الصورة كبير جداً (الحد الأقصى 25 ميغابايت)');
+  }
+  if (isUnsafeActiveImageType(file)) {
+    throw new Error('صيغة SVG/HTML غير مسموح بها. المرجو اختيار صورة PNG أو JPG أو WEBP أو HEIC.');
+  }
+  const hasMagic = await withTimeout(
+    hasImageMagicBytes(file),
+    4000,
+    'انتهت مهلة قراءة بيانات الصورة'
+  );
+  if (!isImageFileCandidate(file) && !hasMagic) {
+    throw new Error('الملف المحدد ليس صورة صالحة (يدعم PNG, JPG, JPEG, WEBP, HEIC)');
+  }
+  // If extensionless or octet-stream passed by Android/WhatsApp, magic bytes already verified above.
+  // If browser passed a bogus image/* extension/mime on non-image binary text starting with '<', reject.
+  if (typeof file.slice === 'function') {
+    const headBytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const prefix = String.fromCharCode(...headBytes).trimStart().toLowerCase();
+    if (prefix.startsWith('<svg') || prefix.startsWith('<?xml') || prefix.startsWith('<html')) {
+      throw new Error('صيغة SVG/HTML غير مسموح بها.');
+    }
   }
 }
 
@@ -496,16 +558,7 @@ export const compressImageFile = async (
   maxBytes = MAX_PRODUCT_IMAGE_BYTES
 ): Promise<string> => {
   await settleMobileWebViewFrame();
-  if (!isImageFileCandidate(file)) {
-    const isMagicImage = await withTimeout(
-      hasImageMagicBytes(file),
-      4000,
-      'انتهت مهلة قراءة بيانات الصورة'
-    );
-    if (!isMagicImage) {
-      throw new Error('الملف المحدد ليس صورة صالحة');
-    }
-  }
+  await assertValidRasterImageFile(file);
   return compressImageBlobToDataUrl(file, maxWidth, maxHeight, quality, maxBytes);
 };
 
@@ -622,7 +675,13 @@ export async function compressInvoiceOcrImage(
     thumbnailMaxDim = 420
   } = options;
 
+  if (input instanceof File) {
+    await assertValidRasterImageFile(input);
+  }
   const sourceBlob = await inputToBlob(input);
+  if (sourceBlob.size > MAX_UPLOAD_IMAGE_BYTES) {
+    throw new Error('حجم الصورة كبير جداً (الحد الأقصى 25 ميغابايت)');
+  }
   const originalBytes = sourceBlob.size;
 
   let source: CanvasImageSource;

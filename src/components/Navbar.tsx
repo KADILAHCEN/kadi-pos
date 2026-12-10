@@ -48,6 +48,7 @@ import {
   WORKSPACE_AUTH_CHANGED_EVENT
 } from '../utils/googleWorkspace';
 import { QuickActionFloatingMenu } from './pos/QuickActionFloatingMenu';
+import { checkPinRateLimit } from '../utils/pinSecurity';
 
 export const Navbar: React.FC = () => {
   const {
@@ -167,13 +168,9 @@ export const Navbar: React.FC = () => {
           : (isAr ? 'الإعدادات محمية برقم سري' : 'Settings Protected')
       }
       description={
-        !settings.managerPin || settings.managerPin === '1234'
-          ? isAr
-            ? 'هذا القسم محمي بكلمة مرور. أدخل الرقم السري للمدير (الافتراضي: 1234) للمتابعة.'
-            : 'Manager authorization required. Enter PIN (Default: 1234).'
-          : isAr
-          ? 'هذا القسم محمي بكلمة مرور. المرجو إدخال الرقم السري المخصص للمدير للمتابعة.'
-          : 'Manager authorization required. Enter custom Manager PIN.'
+        isAr
+          ? 'هذا القسم محمي بكلمة مرور. المرجو إدخال الرقم السري للمدير للمتابعة.'
+          : 'Manager authorization required. Enter Manager PIN to continue.'
       }
     />
   );
@@ -760,6 +757,16 @@ export const Navbar: React.FC = () => {
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
+                      const scope = `user:${pendingSwitchUserId}`;
+                      const preCheck = checkPinRateLimit(scope);
+                      if (!preCheck.allowed) {
+                        setSwitchPinError(
+                          isAr
+                            ? `تم القفل مؤقتاً (${preCheck.retryAfterSeconds} ث)`
+                            : `Locked (${preCheck.retryAfterSeconds}s)`
+                        );
+                        return;
+                      }
                       if (verifyUserPin(pendingSwitchUserId, switchPinInput)) {
                         setCurrentUserId(pendingSwitchUserId);
                         setPendingSwitchUserId(null);
@@ -767,7 +774,16 @@ export const Navbar: React.FC = () => {
                         setSwitchPinError(null);
                         setShowUserDropdown(false);
                       } else {
-                        setSwitchPinError(isAr ? 'الرمز السري غير صحيح' : 'Invalid PIN');
+                        const afterCheck = checkPinRateLimit(scope);
+                        setSwitchPinError(
+                          !afterCheck.allowed
+                            ? isAr
+                              ? `تم القفل مؤقتاً (${afterCheck.retryAfterSeconds} ث)`
+                              : `Locked (${afterCheck.retryAfterSeconds}s)`
+                            : isAr
+                            ? `الرمز غير صحيح (باقي ${afterCheck.remainingAttempts})`
+                            : `Invalid PIN (${afterCheck.remainingAttempts} left)`
+                        );
                       }
                     }}
                     className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-2"

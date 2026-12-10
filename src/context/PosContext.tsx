@@ -263,7 +263,17 @@ import {
   restoreTrashBatchOrders,
   saveInvoicesTrashStateToStorage
 } from '../utils/invoicesTrash';
-import { hashPosPin, toCloudSyncedStaffUser, verifyPosPin } from '../utils/pinSecurity';
+import {
+  checkPinRateLimit,
+  hashPosPin,
+  recordPinAttempt,
+  toCloudSyncedStaffUser,
+  verifyPosPin
+} from '../utils/pinSecurity';
+import {
+  validateAndComputeOrderPayload,
+  validateProductPayload
+} from '../utils/criticalValidation';
 import { getWorkspaceAccessToken, uploadJsonBackupToGoogleDrive } from '../utils/googleWorkspace';
 import { loadRemiseBoxData, RemiseBoxData, saveRemiseBoxData } from '../utils/remiseVault';
 import { saveOrShareFileToDevice } from '../utils/fileExport';
@@ -1643,20 +1653,29 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const cleanPin = pin.trim();
     if (!cleanPin) return false;
     const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
-    if (settings.managerPin && settings.managerPin === cleanPin) return true;
-    if (
+    const rateKey = `${scopeId}:manager`;
+    if (!checkPinRateLimit(rateKey).allowed) return false;
+
+    let matched = false;
+    if (settings.managerPin && settings.managerPin === cleanPin) {
+      matched = true;
+    } else if (
       cloudSecurityConfig.managerPinHash &&
       verifyPosPin(cleanPin, cloudSecurityConfig.managerPinHash, null, scopeId)
     ) {
-      return true;
+      matched = true;
+    } else {
+      const manager = users.find(
+        (u) =>
+          u.role === 'manager' &&
+          u.active !== false &&
+          (u.pin === cleanPin || verifyPosPin(cleanPin, u.pinHash, null, scopeId))
+      );
+      matched = !!manager;
     }
-    const manager = users.find(
-      (u) =>
-        u.role === 'manager' &&
-        u.active !== false &&
-        (u.pin === cleanPin || verifyPosPin(cleanPin, u.pinHash, null, scopeId))
-    );
-    return !!manager;
+
+    recordPinAttempt(rateKey, matched);
+    return matched;
   };
 
   const verifyUserPin = (userId: string, pin: string): boolean => {
@@ -1665,13 +1684,20 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const target = users.find((u) => u.id === userId && u.active !== false);
     if (!target) return false;
     const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
-    if (verifyPosPin(cleanPin, target.pinHash, target.pin !== '****' ? target.pin : null, scopeId)) {
-      return true;
+    const rateKey = `${scopeId}:user:${userId}`;
+    if (!checkPinRateLimit(rateKey).allowed) return false;
+
+    let matched = verifyPosPin(
+      cleanPin,
+      target.pinHash,
+      target.pin !== '****' ? target.pin : null,
+      scopeId
+    );
+    if (!matched && target.role === 'manager') {
+      matched = verifyManagerPin(cleanPin);
     }
-    if (target.role === 'manager') {
-      return verifyManagerPin(cleanPin);
-    }
-    return false;
+    recordPinAttempt(rateKey, matched);
+    return matched;
   };
 
   const verifyMahalPin = useCallback(
@@ -1679,16 +1705,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const cleanPin = (pin || '').trim();
       if (!cleanPin) return false;
       const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+      const rateKey = `${scopeId}:mahal`;
+      if (!checkPinRateLimit(rateKey).allowed) return false;
+
+      let matched = false;
       if (cloudSecurityConfig.mahalPinHash) {
-        return verifyPosPin(cleanPin, cloudSecurityConfig.mahalPinHash, null, scopeId);
+        matched = verifyPosPin(cleanPin, cloudSecurityConfig.mahalPinHash, null, scopeId);
+      } else {
+        let stored = '1234';
+        try {
+          stored = localStorage.getItem('pin_mahal') || '1234';
+        } catch {
+          // ignore
+        }
+        matched = cleanPin === stored;
       }
-      let stored = '1234';
-      try {
-        stored = localStorage.getItem('pin_mahal') || '1234';
-      } catch {
-        // ignore
-      }
-      return cleanPin === stored;
+
+      recordPinAttempt(rateKey, matched);
+      return matched;
     },
     [cloudSecurityConfig.mahalPinHash]
   );
@@ -2251,6 +2285,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const addProduct = (productData: Omit<Product, 'id'>) => {
+    const validation = validateProductPayload(productData);
+    if (!validation.ok) {
+      playSound('error');
+      return {
+        success: false,
+        message: validation.error
+      };
+    }
+
     const currentProducts = latestProductsRef.current;
     if (productData.barcode && productData.barcode.trim()) {
       const cleanBarcode = productData.barcode.trim().toLowerCase();
@@ -2272,6 +2315,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       : undefined;
     const newProduct: Product = {
       ...productData,
+      name: validation.sanitized.name,
+      nameEn: validation.sanitized.nameEn,
+      price: validation.sanitized.price,
+      costPrice: validation.sanitized.costPrice,
+      stock: validation.sanitized.stock,
+      lowStockThreshold: validation.sanitized.lowStockThreshold,
+      unitType: validation.sanitized.unitType,
       image: cachedImmediateImage,
       id: `prod-${nowTs}`,
       updatedAt: nowTs
@@ -2303,6 +2353,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateProduct = (id: string, updated: Partial<Product>) => {
     const currentProducts = latestProductsRef.current;
     const prevProd = currentProducts.find((p) => p.id === id);
+    if (prevProd) {
+      const candidateCheck = validateProductPayload({ ...prevProd, ...updated });
+      if (!candidateCheck.ok) {
+        playSound('error');
+        return;
+      }
+    }
     const nowTs = Date.now();
     const hasExplicitImageField = Object.prototype.hasOwnProperty.call(updated, 'image');
     const rawUpdatedImage = hasExplicitImageField
@@ -7607,6 +7664,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       isEmergencyOvertimeSale,
       currentEmergencySession
     });
+
+    const serverOrderCheck = validateAndComputeOrderPayload(newOrder);
+    if (!serverOrderCheck.ok) {
+      playSound('error');
+      return null;
+    }
+    newOrder.subtotal = serverOrderCheck.computed.subtotal;
+    newOrder.discountTotal = serverOrderCheck.computed.discountTotal;
+    newOrder.grandTotal = serverOrderCheck.computed.grandTotal;
+    newOrder.costTotal = serverOrderCheck.computed.costTotal;
+    newOrder.profitTotal = serverOrderCheck.computed.profitTotal;
 
     const finalGrandTotal = newOrder.grandTotal;
     const orderItems = newOrder.items;

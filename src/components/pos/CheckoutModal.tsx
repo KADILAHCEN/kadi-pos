@@ -30,6 +30,8 @@ import {
   toLocalDateYMD,
   toLocalTimeHM
 } from '../../utils/invoiceArchive';
+import { buildOrderItemsFromCart } from '../../utils/posSalesWorkflows';
+import { validateOrderWithBackend } from '../../utils/backendSecurityClient';
 
 interface CheckoutModalProps {
   onClose: () => void;
@@ -38,6 +40,10 @@ interface CheckoutModalProps {
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess }) => {
   const {
+    cart,
+    cartSubtotal,
+    cartDiscountTotal,
+    cartTaxTotal,
     cartGrandTotal,
     currencySymbol,
     completeCheckout,
@@ -158,7 +164,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
     setAmountTenderedStr((prev) => (prev === '0' ? key : prev + key));
   };
 
-  const handleComplete = () => {
+  const handleComplete = async () => {
     setValidationError(null);
     let splitDetails: SplitPaymentDetail | undefined = undefined;
 
@@ -197,6 +203,26 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
     }
     if (useCustomDate && customDateYmd) {
       checkoutOpts.customDate = combineLocalDateAndTimeToIso(customDateYmd, customTimeHm);
+    }
+
+    const { orderItems } = buildOrderItemsFromCart(cart);
+    const serverOrderCheck = await validateOrderWithBackend({
+      items: orderItems,
+      subtotal: cartSubtotal,
+      discountTotal: Number((cartDiscountTotal + loyaltyDiscount).toFixed(2)),
+      taxTotal: cartTaxTotal,
+      grandTotal: payableTotal,
+      paymentMethod: method,
+      splitDetails,
+      amountTendered: method === 'cash' ? amountTendered : payableTotal,
+      customerId: selectedCustomer?.id
+    });
+    if (!serverOrderCheck.ok) {
+      setValidationError(
+        serverOrderCheck.error ||
+          (isAr ? 'بيانات الفاتورة غير مطابقة للحساب المعتمد' : 'Invalid order totals')
+      );
+      return;
     }
 
     const completed = completeCheckout(
@@ -899,7 +925,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
           {/* Final Payment Button */}
           <button
             type="button"
-            onClick={handleComplete}
+            onClick={() => void handleComplete()}
             disabled={
               (method === 'cash' && amountTendered < payableTotal) ||
               (method === 'credit' && !selectedCustomer)

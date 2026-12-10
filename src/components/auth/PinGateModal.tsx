@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { usePos } from '../../context/PosContext';
-import { Lock, ShieldAlert, KeyRound, X, Check, Delete } from 'lucide-react';
+import { Lock, X, Delete } from 'lucide-react';
 import { playSound } from '../../utils/audio';
+import { checkPinRateLimit } from '../../utils/pinSecurity';
+import { verifyPinWithRateLimit } from '../../utils/backendSecurityClient';
 
 interface PinGateModalProps {
   isOpen: boolean;
@@ -18,16 +20,83 @@ export const PinGateModal: React.FC<PinGateModalProps> = ({
   title,
   description
 }) => {
-  const { verifyManagerPin, language, settings } = usePos();
+  const { verifyManagerPin, language } = usePos();
   const isAr = language === 'ar';
-  const isUsingDefaultPin = !settings.managerPin || settings.managerPin === '1234';
 
   const [pin, setPin] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lockSeconds, setLockSeconds] = useState(0);
+  const [isVerifying, setIsVerifying] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setPin('');
+      setErrorMsg(null);
+      return;
+    }
+    const status = checkPinRateLimit('kadi_pos_default:manager');
+    setLockSeconds(status.allowed ? 0 : status.retryAfterSeconds);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || lockSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setLockSeconds((prev) => {
+        if (prev <= 1) {
+          setErrorMsg(null);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, lockSeconds]);
 
   if (!isOpen) return null;
 
+  const submitPin = async (candidate: string) => {
+    if (isVerifying || lockSeconds > 0 || !candidate) return;
+    setIsVerifying(true);
+    try {
+      const outcome = await verifyPinWithRateLimit({
+        pin: candidate,
+        scope: 'manager',
+        storeId: 'kadi_pos_default',
+        localCheck: verifyManagerPin
+      });
+      if (outcome.ok) {
+        playSound('success');
+        setPin('');
+        setErrorMsg(null);
+        onSuccess();
+        onClose();
+      } else {
+        playSound('error');
+        setPin('');
+        if (outcome.retryAfterSeconds && outcome.retryAfterSeconds > 0) {
+          setLockSeconds(outcome.retryAfterSeconds);
+        }
+        const remMsg =
+          typeof outcome.remainingAttempts === 'number' && outcome.remainingAttempts > 0
+            ? isAr
+              ? ` (باقي ${outcome.remainingAttempts} محاولات)`
+              : ` (${outcome.remainingAttempts} attempts left)`
+            : '';
+        setErrorMsg(
+          outcome.retryAfterSeconds
+            ? isAr
+              ? `تم قفل التحقق مؤقتاً بعد 5 محاولات خاطئة. انتظر ${outcome.retryAfterSeconds} ثانية.`
+              : `Locked for ${outcome.retryAfterSeconds}s after repeated failed attempts.`
+            : `${isAr ? 'رمز PIN غير صحيح! المرجو المحاولة مجدداً.' : 'Invalid PIN! Please try again.'}${remMsg}`
+        );
+      }
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
   const handleKeyPress = (num: string) => {
+    if (lockSeconds > 0 || isVerifying) return;
     if (pin.length < 6) {
       const nextPin = pin + num;
       setPin(nextPin);
@@ -35,38 +104,17 @@ export const PinGateModal: React.FC<PinGateModalProps> = ({
       playSound('beep');
 
       if (nextPin.length === 4) {
-        // Auto check 4-digit pin
         setTimeout(() => {
-          if (verifyManagerPin(nextPin)) {
-            playSound('success');
-            onSuccess();
-            onClose();
-          } else {
-            playSound('error');
-            setErrorMsg(isAr ? 'رمز PIN غير صحيح! المرجو المحاولة مجدداً.' : 'Invalid PIN! Please try again.');
-            setPin('');
-          }
-        }, 150);
+          void submitPin(nextPin);
+        }, 120);
       }
     }
   };
 
   const handleDelete = () => {
+    if (lockSeconds > 0 || isVerifying) return;
     setPin((prev) => prev.slice(0, -1));
     setErrorMsg(null);
-  };
-
-  const handleManualSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (verifyManagerPin(pin)) {
-      playSound('success');
-      onSuccess();
-      onClose();
-    } else {
-      playSound('error');
-      setErrorMsg(isAr ? 'رمز PIN غير صحيح! المرجو المحاولة مجدداً.' : 'Invalid PIN! Please try again.');
-      setPin('');
-    }
   };
 
   return (
@@ -112,10 +160,14 @@ export const PinGateModal: React.FC<PinGateModalProps> = ({
           })}
         </div>
 
-        {/* Error message */}
-        {errorMsg && (
+        {/* Error / Lockout message */}
+        {(errorMsg || lockSeconds > 0) && (
           <div className="mb-4 px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 text-xs font-bold animate-shake">
-            {errorMsg}
+            {lockSeconds > 0
+              ? isAr
+                ? `تم القفل مؤقتاً للحماية (${lockSeconds} ث)`
+                : `Locked for security (${lockSeconds}s)`
+              : errorMsg}
           </div>
         )}
 
@@ -125,43 +177,43 @@ export const PinGateModal: React.FC<PinGateModalProps> = ({
             <button
               key={digit}
               type="button"
+              disabled={lockSeconds > 0 || isVerifying}
               onClick={() => handleKeyPress(digit)}
-              className="h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-600 dark:hover:text-emerald-400 text-slate-900 dark:text-white font-mono font-bold text-lg transition-all active:scale-95 shadow-2xs"
+              className="h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-45 text-slate-900 dark:text-white font-mono font-bold text-lg transition-all active:scale-95 shadow-2xs"
             >
               {digit}
             </button>
           ))}
           <button
             type="button"
+            disabled={lockSeconds > 0 || isVerifying}
             onClick={() => setPin('')}
-            className="h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 font-bold text-xs transition-all active:scale-95"
+            className="h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 disabled:opacity-45 text-slate-500 font-bold text-xs transition-all active:scale-95"
           >
             {isAr ? 'مسح' : 'Clear'}
           </button>
           <button
             type="button"
+            disabled={lockSeconds > 0 || isVerifying}
             onClick={() => handleKeyPress('0')}
-            className="h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-600 dark:hover:text-emerald-400 text-slate-900 dark:text-white font-mono font-bold text-lg transition-all active:scale-95 shadow-2xs"
+            className="h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-45 text-slate-900 dark:text-white font-mono font-bold text-lg transition-all active:scale-95 shadow-2xs"
           >
             0
           </button>
           <button
             type="button"
+            disabled={lockSeconds > 0 || isVerifying}
             onClick={handleDelete}
-            className="h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-all active:scale-95"
+            className="h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 disabled:opacity-45 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-all active:scale-95"
           >
             <Delete className="w-5 h-5 rtl:scale-x-[-1]" />
           </button>
         </div>
 
         <div className="text-[11px] text-slate-400">
-          {isUsingDefaultPin
-            ? isAr
-              ? 'الرقم السري الافتراضي للمدير: 1234 (يُنصح بتغييره من الإعدادات)'
-              : 'Default Manager PIN: 1234 (change in Settings)'
-            : isAr
-            ? 'حماية مفعّلة برمز المدير المخصص'
-            : 'Custom Manager PIN enabled'}
+          {isAr
+            ? 'حماية مفعّلة: يتم القفل مؤقتاً بعد 5 محاولات خاطئة'
+            : 'Brute-force protection active (5 attempts max)'}
         </div>
       </div>
     </div>

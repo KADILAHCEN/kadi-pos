@@ -32,7 +32,8 @@ import { BarcodeScannerModal } from './BarcodeScannerModal';
 import {
   compressImageFile,
   MAX_PRODUCT_IMAGE_BYTES,
-  MAX_PRODUCT_IMAGE_DIM
+  MAX_PRODUCT_IMAGE_DIM,
+  SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
@@ -44,6 +45,7 @@ import {
   ensureProductImageCachedOffline,
   getMemoryCachedProductImage
 } from '../../utils/storage';
+import { validateProductWithBackend } from '../../utils/backendSecurityClient';
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -390,7 +392,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     );
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       playSound('error');
@@ -509,6 +511,14 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       wholesaleMinQty: parsedWsQty > 0 ? parsedWsQty : undefined,
       wholesalePrice: parsedWsPrice > 0 ? parsedWsPrice : undefined
     };
+
+    const serverValidation = await validateProductWithBackend(newProductData);
+    if (!serverValidation.ok) {
+      playSound('error');
+      setBarcodeErrorAlert(serverValidation.error || 'بيانات السلعة غير صالحة');
+      formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
 
     const res = addProduct(newProductData);
     if (!res.success) {
@@ -1408,7 +1418,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                             e.currentTarget.value = '';
                           }}
                           onChange={handleFileImageUpload}
-                          accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                          accept={SAFE_RASTER_IMAGE_ACCEPT}
                           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                         />
                       </div>
@@ -1427,7 +1437,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                             e.currentTarget.value = '';
                           }}
                           onChange={handleFileImageUpload}
-                          accept="image/*"
+                          accept={SAFE_RASTER_IMAGE_ACCEPT}
                           capture="environment"
                           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                         />

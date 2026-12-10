@@ -3,6 +3,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { createSecurityRouter } from './server/securityRouter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -142,6 +143,14 @@ function aiRateLimiter(
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '25mb' }));
   app.get('/.well-known/assetlinks.json', (_req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -167,6 +176,8 @@ async function startServer() {
       });
     });
   }
+  const { router: securityRouter } = createSecurityRouter();
+  app.use('/api', securityRouter);
   app.use('/api/ai', aiOriginGuard, aiRateLimiter);
 
   app.post('/api/ai/analyze', async (req, res) => {

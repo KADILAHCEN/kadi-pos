@@ -20,7 +20,8 @@ import {
 import {
   CompressedInvoiceOcrResult,
   compressInvoiceOcrImage,
-  formatCompactBytes
+  formatCompactBytes,
+  SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
 import {
   Camera,
@@ -1042,7 +1043,7 @@ export const InvoiceOcrView: React.FC = () => {
                 <span>{isAr ? 'كاميرا الهاتف (تصوير مباشر)' : isFr ? 'Caméra téléphone' : 'Phone Camera'}</span>
                 <input
                   type="file"
-                  accept="image/*"
+                  accept={SAFE_RASTER_IMAGE_ACCEPT}
                   capture="environment"
                   onChange={handlePhotoChosen}
                   className="hidden"
@@ -1060,7 +1061,7 @@ export const InvoiceOcrView: React.FC = () => {
                 </span>
                 <input
                   type="file"
-                  accept="image/*,.heic,.heif,.jpg,.jpeg,.png,.webp"
+                  accept={SAFE_RASTER_IMAGE_ACCEPT}
                   onChange={handlePhotoChosen}
                   className="hidden"
                 />

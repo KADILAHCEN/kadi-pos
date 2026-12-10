@@ -28,7 +28,8 @@ import { playSound } from '../../utils/audio';
 import {
   compressImageFile,
   MAX_PRODUCT_IMAGE_BYTES,
-  MAX_PRODUCT_IMAGE_DIM
+  MAX_PRODUCT_IMAGE_DIM,
+  SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ShelfLabelPrintModal } from '../inventory/ShelfLabelPrintModal';
@@ -49,6 +50,7 @@ import {
   getMemoryCachedProductImage,
   loadCachedProductImageFromIDB
 } from '../../utils/storage';
+import { validateProductWithBackend } from '../../utils/backendSecurityClient';
 
 interface EditProductModalProps {
   product: Product | null;
@@ -102,6 +104,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+  const [editFormError, setEditFormError] = useState<string | null>(null);
   const [isLookingUpBarcode, setIsLookingUpBarcode] = useState(false);
   const [barcodeLookupNote, setBarcodeLookupNote] = useState<{
     type: 'searching' | 'found' | 'not_found' | 'offline';
@@ -301,8 +304,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     }
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setEditFormError(null);
     if (!name.trim()) return;
     if (duplicateOtherProduct) {
       playSound('error');
@@ -316,6 +320,11 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     const nextCost = Math.max(0, parseMoroccanNumber(costPriceInput));
 
     if (nextCost > 0 && nextPrice + 0.0001 < nextCost) {
+      setEditFormError(
+        isAr
+          ? '⚠️ ثمن البيع أقل من ثمن الشراء. المرجو تعديله قبل الحفظ.'
+          : 'Sell price cannot be lower than cost price.'
+      );
       playSound('error');
       return;
     }
@@ -329,7 +338,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     const sortedBatches = batches.length > 0 ? sortBatchesFefo(batches) : [];
     const earliestBatchExpiry = getEarliestExpiryFromBatches(sortedBatches);
 
-    updateProduct(product.id, {
+    const updatedPayload = {
       name: name.trim(),
       nameEn: nameEn.trim() || name.trim(),
       price: nextPrice,
@@ -353,7 +362,16 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       semiWholesalePrice: parsedSemiPrice > 0 ? parsedSemiPrice : undefined,
       wholesaleMinQty: parsedWsQty > 0 ? parsedWsQty : undefined,
       wholesalePrice: parsedWsPrice > 0 ? parsedWsPrice : undefined
-    });
+    };
+
+    const serverValidation = await validateProductWithBackend(updatedPayload);
+    if (!serverValidation.ok) {
+      setEditFormError(serverValidation.error || 'بيانات المنتج غير صالحة');
+      playSound('error');
+      return;
+    }
+
+    updateProduct(product.id, updatedPayload);
 
     if (nextCost > 0 && nextPrice <= nextCost) {
       recordPriceAlert({
@@ -403,6 +421,15 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 text-xs">
+          {editFormError && (
+            <div
+              role="alert"
+              className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500 text-rose-700 dark:text-rose-300 font-bold flex items-center gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{editFormError}</span>
+            </div>
+          )}
           {/* Section 1: Barcode & SKU (Top for Instant Scan / Lookup) */}
           <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/25 border-2 border-emerald-200 dark:border-emerald-800/80 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1087,7 +1114,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                             e.currentTarget.value = '';
                           }}
                           onChange={handleFileUpload}
-                          accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                          accept={SAFE_RASTER_IMAGE_ACCEPT}
                           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                         />
                       </div>
@@ -1106,7 +1133,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                             e.currentTarget.value = '';
                           }}
                           onChange={handleFileUpload}
-                          accept="image/*"
+                          accept={SAFE_RASTER_IMAGE_ACCEPT}
                           capture="environment"
                           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                         />

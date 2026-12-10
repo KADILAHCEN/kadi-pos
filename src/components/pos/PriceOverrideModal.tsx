@@ -21,6 +21,8 @@ import {
   parseMoroccanNumber,
   sanitizeDecimalInput
 } from '../../utils/priceAlerts';
+import { checkPinRateLimit, recordPinAttempt } from '../../utils/pinSecurity';
+import { validatePriceOverrideWithBackend } from '../../utils/backendSecurityClient';
 
 interface PriceOverrideModalProps {
   isOpen: boolean;
@@ -46,12 +48,13 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
   const t = getT(language);
   const isAr = language === 'ar';
   const effectiveManagerPin = (managerPin || '1234').trim() || '1234';
-  const isUsingDefaultPin = effectiveManagerPin === '1234';
 
   // Authorization state
   const [isAuthorized, setIsAuthorized] = useState(false);
   const [enteredPin, setEnteredPin] = useState('');
-  const [pinError, setPinError] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [lockSeconds, setLockSeconds] = useState(0);
+  const [overrideError, setOverrideError] = useState<string | null>(null);
 
   // Price override fields
   const [newPrice, setNewPrice] = useState<string>('');
@@ -89,10 +92,26 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
       setSelectedReason(item.priceOverrideReason || defaultReasons[0]);
       setCustomReason('');
       setEnteredPin('');
-      setPinError(false);
-      // For fast repeat changes in same active modal, we can reset authorization or keep it
+      setPinError(null);
+      setOverrideError(null);
+      const rl = checkPinRateLimit('kadi_pos_default:price_override');
+      setLockSeconds(rl.allowed ? 0 : rl.retryAfterSeconds);
     }
   }, [isOpen, item]);
+
+  useEffect(() => {
+    if (!isOpen || lockSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setLockSeconds((prev) => {
+        if (prev <= 1) {
+          setPinError(null);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, lockSeconds]);
 
   if (!isOpen || !item) return null;
 
@@ -105,37 +124,81 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
   const newProfit = parsedPrice - costPrice;
   const newMarginPercent = parsedPrice > 0 ? ((newProfit / parsedPrice) * 100).toFixed(1) : '0';
 
-  const handlePinSubmit = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (enteredPin === effectiveManagerPin) {
+  const verifyEnteredPin = (candidate: string) => {
+    const rl = checkPinRateLimit('kadi_pos_default:price_override');
+    if (!rl.allowed) {
+      setLockSeconds(rl.retryAfterSeconds);
+      setPinError(
+        isAr
+          ? `تم قفل التحقق مؤقتاً. انتظر ${rl.retryAfterSeconds} ثانية.`
+          : `Locked for security (${rl.retryAfterSeconds}s).`
+      );
+      playSound('error');
+      return;
+    }
+
+    const matched = candidate === effectiveManagerPin;
+    const nextRl = recordPinAttempt('kadi_pos_default:price_override', matched);
+    if (matched) {
       setIsAuthorized(true);
-      setPinError(false);
+      setPinError(null);
       playSound('success');
     } else {
-      setPinError(true);
       setEnteredPin('');
       playSound('error');
-    }
-  };
-
-  const handleKeypadPress = (digit: string) => {
-    if (enteredPin.length < 6) {
-      const updated = enteredPin + digit;
-      setEnteredPin(updated);
-      setPinError(false);
-      if (updated === effectiveManagerPin) {
-        setIsAuthorized(true);
-        playSound('success');
+      if (!nextRl.allowed) {
+        setLockSeconds(nextRl.retryAfterSeconds);
+        setPinError(
+          isAr
+            ? `تم القفل مؤقتاً بعد 5 محاولات خاطئة (${nextRl.retryAfterSeconds} ث)`
+            : `Locked for ${nextRl.retryAfterSeconds}s after 5 failed attempts`
+        );
+      } else {
+        setPinError(
+          isAr
+            ? `رمز المرور غير صحيح (باقي ${nextRl.remainingAttempts} محاولات)`
+            : `Invalid Manager PIN (${nextRl.remainingAttempts} attempts left)`
+        );
       }
     }
   };
 
-  const handleSave = () => {
+  const handlePinSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!enteredPin || lockSeconds > 0) return;
+    verifyEnteredPin(enteredPin);
+  };
+
+  const handleKeypadPress = (digit: string) => {
+    if (lockSeconds > 0) return;
+    if (enteredPin.length < 6) {
+      const updated = enteredPin + digit;
+      setEnteredPin(updated);
+      setPinError(null);
+      if (updated.length === 4) {
+        setTimeout(() => verifyEnteredPin(updated), 80);
+      }
+    }
+  };
+
+  const handleSave = async () => {
     if (parsedPrice < 0 || isBelowCost) {
       playSound('error');
       return;
     }
     const finalReason = customReason.trim() ? customReason.trim() : selectedReason;
+    const check = await validatePriceOverrideWithBackend({
+      productId: item.productId || item.id,
+      newPrice: parsedPrice,
+      costPrice,
+      reason: finalReason,
+      managerPin: effectiveManagerPin
+    });
+    if (!check.ok && check.blockedByServer) {
+      setOverrideError(check.error || LOSS_SALE_ERROR_MSG);
+      playSound('error');
+      return;
+    }
     onConfirmOverride(item.id, parsedPrice, finalReason);
     playSound('beep');
     onClose();
@@ -204,9 +267,7 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
               <form onSubmit={handlePinSubmit} className="space-y-3">
                 <div className="text-center">
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">
-                    {isUsingDefaultPin
-                      ? t.enter_manager_pin
-                      : isAr
+                    {isAr
                       ? 'أدخل رمز PIN للمسؤول'
                       : language === 'fr'
                       ? 'Entrez le PIN responsable'
@@ -231,19 +292,13 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
                       );
                     })}
                   </div>
-                  {pinError && (
+                  {(pinError || lockSeconds > 0) && (
                     <p className="text-xs text-rose-600 dark:text-rose-400 font-bold mt-2 animate-shake">
-                      {isUsingDefaultPin
+                      {lockSeconds > 0
                         ? isAr
-                          ? 'رمز المرور غير صحيح. الرمز الافتراضي هو 1234'
-                          : language === 'fr'
-                          ? 'Code PIN incorrect. Le PIN par défaut est 1234'
-                          : 'Invalid PIN. Default manager PIN is 1234'
-                        : isAr
-                        ? 'رمز المرور السري للمدير غير صحيح'
-                        : language === 'fr'
-                        ? 'Code PIN responsable incorrect'
-                        : 'Invalid Manager PIN'}
+                          ? `تم القفل مؤقتاً للحماية (${lockSeconds} ث)`
+                          : `Locked for security (${lockSeconds}s)`
+                        : pinError}
                     </p>
                   )}
                 </div>
@@ -254,33 +309,37 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
                     <button
                       key={digit}
                       type="button"
+                      disabled={lockSeconds > 0}
                       onClick={() => handleKeypadPress(digit)}
-                      className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shadow-2xs active:scale-95"
+                      className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-lg hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors shadow-2xs active:scale-95"
                     >
                       {digit}
                     </button>
                   ))}
                   <button
                     type="button"
+                    disabled={lockSeconds > 0}
                     onClick={() => {
                       setEnteredPin('');
-                      setPinError(false);
+                      setPinError(null);
                     }}
-                    className="h-12 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 font-bold text-sm hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors active:scale-95"
+                    className="h-12 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 disabled:opacity-45 font-bold text-sm hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors active:scale-95"
                   >
                     {isAr ? 'مسح' : 'Clear'}
                   </button>
                   <button
                     type="button"
+                    disabled={lockSeconds > 0}
                     onClick={() => handleKeypadPress('0')}
-                    className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shadow-2xs active:scale-95"
+                    className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-45 font-bold text-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shadow-2xs active:scale-95"
                   >
                     0
                   </button>
                   <button
                     type="button"
+                    disabled={lockSeconds > 0}
                     onClick={() => handlePinSubmit()}
-                    className="h-12 rounded-xl bg-emerald-600 text-white font-bold text-sm hover:bg-emerald-700 transition-colors shadow-2xs active:scale-95 flex items-center justify-center gap-1"
+                    className="h-12 rounded-xl bg-emerald-600 text-white disabled:opacity-45 font-bold text-sm hover:bg-emerald-700 transition-colors shadow-2xs active:scale-95 flex items-center justify-center gap-1"
                   >
                     <Check className="w-4 h-4" />
                     <span>{isAr ? 'دخول' : 'OK'}</span>
@@ -395,6 +454,16 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
                   >
                     <AlertTriangle className="w-4 h-4 shrink-0" />
                     <span>{LOSS_SALE_ERROR_MSG}</span>
+                  </div>
+                )}
+
+                {overrideError && !isBelowCost && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-rose-600 text-white text-xs font-black flex items-center gap-2 shadow-sm"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{overrideError}</span>
                   </div>
                 )}
 
@@ -531,7 +600,7 @@ export const PriceOverrideModal: React.FC<PriceOverrideModalProps> = ({
             {isAuthorized && (
               <button
                 type="button"
-                onClick={handleSave}
+                onClick={() => void handleSave()}
                 disabled={parsedPrice < 0 || isBelowCost}
                 className="px-5 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md transition-colors flex items-center gap-1.5 disabled:opacity-50"
               >

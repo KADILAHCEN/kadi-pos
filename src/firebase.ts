@@ -116,9 +116,6 @@ export function consumeGoogleRedirectCredential(): Promise<UserCredential | null
   if (!pendingRedirectResultPromise) {
     pendingRedirectResultPromise = getRedirectResult(auth)
       .then((result) => {
-        if (result?.user) {
-          console.log('متصل بنجاح', result.user);
-        }
         return result ?? null;
       })
       .catch(() => null);

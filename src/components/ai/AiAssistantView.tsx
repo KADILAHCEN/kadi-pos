@@ -45,6 +45,7 @@ import {
   safeParseJsonResponse,
   buildLocalStoreFallbackReply
 } from '../../utils/aiVoice';
+import { checkPinRateLimit } from '../../utils/pinSecurity';
 
 interface GeminiRecommendation {
   title: string;
@@ -121,6 +122,7 @@ export const AiAssistantView: React.FC = () => {
   const [isAuditorLocked, setIsAuditorLocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState(false);
+  const [pinErrorMsg, setPinErrorMsg] = useState<string | null>(null);
 
   const [bulkSuccessToast, setBulkSuccessToast] = useState<string | null>(null);
   const [confirmInsight, setConfirmInsight] = useState<SmartDriverInsight | null>(null);
@@ -1067,12 +1069,34 @@ export const AiAssistantView: React.FC = () => {
 
   const handleUnlockAuditor = (e: React.FormEvent) => {
     e.preventDefault();
+    const preCheck = checkPinRateLimit('kadi_pos_default:manager');
+    if (!preCheck.allowed) {
+      setPinError(true);
+      setPinErrorMsg(
+        isAr
+          ? `تم قفل التحقق مؤقتاً. انتظر ${preCheck.retryAfterSeconds} ثانية.`
+          : `Too many failed attempts. Wait ${preCheck.retryAfterSeconds}s.`
+      );
+      return;
+    }
+
     if (verifyManagerPin(pinInput)) {
       setIsAuditorLocked(false);
       setPinError(false);
+      setPinErrorMsg(null);
       setPinInput('');
     } else {
+      const afterCheck = checkPinRateLimit('kadi_pos_default:manager');
       setPinError(true);
+      setPinErrorMsg(
+        !afterCheck.allowed
+          ? isAr
+            ? `تم القفل مؤقتاً بعد 5 محاولات خاطئة (${afterCheck.retryAfterSeconds} ث).`
+            : `Locked for ${afterCheck.retryAfterSeconds}s after 5 failed attempts.`
+          : isAr
+          ? `الرقم السري غير صحيح (باقي ${afterCheck.remainingAttempts} محاولات)`
+          : `Incorrect Manager PIN (${afterCheck.remainingAttempts} attempts left)`
+      );
     }
   };
 
@@ -1446,11 +1470,7 @@ export const AiAssistantView: React.FC = () => {
                   {isAr ? 'المحقق السري محمي بالرقم السري للمدير' : 'Secret Auditor Locked'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-1">
-                  {!settings.managerPin || settings.managerPin === '1234'
-                    ? isAr
-                      ? 'أدخل الرمز السري للمدير (الافتراضي 1234) لفتح ملف التحقيق المالي والرقابي.'
-                      : 'Enter Manager PIN (default 1234) to unlock confidential audit findings.'
-                    : isAr
+                  {isAr
                     ? 'أدخل الرمز السري للمدير لفتح ملف التحقيق المالي والرقابي.'
                     : 'Enter Manager PIN to unlock confidential audit findings.'}
                 </p>
@@ -1459,13 +1479,17 @@ export const AiAssistantView: React.FC = () => {
                 <input
                   type="password"
                   value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value)}
+                  onChange={(e) => {
+                    setPinInput(e.target.value);
+                    setPinError(false);
+                    setPinErrorMsg(null);
+                  }}
                   placeholder="PIN..."
                   className="w-full px-4 py-2.5 text-center font-mono text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
                 />
                 {pinError && (
                   <p className="text-[11px] font-bold text-rose-600">
-                    {isAr ? 'الرقم السري غير صحيح' : 'Incorrect Manager PIN'}
+                    {pinErrorMsg || (isAr ? 'الرقم السري غير صحيح' : 'Incorrect Manager PIN')}
                   </p>
                 )}
                 <button

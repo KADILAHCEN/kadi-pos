@@ -1,0 +1,424 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePos } from '../../context/PosContext';
+import { Product } from '../../types';
+import {
+  compressImageFile,
+  MAX_WEB_PRODUCT_IMAGE_BYTES,
+  MAX_WEB_PRODUCT_IMAGE_DIM,
+  SAFE_RASTER_IMAGE_ACCEPT
+} from '../../utils/imageUtils';
+import { playSound } from '../../utils/audio';
+import {
+  OFFICIAL_WEBSITE_URL,
+  openExternalLinkSafely
+} from '../../utils/remoteCatalog';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Camera,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  Globe,
+  Loader2,
+  Package,
+  Trash2,
+  Upload
+} from 'lucide-react';
+
+export interface PublishedScreenProps {
+  mode?: 'section' | 'page';
+  onBack?: () => void;
+  onSelectProduct?: (product: Product) => void;
+  onProductPhotoUpdated?: (productId: string, compressedImage: string) => void;
+  onNotify?: (message: string, ok?: boolean) => void;
+  onOpenPreview?: () => void;
+  liveWebsiteUrl?: string;
+}
+
+export function PublishedScreen({
+  mode = 'section',
+  onBack,
+  onSelectProduct,
+  onProductPhotoUpdated,
+  onNotify,
+  onOpenPreview,
+  liveWebsiteUrl = `${OFFICIAL_WEBSITE_URL}/`
+}: PublishedScreenProps) {
+  const {
+    products,
+    publishedWebProductIds,
+    currencySymbol,
+    language,
+    updateProduct,
+    publishProductsToWeb,
+    unpublishProductFromWeb
+  } = usePos();
+
+  const isAr = language === 'ar';
+
+  const [compressingProductId, setCompressingProductId] = useState<string | null>(null);
+  const [pendingUnpublishProduct, setPendingUnpublishProduct] = useState<Product | null>(null);
+  const [isUnpublishingProduct, setIsUnpublishingProduct] = useState(false);
+
+  const [localToast, setLocalToast] = useState<{ ok: boolean; text: string } | null>(null);
+  const localToastTimerRef = useRef<number | null>(null);
+
+  const notify = useCallback(
+    (text: string, ok = true) => {
+      if (onNotify) {
+        onNotify(text, ok);
+        return;
+      }
+      setLocalToast({ ok, text });
+      if (localToastTimerRef.current) {
+        window.clearTimeout(localToastTimerRef.current);
+      }
+      localToastTimerRef.current = window.setTimeout(() => {
+        setLocalToast(null);
+      }, 3600);
+    },
+    [onNotify]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (localToastTimerRef.current) {
+        window.clearTimeout(localToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const productsById = useMemo(() => {
+    const map = new Map<string, Product>();
+    for (const p of products) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [products]);
+
+  const publishedProductsList = useMemo(
+    () =>
+      publishedWebProductIds
+        .map((id) => productsById.get(id))
+        .filter((p): p is Product => Boolean(p)),
+    [publishedWebProductIds, productsById]
+  );
+
+  const handlePhotoUpload = async (
+    productId: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCompressingProductId(productId);
+    try {
+      const compressed = await compressImageFile(
+        file,
+        MAX_WEB_PRODUCT_IMAGE_DIM,
+        MAX_WEB_PRODUCT_IMAGE_DIM,
+        0.68,
+        MAX_WEB_PRODUCT_IMAGE_BYTES
+      );
+
+      updateProduct(productId, { image: compressed });
+      onProductPhotoUpdated?.(productId, compressed);
+
+      const nextProductsOverride = products.map((p) =>
+        p.id === productId
+          ? {
+              ...p,
+              image: compressed,
+              updatedAt: Date.now()
+            }
+          : p
+      );
+
+      const res = await publishProductsToWeb([productId], {
+        mode: 'merge',
+        productsOverride: nextProductsOverride
+      });
+
+      playSound('beep');
+      notify(
+        res.cloudSynced
+          ? isAr
+            ? 'تم رفع الصورة الجديدة وتحديثها فالموقع!'
+            : 'New photo uploaded & updated live on website!'
+          : isAr
+          ? 'تحفظات الصورة الجديدة فالتطبيق والموقع!'
+          : 'New photo saved & updated!'
+      );
+    } catch {
+      notify(isAr ? 'تعذر معالجة الصورة المختارة' : 'Image compression failed', false);
+    } finally {
+      setCompressingProductId((prev) => (prev === productId ? null : prev));
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleConfirmUnpublish = async () => {
+    if (!pendingUnpublishProduct || isUnpublishingProduct) return;
+    const targetProduct = pendingUnpublishProduct;
+    setIsUnpublishingProduct(true);
+    try {
+      await unpublishProductFromWeb(targetProduct.id);
+      playSound('click');
+      notify(isAr ? 'تحيدات من الموقع' : 'Removed from website');
+      setPendingUnpublishProduct(null);
+    } catch {
+      notify(isAr ? 'تعذر حذف السلعة من الموقع' : 'Failed to remove from website', false);
+    } finally {
+      setIsUnpublishingProduct(false);
+    }
+  };
+
+  const cardContent = (
+    <section
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4"
+    >
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-stone-100 dark:border-slate-800 pb-3">
+        <div className="flex items-center gap-3 min-w-0">
+          {mode === 'page' && onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+            >
+              {isAr ? (
+                <ArrowRight className="w-4 h-4 text-orange-400 shrink-0" />
+              ) : (
+                <ArrowLeft className="w-4 h-4 text-orange-400 shrink-0" />
+              )}
+              <span>{isAr ? 'رجوع' : 'Back'}</span>
+            </button>
+          )}
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <Globe className="w-4 h-4 text-orange-500 shrink-0" />
+              <span>
+                {mode === 'page'
+                  ? isAr
+                    ? `المنشورة (${publishedProductsList.length})`
+                    : `Published (${publishedProductsList.length})`
+                  : isAr
+                  ? `السلع المنشورة حالياً في الموقع (${publishedProductsList.length})`
+                  : `Currently Published on Website (${publishedProductsList.length})`}
+              </span>
+            </h2>
+            <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
+              {isAr
+                ? 'المنتجات المنشورة فقط — بدل الصورة من الهاتف أو الكاميرا أو ألغِ السلعة من الموقع.'
+                : 'Published items only — update photo or remove from website.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => openExternalLinkSafely(liveWebsiteUrl)}
+            className="px-3.5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-orange-500 dark:hover:bg-orange-600 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-orange-400 dark:text-white" />
+            <span dir="ltr">kadi-pos-website-v2.vercel.app</span>
+          </button>
+
+          {onOpenPreview && (
+            <button
+              type="button"
+              onClick={onOpenPreview}
+              className="px-3.5 py-2 rounded-xl bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5 text-orange-500" />
+              <span>{isAr ? 'معاينة هنا' : 'Preview'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Standalone Toast (only when parent did not pass onNotify) */}
+      {localToast && (
+        <div
+          className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+            localToast.ok
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-200'
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{localToast.text}</span>
+        </div>
+      )}
+
+      {/* Product Cards */}
+      {publishedProductsList.length === 0 ? (
+        <div className="py-8 text-center text-xs text-stone-500 dark:text-slate-400">
+          {isAr
+            ? 'مازال ما نشرت حتى سلعة من هنا — سكاني أو اختار سلعة لفوق وضغط على "نشر".'
+            : 'No products published yet. Select an item above and click Publish.'}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {publishedProductsList.map((prod) => {
+            const isUploadingPhoto = compressingProductId === prod.id;
+            const inputBase = `published-photo-${prod.id}`;
+            return (
+              <div
+                key={prod.id}
+                className="p-3 rounded-xl bg-stone-50 dark:bg-slate-800/70 border border-stone-200 dark:border-slate-700 flex flex-col justify-between gap-2.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectProduct?.(prod)}
+                  className="flex items-center gap-2.5 min-w-0 w-full text-start cursor-pointer"
+                >
+                  <div className="relative w-14 h-14 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
+                    {prod.image ? (
+                      <img
+                        src={prod.image}
+                        alt={prod.name}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Package className="w-5 h-5 text-stone-400" />
+                    )}
+                    {isUploadingPhoto && (
+                      <div className="absolute inset-0 bg-slate-950/60 flex items-center justify-center">
+                        <Loader2 className="w-4 h-4 animate-spin text-orange-400" />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                      {prod.name}
+                    </div>
+                    <div className="text-xs font-mono font-black tabular-nums text-orange-600 dark:text-orange-400 mt-0.5">
+                      {Number(prod.price || 0).toFixed(2)} {currencySymbol}
+                    </div>
+                  </div>
+                </button>
+
+                {/* Inline Camera / Phone Gallery / Remove from Website Buttons */}
+                <div className="pt-2 border-t border-stone-200/80 dark:border-slate-700/80 space-y-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative overflow-hidden flex-1 py-1.5 px-2 rounded-lg bg-white dark:bg-slate-900 border border-stone-300 dark:border-slate-700 hover:border-orange-500 text-[11px] font-extrabold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1 cursor-pointer">
+                      <Upload className="w-3 h-3 text-orange-500 shrink-0" />
+                      <span className="truncate">{isAr ? 'بدل الصورة · الهاتف' : 'Photo · Phone'}</span>
+                      <input
+                        id={`${inputBase}-gallery`}
+                        type="file"
+                        disabled={isUploadingPhoto}
+                        aria-label={isAr ? `بدل صورة ${prod.name} من الهاتف` : `Change ${prod.name} photo from phone`}
+                        accept={SAFE_RASTER_IMAGE_ACCEPT}
+                        onClick={(e) => {
+                          e.currentTarget.value = '';
+                        }}
+                        onChange={(e) => void handlePhotoUpload(prod.id, e)}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
+                      />
+                    </div>
+
+                    <div className="relative overflow-hidden flex-1 py-1.5 px-2 rounded-lg bg-slate-950 hover:bg-slate-800 dark:bg-orange-500 dark:hover:bg-orange-600 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer">
+                      <Camera className="w-3 h-3 text-orange-400 dark:text-white shrink-0" />
+                      <span className="truncate">{isAr ? 'كاميرا' : 'Camera'}</span>
+                      <input
+                        id={`${inputBase}-cam`}
+                        type="file"
+                        disabled={isUploadingPhoto}
+                        aria-label={isAr ? `بدل صورة ${prod.name} بالكاميرا` : `Capture ${prod.name} photo`}
+                        accept={SAFE_RASTER_IMAGE_ACCEPT}
+                        capture="environment"
+                        onClick={(e) => {
+                          e.currentTarget.value = '';
+                        }}
+                        onChange={(e) => void handlePhotoUpload(prod.id, e)}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 disabled:cursor-not-allowed"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setPendingUnpublishProduct(prod)}
+                    title={isAr ? 'إلغاء من الموقع' : 'Remove from website'}
+                    aria-label={isAr ? `إلغاء ${prod.name} من الموقع` : `Remove ${prod.name} from website`}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/70 border border-rose-200 dark:border-rose-900/60 text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isAr ? 'إلغاء من الموقع' : 'Remove from website'}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* In-App Confirmation Dialog (Replaces window.confirm for Android WebView compatibility) */}
+      {pendingUnpublishProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!isUnpublishingProduct) setPendingUnpublishProduct(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 shadow-2xl p-5 space-y-4"
+          >
+            <div className="space-y-1.5">
+              <h3 className="text-base font-black text-slate-900 dark:text-white">
+                {isAr ? 'إلغاء من الموقع' : 'Remove from Website'}
+              </h3>
+              <p className="text-xs sm:text-sm text-stone-600 dark:text-slate-300 leading-relaxed">
+                {isAr
+                  ? `واش بغيتي تحيد "${pendingUnpublishProduct.name}" من الموقع؟`
+                  : `Are you sure you want to remove "${pendingUnpublishProduct.name}" from the website?`}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isUnpublishingProduct}
+                onClick={() => setPendingUnpublishProduct(null)}
+                className="px-4 py-2 rounded-xl bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isAr ? 'لا' : 'No'}
+              </button>
+              <button
+                type="button"
+                disabled={isUnpublishingProduct}
+                onClick={() => void handleConfirmUnpublish()}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isUnpublishingProduct && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isAr ? 'آه، حيدها' : 'Yes, remove'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+
+  if (mode === 'page') {
+    return (
+      <div className="flex-1 h-full overflow-y-auto bg-stone-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-24 lg:pb-10">
+          {cardContent}
+        </div>
+      </div>
+    );
+  }
+
+  return cardContent;
+}
+
+export default PublishedScreen;

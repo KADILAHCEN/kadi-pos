@@ -62,35 +62,29 @@ let cachedFlavor: SupabaseSchemaFlavor = {
   disallowedCols: new Set<string>()
 };
 
-export const DEFAULT_SUPABASE_URL = 'https://bievmhnziumddtwmmgyz.supabase.co';
-export const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_SrG37MIjMRJj3ENUSrpk7Q_P1yu1U4J';
+// No Supabase URLs or API keys are hardcoded in frontend code.
+// Sync routes through authenticated backend proxy (/api/supabase/*) reading server env vars.
+export const DEFAULT_SUPABASE_URL = '';
+export const DEFAULT_SUPABASE_ANON_KEY = '';
 
 function getSupabaseConfig(): { url: string; key: string } {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
   const rawEnvUrl = String(env?.VITE_SUPABASE_URL || '').trim();
   const rawEnvKey = String(env?.VITE_SUPABASE_ANON_KEY || '').trim();
-  const url = rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) ? rawEnvUrl : DEFAULT_SUPABASE_URL;
-  const key = rawEnvKey || DEFAULT_SUPABASE_ANON_KEY;
+  const url = rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) ? rawEnvUrl : '';
+  const key = rawEnvKey || '';
   return { url, key };
 }
 
 export function isSupabaseConfigured(): boolean {
   const { url, key } = getSupabaseConfig();
-  return Boolean(url && /^https?:\/\//i.test(url) && key);
+  if (url && /^https?:\/\//i.test(url) && key) return true;
+  // Server-side Supabase proxy (/api/supabase/*) handles sync when running online with backend server
+  return typeof window !== 'undefined' || typeof fetch === 'function';
 }
 
-/**
- * Automatic 30s background polling of the shared Supabase table only runs when
- * a private custom VITE_SUPABASE_URL (different from DEFAULT_SUPABASE_URL) is configured
- * or the merchant explicitly enabled Supabase sync.
- */
 export function isSupabaseAutoSyncEnabled(): boolean {
   if (!isSupabaseConfigured()) return false;
-  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-  const rawEnvUrl = String(env?.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  if (rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) && rawEnvUrl !== DEFAULT_SUPABASE_URL) {
-    return true;
-  }
   try {
     return typeof localStorage !== 'undefined' && localStorage.getItem(SUPABASE_AUTO_SYNC_OPT_IN_KEY) === '1';
   } catch {
@@ -112,9 +106,9 @@ export function setSupabaseAutoSyncEnabled(enabled: boolean): void {
 }
 
 export function getSupabaseClient(): SupabaseClient | null {
-  if (!isSupabaseConfigured()) return null;
+  const { url, key } = getSupabaseConfig();
+  if (!url || !/^https?:\/\//i.test(url) || !key) return null;
   if (!cachedClient) {
-    const { url, key } = getSupabaseConfig();
     cachedClient = createClient(url, key, {
       auth: {
         persistSession: false,
@@ -640,12 +634,46 @@ export function formatSupabaseSyncError(raw: unknown, isAr = true): string {
   return msg || (isAr ? 'خطأ غير متوقع أثناء المزامنة مع Supabase' : 'Supabase sync error');
 }
 
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json'
+  };
+  try {
+    const { auth } = await import('../firebase');
+    const token = auth.currentUser ? await auth.currentUser.getIdToken() : null;
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Offline or test env without Firebase token
+  }
+  return headers;
+}
+
 export async function pushDeletedProductToSupabase(
   snapshot: DeletedProductSnapshot
 ): Promise<{ success: boolean; error?: string }> {
-  const client = getSupabaseClient();
-  if (!client || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { success: false, error: 'offline' };
+  }
+  const client = getSupabaseClient();
+  if (!client) {
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/supabase/products/delete', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ snapshots: [snapshot] })
+      });
+      if (!resp.ok) {
+        const data = (await resp.json().catch(() => ({}))) as { error?: string };
+        return { success: false, error: data.error || `HTTP ${resp.status}` };
+      }
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: formatSupabaseSyncError(err, true) };
+    }
   }
   const res = await adaptiveUpsertChunk(client, [
     {
@@ -663,9 +691,27 @@ export async function pushDeletedProductsBatchToSupabase(
   if (!snapshots || snapshots.length === 0) {
     return { success: true, pushed: 0 };
   }
-  const client = getSupabaseClient();
-  if (!client || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { success: false, pushed: 0, error: 'offline' };
+  }
+  const client = getSupabaseClient();
+  if (!client) {
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/supabase/products/delete', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ snapshots })
+      });
+      if (!resp.ok) {
+        const data = (await resp.json().catch(() => ({}))) as { error?: string };
+        return { success: false, pushed: 0, error: data.error || `HTTP ${resp.status}` };
+      }
+      return { success: true, pushed: snapshots.length };
+    } catch (err) {
+      return { success: false, pushed: 0, error: formatSupabaseSyncError(err, true) };
+    }
   }
   const CHUNK_SIZE = 40;
   let pushed = 0;
@@ -689,21 +735,6 @@ export async function syncProductsWithSupabase(params: {
   localDeletedMap: DeletedProductInput;
 }): Promise<SupabaseSyncResult> {
   const syncedAt = new Date().toISOString();
-  const client = getSupabaseClient();
-
-  if (!client) {
-    return {
-      success: false,
-      mergedProducts: params.localProducts,
-      newlyDeletedIds: [],
-      clearedLocalDeletedIds: [],
-      pushedCount: 0,
-      deletedPushedCount: 0,
-      pulledCount: 0,
-      syncedAt,
-      error: 'إعدادات Supabase غير مكتملة'
-    };
-  }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return {
@@ -721,8 +752,102 @@ export async function syncProductsWithSupabase(params: {
 
   // 1. Ensure local products have <= 300x300 compressed Base64 images before merge/push
   const compressedLocal = await ensureProductsHaveCompressedBase64Images(params.localProducts);
+  const client = getSupabaseClient();
 
-  // 2. Pull remote products (including deleted=true tombstones)
+  if (!client) {
+    try {
+      const headers = await getAuthHeaders();
+      const pullResp = await fetch('/api/supabase/products/pull', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin'
+      });
+      if (!pullResp.ok) {
+        const errBody = (await pullResp.json().catch(() => ({}))) as { error?: string };
+        return {
+          success: false,
+          mergedProducts: compressedLocal.products,
+          newlyDeletedIds: [],
+          clearedLocalDeletedIds: [],
+          pushedCount: 0,
+          deletedPushedCount: 0,
+          pulledCount: 0,
+          syncedAt,
+          error: formatSupabaseSyncError(errBody.error || `HTTP ${pullResp.status}`, true)
+        };
+      }
+      const pullData = (await pullResp.json()) as { rows?: Record<string, unknown>[] };
+      const remoteRows = Array.isArray(pullData.rows) ? pullData.rows : [];
+      detectSchemaFlavorFromRows(remoteRows);
+
+      const merged = mergeLocalAndSupabaseProducts({
+        localProducts: compressedLocal.products,
+        remoteRows,
+        localDeletedMap: params.localDeletedMap
+      });
+
+      const recordsToPush = [
+        ...merged.productsToPush.map((p) => ({
+          product: p,
+          deleted: false,
+          updatedAtMs: Number(p.updatedAt) || Date.now()
+        })),
+        ...merged.deletedToPush.map((d) => ({
+          product: d,
+          deleted: true,
+          updatedAtMs: d.deletedAt || Date.now()
+        }))
+      ];
+
+      if (recordsToPush.length > 0) {
+        const pushResp = await fetch('/api/supabase/products/push', {
+          method: 'POST',
+          headers,
+          credentials: 'same-origin',
+          body: JSON.stringify({ records: recordsToPush })
+        });
+        if (!pushResp.ok) {
+          const errBody = (await pushResp.json().catch(() => ({}))) as { error?: string };
+          return {
+            success: false,
+            mergedProducts: merged.mergedProducts,
+            newlyDeletedIds: merged.newlyDeletedIds,
+            clearedLocalDeletedIds: merged.clearedLocalDeletedIds,
+            pushedCount: 0,
+            deletedPushedCount: 0,
+            pulledCount: remoteRows.length,
+            syncedAt,
+            error: formatSupabaseSyncError(errBody.error || `HTTP ${pushResp.status}`, true)
+          };
+        }
+      }
+
+      return {
+        success: true,
+        mergedProducts: merged.mergedProducts,
+        newlyDeletedIds: merged.newlyDeletedIds,
+        clearedLocalDeletedIds: merged.clearedLocalDeletedIds,
+        pushedCount: merged.productsToPush.length,
+        deletedPushedCount: merged.deletedToPush.length,
+        pulledCount: remoteRows.length,
+        syncedAt
+      };
+    } catch (err) {
+      return {
+        success: false,
+        mergedProducts: compressedLocal.products,
+        newlyDeletedIds: [],
+        clearedLocalDeletedIds: [],
+        pushedCount: 0,
+        deletedPushedCount: 0,
+        pulledCount: 0,
+        syncedAt,
+        error: formatSupabaseSyncError(err, true)
+      };
+    }
+  }
+
+  // Fallback direct path only if caller explicitly provided client env config
   const { data: remoteData, error: pullError } = await client
     .from(SUPABASE_PRODUCTS_TABLE)
     .select('*');
@@ -746,14 +871,12 @@ export async function syncProductsWithSupabase(params: {
     : [];
   detectSchemaFlavorFromRows(remoteRows);
 
-  // 3. Merge non-destructively while honoring `deleted = true` soft deletes on both sides
   const merged = mergeLocalAndSupabaseProducts({
     localProducts: compressedLocal.products,
     remoteRows,
     localDeletedMap: params.localDeletedMap
   });
 
-  // 4. Push newer local products + soft-delete tombstones (`deleted = true`) in chunks
   const recordsToPush: Array<{
     product: Partial<Product> & { id: string };
     deleted: boolean;

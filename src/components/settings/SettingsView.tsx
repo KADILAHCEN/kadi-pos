@@ -53,7 +53,7 @@ import {
   PackageCheck
 } from 'lucide-react';
 import { OFFICIAL_APP_URL, buildQrImageUrl, openExternalLinkSafely } from '../../utils/remoteCatalog';
-import { compressImageFile } from '../../utils/imageUtils';
+import { compressImageFile, SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
 import { saveOrShareFileToDevice } from '../../utils/fileExport';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { BluetoothScannerModal } from '../scanner/BluetoothScannerModal';
@@ -68,6 +68,7 @@ import { TabCustomizationSection } from './TabCustomizationSection';
 import { ConnectedDevicesSection } from './ConnectedDevicesSection';
 import { ClearAllInvoicesModal } from '../orders/ClearAllInvoicesModal';
 import { InvoicesTrashModal } from '../orders/InvoicesTrashModal';
+import { checkPinRateLimit } from '../../utils/pinSecurity';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -809,7 +810,7 @@ export const SettingsView: React.FC = () => {
                 <input
                   type="file"
                   aria-label={isAr ? 'رفع شعار المتجر' : 'Upload store logo'}
-                  accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                  accept={SAFE_RASTER_IMAGE_ACCEPT}
                   onClick={(e) => {
                     e.currentTarget.value = '';
                   }}
@@ -2675,7 +2676,7 @@ export const SettingsView: React.FC = () => {
                   maxLength={6}
                   value={managerPin}
                   onChange={(e) => setManagerPin(e.target.value)}
-                  placeholder="1234"
+                  placeholder="••••"
                   className="w-full px-3.5 py-2.5 pe-10 text-sm font-mono font-bold tracking-widest bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-emerald-500"
                 />
                 <button
@@ -2709,8 +2710,8 @@ export const SettingsView: React.FC = () => {
               <span className="text-slate-500 dark:text-slate-400">
                 {!managerPin.trim() || managerPin.trim() === '1234'
                   ? isAr
-                    ? 'الافتراضي: 1234 — تعديل مباشر بدون قيود'
-                    : 'Default: 1234 — direct edit unlocked'
+                    ? 'يُستعمل الكود الافتراضي للمحل — يُنصح بتغييره'
+                    : 'Default store PIN active — change recommended'
                   : isAr
                   ? 'رمز سري مخصص مفعّل لحماية الإدارة'
                   : 'Custom Manager PIN active'}
@@ -2726,8 +2727,8 @@ export const SettingsView: React.FC = () => {
                 <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>
                   {isAr
-                    ? 'تنبيه أمان: الكود السري للمدير ما زال هو الافتراضي (1234). يُنصح بتغييره إلى رقم خاص لحماية المخزون وإعدادات الاستعادة.'
-                    : 'Security Notice: Manager PIN is still the default (1234). Change it to a personal PIN to protect inventory & reset actions.'}
+                    ? 'تنبيه أمان: ما زلت تستعمل الكود السري الافتراضي. يُنصح بتغييره فوراً إلى رقم سري خاص لحماية المخزون وإعدادات الاستعادة.'
+                    : 'Security Notice: You are still using the default PIN. Change it to a personal PIN to protect inventory & reset actions.'}
                 </span>
               </div>
             )}
@@ -4004,13 +4005,29 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
-                            if (needsManagerPin && !verifyManagerPin(restorePinInput)) {
-                              setRestorePermissionError(
-                                isAr
-                                  ? 'رمز المدير (PIN) غير صحيح — ما عندكش إذن استعادة البيانات.'
-                                  : 'Invalid Manager PIN — permission denied.'
-                              );
-                              return;
+                            if (needsManagerPin) {
+                              const preCheck = checkPinRateLimit('kadi_pos_default:manager');
+                              if (!preCheck.allowed) {
+                                setRestorePermissionError(
+                                  isAr
+                                    ? `تم القفل مؤقتاً بعد محاولات متكررة. انتظر ${preCheck.retryAfterSeconds} ثانية.`
+                                    : `Locked due to failed attempts. Wait ${preCheck.retryAfterSeconds}s.`
+                                );
+                                return;
+                              }
+                              if (!verifyManagerPin(restorePinInput)) {
+                                const afterCheck = checkPinRateLimit('kadi_pos_default:manager');
+                                setRestorePermissionError(
+                                  !afterCheck.allowed
+                                    ? isAr
+                                      ? `تم القفل مؤقتاً (${afterCheck.retryAfterSeconds} ث).`
+                                      : `Locked for ${afterCheck.retryAfterSeconds}s.`
+                                    : isAr
+                                    ? `رمز المدير غير صحيح (باقي ${afterCheck.remainingAttempts} محاولات).`
+                                    : `Invalid Manager PIN (${afterCheck.remainingAttempts} attempts left).`
+                                );
+                                return;
+                              }
                             }
                             resetToDemoData();
                             setShowRestoreDefaultsModal(false);
@@ -4054,6 +4071,16 @@ export const SettingsView: React.FC = () => {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
+                  const preCheck = checkPinRateLimit('kadi_pos_default:mahal');
+                  if (!preCheck.allowed) {
+                    playSound('error');
+                    setSnapshotPinError(
+                      isAr
+                        ? `تم القفل مؤقتاً للحماية. انتظر ${preCheck.retryAfterSeconds} ثانية.`
+                        : `Locked for security. Wait ${preCheck.retryAfterSeconds}s.`
+                    );
+                    return;
+                  }
                   if (verifyMahalPin(snapshotPinInput.trim())) {
                     playSound('beep');
                     setSnapshotPinError(null);
@@ -4061,11 +4088,16 @@ export const SettingsView: React.FC = () => {
                     setRestorePinModalStep('closed');
                     setSnapshotPinInput('');
                   } else {
+                    const afterCheck = checkPinRateLimit('kadi_pos_default:mahal');
                     playSound('error');
                     setSnapshotPinError(
-                      isAr
-                        ? '❌ الرقم السري غالط! ما تقدرش تفك قفل الاستعادة.'
-                        : '❌ Wrong PIN! Unlock denied.'
+                      !afterCheck.allowed
+                        ? isAr
+                          ? `تم القفل مؤقتاً بعد 5 محاولات خاطئة (${afterCheck.retryAfterSeconds} ث).`
+                          : `Locked for ${afterCheck.retryAfterSeconds}s after 5 failed attempts.`
+                        : isAr
+                        ? `❌ الرقم السري غالط (باقي ${afterCheck.remainingAttempts} محاولات)!`
+                        : `❌ Wrong PIN (${afterCheck.remainingAttempts} attempts left)!`
                     );
                   }
                 }}
@@ -4196,12 +4228,27 @@ export const SettingsView: React.FC = () => {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!verifyMahalPin(currentMahalPinInput.trim())) {
+              const preCheck = checkPinRateLimit('kadi_pos_default:mahal');
+              if (!preCheck.allowed) {
                 playSound('error');
                 setNewMahalPinError(
                   isAr
-                    ? '❌ الرقم السري الحالي غالط! ما تقدرش تبدلو.'
-                    : '❌ Current PIN is incorrect!'
+                    ? `تم القفل مؤقتاً. انتظر ${preCheck.retryAfterSeconds} ثانية.`
+                    : `Locked temporarily. Wait ${preCheck.retryAfterSeconds}s.`
+                );
+                return;
+              }
+              if (!verifyMahalPin(currentMahalPinInput.trim())) {
+                const afterCheck = checkPinRateLimit('kadi_pos_default:mahal');
+                playSound('error');
+                setNewMahalPinError(
+                  !afterCheck.allowed
+                    ? isAr
+                      ? `تم القفل مؤقتاً (${afterCheck.retryAfterSeconds} ث).`
+                      : `Locked for ${afterCheck.retryAfterSeconds}s.`
+                    : isAr
+                    ? `❌ الرقم السري الحالي غالط (باقي ${afterCheck.remainingAttempts} محاولات)!`
+                    : `❌ Current PIN is incorrect (${afterCheck.remainingAttempts} attempts left)!`
                 );
                 return;
               }
@@ -4276,7 +4323,7 @@ export const SettingsView: React.FC = () => {
                     setNewMahalPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
                     setNewMahalPinError(null);
                   }}
-                  placeholder="1234"
+                  placeholder="••••"
                   className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-center font-mono text-base font-black tracking-widest text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
                 />
               </div>

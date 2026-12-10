@@ -6,7 +6,8 @@ import {
   MAX_WEB_PRODUCT_IMAGE_BYTES,
   MAX_WEB_PRODUCT_IMAGE_DIM,
   MAX_WEBSITE_IMAGE_BYTES,
-  MAX_WEBSITE_IMAGE_DIM
+  MAX_WEBSITE_IMAGE_DIM,
+  SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
@@ -17,6 +18,7 @@ import {
 } from '../../utils/remoteCatalog';
 import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
 import { PublicCatalogView } from './PublicCatalogView';
+import PublishedScreen from './PublishedScreen';
 import {
   Camera,
   Check,
@@ -135,8 +137,7 @@ export const ScanPublishView: React.FC = () => {
     updateProduct,
     bulkUpdateProducts,
     publishedWebProductIds,
-    publishProductsToWeb,
-    unpublishProductFromWeb
+    publishProductsToWeb
   } = usePos();
 
   const isAr = language === 'ar';
@@ -199,6 +200,7 @@ export const ScanPublishView: React.FC = () => {
   const [showBarcodeModal, setShowBarcodeModal] = useState(false);
   const [barcodeScanTarget, setBarcodeScanTarget] = useState<'spotlight' | number>('spotlight');
   const [showWebsitePreview, setShowWebsitePreview] = useState(false);
+  const [showPublishedPage, setShowPublishedPage] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Clean feedback banner
@@ -957,6 +959,36 @@ export const ScanPublishView: React.FC = () => {
   );
   const isActiveAlreadyPublished = Boolean(activeProduct && publishedIdSet.has(activeProduct.id));
 
+  if (showPublishedPage) {
+    return (
+      <>
+        <PublishedScreen
+          mode="page"
+          onBack={() => setShowPublishedPage(false)}
+          onSelectProduct={(prod) => {
+            selectSpotlightProduct(prod);
+            setShowPublishedPage(false);
+          }}
+          onProductPhotoUpdated={(productId, compressed) => {
+            if (selectedProductId === productId) {
+              setPendingPhoto(compressed);
+            }
+          }}
+          onOpenPreview={() => setShowWebsitePreview(true)}
+          liveWebsiteUrl={liveWebsiteUrl}
+        />
+        {showWebsitePreview && (
+          <div className="fixed inset-0 z-50 bg-slate-950/80 overflow-y-auto">
+            <PublicCatalogView
+              isPreview={true}
+              onClosePreview={() => setShowWebsitePreview(false)}
+            />
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="flex-1 h-full overflow-y-auto bg-stone-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-6 pb-24 lg:pb-10">
@@ -992,6 +1024,19 @@ export const ScanPublishView: React.FC = () => {
                 </strong>
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowPublishedPage(true)}
+              className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+            >
+              <Globe className="w-4 h-4 shrink-0" />
+              <span>
+                {isAr
+                  ? `المنشورة (${publishedProductsList.length})`
+                  : `Published (${publishedProductsList.length})`}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -1159,7 +1204,7 @@ export const ScanPublishView: React.FC = () => {
                             id="edit-website-photo-input"
                             type="file"
                             aria-label={isAr ? 'صورة من الهاتف' : 'Phone Gallery'}
-                            accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                            accept={SAFE_RASTER_IMAGE_ACCEPT}
                             onClick={(e) => {
                               e.currentTarget.value = '';
                             }}
@@ -1175,7 +1220,7 @@ export const ScanPublishView: React.FC = () => {
                             id="edit-website-camera-input"
                             type="file"
                             aria-label={isAr ? 'كاميرا' : 'Camera'}
-                            accept="image/*"
+                            accept={SAFE_RASTER_IMAGE_ACCEPT}
                             capture="environment"
                             onClick={(e) => {
                               e.currentTarget.value = '';
@@ -1563,7 +1608,7 @@ export const ScanPublishView: React.FC = () => {
                           id="scan-publish-spotlight-gallery"
                           type="file"
                           aria-label={isAr ? 'صورة من الهاتف' : 'Phone Gallery'}
-                          accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                          accept={SAFE_RASTER_IMAGE_ACCEPT}
                           onClick={(e) => {
                             e.currentTarget.value = '';
                           }}
@@ -1581,7 +1626,7 @@ export const ScanPublishView: React.FC = () => {
                           id="scan-publish-spotlight-camera"
                           type="file"
                           aria-label={isAr ? 'كاميرا' : 'Camera'}
-                          accept="image/*"
+                          accept={SAFE_RASTER_IMAGE_ACCEPT}
                           capture="environment"
                           onClick={(e) => {
                             e.currentTarget.value = '';
@@ -1936,7 +1981,7 @@ export const ScanPublishView: React.FC = () => {
                               id={inputId}
                               type="file"
                               aria-label={isAr ? 'صورة من الهاتف' : 'Gallery'}
-                              accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                              accept={SAFE_RASTER_IMAGE_ACCEPT}
                               onClick={(e) => {
                                 e.currentTarget.value = '';
                               }}
@@ -1951,7 +1996,7 @@ export const ScanPublishView: React.FC = () => {
                               id={`${inputId}-cam`}
                               type="file"
                               aria-label={isAr ? 'كاميرا' : 'Camera'}
-                              accept="image/*"
+                              accept={SAFE_RASTER_IMAGE_ACCEPT}
                               capture="environment"
                               onClick={(e) => {
                                 e.currentTarget.value = '';
@@ -2050,97 +2095,17 @@ export const ScanPublishView: React.FC = () => {
         </section>
 
         {/* Live Website Published Catalog Section */}
-        <section className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-stone-100 dark:border-slate-800 pb-3">
-            <div>
-              <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-                <Globe className="w-4 h-4 text-emerald-600" />
-                <span>
-                  {isAr
-                    ? `السلع المنشورة حالياً في الموقع (${publishedProductsList.length})`
-                    : `Currently Published on Website (${publishedProductsList.length})`}
-                </span>
-              </h2>
-              <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
-                {isAr
-                  ? 'أي تبديل في الثمن أو مسح سلعة من التطبيق كيتحدث تلقائياً في الموقع فنفس اللحظة.'
-                  : 'Price changes and deletions in the app update the live website automatically.'}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-              <button
-                type="button"
-                onClick={() => openExternalLinkSafely(liveWebsiteUrl)}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span dir="ltr">kadi-pos-website-v2.vercel.app</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowWebsitePreview(true)}
-                className="px-3.5 py-2 rounded-xl bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5"
-              >
-                <Eye className="w-3.5 h-3.5 text-emerald-600" />
-                <span>{isAr ? 'معاينة هنا' : 'Preview'}</span>
-              </button>
-            </div>
-          </div>
-
-          {publishedProductsList.length === 0 ? (
-            <div className="py-8 text-center text-xs text-stone-500 dark:text-slate-400">
-              {isAr
-                ? 'مازال ما نشرت حتى سلعة من هنا — سكاني أو اختار سلعة لفوق وضغط على "نشر".'
-                : 'No products published yet. Select an item above and click Publish.'}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {publishedProductsList.map((prod) => (
-                <div
-                  key={prod.id}
-                  className="p-2.5 rounded-xl bg-stone-50 dark:bg-slate-800/60 border border-stone-200 dark:border-slate-700 flex items-center justify-between gap-2.5"
-                >
-                  <button
-                    type="button"
-                    onClick={() => selectSpotlightProduct(prod)}
-                    className="flex items-center gap-2.5 min-w-0 flex-1 text-start"
-                  >
-                    <div className="w-11 h-11 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
-                      {prod.image ? (
-                        <img
-                          src={prod.image}
-                          alt={prod.name}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <Package className="w-4 h-4 text-stone-400" />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                        {prod.name}
-                      </div>
-                      <div className="text-xs font-mono font-black tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
-                        {Number(prod.price || 0).toFixed(2)} {currencySymbol}
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void unpublishProductFromWeb(prod.id)}
-                    title={isAr ? 'سحب من الموقع' : 'Remove from website'}
-                    className="p-2 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors shrink-0"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <PublishedScreen
+          onSelectProduct={selectSpotlightProduct}
+          onProductPhotoUpdated={(productId, compressed) => {
+            if (selectedProductId === productId) {
+              setPendingPhoto(compressed);
+            }
+          }}
+          onNotify={showToast}
+          onOpenPreview={() => setShowWebsitePreview(true)}
+          liveWebsiteUrl={liveWebsiteUrl}
+        />
       </div>
 
       {/* Slot Product Picker Modal */}

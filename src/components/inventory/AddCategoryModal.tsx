@@ -19,7 +19,7 @@ import {
   Eye
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
-import { compressImageFile } from '../../utils/imageUtils';
+import { compressImageFile, SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
 import { resolveProductImageUrl } from '../../utils/productImages';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
 
@@ -362,7 +362,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                   <input
                     id="kadi-cat-gallery-upload"
                     type="file"
-                    accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                    accept={SAFE_RASTER_IMAGE_ACCEPT}
                     onClick={(e) => {
                       e.currentTarget.value = '';
                     }}
@@ -380,7 +380,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                   <input
                     id="kadi-cat-camera-upload"
                     type="file"
-                    accept="image/*"
+                    accept={SAFE_RASTER_IMAGE_ACCEPT}
                     capture="environment"
                     onClick={(e) => {
                       e.currentTarget.value = '';

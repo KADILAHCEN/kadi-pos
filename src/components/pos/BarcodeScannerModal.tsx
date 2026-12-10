@@ -6,6 +6,10 @@ import { Product } from '../../types';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
 import { BarcodeFormat } from '@zxing/library';
 import {
+  assertValidRasterImageFile,
+  SAFE_RASTER_IMAGE_ACCEPT
+} from '../../utils/imageUtils';
+import {
   applyHardwareZoomConstraint,
   applyTrackTorchConstraint,
   attachStreamAndPlayVideo,
@@ -550,6 +554,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     setImageScanMsg(null);
 
     try {
+      await assertValidRasterImageFile(file);
       const result = await decodeBarcodeFromImageFile(file, scanFormatMode);
       if (result?.text) {
         handleDetectedCode(result.text, result.format);
@@ -1024,7 +1029,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
             <input
               ref={imageInputRef}
               type="file"
-              accept="image/*"
+              accept={SAFE_RASTER_IMAGE_ACCEPT}
               onChange={handleScanFromImageFile}
               className="hidden"
             />

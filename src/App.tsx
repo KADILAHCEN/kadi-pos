@@ -934,11 +934,7 @@ const PosMainContent: React.FC = () => {
             : (isAr ? 'الإعدادات محمية برقم سري' : 'Settings Protected')
         }
         description={
-          !settings.managerPin || settings.managerPin === '1234'
-            ? isAr
-              ? 'هذا القسم محمي بكلمة مرور. المرجو إدخال الرقم السري الخاص بالمدير (الافتراضي: 1234) للمتابعة.'
-              : 'Manager authorization required. Enter PIN (Default: 1234).'
-            : isAr
+          isAr
             ? 'هذا القسم محمي بكلمة مرور. المرجو إدخال الرقم السري الخاص بالمدير للمتابعة.'
             : 'Manager authorization required. Enter your Manager PIN to continue.'
         }

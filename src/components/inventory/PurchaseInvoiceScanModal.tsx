@@ -23,7 +23,8 @@ import {
 import {
   CompressedInvoiceOcrResult,
   compressInvoiceOcrImage,
-  formatCompactBytes
+  formatCompactBytes,
+  SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
 import {
   downloadDriveFileBlob,
@@ -2820,7 +2821,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
               <input
                 ref={phoneCameraInputRef}
                 type="file"
-                accept="image/*"
+                accept={SAFE_RASTER_IMAGE_ACCEPT}
                 capture="environment"
                 onChange={handleFileSelected}
                 className="hidden"
@@ -2861,7 +2862,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   <input
                     ref={phoneCameraInputRef}
                     type="file"
-                    accept="image/*"
+                    accept={SAFE_RASTER_IMAGE_ACCEPT}
                     capture="environment"
                     onChange={handleFileSelected}
                     className="hidden"
@@ -2873,7 +2874,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   <span>{isAr ? 'اختار تصويرة' : 'Upload Photo'}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept={SAFE_RASTER_IMAGE_ACCEPT}
                     onChange={handleFileSelected}
                     className="hidden"
                   />
@@ -4391,7 +4392,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       <input
         ref={driveDirectUploadInputRef}
         type="file"
-        accept="image/*,application/pdf,.pdf"
+        accept={`${SAFE_RASTER_IMAGE_ACCEPT},application/pdf,.pdf`}
         onChange={(e) => void handleDirectDriveFilePick(e)}
         className="hidden"
       />

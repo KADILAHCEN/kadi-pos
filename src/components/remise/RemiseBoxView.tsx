@@ -17,6 +17,7 @@ import {
   runRemiseInvoiceOcr
 } from '../../utils/offlineInvoiceOcr';
 import { playSound } from '../../utils/audio';
+import { SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
 import {
   Coins,
   FilePlus2,
@@ -1135,7 +1136,7 @@ export const RemiseBoxView: React.FC = () => {
                       <input
                         ref={fileInputRef}
                         type="file"
-                        accept="image/*"
+                        accept={SAFE_RASTER_IMAGE_ACCEPT}
                         capture="environment"
                         onChange={handleInvoicePhotoSelected}
                         className="hidden"

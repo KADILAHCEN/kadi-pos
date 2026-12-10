@@ -115,3 +115,118 @@ export function toCloudSyncedStaffUser(
     ...(user.updatedAt ? { updatedAt: user.updatedAt } : {})
   };
 }
+
+export const PIN_MAX_FAILED_ATTEMPTS = 5;
+export const PIN_LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
+const PIN_RATE_LIMIT_STORAGE_PREFIX = 'kadi_pin_rl_v1_';
+
+interface PinRateLimitRecord {
+  failures: number[];
+  lockedUntil: number;
+}
+
+const memoryPinRateLimitMap = new Map<string, PinRateLimitRecord>();
+
+function readPinRateLimitRecord(scope: string): PinRateLimitRecord {
+  const key = `${PIN_RATE_LIMIT_STORAGE_PREFIX}${scope}`;
+  const fallback = memoryPinRateLimitMap.get(key) || { failures: [], lockedUntil: 0 };
+  if (typeof localStorage === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<PinRateLimitRecord>;
+    return {
+      failures: Array.isArray(parsed.failures)
+        ? parsed.failures.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+        : [],
+      lockedUntil: typeof parsed.lockedUntil === 'number' && Number.isFinite(parsed.lockedUntil) ? parsed.lockedUntil : 0
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function writePinRateLimitRecord(scope: string, record: PinRateLimitRecord): void {
+  const key = `${PIN_RATE_LIMIT_STORAGE_PREFIX}${scope}`;
+  memoryPinRateLimitMap.set(scope, record);
+  memoryPinRateLimitMap.set(key, record);
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(key, JSON.stringify(record));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function checkPinRateLimit(
+  scope = 'manager',
+  now = Date.now()
+): { allowed: boolean; remainingAttempts: number; retryAfterSeconds: number; lockedUntil: number } {
+  const rec = readPinRateLimitRecord(scope);
+  if (rec.lockedUntil > now) {
+    return {
+      allowed: false,
+      remainingAttempts: 0,
+      retryAfterSeconds: Math.max(1, Math.ceil((rec.lockedUntil - now) / 1000)),
+      lockedUntil: rec.lockedUntil
+    };
+  }
+  const recentFailures = rec.failures.filter((ts) => ts > now - PIN_LOCKOUT_WINDOW_MS);
+  if (recentFailures.length !== rec.failures.length || rec.lockedUntil > 0) {
+    writePinRateLimitRecord(scope, { failures: recentFailures, lockedUntil: 0 });
+  }
+  return {
+    allowed: true,
+    remainingAttempts: Math.max(0, PIN_MAX_FAILED_ATTEMPTS - recentFailures.length),
+    retryAfterSeconds: 0,
+    lockedUntil: 0
+  };
+}
+
+export function recordPinAttempt(
+  scope = 'manager',
+  success: boolean,
+  now = Date.now()
+): { allowed: boolean; remainingAttempts: number; retryAfterSeconds: number; lockedUntil: number } {
+  if (success) {
+    const key = `${PIN_RATE_LIMIT_STORAGE_PREFIX}${scope}`;
+    memoryPinRateLimitMap.delete(key);
+    memoryPinRateLimitMap.delete(scope);
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+    }
+    return { allowed: true, remainingAttempts: PIN_MAX_FAILED_ATTEMPTS, retryAfterSeconds: 0, lockedUntil: 0 };
+  }
+
+  const rec = readPinRateLimitRecord(scope);
+  const recentFailures = rec.failures.filter((ts) => ts > now - PIN_LOCKOUT_WINDOW_MS);
+  recentFailures.push(now);
+  const lockedUntil =
+    recentFailures.length >= PIN_MAX_FAILED_ATTEMPTS ? now + PIN_LOCKOUT_WINDOW_MS : 0;
+  writePinRateLimitRecord(scope, { failures: recentFailures, lockedUntil });
+
+  if (lockedUntil > now) {
+    return {
+      allowed: false,
+      remainingAttempts: 0,
+      retryAfterSeconds: Math.max(1, Math.ceil((lockedUntil - now) / 1000)),
+      lockedUntil
+    };
+  }
+
+  return {
+    allowed: true,
+    remainingAttempts: Math.max(0, PIN_MAX_FAILED_ATTEMPTS - recentFailures.length),
+    retryAfterSeconds: 0,
+    lockedUntil: 0
+  };
+}
+
+export function clearPinRateLimit(scope = 'manager'): void {
+  void recordPinAttempt(scope, true);
+}
+

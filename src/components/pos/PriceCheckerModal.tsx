@@ -33,6 +33,10 @@ import { usePos } from '../../context/PosContext';
 import { Product } from '../../types';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { playSound } from '../../utils/audio';
+import {
+  assertValidRasterImageFile,
+  SAFE_RASTER_IMAGE_ACCEPT
+} from '../../utils/imageUtils';
 
 export const PriceCheckerModal: React.FC = () => {
   const { products, categories, cart, addToCart, settings, currencySymbol, language } = usePos();
@@ -331,6 +335,7 @@ export const PriceCheckerModal: React.FC = () => {
     if (!file) return;
 
     try {
+      await assertValidRasterImageFile(file);
       const result = await decodeBarcodeFromImageFile(file, 'all');
       if (result?.text) {
         lookupBarcode(result.text, true);
@@ -550,7 +555,7 @@ export const PriceCheckerModal: React.FC = () => {
             <input
               ref={imageInputRef}
               type="file"
-              accept="image/*"
+              accept={SAFE_RASTER_IMAGE_ACCEPT}
               onChange={(e) => void handleImageFileScan(e)}
               className="hidden"
             />

@@ -4,5 +4,15 @@ dist/
 coverage/
 .DS_Store
 *.log
-.env*
+.env
+.env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+serviceAccount*.json
+firebase-adminsdk-*.json
+.vercel/
+
