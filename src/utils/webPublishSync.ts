@@ -1,6 +1,12 @@
 import { auth } from '../firebase';
 import { Category, DeliveryZone, Product, StoreSettings } from '../types';
-import { compressImageDataUrl } from './imageUtils';
+import {
+  compressImageDataUrl,
+  MAX_WEB_PRODUCT_IMAGE_BYTES,
+  MAX_WEB_PRODUCT_IMAGE_DIM,
+  MAX_WEBSITE_IMAGE_BYTES,
+  MAX_WEBSITE_IMAGE_DIM
+} from './imageUtils';
 import {
   DEFAULT_DELIVERY_ZONES,
   PUBLIC_CATALOG_SNAPSHOT_KEY,
@@ -120,27 +126,33 @@ async function prepareWebStorefrontProducts(products: Product[]): Promise<Storef
       ...(typeof p.updatedAt === 'number' ? { updatedAt: p.updatedAt } : {})
     }));
 
-  // Keep payload comfortably within Firestore 1 MiB document ceiling even for 30-60+ products with photos
+  // Keep individual storefront thumbnails lightweight (< ~58KB Data URL) even for small catalogs,
+  // and stay comfortably within Firestore 1 MiB document ceiling for large catalogs.
+  const hasHeavySinglePhoto = mapped.some(
+    (item) => item.image && item.image.startsWith('data:image/') && item.image.length > 62_000
+  );
   const approxBytes = JSON.stringify(mapped).length;
-  if (approxBytes <= 720_000) {
+  if (approxBytes <= 680_000 && !hasHeavySinglePhoto) {
     return mapped;
   }
 
-  const targetBytesPerPhoto = Math.max(
-    6_500,
-    Math.min(18_000, Math.floor(620_000 / Math.max(1, mapped.filter((x) => Boolean(x.image)).length)))
-  );
+  const photosCount = Math.max(1, mapped.filter((x) => Boolean(x.image)).length);
+  const targetBytesPerPhoto =
+    approxBytes > 680_000
+      ? Math.max(6_500, Math.min(18_000, Math.floor(600_000 / photosCount)))
+      : MAX_WEB_PRODUCT_IMAGE_BYTES;
 
   const compacted = await Promise.all(
     mapped.map(async (item) => {
       if (!item.image || !item.image.startsWith('data:image/')) return item;
-      if (item.image.length <= targetBytesPerPhoto) return item;
+      const maxCharsThreshold = approxBytes > 680_000 ? targetBytesPerPhoto : 62_000;
+      if (item.image.length <= maxCharsThreshold) return item;
       try {
         const smaller = await compressImageDataUrl(
           item.image,
-          240,
-          240,
-          0.56,
+          approxBytes > 680_000 ? 240 : MAX_WEB_PRODUCT_IMAGE_DIM,
+          approxBytes > 680_000 ? 240 : MAX_WEB_PRODUCT_IMAGE_DIM,
+          approxBytes > 680_000 ? 0.56 : 0.66,
           targetBytesPerPhoto
         );
         return { ...item, image: smaller || item.image };
@@ -278,14 +290,14 @@ export async function syncPublishedWebCatalog(params: {
       }));
 
     let storeImageToPublish = (params.settings.websiteImage || params.settings.storeLogo || '').trim();
-    if (storeImageToPublish && storeImageToPublish.length > 130_000) {
+    if (storeImageToPublish && storeImageToPublish.startsWith('data:image/') && storeImageToPublish.length > 68_000) {
       try {
         storeImageToPublish = await compressImageDataUrl(
           storeImageToPublish,
-          420,
-          420,
+          MAX_WEBSITE_IMAGE_DIM,
+          MAX_WEBSITE_IMAGE_DIM,
           0.66,
-          65_000
+          MAX_WEBSITE_IMAGE_BYTES
         );
       } catch {
         storeImageToPublish = storeImageToPublish.slice(0, 130_000);

@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Product } from '../../types';
-import { compressImageFile, MAX_PRODUCT_IMAGE_BYTES } from '../../utils/imageUtils';
+import {
+  compressImageFile,
+  MAX_WEB_PRODUCT_IMAGE_BYTES,
+  MAX_WEB_PRODUCT_IMAGE_DIM,
+  MAX_WEBSITE_IMAGE_BYTES,
+  MAX_WEBSITE_IMAGE_DIM
+} from '../../utils/imageUtils';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
 import { playSound } from '../../utils/audio';
@@ -11,7 +17,6 @@ import {
 } from '../../utils/remoteCatalog';
 import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
 import { PublicCatalogView } from './PublicCatalogView';
-import emptyShelfImg from '../../assets/images/catalog_empty_shelf_1796573053200.jpg';
 import {
   Camera,
   Check,
@@ -179,6 +184,7 @@ export const ScanPublishView: React.FC = () => {
   const [draftPrice, setDraftPrice] = useState<string>('');
   const [pendingPhoto, setPendingPhoto] = useState<string>('');
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
+  const [compressingSlotProductId, setCompressingSlotProductId] = useState<string | null>(null);
   const [isPublishingSingle, setIsPublishingSingle] = useState(false);
   const [isSavingPhoto, setIsSavingPhoto] = useState(false);
 
@@ -463,15 +469,64 @@ export const ScanPublishView: React.FC = () => {
     [products]
   );
 
-  // Spotlight photo upload from mobile gallery or camera
+  // Spotlight photo upload from mobile gallery or camera:
+  // compresses tightly, shows thumbnail inline, saves to product, and publishes live to website
   const handleSpotlightFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !activeProduct) return;
     setIsCompressingPhoto(true);
     try {
-      const compressed = await compressImageFile(file, 300, 300, 0.72, MAX_PRODUCT_IMAGE_BYTES);
+      const compressed = await compressImageFile(
+        file,
+        MAX_WEB_PRODUCT_IMAGE_DIM,
+        MAX_WEB_PRODUCT_IMAGE_DIM,
+        0.68,
+        MAX_WEB_PRODUCT_IMAGE_BYTES
+      );
       setPendingPhoto(compressed);
-      playSound('click');
+
+      const cleanPrice = parsePriceNumber(draftPrice);
+      const shouldUpdatePrice = cleanPrice > 0 && Number(cleanPrice) !== Number(activeProduct.price);
+      const updates: Partial<Product> = {
+        image: compressed,
+        ...(shouldUpdatePrice ? { price: cleanPrice } : {})
+      };
+      updateProduct(activeProduct.id, updates);
+
+      if (shouldUpdatePrice) {
+        setSlots((prev) =>
+          prev.map((s) =>
+            s.productId === activeProduct.id ? { ...s, priceDraft: String(cleanPrice) } : s
+          )
+        );
+      }
+
+      const nextProductsOverride = products.map((p) =>
+        p.id === activeProduct.id
+          ? {
+              ...p,
+              image: compressed,
+              ...(shouldUpdatePrice ? { price: cleanPrice } : {}),
+              updatedAt: Date.now()
+            }
+          : p
+      );
+
+      const res = await publishProductsToWeb([activeProduct.id], {
+        mode: 'merge',
+        productsOverride: nextProductsOverride
+      });
+
+      playSound('beep');
+      showToast(
+        res.cloudSynced
+          ? isAr
+            ? `تحفظات الصورة وتنشرات "${activeProduct.name}" في الموقع بنجاح!`
+            : `Saved & published "${activeProduct.name}" with photo!`
+          : isAr
+          ? `تحفظات الصورة فالتطبيق وتحدثات فالموقع لـ "${activeProduct.name}"`
+          : `Photo saved & updated for "${activeProduct.name}"`
+      );
     } catch {
       showToast(isAr ? 'تعذر معالجة الصورة المختارة' : 'Failed to process selected image', false);
     } finally {
@@ -578,7 +633,8 @@ export const ScanPublishView: React.FC = () => {
     }
   };
 
-  // Batch slot photo upload right inside any of the 30+ cards
+  // Batch slot photo upload right inside any of the 30+ cards:
+  // compresses tightly, saves with product, and pushes live to website immediately
   const handleSlotFileUpload = async (
     slotIndex: number,
     productId: string,
@@ -586,21 +642,61 @@ export const ScanPublishView: React.FC = () => {
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setCompressingSlotProductId(productId);
     try {
-      const compressed = await compressImageFile(file, 300, 300, 0.72, MAX_PRODUCT_IMAGE_BYTES);
-      updateProduct(productId, { image: compressed });
+      const compressed = await compressImageFile(
+        file,
+        MAX_WEB_PRODUCT_IMAGE_DIM,
+        MAX_WEB_PRODUCT_IMAGE_DIM,
+        0.68,
+        MAX_WEB_PRODUCT_IMAGE_BYTES
+      );
+      const slotEntry = slots[slotIndex];
+      const existingProd = productsById.get(productId);
+      const parsedDraft = slotEntry ? parsePriceNumber(slotEntry.priceDraft) : 0;
+      const shouldUpdatePrice =
+        Boolean(existingProd) &&
+        parsedDraft > 0 &&
+        Number(parsedDraft) !== Number(existingProd?.price);
+
+      updateProduct(productId, {
+        image: compressed,
+        ...(shouldUpdatePrice ? { price: parsedDraft } : {})
+      });
       if (selectedProductId === productId) {
         setPendingPhoto(compressed);
       }
+
+      const nextProductsOverride = products.map((p) =>
+        p.id === productId
+          ? {
+              ...p,
+              image: compressed,
+              ...(shouldUpdatePrice ? { price: parsedDraft } : {}),
+              updatedAt: Date.now()
+            }
+          : p
+      );
+
+      const res = await publishProductsToWeb([productId], {
+        mode: 'merge',
+        productsOverride: nextProductsOverride
+      });
+
       playSound('beep');
       showToast(
-        isAr
-          ? `تحفظات الصورة فالتطبيق (البلاصة #${slotIndex + 1})`
-          : `Saved photo to app (Slot #${slotIndex + 1})`
+        res.cloudSynced
+          ? isAr
+            ? `تحفظات الصورة وتنشرات السلعة في الموقع (البلاصة #${slotIndex + 1})`
+            : `Photo saved & published live (Slot #${slotIndex + 1})`
+          : isAr
+          ? `تحفظات الصورة وتحدثات فالموقع (البلاصة #${slotIndex + 1})`
+          : `Saved photo to app & storefront (Slot #${slotIndex + 1})`
       );
     } catch {
       showToast(isAr ? 'تعذر معالجة الصورة' : 'Image compression failed', false);
     } finally {
+      setCompressingSlotProductId((prev) => (prev === productId ? null : prev));
       if (e.target) e.target.value = '';
     }
   };
@@ -721,14 +817,34 @@ export const ScanPublishView: React.FC = () => {
     if (!file) return;
     setIsCompressingWebsiteImage(true);
     try {
-      const compressed = await compressImageFile(file, 480, 480, 0.74, 65 * 1024);
+      const compressed = await compressImageFile(
+        file,
+        MAX_WEBSITE_IMAGE_DIM,
+        MAX_WEBSITE_IMAGE_DIM,
+        0.68,
+        MAX_WEBSITE_IMAGE_BYTES
+      );
       setDraftWebsiteImage(compressed);
-      setIsWebsiteDraftDirty(true);
-      playSound('click');
+      updateSettings({ websiteImage: compressed });
+      const mergedSettings = {
+        ...settings,
+        websiteImage: compressed,
+        updatedAt: Date.now()
+      };
+      const res = await publishProductsToWeb(publishedWebProductIds, {
+        mode: 'merge',
+        settingsOverride: mergedSettings,
+        profileOnly: true
+      });
+      playSound('beep');
       showToast(
-        isAr
-          ? 'تجهزات الصورة، ضغط على "حفظ التعديلات" باش تبان في الموقع'
-          : 'Photo ready. Click Save Changes to update the website.'
+        res.cloudSynced
+          ? isAr
+            ? 'تبدلات صورة الموقع مباشرة وتحفظات!'
+            : 'Website photo compressed, saved & updated live!'
+          : isAr
+          ? 'تبدلات صورة الموقع وتحفظات بنجاح!'
+          : 'Website photo updated & saved!'
       );
     } catch {
       showToast(isAr ? 'تعذر معالجة الصورة المختارة' : 'Failed to process image', false);
@@ -984,70 +1100,99 @@ export const ScanPublishView: React.FC = () => {
           {isEditWebsiteOpen && (
             <div className="p-4 sm:p-5 space-y-5">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
-                {/* 1. صورة الموقع + زر بدل الصورة */}
+                {/* 1. صورة الموقع + أزرار صورة من الهاتف / كاميرا مع معاينة مصغّرة داخل نفس الصفحة */}
                 <div className="md:col-span-4 space-y-2.5">
                   <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-300">
                     {isAr ? '1. صورة الموقع' : '1. Website Photo'}
                   </label>
-                  <div className="relative aspect-[4/3] w-full rounded-2xl border border-stone-200 dark:border-slate-700 bg-stone-100 dark:bg-slate-800 overflow-hidden flex items-center justify-center">
-                    {draftWebsiteImage ? (
-                      <img
-                        src={draftWebsiteImage}
-                        alt={draftStoreName || (isAr ? 'صورة المحال' : 'Store Photo')}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex flex-col items-center justify-center gap-2 text-center p-4 text-stone-500 dark:text-slate-400">
-                        <Store className="w-8 h-8 text-emerald-600/80" />
-                        <span className="text-xs font-bold">
-                          {isAr ? 'ما كايناش صورة للموقع دابا' : 'No website photo yet'}
-                        </span>
-                      </div>
-                    )}
 
-                    {isCompressingWebsiteImage && (
-                      <div className="absolute inset-0 bg-slate-950/60 flex items-center justify-center gap-2 text-white text-xs font-bold">
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>{isAr ? 'جاري تجهيز الصورة...' : 'Processing...'}</span>
-                      </div>
-                    )}
-                  </div>
+                  <div className="p-3 rounded-2xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-800/50 flex items-center gap-3.5">
+                    <div className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden shrink-0 flex items-center justify-center">
+                      {draftWebsiteImage ? (
+                        <img
+                          src={draftWebsiteImage}
+                          alt={draftStoreName || (isAr ? 'صورة المحال' : 'Store Photo')}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Store className="w-7 h-7 text-emerald-600/80" />
+                      )}
 
-                  <div className="flex items-center gap-2">
-                    <div
-                      className="relative overflow-hidden flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                    >
-                      <Upload className="w-4 h-4 shrink-0" />
-                      <span>{isAr ? 'بدل الصورة' : 'Change Photo'}</span>
-                      <input
-                        id="edit-website-photo-input"
-                        type="file"
-                        aria-label={isAr ? 'تبديل صورة الموقع' : 'Change website photo'}
-                        accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
-                        onClick={(e) => {
-                          e.currentTarget.value = '';
-                        }}
-                        onChange={(e) => void handleWebsitePhotoUpload(e)}
-                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                      />
+                      {draftWebsiteImage && !isCompressingWebsiteImage && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraftWebsiteImage('');
+                            setIsWebsiteDraftDirty(true);
+                            playSound('click');
+                          }}
+                          title={isAr ? 'مسح الصورة' : 'Remove photo'}
+                          aria-label={isAr ? 'مسح الصورة' : 'Remove photo'}
+                          className="absolute top-1 end-1 w-6 h-6 rounded-full bg-white/95 dark:bg-slate-900/95 border border-stone-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 flex items-center justify-center shadow-xs"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
 
-                    {draftWebsiteImage && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDraftWebsiteImage('');
-                          setIsWebsiteDraftDirty(true);
-                          playSound('click');
-                        }}
-                        title={isAr ? 'مسح الصورة' : 'Remove photo'}
-                        aria-label={isAr ? 'مسح الصورة' : 'Remove photo'}
-                        className="p-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-stone-500 hover:text-rose-600 transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <p className="text-[11px] font-bold text-stone-600 dark:text-slate-300">
+                        {isCompressingWebsiteImage
+                          ? isAr
+                            ? 'جاري تصغير الصورة وحفظها...'
+                            : 'Compressing & saving...'
+                          : draftWebsiteImage
+                          ? isAr
+                            ? 'تبديل صورة الموقع:'
+                            : 'Change website photo:'
+                          : isAr
+                          ? 'اختار صورة للموقع:'
+                          : 'Choose website photo:'}
+                      </p>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 xl:grid-cols-2 gap-1.5">
+                        <div className="relative overflow-hidden py-2 px-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+                          <Upload className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate">{isAr ? 'صورة من الهاتف' : 'Phone Gallery'}</span>
+                          <input
+                            id="edit-website-photo-input"
+                            type="file"
+                            aria-label={isAr ? 'صورة من الهاتف' : 'Phone Gallery'}
+                            accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                            onClick={(e) => {
+                              e.currentTarget.value = '';
+                            }}
+                            onChange={(e) => void handleWebsitePhotoUpload(e)}
+                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                          />
+                        </div>
+
+                        <div className="relative overflow-hidden py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+                          <Camera className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{isAr ? 'كاميرا' : 'Camera'}</span>
+                          <input
+                            id="edit-website-camera-input"
+                            type="file"
+                            aria-label={isAr ? 'كاميرا' : 'Camera'}
+                            accept="image/*"
+                            capture="environment"
+                            onClick={(e) => {
+                              e.currentTarget.value = '';
+                            }}
+                            onChange={(e) => void handleWebsitePhotoUpload(e)}
+                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                          />
+                        </div>
+                      </div>
+
+                      {isCompressingWebsiteImage && (
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span>{isAr ? 'تصغير تلقائي للموقع...' : 'Optimizing photo...'}</span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1371,86 +1516,93 @@ export const ScanPublishView: React.FC = () => {
             </div>
           ) : (
             <div className="p-4 sm:p-6 grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
-              {/* Product Image + Missing-Photo Add & Save Controls (5 cols) */}
+              {/* Compact Product Thumbnail + Inline Gallery/Camera Controls (5 cols, no modal or black overlay) */}
               <div className="md:col-span-5 space-y-3">
-                <div className="aspect-square max-h-72 w-full mx-auto rounded-2xl bg-stone-100 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 overflow-hidden relative flex items-center justify-center">
-                  {activePhotoToShow ? (
-                    <img
-                      src={activePhotoToShow}
-                      alt={activeProduct.name}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <>
+                <div className="p-3.5 rounded-2xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-800/40 flex items-center gap-3.5">
+                  <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
+                    {activePhotoToShow ? (
                       <img
-                        src={emptyShelfImg}
+                        src={activePhotoToShow}
                         alt={activeProduct.name}
-                        className="w-full h-full object-cover opacity-40"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
                       />
-                      <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-stone-900/35">
-                        <div className="w-12 h-12 rounded-xl bg-white/95 dark:bg-slate-900/95 flex items-center justify-center text-stone-700 dark:text-slate-200 mb-2 shadow-sm">
-                          <Camera className="w-6 h-6" />
-                        </div>
-                        <span className="text-xs font-bold text-white drop-shadow-sm">
-                          {isAr
-                            ? 'هاد السلعة ما عندهاش صورة دابا'
-                            : 'No photo yet for this item'}
+                    ) : (
+                      <div className="flex flex-col items-center justify-center gap-1 text-center p-2 text-stone-400 dark:text-slate-500">
+                        <ImagePlus className="w-7 h-7 text-emerald-600/75" />
+                        <span className="text-[10px] font-bold">
+                          {isAr ? 'بلا صورة' : 'No photo'}
                         </span>
                       </div>
-                    </>
-                  )}
+                    )}
+                  </div>
 
-                  {isCompressingPhoto && (
-                    <div className="absolute inset-0 bg-slate-950/60 flex items-center justify-center text-white text-xs font-bold gap-2">
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>{isAr ? 'جاري تجهيز الصورة...' : 'Processing...'}</span>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                      {isCompressingPhoto
+                        ? isAr
+                          ? 'جاري تصغير الصورة وحفظها...'
+                          : 'Compressing & saving...'
+                        : activePhotoToShow
+                        ? isAr
+                          ? 'صورة السلعة جاهزة ومعروضة فالموقع'
+                          : 'Product photo ready & synced'
+                        : isAr
+                        ? 'هاد السلعة ما عندهاش صورة — زيدها دابا:'
+                        : 'No photo yet — add one right here:'}
                     </div>
-                  )}
+
+                    {/* Two direct inline buttons: "صورة من الهاتف" + "كاميرا" */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 xl:grid-cols-2 gap-2">
+                      <div
+                        className="relative overflow-hidden py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{isAr ? 'صورة من الهاتف' : 'Phone Gallery'}</span>
+                        <input
+                          id="scan-publish-spotlight-gallery"
+                          type="file"
+                          aria-label={isAr ? 'صورة من الهاتف' : 'Phone Gallery'}
+                          accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                          onClick={(e) => {
+                            e.currentTarget.value = '';
+                          }}
+                          onChange={(e) => void handleSpotlightFileUpload(e)}
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                        />
+                      </div>
+
+                      <div
+                        className="relative overflow-hidden py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Camera className="w-4 h-4 shrink-0" />
+                        <span>{isAr ? 'كاميرا' : 'Camera'}</span>
+                        <input
+                          id="scan-publish-spotlight-camera"
+                          type="file"
+                          aria-label={isAr ? 'كاميرا' : 'Camera'}
+                          accept="image/*"
+                          capture="environment"
+                          onClick={(e) => {
+                            e.currentTarget.value = '';
+                          }}
+                          onChange={(e) => void handleSpotlightFileUpload(e)}
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                        />
+                      </div>
+                    </div>
+
+                    {isCompressingPhoto && (
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span>{isAr ? 'جاري التصغير والنشر فالموقع...' : 'Optimizing & syncing...'}</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {/* Add / Update Photo Row (Direct file inputs, no fullscreen modal) */}
-                <div className="grid grid-cols-2 gap-2">
-                  <div
-                    className="relative overflow-hidden py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>{isAr ? 'صورة من الهاتف' : 'Phone Gallery'}</span>
-                    <input
-                      id="scan-publish-spotlight-gallery"
-                      type="file"
-                      aria-label={isAr ? 'صورة من الهاتف' : 'Phone Gallery'}
-                      accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
-                      onClick={(e) => {
-                        e.currentTarget.value = '';
-                      }}
-                      onChange={handleSpotlightFileUpload}
-                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                    />
-                  </div>
-
-                  <div
-                    className="relative overflow-hidden py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <Camera className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>{isAr ? 'تصوير بالكاميرا' : 'Take Photo'}</span>
-                    <input
-                      id="scan-publish-spotlight-camera"
-                      type="file"
-                      aria-label={isAr ? 'تصوير بالكاميرا' : 'Take Photo'}
-                      accept="image/*"
-                      capture="environment"
-                      onClick={(e) => {
-                        e.currentTarget.value = '';
-                      }}
-                      onChange={handleSpotlightFileUpload}
-                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                    />
-                  </div>
-                </div>
-
-                {/* Explicit Save Photo to App Button */}
-                {hasUnsavedPhoto && (
+                {/* Fallback Save Button only if photo hasn't synced yet */}
+                {hasUnsavedPhoto && !isCompressingPhoto && (
                   <button
                     type="button"
                     onClick={handleSaveSpotlightPhotoOnly}
@@ -1732,28 +1884,58 @@ export const ScanPublishView: React.FC = () => {
                   key={slot.slotKey}
                   className="rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 overflow-hidden flex flex-col justify-between shadow-2xs"
                 >
-                  {/* Card Thumbnail + Quick Missing Photo Actions */}
-                  <div className="aspect-[4/3] bg-stone-100 dark:bg-slate-800 relative overflow-hidden flex items-center justify-center">
+                  {/* Card Compact Thumbnail + Direct Missing Photo Buttons */}
+                  <div className="p-2.5 pb-1.5 flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded-md bg-stone-100 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-stone-700 dark:text-slate-300 text-[10px] font-mono tabular-nums font-bold">
+                        #{slotNumLabel}
+                      </span>
+                      {compressingSlotProductId === prod.id && (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSlots((prev) =>
+                          prev.map((s, i) =>
+                            i === slotIdx ? { ...s, productId: null, priceDraft: '' } : s
+                          )
+                        )
+                      }
+                      aria-label={isAr ? 'إزالة من البلاصة' : 'Clear slot'}
+                      className="w-6 h-6 rounded-md bg-stone-100 dark:bg-slate-800 text-stone-500 hover:text-rose-600 flex items-center justify-center shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="px-2.5">
                     {prod.image ? (
-                      <img
-                        src={prod.image}
-                        alt={prod.name}
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
+                      <div className="w-16 h-16 mx-auto rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 overflow-hidden flex items-center justify-center">
+                        <img
+                          src={prod.image}
+                          alt={prod.name}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
                     ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 p-2 text-center bg-stone-100 dark:bg-slate-800">
-                        <ImagePlus className="w-6 h-6 text-stone-400" />
-                        <div className="flex items-center gap-1">
-                          <div
-                            className="relative overflow-hidden px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-emerald-500"
-                          >
-                            {isAr ? 'من الهاتف' : 'Gallery'}
+                      <div className="p-2 rounded-xl bg-stone-50 dark:bg-slate-800/70 border border-stone-200 dark:border-slate-700 flex flex-col items-center gap-1.5 text-center">
+                        <div className="flex items-center gap-1 text-[10px] font-bold text-stone-500 dark:text-slate-400">
+                          <ImagePlus className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>{isAr ? 'بلا صورة' : 'No photo'}</span>
+                        </div>
+                        <div className="w-full flex flex-col gap-1">
+                          <div className="relative overflow-hidden w-full py-1.5 px-2 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-[10px] font-extrabold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1 cursor-pointer hover:border-emerald-500">
+                            <Upload className="w-3 h-3 text-emerald-600 shrink-0" />
+                            <span>{isAr ? 'صورة من الهاتف' : 'Gallery'}</span>
                             <input
                               id={inputId}
                               type="file"
-                              aria-label={isAr ? 'اختيار صورة من الهاتف' : 'Gallery'}
+                              aria-label={isAr ? 'صورة من الهاتف' : 'Gallery'}
                               accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                               onClick={(e) => {
                                 e.currentTarget.value = '';
@@ -1762,15 +1944,13 @@ export const ScanPublishView: React.FC = () => {
                               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                             />
                           </div>
-                          <div
-                            className="relative overflow-hidden p-1 rounded-lg bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-emerald-600 hover:border-emerald-500 cursor-pointer"
-                            title={isAr ? 'تصوير' : 'Camera'}
-                          >
-                            <Camera className="w-3.5 h-3.5" />
+                          <div className="relative overflow-hidden w-full py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold flex items-center justify-center gap-1 cursor-pointer">
+                            <Camera className="w-3 h-3 shrink-0" />
+                            <span>{isAr ? 'كاميرا' : 'Camera'}</span>
                             <input
                               id={`${inputId}-cam`}
                               type="file"
-                              aria-label={isAr ? 'تصوير' : 'Camera'}
+                              aria-label={isAr ? 'كاميرا' : 'Camera'}
                               accept="image/*"
                               capture="environment"
                               onClick={(e) => {
@@ -1783,25 +1963,6 @@ export const ScanPublishView: React.FC = () => {
                         </div>
                       </div>
                     )}
-
-                    <span className="absolute top-1.5 start-1.5 px-1.5 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-mono tabular-nums font-bold">
-                      #{slotNumLabel}
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSlots((prev) =>
-                          prev.map((s, i) =>
-                            i === slotIdx ? { ...s, productId: null, priceDraft: '' } : s
-                          )
-                        )
-                      }
-                      aria-label={isAr ? 'إزالة من البلاصة' : 'Clear slot'}
-                      className="absolute top-1.5 end-1.5 w-6 h-6 rounded-md bg-white/90 dark:bg-slate-900/90 text-stone-500 hover:text-rose-600 flex items-center justify-center shadow-xs"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
                   </div>
 
                   {/* Card Name & Editable Price */}

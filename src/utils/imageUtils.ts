@@ -8,6 +8,10 @@
 
 export const MAX_PRODUCT_IMAGE_DIM = 300;
 export const MAX_PRODUCT_IMAGE_BYTES = 95 * 1024; // Strictly under 100KB
+export const MAX_WEB_PRODUCT_IMAGE_DIM = 300;
+export const MAX_WEB_PRODUCT_IMAGE_BYTES = 40 * 1024; // Light ~10-40KB thumbnails for fast storefront
+export const MAX_WEBSITE_IMAGE_DIM = 360;
+export const MAX_WEBSITE_IMAGE_BYTES = 45 * 1024; // Light website store header thumbnail
 
 const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif|dng)$/i;
 const MAX_FILEREADER_BYTES = 20 * 1024 * 1024;

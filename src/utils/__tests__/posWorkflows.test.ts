@@ -30,6 +30,7 @@ import {
   PUBLISHED_WEB_IDS_KEY,
   resolvePublishedProductsList,
   savePublishedWebProductIds,
+  syncPublishedWebCatalog,
   writeLocalPublicCatalogSnapshot
 } from '../webPublishSync';
 import {
@@ -44,6 +45,10 @@ import {
   hasImageMagicBytes,
   isCanvasFrameSolidBlackOrEmpty,
   isImageFileCandidate,
+  MAX_WEB_PRODUCT_IMAGE_BYTES,
+  MAX_WEB_PRODUCT_IMAGE_DIM,
+  MAX_WEBSITE_IMAGE_BYTES,
+  MAX_WEBSITE_IMAGE_DIM,
   withTimeout
 } from '../imageUtils';
 import { initialSettings } from '../../data/initialData';
@@ -532,5 +537,28 @@ describe('imageUtils Android gallery & black-frame safeguards', () => {
     });
     await expect(compressImageFile(nonImageFile)).rejects.toThrow();
   });
-});
 
+  it('keeps Scan & Publish web product and website photo budgets lightweight and syncs added product photo immediately', async () => {
+    expect(MAX_WEB_PRODUCT_IMAGE_DIM).toBeLessThanOrEqual(300);
+    expect(MAX_WEB_PRODUCT_IMAGE_BYTES).toBeLessThanOrEqual(45 * 1024);
+    expect(MAX_WEBSITE_IMAGE_DIM).toBeLessThanOrEqual(360);
+    expect(MAX_WEBSITE_IMAGE_BYTES).toBeLessThanOrEqual(48 * 1024);
+
+    const compactDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
+    const p1 = makeProduct({ id: 'p-cam-1', name: 'حليب طازج', price: 9.5, image: compactDataUrl });
+    const res = await syncPublishedWebCatalog({
+      allProducts: [p1],
+      categories: [],
+      zones: DEFAULT_DELIVERY_ZONES,
+      settings: { ...baseSettings, websiteImage: compactDataUrl },
+      currencySymbol: 'د.م',
+      publishedIds: ['p-cam-1']
+    });
+
+    expect(res.publishedProducts).toHaveLength(1);
+    expect(res.publishedProducts[0].image).toBe(compactDataUrl);
+    const snap = JSON.parse(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)!);
+    expect(snap.storeImage).toBe(compactDataUrl);
+    expect(snap.products[0].image).toBe(compactDataUrl);
+  });
+});
