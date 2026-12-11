@@ -106,7 +106,7 @@ jobs:
           APP_VERSION: ${{ steps.version.outputs.name }}
           APP_VERSION_CODE: ${{ steps.version.outputs.code }}
           VITE_APK_DOWNLOAD_URL: ${{ steps.version.outputs.apk_url }}
-              VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run build
       - name: Sync Capacitor Android
