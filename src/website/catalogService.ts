@@ -374,6 +374,66 @@ export async function fetchPublicStorefrontCatalog(
   return null;
 }
 
+/**
+ * Fetch the live published storefront catalog from Firestore (`public_catalog`)
+ * for Kadi POS Scan & Publish & PublishedScreen sync — including after app reinstall.
+ */
+export async function fetchLivePublicCatalogForPos(
+  ownerUid?: string | null
+): Promise<StorefrontCatalog | null> {
+  const cleanUid = typeof ownerUid === 'string' ? ownerUid.trim() : '';
+
+  try {
+    const mainSnap = await getDoc(doc(db, PUBLIC_CATALOG_COLLECTION, DEFAULT_PUBLIC_CATALOG_ID));
+    if (mainSnap.exists()) {
+      const parsed = parsePublicCatalogDoc(
+        mainSnap.id,
+        mainSnap.data() as Record<string, unknown>
+      );
+      if (!cleanUid || !parsed.ownerUid || parsed.ownerUid === cleanUid) {
+        if (parsed.isPublished || (cleanUid && parsed.ownerUid === cleanUid)) {
+          return parsed;
+        }
+      }
+    }
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    if (code !== 'permission-denied' && code !== 'not-found') {
+      handleFirestoreError(
+        error,
+        OperationType.GET,
+        `${PUBLIC_CATALOG_COLLECTION}/${DEFAULT_PUBLIC_CATALOG_ID}`
+      );
+    }
+  }
+
+  if (cleanUid) {
+    const scopedId = `store_${cleanUid}`;
+    if (isValidFirestoreId(scopedId)) {
+      try {
+        const scopedSnap = await getDoc(doc(db, PUBLIC_CATALOG_COLLECTION, scopedId));
+        if (scopedSnap.exists()) {
+          return parsePublicCatalogDoc(
+            scopedSnap.id,
+            scopedSnap.data() as Record<string, unknown>
+          );
+        }
+      } catch (error) {
+        const code = (error as { code?: string })?.code || '';
+        if (code !== 'permission-denied' && code !== 'not-found') {
+          handleFirestoreError(
+            error,
+            OperationType.GET,
+            `${PUBLIC_CATALOG_COLLECTION}/${scopedId}`
+          );
+        }
+      }
+    }
+  }
+
+  return fetchPublicStorefrontCatalog();
+}
+
 export function subscribePublicStorefrontCatalog(
   catalogId: string,
   onData: (catalog: StorefrontCatalog | null) => void,

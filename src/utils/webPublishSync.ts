@@ -77,12 +77,50 @@ export function savePublishedWebProductIds(ids: string[]): string[] {
   return clean;
 }
 
+export function storefrontProductToPosProduct(sp: StorefrontProduct): Product {
+  return {
+    id: sp.id,
+    name: sp.name,
+    nameEn: sp.nameEn || sp.name,
+    categoryId: sp.categoryId || 'general',
+    price: Number.isFinite(Number(sp.price)) ? Number(sp.price) : 0,
+    costPrice: 0,
+    stock: Number.isFinite(Number(sp.stock)) ? Number(sp.stock) : 0,
+    lowStockThreshold: 0,
+    sku: '',
+    barcode: '',
+    unitType: sp.unitType || 'piece',
+    ...(sp.image ? { image: sp.image } : {}),
+    ...(sp.color ? { color: sp.color } : {}),
+    ...(sp.variants
+      ? {
+          variants: sp.variants.map((v) => ({
+            id: v.id,
+            name: v.name,
+            sku: '',
+            price: Number.isFinite(Number(v.price)) ? Number(v.price) : 0,
+            stock: Number.isFinite(Number(v.stock)) ? Number(v.stock) : 0
+          }))
+        }
+      : {}),
+    updatedAt: typeof sp.updatedAt === 'number' ? sp.updatedAt : Date.now()
+  };
+}
+
 export function resolvePublishedProductsList(
   allProducts: Product[],
-  publishedIds?: string[]
+  publishedIds?: string[],
+  fallbackRemoteProducts?: Product[]
 ): Product[] {
   const ids = publishedIds ?? loadPublishedWebProductIds();
   const byId = new Map<string, Product>();
+  if (Array.isArray(fallbackRemoteProducts)) {
+    for (const rp of fallbackRemoteProducts) {
+      if (rp && rp.id && !isSyntheticOrDemoProduct(rp)) {
+        byId.set(rp.id, rp);
+      }
+    }
+  }
   for (const p of allProducts) {
     if (p && p.id && !isSyntheticOrDemoProduct(p)) {
       byId.set(p.id, p);
@@ -249,6 +287,7 @@ export async function syncPublishedWebCatalog(params: {
   currencySymbol: string;
   publishedIds?: string[];
   storeDocId?: string;
+  fallbackRemoteProducts?: Product[];
 }): Promise<{
   publishedProducts: Product[];
   cloudSynced: boolean;
@@ -256,7 +295,11 @@ export async function syncPublishedWebCatalog(params: {
   error?: string;
 }> {
   const activeIds = params.publishedIds ?? loadPublishedWebProductIds();
-  const publishedProducts = resolvePublishedProductsList(params.allProducts, activeIds);
+  const publishedProducts = resolvePublishedProductsList(
+    params.allProducts,
+    activeIds,
+    params.fallbackRemoteProducts
+  );
 
   // 1. Always update immediate local browser/PWA snapshot + BroadcastChannel first
   writeLocalPublicCatalogSnapshot({

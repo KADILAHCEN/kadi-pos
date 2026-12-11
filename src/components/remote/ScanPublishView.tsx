@@ -137,8 +137,16 @@ export const ScanPublishView: React.FC = () => {
     updateProduct,
     bulkUpdateProducts,
     publishedWebProductIds,
+    liveWebsiteProducts,
+    liveWebsiteCatalogSynced,
+    isSyncingPublishedFromWeb,
+    refreshPublishedCatalogFromWebsite,
     publishProductsToWeb
   } = usePos();
+
+  useEffect(() => {
+    void refreshPublishedCatalogFromWebsite();
+  }, [refreshPublishedCatalogFromWebsite]);
 
   const isAr = language === 'ar';
 
@@ -927,13 +935,23 @@ export const ScanPublishView: React.FC = () => {
     }
   };
 
-  const publishedProductsList = useMemo(
-    () =>
-      publishedWebProductIds
-        .map((id) => productsById.get(id))
-        .filter((p): p is Product => Boolean(p)),
-    [publishedWebProductIds, productsById]
-  );
+  const publishedProductsList = useMemo(() => {
+    if (liveWebsiteCatalogSynced) {
+      return liveWebsiteProducts.map((wp) => {
+        const localMatch = productsById.get(wp.id);
+        if (!localMatch) return wp;
+        return {
+          ...localMatch,
+          image: localMatch.image || wp.image,
+          price: Number.isFinite(Number(localMatch.price)) ? localMatch.price : wp.price,
+          name: localMatch.name || wp.name
+        };
+      });
+    }
+    return publishedWebProductIds
+      .map((id) => productsById.get(id))
+      .filter((p): p is Product => Boolean(p));
+  }, [liveWebsiteCatalogSynced, liveWebsiteProducts, publishedWebProductIds, productsById]);
 
   const slotPickerCandidates = useMemo(() => {
     const q = slotPickerQuery.trim().toLowerCase();
@@ -1011,8 +1029,11 @@ export const ScanPublishView: React.FC = () => {
               <div className="flex items-center gap-1.5">
                 <Globe className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>{isAr ? 'فالموقع:' : 'Live:'}</span>
-                <strong className="font-mono tabular-nums text-slate-900 dark:text-white text-sm">
+                <strong className="font-mono tabular-nums text-slate-900 dark:text-white text-sm flex items-center gap-1">
                   {publishedProductsList.length}
+                  {isSyncingPublishedFromWeb && (
+                    <Loader2 className="w-3 h-3 animate-spin text-orange-500" />
+                  )}
                 </strong>
               </div>
               <span className="text-stone-300 dark:text-slate-700">|</span>
@@ -1027,10 +1048,17 @@ export const ScanPublishView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setShowPublishedPage(true)}
+              onClick={() => {
+                void refreshPublishedCatalogFromWebsite();
+                setShowPublishedPage(true);
+              }}
               className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
             >
-              <Globe className="w-4 h-4 shrink-0" />
+              {isSyncingPublishedFromWeb ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Globe className="w-4 h-4 shrink-0" />
+              )}
               <span>
                 {isAr
                   ? `المنشورة (${publishedProductsList.length})`

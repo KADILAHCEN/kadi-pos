@@ -299,8 +299,13 @@ import {
   hasCuratedWebCatalog,
   loadPublishedWebProductIds,
   savePublishedWebProductIds,
+  storefrontProductToPosProduct,
   syncPublishedWebCatalog
 } from '../utils/webPublishSync';
+import {
+  fetchLivePublicCatalogForPos,
+  subscribePublicStorefrontCatalog
+} from '../website/catalogService';
 
 export interface SupabaseSyncState {
   configured: boolean;
@@ -863,6 +868,15 @@ interface PosContextType {
 
   // Scan & Publish Website Catalog Sync
   publishedWebProductIds: string[];
+  liveWebsiteProducts: Product[];
+  liveWebsiteCatalogSynced: boolean;
+  isSyncingPublishedFromWeb: boolean;
+  refreshPublishedCatalogFromWebsite: () => Promise<{
+    count: number;
+    cloudSynced: boolean;
+    catalogId?: string;
+    products: Product[];
+  }>;
   publishProductsToWeb: (
     productIds: string[],
     options?: {
@@ -877,7 +891,12 @@ interface PosContextType {
     catalogId?: string;
     error?: string;
   }>;
-  unpublishProductFromWeb: (productId: string) => Promise<void>;
+  unpublishProductFromWeb: (productId: string) => Promise<{
+    count: number;
+    cloudSynced: boolean;
+    catalogId?: string;
+    error?: string;
+  }>;
 }
 
 export type PosUiContextType = Pick<
@@ -932,6 +951,10 @@ export type PosCatalogContextType = Pick<
   | 'criticalLowStockProducts'
   | 'expiringSoonProducts'
   | 'publishedWebProductIds'
+  | 'liveWebsiteProducts'
+  | 'liveWebsiteCatalogSynced'
+  | 'isSyncingPublishedFromWeb'
+  | 'refreshPublishedCatalogFromWebsite'
   | 'publishProductsToWeb'
   | 'unpublishProductFromWeb'
 >;
@@ -1798,6 +1821,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [publishedWebProductIds, setPublishedWebProductIds] = useState<string[]>(() =>
     loadPublishedWebProductIds()
   );
+  const [liveWebsiteProducts, setLiveWebsiteProducts] = useState<Product[]>([]);
+  const [liveWebsiteCatalogSynced, setLiveWebsiteCatalogSynced] = useState<boolean>(false);
+  const [liveWebsiteCatalogId, setLiveWebsiteCatalogId] = useState<string>('main');
+  const [isSyncingPublishedFromWeb, setIsSyncingPublishedFromWeb] = useState<boolean>(false);
+  const liveWebsiteProductsRef = useRef<Product[]>([]);
+  const liveWebsiteCatalogSyncedRef = useRef<boolean>(false);
+  liveWebsiteProductsRef.current = liveWebsiteProducts;
+  liveWebsiteCatalogSyncedRef.current = liveWebsiteCatalogSynced;
   const syncWebCatalogWithProductsRef = useRef<
     (nextProducts: Product[], nextPublishedIds?: string[]) => Promise<{
       publishedCount: number;
@@ -12415,8 +12446,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       settings,
       currencySymbol: settings.currencySymbol,
       publishedIds: nextPublishedIds,
-      storeDocId: activeStoreDocIdRef.current
+      storeDocId: activeStoreDocIdRef.current,
+      fallbackRemoteProducts: liveWebsiteProductsRef.current
     });
+    if (res.cloudSynced) {
+      liveWebsiteProductsRef.current = res.publishedProducts;
+      liveWebsiteCatalogSyncedRef.current = true;
+      setLiveWebsiteProducts(res.publishedProducts);
+      setLiveWebsiteCatalogSynced(true);
+    }
     return {
       publishedCount: res.publishedProducts.length,
       cloudSynced: res.cloudSynced,
@@ -12424,6 +12462,91 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       error: res.error
     };
   };
+
+  const applyRemoteWebsiteCatalog = useCallback(
+    (catalog: Awaited<ReturnType<typeof fetchLivePublicCatalogForPos>>) => {
+      if (!catalog) return [] as Product[];
+      const remoteProducts = (catalog.products || [])
+        .map(storefrontProductToPosProduct)
+        .filter((p) => p.id && p.name && !isSyntheticOrDemoProduct(p));
+      const remoteIds = savePublishedWebProductIds(remoteProducts.map((p) => p.id));
+      setPublishedWebProductIds(remoteIds);
+      liveWebsiteProductsRef.current = remoteProducts;
+      liveWebsiteCatalogSyncedRef.current = true;
+      setLiveWebsiteProducts(remoteProducts);
+      setLiveWebsiteCatalogSynced(true);
+      if (catalog.catalogId) {
+        setLiveWebsiteCatalogId(catalog.catalogId);
+      }
+      return remoteProducts;
+    },
+    []
+  );
+
+  const refreshPublishedCatalogFromWebsite = useCallback(async () => {
+    setIsSyncingPublishedFromWeb(true);
+    try {
+      const uid = auth.currentUser?.uid || null;
+      const catalog = await fetchLivePublicCatalogForPos(uid);
+      if (!catalog) {
+        return {
+          count: liveWebsiteCatalogSyncedRef.current
+            ? liveWebsiteProductsRef.current.length
+            : loadPublishedWebProductIds().length,
+          cloudSynced: false,
+          products: liveWebsiteProductsRef.current
+        };
+      }
+      const remoteProducts = applyRemoteWebsiteCatalog(catalog);
+      return {
+        count: remoteProducts.length,
+        cloudSynced: true,
+        catalogId: catalog.catalogId,
+        products: remoteProducts
+      };
+    } catch {
+      return {
+        count: liveWebsiteCatalogSyncedRef.current
+          ? liveWebsiteProductsRef.current.length
+          : loadPublishedWebProductIds().length,
+        cloudSynced: false,
+        products: liveWebsiteProductsRef.current
+      };
+    } finally {
+      setIsSyncingPublishedFromWeb(false);
+    }
+  }, [applyRemoteWebsiteCatalog]);
+
+  // Keep published website products synchronized live from Firestore whenever user is on Scan & Publish
+  useEffect(() => {
+    if (currentTab !== 'scan_publish') return;
+    let cancelled = false;
+    let unsub: (() => void) | null = null;
+
+    const syncAndWatch = async () => {
+      const res = await refreshPublishedCatalogFromWebsite();
+      if (cancelled) return;
+      const targetCatalogId = res.catalogId || 'main';
+      unsub = subscribePublicStorefrontCatalog(
+        targetCatalogId,
+        (updated) => {
+          if (cancelled || !updated) return;
+          applyRemoteWebsiteCatalog(updated);
+        },
+        () => {
+          // ignore transient offline snapshot errors
+        }
+      );
+    };
+
+    void syncAndWatch();
+    return () => {
+      cancelled = true;
+      if (unsub) {
+        unsub();
+      }
+    };
+  }, [currentTab, refreshPublishedCatalogFromWebsite, applyRemoteWebsiteCatalog]);
 
   const publishProductsToWeb = async (
     productIds: string[],
@@ -12436,11 +12559,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   ) => {
     const sourceProducts = options?.productsOverride ?? latestProductsRef.current;
     const effectiveSettings = options?.settingsOverride ?? settings;
+    const baseIds =
+      liveWebsiteCatalogSyncedRef.current
+        ? liveWebsiteProductsRef.current.map((p) => p.id)
+        : loadPublishedWebProductIds();
 
     let idsForSync: string[];
     if (options?.profileOnly) {
-      if (hasCuratedWebCatalog()) {
-        idsForSync = loadPublishedWebProductIds();
+      if (hasCuratedWebCatalog() || liveWebsiteCatalogSyncedRef.current) {
+        idsForSync = baseIds;
       } else {
         idsForSync = sourceProducts
           .filter((p) => (p.stock || 0) > 0)
@@ -12449,7 +12576,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     } else {
       const cleanIncoming = productIds.map((x) => x.trim()).filter(Boolean);
-      const existingIds = options?.mode === 'replace' ? [] : loadPublishedWebProductIds();
+      const existingIds = options?.mode === 'replace' ? [] : baseIds;
       const mergedIds = savePublishedWebProductIds([...existingIds, ...cleanIncoming]);
       setPublishedWebProductIds(mergedIds);
       idsForSync = mergedIds;
@@ -12462,8 +12589,19 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       settings: effectiveSettings,
       currencySymbol: effectiveSettings.currencySymbol,
       publishedIds: idsForSync,
-      storeDocId: activeStoreDocIdRef.current
+      storeDocId: activeStoreDocIdRef.current,
+      fallbackRemoteProducts: liveWebsiteProductsRef.current
     });
+
+    if (res.cloudSynced) {
+      liveWebsiteProductsRef.current = res.publishedProducts;
+      liveWebsiteCatalogSyncedRef.current = true;
+      setLiveWebsiteProducts(res.publishedProducts);
+      setLiveWebsiteCatalogSynced(true);
+      if (res.catalogId) {
+        setLiveWebsiteCatalogId(res.catalogId);
+      }
+    }
 
     return {
       count: res.publishedProducts.length,
@@ -12474,18 +12612,37 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const unpublishProductFromWeb = async (productId: string) => {
-    const current = loadPublishedWebProductIds();
-    const nextIds = savePublishedWebProductIds(current.filter((id) => id !== productId));
+    const baseIds =
+      liveWebsiteCatalogSyncedRef.current
+        ? liveWebsiteProductsRef.current.map((p) => p.id)
+        : loadPublishedWebProductIds();
+    const nextIds = savePublishedWebProductIds(baseIds.filter((id) => id !== productId));
     setPublishedWebProductIds(nextIds);
-    await syncPublishedWebCatalog({
+    const nextRemoteFallback = liveWebsiteProductsRef.current.filter((p) => p.id !== productId);
+    const res = await syncPublishedWebCatalog({
       allProducts: latestProductsRef.current,
       categories,
       zones: deliveryZones,
       settings,
       currencySymbol: settings.currencySymbol,
       publishedIds: nextIds,
-      storeDocId: activeStoreDocIdRef.current
+      storeDocId: activeStoreDocIdRef.current,
+      fallbackRemoteProducts: nextRemoteFallback
     });
+
+    if (res.cloudSynced) {
+      liveWebsiteProductsRef.current = res.publishedProducts;
+      liveWebsiteCatalogSyncedRef.current = true;
+      setLiveWebsiteProducts(res.publishedProducts);
+      setLiveWebsiteCatalogSynced(true);
+    }
+
+    return {
+      count: res.publishedProducts.length,
+      cloudSynced: res.cloudSynced,
+      catalogId: res.catalogId,
+      error: res.error
+    };
   };
 
   const liveActionsRef = useRef({
@@ -12642,6 +12799,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     importImagesBackupJson,
     exportUnifiedCatalogHtmlFile,
     importUnifiedCatalogFile,
+    refreshPublishedCatalogFromWebsite,
     publishProductsToWeb,
     unpublishProductFromWeb
   });
@@ -12800,6 +12958,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     importImagesBackupJson,
     exportUnifiedCatalogHtmlFile,
     importUnifiedCatalogFile,
+    refreshPublishedCatalogFromWebsite,
     publishProductsToWeb,
     unpublishProductFromWeb
   };
@@ -12958,6 +13117,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       importImagesBackupJson: (...args: Parameters<PosContextType['importImagesBackupJson']>) => liveActionsRef.current.importImagesBackupJson(...args),
       exportUnifiedCatalogHtmlFile: () => liveActionsRef.current.exportUnifiedCatalogHtmlFile(),
       importUnifiedCatalogFile: (...args: Parameters<PosContextType['importUnifiedCatalogFile']>) => liveActionsRef.current.importUnifiedCatalogFile(...args),
+      refreshPublishedCatalogFromWebsite: () => liveActionsRef.current.refreshPublishedCatalogFromWebsite(),
       publishProductsToWeb: (...args: Parameters<PosContextType['publishProductsToWeb']>) => liveActionsRef.current.publishProductsToWeb(...args),
       unpublishProductFromWeb: (...args: Parameters<PosContextType['unpublishProductFromWeb']>) => liveActionsRef.current.unpublishProductFromWeb(...args)
     }),
@@ -13032,6 +13192,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       criticalLowStockProducts,
       expiringSoonProducts,
       publishedWebProductIds,
+      liveWebsiteProducts,
+      liveWebsiteCatalogSynced,
+      isSyncingPublishedFromWeb,
+      refreshPublishedCatalogFromWebsite: stableActions.refreshPublishedCatalogFromWebsite,
       publishProductsToWeb: stableActions.publishProductsToWeb,
       unpublishProductFromWeb: stableActions.unpublishProductFromWeb
     }),
@@ -13042,6 +13206,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       criticalLowStockProducts,
       expiringSoonProducts,
       publishedWebProductIds,
+      liveWebsiteProducts,
+      liveWebsiteCatalogSynced,
+      isSyncingPublishedFromWeb,
       stableActions
     ]
   );

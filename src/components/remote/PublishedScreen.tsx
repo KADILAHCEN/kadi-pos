@@ -22,6 +22,7 @@ import {
   Globe,
   Loader2,
   Package,
+  RefreshCw,
   Trash2,
   Upload
 } from 'lucide-react';
@@ -48,6 +49,10 @@ export function PublishedScreen({
   const {
     products,
     publishedWebProductIds,
+    liveWebsiteProducts,
+    liveWebsiteCatalogSynced,
+    isSyncingPublishedFromWeb,
+    refreshPublishedCatalogFromWebsite,
     currencySymbol,
     language,
     updateProduct,
@@ -82,6 +87,12 @@ export function PublishedScreen({
   );
 
   useEffect(() => {
+    if (!liveWebsiteCatalogSynced) {
+      void refreshPublishedCatalogFromWebsite();
+    }
+  }, [liveWebsiteCatalogSynced, refreshPublishedCatalogFromWebsite]);
+
+  useEffect(() => {
     return () => {
       if (localToastTimerRef.current) {
         window.clearTimeout(localToastTimerRef.current);
@@ -97,13 +108,23 @@ export function PublishedScreen({
     return map;
   }, [products]);
 
-  const publishedProductsList = useMemo(
-    () =>
-      publishedWebProductIds
-        .map((id) => productsById.get(id))
-        .filter((p): p is Product => Boolean(p)),
-    [publishedWebProductIds, productsById]
-  );
+  const publishedProductsList = useMemo(() => {
+    if (liveWebsiteCatalogSynced) {
+      return liveWebsiteProducts.map((wp) => {
+        const localMatch = productsById.get(wp.id);
+        if (!localMatch) return wp;
+        return {
+          ...localMatch,
+          image: localMatch.image || wp.image,
+          price: Number.isFinite(Number(localMatch.price)) ? localMatch.price : wp.price,
+          name: localMatch.name || wp.name
+        };
+      });
+    }
+    return publishedWebProductIds
+      .map((id) => productsById.get(id))
+      .filter((p): p is Product => Boolean(p));
+  }, [liveWebsiteCatalogSynced, liveWebsiteProducts, publishedWebProductIds, productsById]);
 
   const handlePhotoUpload = async (
     productId: string,
@@ -121,10 +142,19 @@ export function PublishedScreen({
         MAX_WEB_PRODUCT_IMAGE_BYTES
       );
 
-      updateProduct(productId, { image: compressed });
+      if (productsById.has(productId)) {
+        updateProduct(productId, { image: compressed });
+      }
       onProductPhotoUpdated?.(productId, compressed);
 
-      const nextProductsOverride = products.map((p) =>
+      const mergedById = new Map<string, Product>();
+      for (const wp of liveWebsiteProducts) {
+        mergedById.set(wp.id, wp);
+      }
+      for (const lp of products) {
+        mergedById.set(lp.id, lp);
+      }
+      const nextProductsOverride = Array.from(mergedById.values()).map((p) =>
         p.id === productId
           ? {
               ...p,
@@ -146,8 +176,9 @@ export function PublishedScreen({
             ? 'تم رفع الصورة الجديدة وتحديثها فالموقع!'
             : 'New photo uploaded & updated live on website!'
           : isAr
-          ? 'تحفظات الصورة الجديدة فالتطبيق والموقع!'
-          : 'New photo saved & updated!'
+          ? 'تحفظات محلياً — سجّل الدخول بـ Google فالإعدادات لتحديث الموقع المباشر'
+          : 'Saved locally — sign in with Google in Settings to sync live website',
+        res.cloudSynced
       );
     } catch {
       notify(isAr ? 'تعذر معالجة الصورة المختارة' : 'Image compression failed', false);
@@ -162,9 +193,18 @@ export function PublishedScreen({
     const targetProduct = pendingUnpublishProduct;
     setIsUnpublishingProduct(true);
     try {
-      await unpublishProductFromWeb(targetProduct.id);
+      const res = await unpublishProductFromWeb(targetProduct.id);
       playSound('click');
-      notify(isAr ? 'تحيدات من الموقع' : 'Removed from website');
+      notify(
+        res.cloudSynced
+          ? isAr
+            ? 'تحيدات من الموقع'
+            : 'Removed from website'
+          : isAr
+          ? 'تحيدات محلياً — سجّل الدخول بـ Google فالإعدادات باش تتحيد من الموقع المباشر'
+          : 'Removed locally — sign in with Google in Settings to update live site',
+        res.cloudSynced
+      );
       setPendingUnpublishProduct(null);
     } catch {
       notify(isAr ? 'تعذر حذف السلعة من الموقع' : 'Failed to remove from website', false);
@@ -207,6 +247,9 @@ export function PublishedScreen({
                   ? `السلع المنشورة حالياً في الموقع (${publishedProductsList.length})`
                   : `Currently Published on Website (${publishedProductsList.length})`}
               </span>
+              {isSyncingPublishedFromWeb && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-500 shrink-0" />
+              )}
             </h2>
             <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
               {isAr
@@ -217,6 +260,17 @@ export function PublishedScreen({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            disabled={isSyncingPublishedFromWeb}
+            onClick={() => void refreshPublishedCatalogFromWebsite()}
+            title={isAr ? 'تحديث من الموقع' : 'Sync from website'}
+            className="px-3 py-2 rounded-xl bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-orange-500 ${isSyncingPublishedFromWeb ? 'animate-spin' : ''}`} />
+            <span>{isAr ? 'مزامنة' : 'Sync'}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => openExternalLinkSafely(liveWebsiteUrl)}

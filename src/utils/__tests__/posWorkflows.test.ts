@@ -380,6 +380,34 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
     expect(window.localStorage.getItem(PUBLISHED_WEB_IDS_KEY)).toBe(JSON.stringify(['p-1', 'p-2', '1']));
   });
 
+  it('preserves live website products via fallbackRemoteProducts after app reinstall when local inventory is empty or partial', () => {
+    const remoteItems = [
+      makeProduct({ id: 'web-1', name: 'شيتة أسنان كولكاط', price: 64, image: 'https://example.com/1.jpg' }),
+      makeProduct({ id: 'web-2', name: 'صابون دوف', price: 18, image: 'https://example.com/2.jpg' }),
+      makeProduct({ id: 'web-3', name: 'عطر الورد', price: 120, image: 'https://example.com/3.jpg' })
+    ];
+
+    // Simulate freshly reinstalled app: local POS products is empty, localStorage has no curated IDs
+    const resolvedAfterReinstall = resolvePublishedProductsList(
+      [],
+      remoteItems.map((p) => p.id),
+      remoteItems
+    );
+    expect(resolvedAfterReinstall.map((p) => p.id)).toEqual(['web-1', 'web-2', 'web-3']);
+
+    // Local product override updates price/photo for one item without dropping the other two live items
+    const localUpdated = makeProduct({ id: 'web-1', name: 'شيتة أسنان كولكاط', price: 70, image: 'https://example.com/new.jpg' });
+    const resolvedAfterEdit = resolvePublishedProductsList(
+      [localUpdated],
+      ['web-1', 'web-2', 'web-3'],
+      remoteItems
+    );
+    expect(resolvedAfterEdit).toHaveLength(3);
+    expect(resolvedAfterEdit[0].price).toBe(70);
+    expect(resolvedAfterEdit[0].image).toBe('https://example.com/new.jpg');
+    expect(resolvedAfterEdit.slice(1).map((p) => p.id)).toEqual(['web-2', 'web-3']);
+  });
+
   it('updates snapshot with new prices and falls back cleanly when localStorage quota overflows', () => {
     const p1 = makeProduct({
       id: 'p-oil',
