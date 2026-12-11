@@ -18,13 +18,29 @@ function readPackageVersion(): string {
   }
 }
 
+function readAndroidVersionCode(): number {
+  try {
+    const raw = fs.readFileSync(path.join(rootDir, 'android', 'version.properties'), 'utf8');
+    const match = raw.match(/^APP_VERSION_CODE\s*=\s*(\d+)/m);
+    if (match) {
+      const code = Number.parseInt(match[1], 10);
+      if (Number.isFinite(code) && code > 0) return code;
+    }
+  } catch {
+    // ignore missing version.properties
+  }
+  return 1000;
+}
+
 export default defineConfig(() => {
   const buildTimestamp = new Date().toISOString();
   const isCapacitorBuild = process.env.CAPACITOR_BUILD === 'true';
   const appVersion = (process.env.APP_VERSION || readPackageVersion()).trim();
   const parsedVersionCode = Number.parseInt(process.env.APP_VERSION_CODE || '', 10);
   const appVersionCode =
-    Number.isFinite(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 1;
+    Number.isFinite(parsedVersionCode) && parsedVersionCode > 0
+      ? parsedVersionCode
+      : readAndroidVersionCode();
   const repoSlug = (process.env.GITHUB_REPOSITORY || '').trim();
   const apkDownloadUrl = (
     process.env.VITE_APK_DOWNLOAD_URL ||

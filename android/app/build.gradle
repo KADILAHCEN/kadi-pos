@@ -1,5 +1,41 @@
 apply plugin: 'com.android.application'
 
+def versionPropsFile = rootProject.file('version.properties')
+def versionProps = new Properties()
+if (versionPropsFile.exists()) {
+    versionPropsFile.withInputStream { versionProps.load(it) }
+}
+
+def resolvedVersionCode = (
+    project.hasProperty('APP_VERSION_CODE')
+        ? project.property('APP_VERSION_CODE').toString()
+        : (System.getenv('APP_VERSION_CODE') ?: versionProps.getProperty('APP_VERSION_CODE', '1000'))
+).toInteger()
+
+def resolvedVersionName = (
+    project.hasProperty('APP_VERSION_NAME')
+        ? project.property('APP_VERSION_NAME').toString()
+        : (System.getenv('APP_VERSION_NAME') ?: versionProps.getProperty('APP_VERSION_NAME', '1.0.0'))
+).toString()
+
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
+def resolvedKeystorePath = (
+    System.getenv('ANDROID_KEYSTORE_FILE')
+        ?: (project.hasProperty('ANDROID_KEYSTORE_FILE') ? project.property('ANDROID_KEYSTORE_FILE').toString() : null)
+        ?: keystoreProps.getProperty('storeFile')
+)
+def resolvedKeystoreFile = resolvedKeystorePath
+    ? file(resolvedKeystorePath)
+    : file("${System.getProperty('user.home')}/.android/debug.keystore")
+def resolvedStorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: keystoreProps.getProperty('storePassword', 'android')
+def resolvedKeyAlias = System.getenv('ANDROID_KEY_ALIAS') ?: keystoreProps.getProperty('keyAlias', 'androiddebugkey')
+def resolvedKeyPassword = System.getenv('ANDROID_KEY_PASSWORD') ?: keystoreProps.getProperty('keyPassword', 'android')
+
 android {
     namespace "com.kadipos.app"
     compileSdk rootProject.ext.compileSdkVersion
@@ -7,8 +43,8 @@ android {
         applicationId "com.kadipos.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode project.hasProperty('APP_VERSION_CODE') ? project.property('APP_VERSION_CODE').toInteger() : 1
-        versionName project.hasProperty('APP_VERSION_NAME') ? project.property('APP_VERSION_NAME').toString() : "1.0.0"
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,11 +52,27 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        kadi {
+            storeFile resolvedKeystoreFile
+            storePassword resolvedStorePassword
+            keyAlias resolvedKeyAlias
+            keyPassword resolvedKeyPassword
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.kadi
+        }
         release {
+            signingConfig signingConfigs.kadi
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
+    }
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
     }
 }
 

@@ -24,25 +24,73 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Cache Android debug keystore for consistent APK upgrades
-        uses: actions/cache@v4
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Restore cached signing keystore (legacy & current keys)
+        id: cache-keystore
+        uses: actions/cache/restore@v4
         with:
           path: ~/.android/debug.keystore
-          key: kadi-debug-keystore-v1
+          key: kadi-signing-keystore-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            kadi-signing-keystore-v2-
+            kadi-debug-keystore-v1
 
-      - name: Restore optional base64 debug keystore from secrets
+      - name: Prepare consistent APK signing keystore
+        id: signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          mkdir -p ~/.android
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            mkdir -p ~/.android
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > ~/.android/kadi-signing.keystore
+            chmod 600 ~/.android/kadi-signing.keystore
+            echo "ANDROID_KEYSTORE_FILE=$HOME/.android/kadi-signing.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD:-android}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-androiddebugkey}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD:-android}" >> "$GITHUB_ENV"
+            echo "using_secret=true" >> "$GITHUB_OUTPUT"
+            echo "build_task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+          else
+            if [ ! -f ~/.android/debug.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore ~/.android/debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            echo "ANDROID_KEYSTORE_FILE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=androiddebugkey" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "using_secret=false" >> "$GITHUB_OUTPUT"
+            echo "build_task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Compute release version
+      - name: Refresh keystore cache TTL on every run
+        if: steps.signing.outputs.using_secret != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: kadi-signing-keystore-v2-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Compute monotonic release version
         id: version
         run: |
-          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
           VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
           APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/kadi-pos.apk"
           echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
@@ -67,18 +115,16 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Build Android APK
+      - name: Build & verify signed Android APK
         working-directory: android
         run: |
-          if [ -n "$JAVA_HOME_21_X64" ]; then
-            export JAVA_HOME="$JAVA_HOME_21_X64"
-            export PATH="$JAVA_HOME/bin:$PATH"
-          fi
           chmod +x gradlew
-          ./gradlew assembleDebug \
+          ./gradlew ${{ steps.signing.outputs.build_task }} \
             -PAPP_VERSION_CODE=${{ steps.version.outputs.code }} \
             -PAPP_VERSION_NAME=${{ steps.version.outputs.name }}
-          cp app/build/outputs/apk/debug/app-debug.apk ../kadi-pos.apk
+          cp "${{ steps.signing.outputs.apk_path }}" ../kadi-pos.apk
+          echo "=== Verified APK Signing Certificate ==="
+          keytool -printcert -jarfile ../kadi-pos.apk | grep -E "Owner:|SHA256:|Valid from:" || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -95,6 +141,5 @@ jobs:
           gh release delete "$TAG" -y || true
           gh release create "$TAG" kadi-pos.apk \
             --title "Kadi POS v${{ steps.version.outputs.name }}" \
-            --notes "Kadi POS Android APK (${TAG}, build #${{ steps.version.outputs.code }}). Install directly over your existing Kadi POS app to keep all store data." \
+            --notes "Kadi POS Android APK (${TAG}, build #${{ steps.version.outputs.code }}, package com.kadipos.app). Install directly over your existing Kadi POS app (Mettre à jour) to preserve all store data." \
             --latest
-

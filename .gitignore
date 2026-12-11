@@ -12,6 +12,8 @@ coverage/
 *.p12
 *.jks
 *.keystore
+keystore.properties
+android/keystore.properties
 serviceAccount*.json
 firebase-adminsdk-*.json
 .vercel/

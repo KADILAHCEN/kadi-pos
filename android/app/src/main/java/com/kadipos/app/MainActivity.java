@@ -28,6 +28,7 @@ public class MainActivity extends BridgeActivity {
         WebSettings ws = webView.getSettings();
         if (ws != null) {
             ws.setDomStorageEnabled(true);
+            ws.setDatabaseEnabled(true);
             ws.setAllowFileAccess(true);
             ws.setAllowContentAccess(true);
         }
