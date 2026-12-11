@@ -61,7 +61,6 @@ export function isSafeProductImageValue(raw?: unknown): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed) return true;
-  if (trimmed.length > MAX_IMAGE_DATA_URL_CHARS) return false;
   const lower = trimmed.toLowerCase();
   if (
     lower.startsWith('javascript:') ||
@@ -77,6 +76,7 @@ export function isSafeProductImageValue(raw?: unknown): boolean {
     lower.startsWith('data:image/png;base64,') ||
     lower.startsWith('data:image/webp;base64,') ||
     lower.startsWith('data:image/gif;base64,') ||
+    lower.startsWith('blob:') ||
     /^https?:\/\//i.test(trimmed) ||
     trimmed.startsWith('/')
   );

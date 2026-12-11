@@ -37,7 +37,13 @@ import {
   SupplierInvoice,
   SupplierProfile
 } from '../types';
-import { db, handleFirestoreError, OperationType, runWithTimeout } from '../firebase';
+import {
+  db,
+  ensureFirebaseAuthSession,
+  handleFirestoreError,
+  OperationType,
+  runWithTimeout
+} from '../firebase';
 import { safeLocalStorageSet } from './storage';
 import { uploadProductImageToStorage } from './imageUtils';
 import { RemiseBoxData, RemiseHistoryEntry, RemiseWallet } from './remiseVault';
@@ -208,6 +214,14 @@ export function extractRealSyncErrorDetails(rawError: unknown): {
   }
 
   return { code, message: message.trim(), path };
+}
+
+export function formatRealFirebaseError(err: unknown): string {
+  const { code, message, path } = extractRealSyncErrorDetails(err);
+  const cleanMsg = message || (err instanceof Error ? err.message : String(err || 'Unknown Firebase error'));
+  const codePart = code ? ` [${code}]` : '';
+  const pathPart = path ? ` (${path})` : '';
+  return `${cleanMsg}${codePart}${pathPart}`;
 }
 
 export function formatFriendlySyncError(rawError: string | null | undefined, isAr = true): string {
@@ -722,7 +736,9 @@ export function saveKnownCloudProductIds(productIds: Iterable<string>): void {
  */
 function stripUndefinedDeep<T>(input: T): T {
   if (Array.isArray(input)) {
-    return input.map((item) => stripUndefinedDeep(item)) as unknown as T;
+    return input
+      .filter((item) => item !== undefined && item !== null)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
   }
   if (input !== null && typeof input === 'object') {
     const out: Record<string, unknown> = {};
@@ -732,6 +748,34 @@ function stripUndefinedDeep<T>(input: T): T {
       }
     });
     return out as T;
+  }
+  return input;
+}
+
+function stripNullAndUndefinedDeep<T>(input: T): T {
+  if (Array.isArray(input)) {
+    return input
+      .filter((item) => item !== undefined && item !== null)
+      .map((item) => stripNullAndUndefinedDeep(item)) as unknown as T;
+  }
+  if (input !== null && typeof input === 'object') {
+    const out: Record<string, unknown> = {};
+    Object.entries(input as Record<string, unknown>).forEach(([k, v]) => {
+      if (v === undefined || v === null) {
+        out[k] = '';
+      } else if (typeof v === 'number' && !Number.isFinite(v)) {
+        out[k] = 0;
+      } else {
+        out[k] = stripNullAndUndefinedDeep(v);
+      }
+    });
+    return out as T;
+  }
+  if (input === undefined || input === null) {
+    return '' as unknown as T;
+  }
+  if (typeof input === 'number' && !Number.isFinite(input)) {
+    return 0 as unknown as T;
   }
   return input;
 }
@@ -2217,125 +2261,102 @@ export function buildProductPlainFields(
   resolvedImageUrl?: string
 ): Record<string, unknown> {
   const safeId = normalizeProductDocId(product.id);
-  const safeName = (product.name || product.nameEn || 'منتج').trim().slice(0, 200) || 'منتج';
-  const safeCategoryId =
-    (product.categoryId || 'cat-oils-grains').trim().slice(0, 128) || 'cat-oils-grains';
-  const safeUnitType = VALID_UNIT_TYPES.has(product.unitType) ? product.unitType : 'piece';
-
-  const base: Record<string, unknown> = {
-    id: safeId,
-    name: safeName,
-    categoryId: safeCategoryId,
-    price: Math.max(0, Number(product.price) || 0),
-    costPrice: Math.max(0, Number(product.costPrice) || 0),
-    stock: Math.max(0, Number(product.stock) || 0),
-    lowStockThreshold: Math.max(0, Number(product.lowStockThreshold) || 5),
-    unitType: safeUnitType,
-    ownerUid: ownerUid.trim().slice(0, 128)
+  const safeStr = (val: unknown, maxLen: number): string =>
+    typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
+  const safeNum = (val: unknown, fallback = 0): number => {
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
   };
 
-  if (typeof product.nameEn === 'string' && product.nameEn.trim()) {
-    base.nameEn = product.nameEn.trim().slice(0, 200);
-  }
-  if (typeof product.sku === 'string' && product.sku.trim()) {
-    base.sku = product.sku.trim().slice(0, 80);
-  }
-  if (typeof product.barcode === 'string' && product.barcode.trim()) {
-    base.barcode = product.barcode.trim().slice(0, 80);
-  }
+  const safeName = safeStr(product.name, 200) || safeStr(product.nameEn, 200) || 'منتج';
+  const safeNameEn = safeStr(product.nameEn, 200) || safeName;
+  const safeCategoryId = safeStr(product.categoryId, 128) || 'cat-oils-grains';
+  const safeUnitType = VALID_UNIT_TYPES.has(product.unitType) ? product.unitType : 'piece';
 
-  // Strictly store ONLY remote imageUrl in Firestore — NEVER store base64 data URIs
+  // Strictly store ONLY remote imageUrl in Firestore — NEVER store base64 data URIs or blob URLs
   const finalUrl = isRemoteHttpUrl(resolvedImageUrl)
-    ? resolvedImageUrl.trim()
+    ? resolvedImageUrl.trim().slice(0, 2048)
     : isRemoteHttpUrl(product.imageUrl)
-    ? product.imageUrl.trim()
+    ? product.imageUrl.trim().slice(0, 2048)
     : isRemoteHttpUrl(product.image)
-    ? product.image.trim()
+    ? product.image.trim().slice(0, 2048)
     : '';
-  if (finalUrl) {
-    base.imageUrl = finalUrl;
-    base.image = finalUrl;
-  }
 
-  if (typeof product.color === 'string' && product.color.trim()) {
-    base.color = product.color.trim().slice(0, 32);
-  }
-  if (typeof product.taxExempt === 'boolean') {
-    base.taxExempt = product.taxExempt;
-  }
-  if (typeof product.hasVariants === 'boolean') {
-    base.hasVariants = product.hasVariants;
-  }
-  if (Array.isArray(product.variants) && product.variants.length > 0) {
-    base.variants = stripUndefinedDeep(product.variants.slice(0, 50));
-  }
-  if (Array.isArray(product.availableModifiers) && product.availableModifiers.length > 0) {
-    base.availableModifiers = stripUndefinedDeep(product.availableModifiers.slice(0, 50));
-  }
-  if (
+  const sanitizedVariants = Array.isArray(product.variants)
+    ? product.variants.slice(0, 50).map((v, idx) => ({
+        id: safeStr(v?.id, 128) || `var-${idx}`,
+        name: safeStr(v?.name, 160),
+        sku: safeStr(v?.sku, 80),
+        price: safeNum(v?.price, 0),
+        costPrice: safeNum(v?.costPrice, 0),
+        stock: safeNum(v?.stock, 0)
+      }))
+    : [];
+
+  const sanitizedModifiers = Array.isArray(product.availableModifiers)
+    ? product.availableModifiers.slice(0, 50).map((m, idx) => ({
+        id: safeStr(m?.id, 128) || `mod-${idx}`,
+        name: safeStr(m?.name, 160),
+        price: safeNum(m?.price, 0)
+      }))
+    : [];
+
+  const sanitizedBatches = Array.isArray(product.batches)
+    ? product.batches.slice(0, 100).map((b, idx) => ({
+        id: safeStr(b?.id, 128) || `batch-${idx}`,
+        lotNumber: safeStr(b?.lotNumber, 80),
+        quantity: safeNum(b?.quantity, 0),
+        expiryDate: safeStr(b?.expiryDate, 32),
+        costPrice: safeNum(b?.costPrice, 0),
+        receivedAt: safeStr(b?.receivedAt, 64),
+        supplierName: safeStr(b?.supplierName, 160)
+      }))
+    : [];
+
+  const branchEntries =
     product.branchStocks &&
     typeof product.branchStocks === 'object' &&
     !Array.isArray(product.branchStocks)
-  ) {
-    const branchEntries = Object.entries(product.branchStocks)
-      .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
-      .slice(0, 30);
-    if (branchEntries.length > 0) {
-      base.branchStocks = Object.fromEntries(branchEntries);
-    }
-  }
-  if (typeof product.expiryDate === 'string' && product.expiryDate.trim()) {
-    base.expiryDate = product.expiryDate.trim().slice(0, 32);
-  }
-  if (Array.isArray(product.batches) && product.batches.length > 0) {
-    base.batches = stripUndefinedDeep(product.batches.slice(0, 100));
-  }
-  if (typeof product.scalePlu === 'string' && product.scalePlu.trim()) {
-    base.scalePlu = product.scalePlu.trim().slice(0, 32);
-  }
-  if (typeof product.boxChildProductId === 'string' && product.boxChildProductId.trim()) {
-    base.boxChildProductId = product.boxChildProductId.trim().slice(0, 128);
-  }
-  if (
-    typeof product.unitsPerBox === 'number' &&
-    Number.isFinite(product.unitsPerBox) &&
-    product.unitsPerBox >= 0
-  ) {
-    base.unitsPerBox = product.unitsPerBox;
-  }
-  if (
-    typeof product.semiWholesaleMinQty === 'number' &&
-    Number.isFinite(product.semiWholesaleMinQty) &&
-    product.semiWholesaleMinQty >= 0
-  ) {
-    base.semiWholesaleMinQty = product.semiWholesaleMinQty;
-  }
-  if (
-    typeof product.semiWholesalePrice === 'number' &&
-    Number.isFinite(product.semiWholesalePrice) &&
-    product.semiWholesalePrice >= 0
-  ) {
-    base.semiWholesalePrice = product.semiWholesalePrice;
-  }
-  if (
-    typeof product.wholesaleMinQty === 'number' &&
-    Number.isFinite(product.wholesaleMinQty) &&
-    product.wholesaleMinQty >= 0
-  ) {
-    base.wholesaleMinQty = product.wholesaleMinQty;
-  }
-  if (
-    typeof product.wholesalePrice === 'number' &&
-    Number.isFinite(product.wholesalePrice) &&
-    product.wholesalePrice >= 0
-  ) {
-    base.wholesalePrice = product.wholesalePrice;
-  }
-  if (typeof product.needsPriceSetup === 'boolean') {
-    base.needsPriceSetup = product.needsPriceSetup;
-  }
+      ? Object.entries(product.branchStocks)
+          .filter(([k, v]) => k && typeof v === 'number' && Number.isFinite(v) && v >= 0)
+          .slice(0, 30)
+      : [];
 
-  return stripUndefinedDeep(base);
+  // Every field is explicit non-null, non-undefined ("" for empty strings, 0 for empty numbers)
+  const base: Record<string, unknown> = {
+    id: safeId,
+    name: safeName,
+    nameEn: safeNameEn,
+    sku: safeStr(product.sku, 80),
+    barcode: safeStr(product.barcode, 80),
+    categoryId: safeCategoryId,
+    price: safeNum(product.price, 0),
+    costPrice: safeNum(product.costPrice, 0),
+    stock: safeNum(product.stock, 0),
+    lowStockThreshold: safeNum(product.lowStockThreshold, 5),
+    unitType: safeUnitType,
+    imageUrl: finalUrl,
+    image: finalUrl,
+    color: safeStr(product.color, 32),
+    taxExempt: Boolean(product.taxExempt),
+    hasVariants: Boolean(product.hasVariants),
+    variants: sanitizedVariants,
+    availableModifiers: sanitizedModifiers,
+    branchStocks: Object.fromEntries(branchEntries),
+    expiryDate: safeStr(product.expiryDate, 32),
+    batches: sanitizedBatches,
+    scalePlu: safeStr(product.scalePlu, 32),
+    boxChildProductId: safeStr(product.boxChildProductId, 128),
+    unitsPerBox: safeNum(product.unitsPerBox, 0),
+    semiWholesaleMinQty: safeNum(product.semiWholesaleMinQty, 0),
+    semiWholesalePrice: safeNum(product.semiWholesalePrice, 0),
+    wholesaleMinQty: safeNum(product.wholesaleMinQty, 0),
+    wholesalePrice: safeNum(product.wholesalePrice, 0),
+    needsPriceSetup: Boolean(product.needsPriceSetup),
+    ownerUid: safeStr(ownerUid, 128)
+  };
+
+  return stripNullAndUndefinedDeep(base);
 }
 
 function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): Product | null {
@@ -2597,7 +2618,7 @@ export function subscribeProductsSubcollection(params: {
 }
 
 export async function saveProductToFirestorePrimary(params: {
-  user: User;
+  user?: User | null;
   storeDocId?: string;
   product: Product;
   deviceId: string;
@@ -2605,19 +2626,16 @@ export async function saveProductToFirestorePrimary(params: {
   cashierName: string;
   timeoutMs?: number;
 }): Promise<{ storeDocId: string; productId: string; imageUrl?: string }> {
-  if (!params.user) {
-    throw new Error('unauthenticated: يجب تسجيل الدخول بحساب Google أولاً');
-  }
-  if (!params.user.emailVerified) {
-    throw new Error('unauthenticated: حساب Google غير مؤكد (email not verified)');
-  }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new Error('unavailable: لا يوجد اتصال بالإنترنت');
   }
 
+  // Ensure user is authenticated (Google OR signInAnonymously fallback) before Firestore write
+  const activeUser = params.user || (await ensureFirebaseAuthSession());
+
   const timeoutMs = params.timeoutMs ?? 10_000;
   const ensured = await ensureStoreParentDocExists({
-    user: params.user,
+    user: activeUser,
     storeDocId: params.storeDocId,
     deviceId: params.deviceId,
     deviceName: params.deviceName,
@@ -2628,18 +2646,31 @@ export async function saveProductToFirestorePrimary(params: {
   const targetPath = `${FIRESTORE_COLLECTION}/${ensured.storeDocId}/products/${safeId}`;
   const productRef = doc(db, FIRESTORE_COLLECTION, ensured.storeDocId, 'products', safeId);
 
-  // Never store base64 image in Firestore — upload compressed image (max 800px, <=200KB) to Firebase Storage first
+  // Never store base64 image in Firestore — upload compressed image (max 800px, <=200KB) to Firebase Storage first,
+  // or strip base64 cleanly if upload fails so product data still saves to Firestore.
   let resolvedImageUrl = isRemoteHttpUrl(params.product.imageUrl)
     ? params.product.imageUrl.trim()
     : '';
   const candidateImage = params.product.imageUrl || params.product.image;
   if (candidateImage) {
-    resolvedImageUrl = await uploadProductImageToStorage({
-      storeId: ensured.storeDocId,
-      productId: safeId,
-      imageSource: candidateImage,
-      timeoutMs
-    });
+    if (isRemoteHttpUrl(candidateImage)) {
+      resolvedImageUrl = candidateImage.trim();
+    } else {
+      try {
+        resolvedImageUrl = await uploadProductImageToStorage({
+          storeId: ensured.storeDocId,
+          productId: safeId,
+          imageSource: candidateImage,
+          timeoutMs
+        });
+      } catch (storageErr) {
+        console.error(
+          'Firebase Storage upload failed — stripping base64 before saving product to Firestore:',
+          storageErr
+        );
+        resolvedImageUrl = '';
+      }
+    }
   }
 
   try {
@@ -2667,24 +2698,26 @@ export async function saveProductToFirestorePrimary(params: {
       ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {})
     };
   } catch (err) {
+    console.error('Firebase saveProductToFirestorePrimary error:', err);
     enqueuePendingProductSyncId(params.product.id);
     handleFirestoreError(err, OperationType.WRITE, targetPath);
   }
 }
 
 export async function syncProductsBatchToFirestore(params: {
-  user: User;
+  user?: User | null;
   storeDocId?: string;
   products: Product[];
   deviceId: string;
   deviceName: string;
   cashierName: string;
 }): Promise<{ savedCount: number; uploadedUrls: Record<string, string> }> {
-  if (!params.user.emailVerified || params.products.length === 0) {
+  if (params.products.length === 0) {
     return { savedCount: 0, uploadedUrls: {} };
   }
+  const activeUser = params.user || (await ensureFirebaseAuthSession());
   const ensured = await ensureStoreParentDocExists({
-    user: params.user,
+    user: activeUser,
     storeDocId: params.storeDocId,
     deviceId: params.deviceId,
     deviceName: params.deviceName,

@@ -1198,11 +1198,19 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
         isOpen={showAddProductModal}
         onClose={() => setShowAddProductModal(false)}
         defaultCategoryId={selectedCategoryId}
-        onProductAdded={(newProd) => {
+        onProductAdded={(newProd, syncMeta) => {
           setSelectedCategoryId('cat-all');
           setSearchQuery('');
-          setBarcodeToast(isAr ? `✅ تمت إضافة سلعة "${newProd.name}" بنجاح!` : `Item "${newProd.name}" added successfully!`);
-          setTimeout(() => setBarcodeToast(null), 3000);
+          if (syncMeta?.updatedExisting) {
+            setBarcodeToast(
+              isAr
+                ? `${syncMeta.duplicateBarcodeMessage || 'هذا الباركود موجود بالفعل'} — تم تحديث "${newProd.name}"`
+                : `Barcode already exists — updated "${newProd.name}"`
+            );
+          } else {
+            setBarcodeToast(isAr ? `✅ تمت إضافة سلعة "${newProd.name}" بنجاح!` : `Item "${newProd.name}" added successfully!`);
+          }
+          setTimeout(() => setBarcodeToast(null), 3500);
         }}
         onAddedAndAddToCart={(createdProduct) => {
           handleProductClick(createdProduct);

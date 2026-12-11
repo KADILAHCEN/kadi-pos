@@ -52,7 +52,15 @@ interface AddProductModalProps {
   onClose: () => void;
   defaultCategoryId?: string;
   onAddedAndAddToCart?: (product: Product) => void;
-  onProductAdded?: (product: Product, syncMeta?: { cloudSynced: boolean; error?: string }) => void;
+  onProductAdded?: (
+    product: Product,
+    syncMeta?: {
+      cloudSynced: boolean;
+      error?: string;
+      updatedExisting?: boolean;
+      duplicateBarcodeMessage?: string;
+    }
+  ) => void;
 }
 
 export const AddProductModal: React.FC<AddProductModalProps> = ({
@@ -68,7 +76,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     addCategory,
     addProductAndSync,
     updateProductAndSync,
-    cloudSyncState,
     currencySymbol,
     language,
     settings,
@@ -419,52 +426,41 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
     const finalBarcode = barcode.trim() || '628' + Math.floor(100000000 + Math.random() * 900000000).toString();
 
-    // Prevent duplicate barcode with explicit warning alert (unless retrying same locally created item)
     const matchedDuplicate = products.find(
       (p) =>
         p.id !== localDraftProductIdRef.current &&
         p.barcode &&
         p.barcode.trim().toLowerCase() === finalBarcode.toLowerCase()
     );
-    if (matchedDuplicate) {
-      playSound('error');
-      setBarcodeErrorAlert(
-        isAr
-          ? `⚠️ تنبيه هام: هذا الباركود (${finalBarcode}) كاين من قبل ومسجل مسبقاً للمنتج: "${matchedDuplicate.name}"! لا يمكن إضافة منتج مكرر بنفس الباركود.`
-          : `⚠️ Important Warning: Barcode (${finalBarcode}) already exists for product: "${matchedDuplicate.name}"!`
-      );
-      formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
 
     const finalSku = sku.trim() || 'SKU-' + finalBarcode.slice(-4);
     const resolvedSelectedImg =
       repType === 'image' && selectedImage
         ? getMemoryCachedProductImage(undefined, selectedImage) || resolveProductImageUrl(selectedImage)
         : '';
-    const finalImage = resolvedSelectedImg || undefined;
-    const finalColor = selectedColor;
+    const finalImage = resolvedSelectedImg || '';
+    const finalColor = selectedColor || '#10B981';
 
-    // Build ProductVariant array if hasVariants is true
-    const parsedVariants: ProductVariant[] | undefined = hasVariants && variantsList.length > 0
+    // Build ProductVariant array if hasVariants is true (never undefined)
+    const parsedVariants: ProductVariant[] = hasVariants && variantsList.length > 0
       ? variantsList.map((v, i) => {
           const parsedVarPrice = parseMoroccanNumber(v.price);
           return {
             id: `var-${Date.now()}-${i}`,
-            name: v.name,
-            sku: v.sku || `SKU-${finalBarcode.slice(-4)}-${i + 1}`,
-            price: parsedVarPrice > 0 ? parsedVarPrice : price,
-            costPrice: Number(v.costPrice) || costPrice,
-            stock: Number(v.stock) || 0
+            name: (v.name || '').trim(),
+            sku: (v.sku || '').trim() || `SKU-${finalBarcode.slice(-4)}-${i + 1}`,
+            price: parsedVarPrice > 0 ? parsedVarPrice : Math.max(0, Number(price) || 0),
+            costPrice: Math.max(0, Number(v.costPrice) || costPrice || 0),
+            stock: Math.max(0, Number(v.stock) || 0)
           };
         })
-      : undefined;
+      : [];
 
     const parsedSingleStock = parseFloat(stockInput.replace(',', '.'));
     const safeSingleStock =
       Number.isFinite(parsedSingleStock) && parsedSingleStock >= 0 ? parsedSingleStock : 0;
 
-    const totalStock = hasVariants && parsedVariants
+    const totalStock = hasVariants && parsedVariants.length > 0
       ? parsedVariants.reduce((sum, v) => sum + v.stock, 0)
       : safeSingleStock;
 
@@ -501,9 +497,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           : 'piece',
       image: finalImage,
       color: finalColor,
-      hasVariants,
+      hasVariants: Boolean(hasVariants),
       variants: parsedVariants,
-      expiryDate: expiryDate ? expiryDate : undefined,
+      expiryDate: expiryDate ? expiryDate : '',
       batches:
         expiryDate && trackStock && totalStock > 0
           ? [
@@ -515,26 +511,27 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 receivedAt: new Date().toISOString()
               }
             ]
-          : undefined,
-      scalePlu: scalePlu.trim() ? scalePlu.trim() : undefined,
+          : [],
+      scalePlu: scalePlu.trim() || '',
       boxChildProductId:
         soldBy === 'each' && unitType === 'box' && boxChildProductId
           ? boxChildProductId
-          : undefined,
+          : '',
       unitsPerBox:
-        soldBy === 'each' && unitType === 'box' && parsedUnitsPerBox > 0
+        soldBy === 'each' && unitType === 'box' && Number.isFinite(parsedUnitsPerBox) && parsedUnitsPerBox > 0
           ? parsedUnitsPerBox
-          : undefined,
-      semiWholesaleMinQty: parsedSemiQty > 0 ? parsedSemiQty : undefined,
-      semiWholesalePrice: parsedSemiPrice > 0 ? parsedSemiPrice : undefined,
-      wholesaleMinQty: parsedWsQty > 0 ? parsedWsQty : undefined,
-      wholesalePrice: parsedWsPrice > 0 ? parsedWsPrice : undefined
+          : 0,
+      semiWholesaleMinQty: Number.isFinite(parsedSemiQty) && parsedSemiQty > 0 ? parsedSemiQty : 0,
+      semiWholesalePrice: Number.isFinite(parsedSemiPrice) && parsedSemiPrice > 0 ? parsedSemiPrice : 0,
+      wholesaleMinQty: Number.isFinite(parsedWsQty) && parsedWsQty > 0 ? parsedWsQty : 0,
+      wholesalePrice: Number.isFinite(parsedWsPrice) && parsedWsPrice > 0 ? parsedWsPrice : 0
     };
 
     setIsSaving(true);
     try {
       const serverValidation = await validateProductWithBackend(newProductData);
       if (!serverValidation.ok) {
+        console.error('Product validation error:', serverValidation.error);
         playSound('error');
         setBarcodeErrorAlert(serverValidation.error || 'بيانات السلعة غير صالحة');
         formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -546,6 +543,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
         : await addProductAndSync(newProductData);
 
       if (!res.success) {
+        console.error('Product save error:', res);
         playSound('error');
         const msg = 'message' in res && typeof res.message === 'string' ? res.message : undefined;
         setBarcodeErrorAlert(msg || res.error || 'حدث خطأ في إضافة السلعة');
@@ -555,17 +553,19 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
       const createdItem: Product = res.product || {
         ...newProductData,
-        id: localDraftProductIdRef.current || `prod-${Date.now()}`
+        id: localDraftProductIdRef.current || matchedDuplicate?.id || `prod-${Date.now()}`
       };
       localDraftProductIdRef.current = createdItem.id;
 
-      // If user is online & signed in to Google and Firestore failed, keep product locally and show real error — NEVER show "Saved"
-      if (isOnline && cloudSyncState.isSignedIn && !res.cloudSynced) {
+      // Always verify cloud persistence when online (signInAnonymously handles auth automatically)
+      if (isOnline && !res.cloudSynced) {
+        const realFirebaseErr = res.error || 'Unknown Firebase error';
+        console.error('Firebase product save failed:', realFirebaseErr);
         playSound('error');
         setBarcodeErrorAlert(
           isAr
-            ? `تم الحفظ محلياً فقط، لكن فشل الحفظ في Firestore (${res.error || 'خطأ غير معروف'}). سيعاد الحفظ تلقائياً عند توفر الاتصال.`
-            : `Kept locally only — Firestore save failed (${res.error || 'Unknown error'}).`
+            ? `تعذر الحفظ في Firebase (تم الاحتفاظ بالسلعة محلياً): ${realFirebaseErr}`
+            : `Firebase save failed (kept locally): ${realFirebaseErr}`
         );
         formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
         return;
@@ -583,8 +583,22 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
         });
       }
 
+      const updatedExistingFlag =
+        'updatedExisting' in res ? Boolean(res.updatedExisting) : Boolean(matchedDuplicate);
+      const duplicateBarcodeMsg =
+        'duplicateBarcodeMessage' in res && typeof res.duplicateBarcodeMessage === 'string'
+          ? res.duplicateBarcodeMessage
+          : matchedDuplicate
+          ? 'هذا الباركود موجود بالفعل'
+          : undefined;
+
       // Notify parent to switch view/category and display success toast
-      onProductAdded?.(createdItem, { cloudSynced: res.cloudSynced, error: res.error });
+      onProductAdded?.(createdItem, {
+        cloudSynced: res.cloudSynced,
+        error: res.error,
+        updatedExisting: updatedExistingFlag,
+        duplicateBarcodeMessage: duplicateBarcodeMsg
+      });
 
       // Add to cart if checked
       if (addToCartNow && onAddedAndAddToCart) {
@@ -592,6 +606,15 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       }
 
       onClose();
+    } catch (err: unknown) {
+      const fbErr = err as { message?: string; code?: string } | undefined;
+      console.error('Unexpected product save error:', fbErr?.message, fbErr?.code, err);
+      playSound('error');
+      const errText = fbErr?.code
+        ? `${fbErr.message || String(err)} (${fbErr.code})`
+        : fbErr?.message || String(err);
+      setBarcodeErrorAlert(errText);
+      formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setIsSaving(false);
     }
@@ -795,7 +818,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                     <div>
                       <div className="text-xs font-black text-amber-700 dark:text-amber-300">
-                        ⚠️ تنبيه هام: هذا الباركود كاين من قبل!
+                        ⚠️ هذا الباركود موجود بالفعل
                       </div>
                       <div className="text-[11px] font-semibold mt-0.5">
                         مسجل مسبقاً للمنتج: <span className="underline font-black text-slate-900 dark:text-white">"{duplicateProduct.name}"</span>
@@ -803,8 +826,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                       <div className="text-[10px] opacity-80 mt-0.5">
                         الثمن: {duplicateProduct.price.toFixed(2)} {currencySymbol} · المخزون: {duplicateProduct.stock} {duplicateProduct.unitType}
                       </div>
-                      <div className="text-[10px] text-rose-600 dark:text-rose-400 font-bold mt-1">
-                        🚫 لا يمكن إضافة منتج مكرر بنفس الباركود. المرجو تغييره أو الضغط على "توليد تلقائي".
+                      <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold mt-1">
+                        ✅ عند الضغط على "حفظ" سيتم تحديث بيانات المنتج الموجود تلقائياً دون تكرار.
                       </div>
                     </div>
                   </div>

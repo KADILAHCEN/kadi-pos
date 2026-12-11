@@ -87,7 +87,7 @@ define(['./workbox-43e44e5a'], (function (workbox) { 'use strict';
     "revision": "3e319af05c7eb459578d4c3f75ba0a08"
   }, {
     "url": "index.html",
-    "revision": "65d18b07c66c4f25f5601a9945ba3608"
+    "revision": "90983c89233e44c4e344ecd93e41c85d"
   }, {
     "url": "icon.svg",
     "revision": "49a1e00cef9b9620a5901c58981e2cc8"
@@ -107,7 +107,7 @@ define(['./workbox-43e44e5a'], (function (workbox) { 'use strict';
     "url": "Screenshot_20261205-144946.png",
     "revision": "8599af95c89b39764ccf6ab94c3cfc09"
   }, {
-    "url": "assets/weeklyTrendEngine-C93meWWK.js",
+    "url": "assets/weeklyTrendEngine-Cnz7mN-B.js",
     "revision": null
   }, {
     "url": "assets/vendor-xlsx-B5taQJnr.js",
@@ -122,7 +122,7 @@ define(['./workbox-43e44e5a'], (function (workbox) { 'use strict';
     "url": "assets/vendor-ocr-CCWbrlrd.js",
     "revision": null
   }, {
-    "url": "assets/vendor-firebase-B_OmZNfr.js",
+    "url": "assets/vendor-firebase-B_wprj1o.js",
     "revision": null
   }, {
     "url": "assets/vendor-charts-GK4KaYUO.js",
@@ -152,19 +152,19 @@ define(['./workbox-43e44e5a'], (function (workbox) { 'use strict';
     "url": "assets/index-FZFu8ZN4.css",
     "revision": null
   }, {
-    "url": "assets/index-DELOiTHo.js",
+    "url": "assets/index-Bpl9IE9y.js",
     "revision": null
   }, {
     "url": "assets/hero_storefront_display_1796573053298-nsdiOFVh.jpg",
     "revision": null
   }, {
-    "url": "assets/firebase-Be8cOId1.js",
+    "url": "assets/firebase-CwYCU0jb.js",
     "revision": null
   }, {
     "url": "assets/fastBarcodeEngine-BGj91i3H.js",
     "revision": null
   }, {
-    "url": "assets/exportReports-BTvTfjh6.js",
+    "url": "assets/exportReports-DOXNqxva.js",
     "revision": null
   }, {
     "url": "assets/duesLedger-DyafwFm0.js",
@@ -176,166 +176,166 @@ define(['./workbox-43e44e5a'], (function (workbox) { 'use strict';
     "url": "assets/catalog_empty_shelf_1796573053200-DIVjXhbw.jpg",
     "revision": null
   }, {
-    "url": "assets/catalogService-5PcX_V9N.js",
+    "url": "assets/catalogService-CK0tqRhO.js",
     "revision": null
   }, {
-    "url": "assets/branchRtdbSync-CV7GpiQc.js",
+    "url": "assets/branchRtdbSync-H2mWLaph.js",
     "revision": null
   }, {
-    "url": "assets/bourseEngine-STl-y9rZ.js",
+    "url": "assets/bourseEngine-UQyyBwZG.js",
     "revision": null
   }, {
     "url": "assets/bluetoothScanner-DrB1Z8K3.js",
     "revision": null
   }, {
-    "url": "assets/backendSecurityClient-DMYF20ie.js",
+    "url": "assets/backendSecurityClient-BCIYWQa1.js",
     "revision": null
   }, {
     "url": "assets/WebsiteErrorBoundary-BjzQA_C7.js",
     "revision": null
   }, {
-    "url": "assets/WebsiteApp-CsTVNxuB.js",
+    "url": "assets/WebsiteApp-DyotD53z.js",
     "revision": null
   }, {
-    "url": "assets/VoiceAssistantModal-BaBt8IJl.js",
+    "url": "assets/VoiceAssistantModal-74EYS8sp.js",
     "revision": null
   }, {
-    "url": "assets/TheftSecurityModal-DybF7lEN.js",
+    "url": "assets/TheftSecurityModal-9korbf-E.js",
     "revision": null
   }, {
-    "url": "assets/StoreMapView-oepdYwPc.js",
+    "url": "assets/StoreMapView-g0XW2xEI.js",
     "revision": null
   }, {
-    "url": "assets/ShopEarView-pGP1yiqZ.js",
+    "url": "assets/ShopEarView-0-8VRJbH.js",
     "revision": null
   }, {
-    "url": "assets/ShopEarQuickModal-CgDlknjM.js",
+    "url": "assets/ShopEarQuickModal-YCNrEAEM.js",
     "revision": null
   }, {
-    "url": "assets/ShiftsView-CyHOFm7t.js",
+    "url": "assets/ShiftsView-D5pX6roA.js",
     "revision": null
   }, {
-    "url": "assets/SettingsView-Bz2xc0Y0.js",
+    "url": "assets/SettingsView--jbMUqyI.js",
     "revision": null
   }, {
-    "url": "assets/ScanPublishView-0YOoG5hv.js",
+    "url": "assets/ScanPublishView-C3DXy41b.js",
     "revision": null
   }, {
-    "url": "assets/RemoteSalesView--Tdu4GWF.js",
+    "url": "assets/RemoteSalesView-BRHSsQdc.js",
     "revision": null
   }, {
-    "url": "assets/RemiseBoxView-Dmd6W0UG.js",
+    "url": "assets/RemiseBoxView-CdVA7luI.js",
     "revision": null
   }, {
-    "url": "assets/ReceiptModal-D6xtbvL6.js",
+    "url": "assets/ReceiptModal-QBTa4Kv6.js",
     "revision": null
   }, {
-    "url": "assets/QuickNewBarcodeProductModal-Bo6SVv_j.js",
+    "url": "assets/QuickNewBarcodeProductModal-B0RfJUul.js",
     "revision": null
   }, {
-    "url": "assets/QuickChangeCalculatorModal-Bg38Dhvu.js",
+    "url": "assets/QuickChangeCalculatorModal-7-j6pyyI.js",
     "revision": null
   }, {
-    "url": "assets/PurchaseInvoiceScanModal-CiAVd7fM.js",
+    "url": "assets/PurchaseInvoiceScanModal-BhOrSFre.js",
     "revision": null
   }, {
-    "url": "assets/PublicCatalogView-CTGqQGeb.js",
+    "url": "assets/PublicCatalogView-Dbgx3BKF.js",
     "revision": null
   }, {
-    "url": "assets/ProductImageThumb-Bu1GEbWR.js",
+    "url": "assets/ProductImageThumb-8eKwCYGb.js",
     "revision": null
   }, {
-    "url": "assets/PriceCheckerModal-SrO51itS.js",
+    "url": "assets/PriceCheckerModal-C21-zIDi.js",
     "revision": null
   }, {
-    "url": "assets/PriceAlertAdvisor-C9ubWH8c.js",
+    "url": "assets/PriceAlertAdvisor-DV4kULv9.js",
     "revision": null
   }, {
-    "url": "assets/PosContext-M2yXHD1M.js",
+    "url": "assets/PosContext-zgWRDdgE.js",
     "revision": null
   }, {
-    "url": "assets/OrdersView-DLUHgcRF.js",
+    "url": "assets/OrdersView-RQIUsXyY.js",
     "revision": null
   }, {
-    "url": "assets/MarketRadarView-C-OYl2SY.js",
+    "url": "assets/MarketRadarView-TWpaJ1sE.js",
     "revision": null
   }, {
-    "url": "assets/InvoicesTrashModal-CH7Nso5a.js",
+    "url": "assets/InvoicesTrashModal-chwp5UES.js",
     "revision": null
   }, {
-    "url": "assets/InvoiceOcrView-C0vZk3jK.js",
+    "url": "assets/InvoiceOcrView-_N35ah2b.js",
     "revision": null
   }, {
-    "url": "assets/InventoryView-Cfusg-ws.js",
+    "url": "assets/InventoryView-B6mTF40_.js",
     "revision": null
   }, {
-    "url": "assets/ImportProductsModal-B1aP6f_d.js",
+    "url": "assets/ImportProductsModal-Bw0FiPSS.js",
     "revision": null
   }, {
-    "url": "assets/HeldTicketsModal-D03qN8iz.js",
+    "url": "assets/HeldTicketsModal-DoVr-xAy.js",
     "revision": null
   }, {
-    "url": "assets/FinMchaElMhalView-C7vA7hzC.js",
+    "url": "assets/FinMchaElMhalView-CfTlW28U.js",
     "revision": null
   }, {
-    "url": "assets/ExpensesView-DUK43fYp.js",
+    "url": "assets/ExpensesView-DTKvGcWk.js",
     "revision": null
   }, {
-    "url": "assets/EditOrderModal-CgB9tzv1.js",
+    "url": "assets/EditOrderModal-CtDUOkp4.js",
     "revision": null
   }, {
-    "url": "assets/DreamView-C_utWI7Y.js",
+    "url": "assets/DreamView-CO2vs7ZN.js",
     "revision": null
   }, {
-    "url": "assets/DailyShopNotebookModal-DoXU4AxB.js",
+    "url": "assets/DailyShopNotebookModal-HC1A0O2I.js",
     "revision": null
   }, {
-    "url": "assets/DailySalesReportModal-Ctrskvb5.js",
+    "url": "assets/DailySalesReportModal-CQYPSgYR.js",
     "revision": null
   }, {
-    "url": "assets/CustomersView-6UMBDljd.js",
+    "url": "assets/CustomersView-zogBzYgD.js",
     "revision": null
   }, {
-    "url": "assets/CustomersPeakView-CE0hOP8J.js",
+    "url": "assets/CustomersPeakView-BmD7Cuq8.js",
     "revision": null
   }, {
-    "url": "assets/CustomerDisplayView-qixPKcSN.js",
+    "url": "assets/CustomerDisplayView-BC-a20MK.js",
     "revision": null
   }, {
-    "url": "assets/CustomerDisplayLauncherModal-CwxYgDUB.js",
+    "url": "assets/CustomerDisplayLauncherModal-DebVoRBP.js",
     "revision": null
   }, {
-    "url": "assets/CpuTaxView-CsLuk9SP.js",
+    "url": "assets/CpuTaxView-ENlvQ5aI.js",
     "revision": null
   }, {
-    "url": "assets/CheckoutModal-ByC31wn5.js",
+    "url": "assets/CheckoutModal-B4nnA73U.js",
     "revision": null
   }, {
-    "url": "assets/BranchInventoryView-DZpkuGQo.js",
+    "url": "assets/BranchInventoryView-BvcnNDsb.js",
     "revision": null
   }, {
-    "url": "assets/BourseHanoutView-D-6dkl3y.js",
+    "url": "assets/BourseHanoutView-DsQDu-dd.js",
     "revision": null
   }, {
-    "url": "assets/BluetoothPrinterModal-Dk6banYS.js",
+    "url": "assets/BluetoothPrinterModal-BEFrkpQi.js",
     "revision": null
   }, {
-    "url": "assets/BarcodeScannerModal-CRJ5hB17.js",
+    "url": "assets/BarcodeScannerModal-DpSghna6.js",
     "revision": null
   }, {
-    "url": "assets/AnalyticsView-g7pzjnT6.js",
+    "url": "assets/AnalyticsView-g5lDSjIx.js",
     "revision": null
   }, {
-    "url": "assets/AllInvoicesModal-DKU0h5Z9.js",
+    "url": "assets/AllInvoicesModal-DsWyfVtu.js",
     "revision": null
   }, {
-    "url": "assets/AlertsView-BYZivzq-.js",
+    "url": "assets/AlertsView-yJOOtBU0.js",
     "revision": null
   }, {
-    "url": "assets/AiAssistantView-DY5TXSPq.js",
+    "url": "assets/AiAssistantView-VcCX1knz.js",
     "revision": null
   }, {
-    "url": "assets/AccountingTvaExportModal-C0HaeKAs.js",
+    "url": "assets/AccountingTvaExportModal-CxAfLLqj.js",
     "revision": null
   }, {
     "url": "apple-touch-icon.png",

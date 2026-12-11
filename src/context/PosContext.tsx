@@ -199,6 +199,7 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   auth,
   consumeGoogleRedirectResult,
+  ensureFirebaseAuthSession,
   signInWithGoogleForFirestore,
   signOutFromFirestore
 } from '../firebase';
@@ -215,6 +216,7 @@ import {
   enqueuePendingProductSyncId,
   estimateCompactStoreSizeBytes,
   formatFriendlySyncError,
+  formatRealFirebaseError,
   getCustomStoreDocId,
   getOrCreateDeviceId,
   getPendingCloudSyncFlag,
@@ -389,11 +391,19 @@ interface PosContextType {
   addProduct: (
     product: Omit<Product, 'id'>,
     options?: { skipAutoCloudPush?: boolean }
-  ) => { success: boolean; message?: string; product?: Product };
+  ) => {
+    success: boolean;
+    message?: string;
+    product?: Product;
+    updatedExisting?: boolean;
+    duplicateBarcodeMessage?: string;
+  };
   addProductAndSync: (product: Omit<Product, 'id'>) => Promise<{
     success: boolean;
     message?: string;
     product?: Product;
+    updatedExisting?: boolean;
+    duplicateBarcodeMessage?: string;
     cloudSynced: boolean;
     error?: string;
   }>;
@@ -2370,10 +2380,28 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         (p) => p.barcode && p.barcode.trim().toLowerCase() === cleanBarcode
       );
       if (existing) {
-        playSound('error');
+        const updatedExisting = updateProduct(
+          existing.id,
+          {
+            ...productData,
+            name: validation.sanitized.name,
+            nameEn: validation.sanitized.nameEn,
+            price: validation.sanitized.price,
+            costPrice: validation.sanitized.costPrice,
+            stock: validation.sanitized.stock,
+            lowStockThreshold: validation.sanitized.lowStockThreshold,
+            unitType: validation.sanitized.unitType,
+            sku: validation.sanitized.sku || existing.sku || '',
+            barcode: validation.sanitized.barcode || existing.barcode || ''
+          },
+          { skipAutoCloudPush: options?.skipAutoCloudPush }
+        );
         return {
-          success: false,
-          message: `تنبيه هام: هذا الباركود (${productData.barcode}) كاين من قبل ومسجل للمنتج: "${existing.name}"!`
+          success: true,
+          product: updatedExisting || existing,
+          updatedExisting: true,
+          duplicateBarcodeMessage: 'هذا الباركود موجود بالفعل',
+          message: `هذا الباركود موجود بالفعل — تم تحديث المنتج الموجود "${existing.name}"`
         };
       }
     }
@@ -2436,6 +2464,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     success: boolean;
     message?: string;
     product?: Product;
+    updatedExisting?: boolean;
+    duplicateBarcodeMessage?: string;
     cloudSynced: boolean;
     error?: string;
   }> => {
@@ -2454,6 +2484,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return {
         success: true,
         product: localRes.product,
+        updatedExisting: localRes.updatedExisting,
+        duplicateBarcodeMessage: localRes.duplicateBarcodeMessage,
+        message: localRes.message,
         cloudSynced: false,
         error: pushRes.error
       };
@@ -2466,6 +2499,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       product: pushRes.imageUrl
         ? { ...latestProd, imageUrl: pushRes.imageUrl, image: pushRes.imageUrl }
         : latestProd,
+      updatedExisting: localRes.updatedExisting,
+      duplicateBarcodeMessage: localRes.duplicateBarcodeMessage,
+      message: localRes.message,
       cloudSynced: true
     };
   };
@@ -10560,20 +10596,21 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     pushSingleProductToFirestorePrimaryRef.current = async (
       product: Product
     ): Promise<{ cloudSynced: boolean; imageUrl?: string; error?: string }> => {
-      const user = auth.currentUser;
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-      if (!user || !user.emailVerified || !online) {
+      if (!online) {
         enqueuePendingProductSyncId(product.id);
         setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        const errText = !online
-          ? 'لا يوجد اتصال بالإنترنت — تم الحفظ محلياً فقط'
-          : 'يجب تسجيل الدخول بحساب Google المفعّل للحفظ في Firestore';
-        return { cloudSynced: false, error: errText };
+        return { cloudSynced: false, error: 'unavailable: لا يوجد اتصال بالإنترنت — تم الحفظ محلياً فقط' };
       }
       try {
+        const user = auth.currentUser || (await ensureFirebaseAuthSession());
+        const targetStoreId =
+          activeStoreDocIdRef.current && isValidStoreDocIdString(activeStoreDocIdRef.current)
+            ? activeStoreDocIdRef.current
+            : resolveActiveStoreDocId(user.uid);
         const res = await saveProductToFirestorePrimary({
           user,
-          storeDocId: activeStoreDocIdRef.current,
+          storeDocId: targetStoreId,
           product,
           deviceId: deviceIdRef.current,
           deviceName: latestDeviceNameRef.current,
@@ -10607,33 +10644,38 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setCloudSyncError(null);
         return { cloudSynced: true, imageUrl: res.imageUrl };
       } catch (err) {
+        console.error('Firebase product save error:', err);
         enqueuePendingProductSyncId(product.id);
         setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        const msg = err instanceof Error ? err.message : String(err);
-        setCloudSyncError(msg);
-        return { cloudSynced: false, error: formatFriendlySyncError(msg, true) || msg };
+        const realErr = formatRealFirebaseError(err);
+        setCloudSyncError(realErr);
+        return { cloudSynced: false, error: realErr };
       }
     };
 
     pushMultipleProductsToFirestorePrimaryRef.current = async (
       prods: Product[]
     ): Promise<{ cloudSynced: boolean; savedCount: number; error?: string }> => {
-      const user = auth.currentUser;
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
       if (prods.length === 0) return { cloudSynced: true, savedCount: 0 };
-      if (!user || !user.emailVerified || !online) {
+      if (!online) {
         prods.forEach((p) => enqueuePendingProductSyncId(p.id));
         setPendingProductSyncCount(loadPendingProductSyncIds().length);
         return {
           cloudSynced: false,
           savedCount: 0,
-          error: !online ? 'لا يوجد اتصال بالإنترنت' : 'تسجيل الدخول بـ Google مطلوب'
+          error: 'unavailable: لا يوجد اتصال بالإنترنت'
         };
       }
       try {
+        const user = auth.currentUser || (await ensureFirebaseAuthSession());
+        const targetStoreId =
+          activeStoreDocIdRef.current && isValidStoreDocIdString(activeStoreDocIdRef.current)
+            ? activeStoreDocIdRef.current
+            : resolveActiveStoreDocId(user.uid);
         const res = await syncProductsBatchToFirestore({
           user,
-          storeDocId: activeStoreDocIdRef.current,
+          storeDocId: targetStoreId,
           products: prods,
           deviceId: deviceIdRef.current,
           deviceName: latestDeviceNameRef.current,
@@ -10665,14 +10707,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setCloudSyncError(null);
         return { cloudSynced: true, savedCount: res.savedCount };
       } catch (err) {
+        console.error('Firebase batch product save error:', err);
         prods.forEach((p) => enqueuePendingProductSyncId(p.id));
         setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        const msg = err instanceof Error ? err.message : String(err);
-        setCloudSyncError(msg);
+        const realErr = formatRealFirebaseError(err);
+        setCloudSyncError(realErr);
         return {
           cloudSynced: false,
           savedCount: 0,
-          error: formatFriendlySyncError(msg, true) || msg
+          error: realErr
         };
       }
     };
@@ -10682,7 +10725,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   // On app open/sign-in, migrate legacy parent products array -> subcollection & delete parent array,
   // upload images to Storage, load products from subcollection, and keep live real-time onSnapshot listener.
   useEffect(() => {
-    if (!firebaseUser || !firebaseUser.emailVerified || !isOnline || !productsHydrated) {
+    if (!firebaseUser || !isOnline || !productsHydrated) {
       firestorePrimaryProductsReadyRef.current = false;
       return;
     }

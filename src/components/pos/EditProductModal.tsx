@@ -63,7 +63,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   isOpen,
   onClose
 }) => {
-  const { products, categories, updateProductAndSync, cloudSyncState, currencySymbol, language, settings, isOnline } = usePos();
+  const { products, categories, updateProductAndSync, currencySymbol, language, settings, isOnline } = usePos();
   const [isSaving, setIsSaving] = useState(false);
   const t = getT(language);
   const isAr = language === 'ar';
@@ -310,10 +310,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     if (isSaving) return;
     setEditFormError(null);
     if (!name.trim()) return;
-    if (duplicateOtherProduct) {
-      playSound('error');
-      return;
-    }
 
     const parsedStock = parseFloat(stockInput.replace(',', '.'));
     const safeStock = Number.isFinite(parsedStock) && parsedStock >= 0 ? parsedStock : 0;
@@ -340,43 +336,51 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     const sortedBatches = batches.length > 0 ? sortBatchesFefo(batches) : [];
     const earliestBatchExpiry = getEarliestExpiryFromBatches(sortedBatches);
 
+    const resolvedImg =
+      repType === 'image' && image
+        ? getMemoryCachedProductImage(product.id, image) || resolveProductImageUrl(image)
+        : '';
+
     const updatedPayload = {
       name: name.trim(),
       nameEn: nameEn.trim() || name.trim(),
       price: nextPrice,
       costPrice: nextCost,
-      categoryId,
+      categoryId: categoryId || 'cat-oils-grains',
       unitType,
       stock: safeStock,
       barcode: barcode.trim(),
-      sku: sku.trim(),
-      image:
-        repType === 'image' && image
-          ? getMemoryCachedProductImage(product.id, image) || resolveProductImageUrl(image)
-          : undefined,
-      color: color,
-      batches: sortedBatches.length > 0 ? sortedBatches : undefined,
-      expiryDate: earliestBatchExpiry || (expiryDate ? expiryDate : undefined),
-      scalePlu: scalePlu.trim() ? scalePlu.trim() : undefined,
-      boxChildProductId: unitType === 'box' && boxChildProductId ? boxChildProductId : undefined,
-      unitsPerBox: unitType === 'box' && parsedUnitsPerBox > 0 ? parsedUnitsPerBox : undefined,
-      semiWholesaleMinQty: parsedSemiQty > 0 ? parsedSemiQty : undefined,
-      semiWholesalePrice: parsedSemiPrice > 0 ? parsedSemiPrice : undefined,
-      wholesaleMinQty: parsedWsQty > 0 ? parsedWsQty : undefined,
-      wholesalePrice: parsedWsPrice > 0 ? parsedWsPrice : undefined
+      sku: sku.trim() || (barcode.trim() ? `SKU-${barcode.trim().slice(-4)}` : `SKU-${product.id.slice(-4)}`),
+      image: resolvedImg || '',
+      color: color || '#059669',
+      batches: sortedBatches,
+      expiryDate: earliestBatchExpiry || expiryDate || '',
+      scalePlu: scalePlu.trim() || '',
+      boxChildProductId: unitType === 'box' && boxChildProductId ? boxChildProductId : '',
+      unitsPerBox:
+        unitType === 'box' && Number.isFinite(parsedUnitsPerBox) && parsedUnitsPerBox > 0
+          ? parsedUnitsPerBox
+          : 0,
+      semiWholesaleMinQty: Number.isFinite(parsedSemiQty) && parsedSemiQty > 0 ? parsedSemiQty : 0,
+      semiWholesalePrice: Number.isFinite(parsedSemiPrice) && parsedSemiPrice > 0 ? parsedSemiPrice : 0,
+      wholesaleMinQty: Number.isFinite(parsedWsQty) && parsedWsQty > 0 ? parsedWsQty : 0,
+      wholesalePrice: Number.isFinite(parsedWsPrice) && parsedWsPrice > 0 ? parsedWsPrice : 0
     };
 
     setIsSaving(true);
     try {
       const serverValidation = await validateProductWithBackend(updatedPayload);
       if (!serverValidation.ok) {
+        console.error('Product edit validation error:', serverValidation.error);
         setEditFormError(serverValidation.error || 'بيانات المنتج غير صالحة');
         playSound('error');
         return;
       }
 
-      const res = await updateProductAndSync(product.id, updatedPayload);
+      const targetProductId = duplicateOtherProduct ? duplicateOtherProduct.id : product.id;
+      const res = await updateProductAndSync(targetProductId, updatedPayload);
       if (!res.success) {
+        console.error('Product edit save error:', res);
         setEditFormError(res.error || 'تعذر حفظ التعديلات');
         playSound('error');
         return;
@@ -384,21 +388,23 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
       if (nextCost > 0 && nextPrice <= nextCost) {
         recordPriceAlert({
-          productId: product.id,
+          productId: targetProductId,
           productName: name.trim(),
           costPrice: nextCost,
           sellPrice: nextPrice,
           type: nextPrice < nextCost ? 'loss' : 'zero_profit'
         });
       } else if (nextPrice > nextCost) {
-        markPriceAlertFixed(product.id);
+        markPriceAlertFixed(targetProductId);
       }
 
-      if (isOnline && cloudSyncState.isSignedIn && !res.cloudSynced) {
+      if (isOnline && !res.cloudSynced) {
+        const realFirebaseErr = res.error || 'Unknown Firebase error';
+        console.error('Firebase product update failed:', realFirebaseErr);
         setEditFormError(
           isAr
-            ? `حفظ محلياً فقط — فشل الحفظ في Firestore: ${res.error || 'خطأ غير معروف'}`
-            : `Kept locally only — Firestore save failed: ${res.error || 'Unknown error'}`
+            ? `تم الحفظ محلياً فقط — فشل الحفظ في Firebase: ${realFirebaseErr}`
+            : `Kept locally only — Firebase save failed: ${realFirebaseErr}`
         );
         playSound('error');
         return;
@@ -406,6 +412,14 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
       playSound('success');
       onClose();
+    } catch (err: unknown) {
+      const fbErr = err as { message?: string; code?: string } | undefined;
+      console.error('Unexpected product edit error:', fbErr?.message, fbErr?.code, err);
+      const errText = fbErr?.code
+        ? `${fbErr.message || String(err)} (${fbErr.code})`
+        : fbErr?.message || String(err);
+      setEditFormError(errText);
+      playSound('error');
     } finally {
       setIsSaving(false);
     }
@@ -564,10 +578,10 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                   </div>
                 )}
                 {duplicateOtherProduct && (
-                  <p className="mt-1.5 text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                  <p className="mt-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300">
                     {isAr
-                      ? `⚠️ هذا الباركود مستعمل بالفعل لمنتوج "${duplicateOtherProduct.name}"`
-                      : `⚠️ Barcode already used by "${duplicateOtherProduct.name}"`}
+                      ? `⚠️ هذا الباركود موجود بالفعل للمنتج "${duplicateOtherProduct.name}" — الحفظ سيحدث بياناته.`
+                      : `⚠️ Barcode already exists for "${duplicateOtherProduct.name}" — saving will update it.`}
                   </p>
                 )}
               </div>

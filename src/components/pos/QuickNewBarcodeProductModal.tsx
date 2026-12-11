@@ -30,7 +30,7 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
   onClose,
   onProductSaved
 }) => {
-  const { categories, addProductAndSync, updateProductAndSync, cloudSyncState, currencySymbol, settings, language, isOnline } = usePos();
+  const { categories, addProductAndSync, updateProductAndSync, currencySymbol, settings, language, isOnline } = usePos();
   const [isSaving, setIsSaving] = useState(false);
   const savedLocalIdRef = useRef<string | null>(null);
   const isAr = language === 'ar';
@@ -227,6 +227,7 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
         : await addProductAndSync(payload);
 
       if (!result.success || !result.product) {
+        console.error('Quick barcode save error:', result);
         const msg =
           'message' in result && typeof result.message === 'string' ? result.message : undefined;
         setErrorMsg(
@@ -249,12 +250,14 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
         });
       }
 
-      if (isOnline && cloudSyncState.isSignedIn && !result.cloudSynced) {
+      if (isOnline && !result.cloudSynced) {
+        const realFirebaseErr = result.error || 'Unknown Firebase error';
+        console.error('Firebase quick barcode product save failed:', realFirebaseErr);
         playSound('error');
         setErrorMsg(
           isAr
-            ? `تحفظات محلياً فقط — فشل الحفظ في Firestore: ${result.error || 'خطأ غير معروف'}`
-            : `Kept locally only — Firestore save failed: ${result.error || 'Unknown error'}`
+            ? `تم الحفظ محلياً فقط — فشل الحفظ في Firebase: ${realFirebaseErr}`
+            : `Kept locally only — Firebase save failed: ${realFirebaseErr}`
         );
         return;
       }
@@ -266,6 +269,14 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
       onProductSaved(result.product);
       savedLocalIdRef.current = null;
       onClose();
+    } catch (err: unknown) {
+      const fbErr = err as { message?: string; code?: string } | undefined;
+      console.error('Unexpected quick barcode save error:', fbErr?.message, fbErr?.code, err);
+      const errText = fbErr?.code
+        ? `${fbErr.message || String(err)} (${fbErr.code})`
+        : fbErr?.message || String(err);
+      setErrorMsg(errText);
+      playSound('error');
     } finally {
       setIsSaving(false);
     }

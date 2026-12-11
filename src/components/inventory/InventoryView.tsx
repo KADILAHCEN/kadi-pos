@@ -3260,8 +3260,14 @@ export const InventoryView: React.FC = () => {
           if (syncMeta && syncMeta.cloudSynced === false && syncMeta.error) {
             setProductToast(
               isAr
-                ? `⚠️ حُفظ "${newProd.name}" محلياً فقط — فشل الحفظ في Firestore: ${syncMeta.error}`
-                : `⚠️ "${newProd.name}" kept locally — Firestore error: ${syncMeta.error}`
+                ? `⚠️ حُفظ "${newProd.name}" محلياً فقط — فشل الحفظ في Firebase: ${syncMeta.error}`
+                : `⚠️ "${newProd.name}" kept locally — Firebase error: ${syncMeta.error}`
+            );
+          } else if (syncMeta?.updatedExisting) {
+            setProductToast(
+              isAr
+                ? `${syncMeta.duplicateBarcodeMessage || 'هذا الباركود موجود بالفعل'} — تم تحديث "${newProd.name}" بنجاح`
+                : `Barcode already exists — updated "${newProd.name}" successfully`
             );
           } else {
             setProductToast(isAr ? `✅ تمت إضافة سلعة "${newProd.name}" إلى المخزون بنجاح!` : `✅ Added "${newProd.name}" successfully!`);

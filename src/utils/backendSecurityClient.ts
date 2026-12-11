@@ -40,12 +40,17 @@ async function postJsonWithFallback<T>(
       body: JSON.stringify(payload)
     });
     const contentType = resp.headers.get('content-type') || '';
-    if (!contentType.includes('application/json') && resp.status === 404) {
-      return { reachedServer: false, status: 404, body: {} as Record<string, unknown> & T };
+    if (!contentType.includes('application/json') || resp.status === 404 || resp.status >= 500) {
+      return { reachedServer: false, status: resp.status, body: {} as Record<string, unknown> & T };
     }
-    const body = (await resp.json().catch(() => ({}))) as Record<string, unknown> & T;
-    // Static SPA fallback returns 404 "API route not found" only when backend missing? Wait: Vite dev always runs server.ts
-    return { reachedServer: resp.status !== 404, status: resp.status, body };
+    const body = (await resp.json().catch(() => null)) as (Record<string, unknown> & T) | null;
+    if (!body || typeof body !== 'object') {
+      return { reachedServer: false, status: resp.status, body: {} as Record<string, unknown> & T };
+    }
+    if (resp.status === 403 && body.code === 'FORBIDDEN_ORIGIN') {
+      return { reachedServer: false, status: resp.status, body: {} as Record<string, unknown> & T };
+    }
+    return { reachedServer: true, status: resp.status, body };
   } catch {
     return { reachedServer: false, status: 0, body: {} as Record<string, unknown> & T };
   } finally {
@@ -167,12 +172,15 @@ export async function validateProductWithBackend(
   const serverRes = await postJsonWithFallback('/api/validate/product', productData);
   if (serverRes.reachedServer) {
     if (!serverRes.body.ok || serverRes.status >= 400) {
+      const serverCode = String(serverRes.body.code || `HTTP_${serverRes.status}`);
+      const serverMsg = String(serverRes.body.error || '').trim();
+      console.error('Backend product validation error:', serverCode, serverMsg, serverRes.body);
       return {
         ok: false,
         verifiedByServer: true,
         blockedByServer: true,
-        code: String(serverRes.body.code || 'VALIDATION_ERROR'),
-        error: String(serverRes.body.error || 'رفض الخادم بيانات المنتج')
+        code: serverCode,
+        error: serverMsg ? `${serverMsg} [${serverCode}]` : `فشل التحقق من بيانات المنتج [${serverCode}]`
       };
     }
     return { ok: true, verifiedByServer: true };

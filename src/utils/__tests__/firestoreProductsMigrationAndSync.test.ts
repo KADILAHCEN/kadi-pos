@@ -204,6 +204,10 @@ vi.mock('../../firebase', () => ({
   db: {},
   auth: { currentUser: null },
   storage: {},
+  ensureFirebaseAuthSession: vi.fn(async () => {
+    const anonUser = { uid: 'anon-uid-999', email: '', isAnonymous: true, emailVerified: false };
+    return anonUser;
+  }),
   OperationType: {
     CREATE: 'create',
     UPDATE: 'update',
@@ -213,7 +217,12 @@ vi.mock('../../firebase', () => ({
     WRITE: 'write'
   },
   handleFirestoreError: (err: unknown) => {
-    throw err instanceof Error ? err : new Error(String(err));
+    const wrapped = err instanceof Error ? err : new Error(String(err));
+    const code = (err as { code?: string } | undefined)?.code;
+    if (code && !('code' in wrapped && (wrapped as { code?: string }).code)) {
+      (wrapped as Error & { code?: string }).code = code;
+    }
+    throw wrapped;
   },
   runWithTimeout: async <T>(promise: Promise<T>, timeoutMs = 10_000, timeoutMessage?: string): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -283,6 +292,7 @@ import type { Category, Product, StoreSettings } from '../../types';
 import {
   buildProductPlainFields,
   formatFriendlySyncError,
+  formatRealFirebaseError,
   loadPendingProductSyncIds,
   loadProductsFromFirestorePrimary,
   migrateLegacyStoreProductsToSubcollection,
@@ -291,7 +301,8 @@ import {
 } from '../firestoreSync';
 import { uploadProductImageToStorage } from '../imageUtils';
 import { syncPublishedWebCatalog } from '../webPublishSync';
-import { auth, runWithTimeout } from '../../firebase';
+import { validateProductWithBackend } from '../backendSecurityClient';
+import { auth, ensureFirebaseAuthSession, runWithTimeout } from '../../firebase';
 
 const mockUser = {
   uid: 'owner-uid-123',
@@ -523,7 +534,7 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     expect('products' in parentAfterPush!).toBe(false);
   });
 
-  it('3. Never saves base64 images in Firestore and uploads to Storage stores/{storeId}/products/{productId}.jpg', async () => {
+  it('3. Never saves base64 images or null/undefined fields in Firestore and uploads to Storage stores/{storeId}/products/{productId}.jpg', async () => {
     const plain = buildProductPlainFields(
       {
         id: 'p-img',
@@ -537,12 +548,21 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
         stock: 10,
         lowStockThreshold: 2,
         unitType: 'piece',
-        image: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD'
+        image: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD',
+        scalePlu: undefined,
+        expiryDate: undefined
       },
       mockUser.uid
     );
-    expect(plain.image).toBeUndefined();
-    expect(plain.imageUrl).toBeUndefined();
+    expect(plain.image).toBe('');
+    expect(plain.imageUrl).toBe('');
+    expect(plain.scalePlu).toBe('');
+    expect(plain.expiryDate).toBe('');
+    expect(plain.unitsPerBox).toBe(0);
+    for (const [k, v] of Object.entries(plain)) {
+      expect(v, `Field ${k} must not be undefined`).not.toBeUndefined();
+      expect(v, `Field ${k} must not be null`).not.toBeNull();
+    }
 
     const uploadedUrl = await uploadProductImageToStorage({
       storeId: 'store_abc',
@@ -676,5 +696,74 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     await vi.advanceTimersByTimeAsync(10_001);
     await assertion;
     vi.useRealTimers();
+  });
+
+  it('6. Auto-signs in anonymously when user is missing, formats real Firebase error codes, and safely ignores HTML backend fallbacks', async () => {
+    (ensureFirebaseAuthSession as unknown as { mockClear: () => void }).mockClear();
+    const res = await saveProductToFirestorePrimary({
+      user: null,
+      product: {
+        id: 'prod-anon-1',
+        name: 'ماء سيدي علي',
+        nameEn: 'Sidi Ali Water',
+        sku: 'SA-15',
+        barcode: '6111000011223',
+        categoryId: 'cat-1',
+        price: 6,
+        costPrice: 4,
+        stock: 24,
+        lowStockThreshold: 5,
+        unitType: 'piece',
+        scalePlu: '12',
+        image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'
+      },
+      deviceId: 'dev-anon',
+      deviceName: 'POS Tablet',
+      cashierName: 'Cashier'
+    });
+
+    expect(ensureFirebaseAuthSession).toHaveBeenCalledTimes(1);
+    expect(res.storeDocId).toBe('store_anon-uid-999');
+    const savedDoc = mockStore.docs.get('kadi_pos/store_anon-uid-999/products/prod-anon-1');
+    expect(savedDoc).toBeDefined();
+    expect(String(savedDoc!.image || '')).not.toContain('data:');
+    for (const [k, v] of Object.entries(savedDoc!)) {
+      expect(v, `Saved field ${k} must not be undefined or null`).not.toBeUndefined();
+      expect(v, `Saved field ${k} must not be null`).not.toBeNull();
+    }
+
+    const fbErr = Object.assign(new Error('Permission denied on product write'), {
+      code: 'permission-denied'
+    });
+    const formatted = formatRealFirebaseError(fbErr);
+    expect(formatted).toContain('Permission denied on product write');
+    expect(formatted).toContain('permission-denied');
+
+    // Simulate Vercel/SPA HTML fallback response on /api/validate/product (must NOT falsely trigger server rejection)
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const origFetch = globalThis.fetch;
+    try {
+      (globalThis as { window?: unknown }).window = {};
+      globalThis.fetch = vi.fn(async () =>
+        new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' }
+        })
+      ) as unknown as typeof fetch;
+
+      const check = await validateProductWithBackend({
+        name: 'بيمو',
+        price: 2,
+        costPrice: 1.5,
+        stock: 10,
+        unitType: 'piece',
+        image: ''
+      });
+      expect(check.ok).toBe(true);
+      expect(check.verifiedByServer).toBe(false);
+    } finally {
+      (globalThis as { window?: unknown }).window = origWindow;
+      globalThis.fetch = origFetch;
+    }
   });
 });

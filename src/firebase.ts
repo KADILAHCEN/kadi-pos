@@ -5,6 +5,7 @@ import {
   getRedirectResult,
   GoogleAuthProvider,
   setPersistence,
+  signInAnonymously,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -152,6 +153,23 @@ export async function consumeGoogleRedirectResult(): Promise<User | null> {
   return res?.user || null;
 }
 
+export async function ensureFirebaseAuthSession(): Promise<User> {
+  if (auth.currentUser) {
+    return auth.currentUser;
+  }
+  try {
+    const cred = await runWithTimeout(
+      signInAnonymously(auth),
+      10_000,
+      'انتهت مهلة تسجيل الدخول التلقائي (signInAnonymously)'
+    );
+    return cred.user;
+  } catch (err) {
+    console.error('Firebase signInAnonymously error:', err);
+    throw err;
+  }
+}
+
 export async function signOutFromFirestore(): Promise<void> {
   await signOut(auth);
 }
@@ -167,6 +185,7 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  code?: string;
   operationType: OperationType;
   path: string | null;
   authInfo: {
@@ -187,8 +206,14 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const rawCode =
+    error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: rawMessage,
+    ...(rawCode ? { code: rawCode } : {}),
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -204,8 +229,10 @@ export function handleFirestoreError(
     operationType,
     path
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.error('Firestore Error:', rawCode || 'unknown', rawMessage, errInfo);
+  const wrapped = new Error(JSON.stringify(errInfo)) as Error & { code?: string };
+  if (rawCode) wrapped.code = rawCode;
+  throw wrapped;
 }
 
 async function testConnection() {
