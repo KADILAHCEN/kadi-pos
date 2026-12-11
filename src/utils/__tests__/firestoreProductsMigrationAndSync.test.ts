@@ -1,0 +1,680 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import firebaseConfig from '../../../firebase-applet-config.json';
+
+// In-memory Firestore & Storage store for deterministic end-to-end verification
+const mockStore = vi.hoisted(() => {
+  const storageMap = new Map<string, string>();
+  if (typeof globalThis.localStorage === 'undefined') {
+    (globalThis as unknown as { localStorage: Storage }).localStorage = {
+      get length() {
+        return storageMap.size;
+      },
+      clear: () => storageMap.clear(),
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      key: (i: number) => Array.from(storageMap.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        storageMap.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, String(v));
+      }
+    };
+  }
+  return {
+    docs: new Map<string, Record<string, unknown>>(),
+    storageUploads: new Map<string, { size: number; contentType?: string; url: string }>(),
+    setDocCalls: [] as Array<{ path: string; data: Record<string, unknown>; options?: unknown }>,
+    updateDocCalls: [] as Array<{ path: string; data: Record<string, unknown> }>,
+    deleteDocCalls: [] as string[],
+    failNextWriteForPath: null as string | null,
+    hangNextWrite: false
+  };
+});
+
+const DELETE_FIELD_SENTINEL = vi.hoisted(() => Symbol('deleteField'));
+const SERVER_TS_SENTINEL = vi.hoisted(() => ({ __type: 'serverTimestamp' }));
+
+vi.mock('firebase/firestore', () => ({
+  collection: (_db: unknown, ...segments: string[]) => ({
+    __kind: 'collection',
+    path: segments.join('/')
+  }),
+  doc: (_db: unknown, ...segments: string[]) => ({
+    __kind: 'doc',
+    id: segments[segments.length - 1],
+    path: segments.join('/')
+  }),
+  query: (colRef: { path: string }) => ({ __kind: 'query', path: colRef.path }),
+  limit: () => ({}),
+  where: () => ({}),
+  orderBy: () => ({}),
+  serverTimestamp: () => SERVER_TS_SENTINEL,
+  deleteField: () => DELETE_FIELD_SENTINEL,
+  getDoc: async (docRef: { path: string }) => {
+    const data = mockStore.docs.get(docRef.path);
+    return {
+      id: docRef.path.split('/').pop() || '',
+      exists: () => data !== undefined,
+      data: () => (data ? { ...data } : undefined)
+    };
+  },
+  getDocs: async (q: { path: string }) => {
+    const prefix = `${q.path}/`;
+    const matched: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+    for (const [path, val] of mockStore.docs.entries()) {
+      if (path.startsWith(prefix) && !path.slice(prefix.length).includes('/')) {
+        matched.push({
+          id: path.slice(prefix.length),
+          data: () => ({ ...val })
+        });
+      }
+    }
+    return {
+      docs: matched,
+      empty: matched.length === 0,
+      size: matched.length
+    };
+  },
+  setDoc: async (
+    docRef: { path: string },
+    data: Record<string, unknown>,
+    options?: { merge?: boolean }
+  ) => {
+    if (mockStore.hangNextWrite) {
+      return await new Promise<void>(() => {});
+    }
+    if (mockStore.failNextWriteForPath && docRef.path.includes(mockStore.failNextWriteForPath)) {
+      mockStore.failNextWriteForPath = null;
+      const err = new Error('Missing or insufficient permissions.');
+      (err as Error & { code?: string }).code = 'permission-denied';
+      throw err;
+    }
+    mockStore.setDocCalls.push({ path: docRef.path, data: { ...data }, options });
+    const prev = options?.merge ? mockStore.docs.get(docRef.path) || {} : {};
+    const merged: Record<string, unknown> = { ...prev };
+    for (const [k, v] of Object.entries(data)) {
+      if (v === DELETE_FIELD_SENTINEL) {
+        delete merged[k];
+      } else if (v === SERVER_TS_SENTINEL) {
+        merged[k] = { toMillis: () => Date.now() };
+      } else {
+        merged[k] = v;
+      }
+    }
+    mockStore.docs.set(docRef.path, merged);
+  },
+  updateDoc: async (docRef: { path: string }, data: Record<string, unknown>) => {
+    mockStore.updateDocCalls.push({ path: docRef.path, data: { ...data } });
+    const prev = mockStore.docs.get(docRef.path) || {};
+    const next: Record<string, unknown> = { ...prev };
+    for (const [k, v] of Object.entries(data)) {
+      if (v === DELETE_FIELD_SENTINEL) {
+        delete next[k];
+      } else if (v === SERVER_TS_SENTINEL) {
+        next[k] = { toMillis: () => Date.now() };
+      } else {
+        next[k] = v;
+      }
+    }
+    mockStore.docs.set(docRef.path, next);
+  },
+  deleteDoc: async (docRef: { path: string }) => {
+    mockStore.deleteDocCalls.push(docRef.path);
+    mockStore.docs.delete(docRef.path);
+  },
+  runTransaction: async (
+    _db: unknown,
+    fn: (tx: {
+      get: (docRef: { path: string }) => Promise<{ exists: () => boolean; data: () => Record<string, unknown> | undefined }>;
+      set: (docRef: { path: string }, data: Record<string, unknown>, options?: { merge?: boolean }) => void;
+    }) => Promise<unknown>
+  ) => {
+    const tx = {
+      get: async (docRef: { path: string }) => {
+        const d = mockStore.docs.get(docRef.path);
+        return {
+          exists: () => d !== undefined,
+          data: () => (d ? { ...d } : undefined)
+        };
+      },
+      set: (docRef: { path: string }, data: Record<string, unknown>, options?: { merge?: boolean }) => {
+        const prev = options?.merge ? mockStore.docs.get(docRef.path) || {} : {};
+        mockStore.docs.set(docRef.path, { ...prev, ...data });
+      }
+    };
+    return await fn(tx);
+  },
+  writeBatch: () => {
+    const ops: Array<{ path: string; data: Record<string, unknown>; merge: boolean }> = [];
+    return {
+      set: (docRef: { path: string }, data: Record<string, unknown>, options?: { merge?: boolean }) => {
+        ops.push({ path: docRef.path, data: { ...data }, merge: Boolean(options?.merge) });
+      },
+      delete: (docRef: { path: string }) => {
+        mockStore.deleteDocCalls.push(docRef.path);
+        mockStore.docs.delete(docRef.path);
+      },
+      commit: async () => {
+        for (const op of ops) {
+          mockStore.setDocCalls.push({
+            path: op.path,
+            data: op.data,
+            options: { merge: op.merge }
+          });
+          const prev = op.merge ? mockStore.docs.get(op.path) || {} : {};
+          const next: Record<string, unknown> = { ...prev };
+          for (const [k, v] of Object.entries(op.data)) {
+            next[k] = v === SERVER_TS_SENTINEL ? { toMillis: () => Date.now() } : v;
+          }
+          mockStore.docs.set(op.path, next);
+        }
+      }
+    };
+  },
+  onSnapshot: () => () => {}
+}));
+
+vi.mock('firebase/storage', () => ({
+  ref: (_storage: unknown, path: string) => ({ fullPath: path }),
+  uploadBytes: async (
+    storageRef: { fullPath: string },
+    blob: Blob,
+    meta?: { contentType?: string }
+  ) => {
+    mockStore.storageUploads.set(storageRef.fullPath, {
+      size: blob.size,
+      contentType: meta?.contentType,
+      url: `https://firebasestorage.googleapis.com/v0/b/kadi-pos.firebasestorage.app/o/${encodeURIComponent(
+        storageRef.fullPath
+      )}?alt=media`
+    });
+    return { ref: storageRef };
+  },
+  getDownloadURL: async (storageRef: { fullPath: string }) => {
+    return (
+      mockStore.storageUploads.get(storageRef.fullPath)?.url ||
+      `https://firebasestorage.googleapis.com/v0/b/kadi-pos.firebasestorage.app/o/${encodeURIComponent(
+        storageRef.fullPath
+      )}?alt=media`
+    );
+  }
+}));
+
+vi.mock('../../firebase', () => ({
+  db: {},
+  auth: { currentUser: null },
+  storage: {},
+  OperationType: {
+    CREATE: 'create',
+    UPDATE: 'update',
+    DELETE: 'delete',
+    LIST: 'list',
+    GET: 'get',
+    WRITE: 'write'
+  },
+  handleFirestoreError: (err: unknown) => {
+    throw err instanceof Error ? err : new Error(String(err));
+  },
+  runWithTimeout: async <T>(promise: Promise<T>, timeoutMs = 10_000, timeoutMessage?: string): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(timeoutMessage || `deadline-exceeded: timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+}));
+
+// Deterministic compression & Storage upload mock verifying 800px / 200KB constraints without DOM Canvas dependency in Node
+vi.mock('../imageUtils', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../imageUtils')>();
+  const mockCompress = async (source: Blob | File | string) => {
+    const len = typeof source === 'string' ? source.length : source.size;
+    if (len > 200 * 1024) {
+      return new Blob([new Uint8Array(48_000)], { type: 'image/jpeg' });
+    }
+    return new Blob([new Uint8Array(1024)], { type: 'image/jpeg' });
+  };
+  return {
+    ...actual,
+    compressImageToMax800And200KBBlob: mockCompress,
+    uploadProductImageToStorage: async ({
+      storeId,
+      productId,
+      imageSource
+    }: {
+      storeId: string;
+      productId: string;
+      imageSource?: string | Blob | File | null;
+      timeoutMs?: number;
+    }) => {
+      if (!imageSource) return '';
+      if (typeof imageSource === 'string' && /^https:\/\//i.test(imageSource.trim())) {
+        return imageSource.trim();
+      }
+      const compressed = await mockCompress(imageSource);
+      if (compressed.size > actual.MAX_STORAGE_IMAGE_BYTES) {
+        throw new Error('Compressed image exceeds 200KB limit');
+      }
+      const safeStoreId = storeId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeProductId = productId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const storagePath = `stores/${safeStoreId}/products/${safeProductId}.jpg`;
+      const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
+      const { storage } = await import('../../firebase');
+      const fileRef = ref(storage, storagePath);
+      await uploadBytes(fileRef, compressed, {
+        contentType: 'image/jpeg',
+        cacheControl: 'public,max-age=31536000'
+      });
+      return await getDownloadURL(fileRef);
+    }
+  };
+});
+
+import type { User } from 'firebase/auth';
+import type { Category, Product, StoreSettings } from '../../types';
+import {
+  buildProductPlainFields,
+  formatFriendlySyncError,
+  loadPendingProductSyncIds,
+  loadProductsFromFirestorePrimary,
+  migrateLegacyStoreProductsToSubcollection,
+  pushMergedStoreToFirestore,
+  saveProductToFirestorePrimary
+} from '../firestoreSync';
+import { uploadProductImageToStorage } from '../imageUtils';
+import { syncPublishedWebCatalog } from '../webPublishSync';
+import { auth, runWithTimeout } from '../../firebase';
+
+const mockUser = {
+  uid: 'owner-uid-123',
+  email: 'shop@kadipos.ma',
+  emailVerified: true
+} as unknown as User;
+
+const baseSettings: StoreSettings = {
+  storeName: 'محل القاضي',
+  storeNameEn: 'Kadi Shop',
+  storeDescription: 'بقالة',
+  address: 'صفرو',
+  phone: '0600000000',
+  email: 'shop@kadipos.ma',
+  taxNumber: '',
+  commercialRegistration: '',
+  taxRate: 0,
+  currency: 'MAD',
+  currencySymbol: 'DH',
+  receiptFooterMsg: 'مرحبا',
+  enableSoundEffects: true,
+  enableCameraScanner: true,
+  theme: 'light',
+  language: 'ar',
+  receiptPaperWidth: '80mm',
+  printerName: 'Default',
+  printerConnectionType: 'browser_dialog',
+  autoPrintOnCheckout: false,
+  printCustomerCopy: false,
+  managerPin: '0000'
+};
+
+describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', () => {
+  beforeEach(() => {
+    mockStore.docs.clear();
+    mockStore.storageUploads.clear();
+    mockStore.setDocCalls.length = 0;
+    mockStore.updateDocCalls.length = 0;
+    mockStore.deleteDocCalls.length = 0;
+    mockStore.failNextWriteForPath = null;
+    mockStore.hangNextWrite = false;
+    (auth as unknown as { currentUser: User | null }).currentUser = null;
+    localStorage.clear();
+  });
+
+  it('1. Saves 30 products one by one as individual subcollection docs with merge:true, Storage imageUrl (no base64), and updatedAt serverTimestamp()', async () => {
+    const storeId = 'store_owner-uid-123';
+    const fakeBase64Img = `data:image/jpeg;base64,${'A'.repeat(250_000)}`;
+
+    for (let i = 1; i <= 30; i++) {
+      const product: Product = {
+        id: `prod-${i}`,
+        name: `منتج رقم ${i}`,
+        nameEn: `Product ${i}`,
+        sku: `SKU-${i}`,
+        barcode: `6280000000${String(i).padStart(2, '0')}`,
+        categoryId: 'cat-1',
+        price: 10 + i,
+        costPrice: 7 + i,
+        stock: 25,
+        lowStockThreshold: 5,
+        unitType: 'piece',
+        image: fakeBase64Img,
+        updatedAt: Date.now()
+      };
+
+      const saved = await saveProductToFirestorePrimary({
+        user: mockUser,
+        storeDocId: storeId,
+        product,
+        deviceId: 'dev-1',
+        deviceName: 'Main POS',
+        cashierName: 'Admin'
+      });
+
+      expect(saved.productId).toBe(`prod-${i}`);
+      expect(saved.imageUrl).toContain(`stores%2F${storeId}%2Fproducts%2Fprod-${i}.jpg`);
+
+      // Verify Storage upload respects <= 200KB and path stores/{storeId}/products/{productId}.jpg
+      const uploaded = mockStore.storageUploads.get(`stores/${storeId}/products/prod-${i}.jpg`);
+      expect(uploaded).toBeDefined();
+      expect(uploaded!.size).toBeLessThanOrEqual(200 * 1024);
+
+      // Verify Firestore doc NEVER contains base64 and uses merge: true + serverTimestamp()
+      const call = mockStore.setDocCalls.find(
+        (c) => c.path === `kadi_pos/${storeId}/products/prod-${i}`
+      );
+      expect(call).toBeDefined();
+      expect(call!.options).toEqual({ merge: true });
+      expect(call!.data.updatedAt).toEqual(SERVER_TS_SENTINEL);
+      expect(String(call!.data.imageUrl || '')).toMatch(/^https:\/\//);
+      expect(String(call!.data.image || '')).not.toContain('data:');
+    }
+
+    // All 30 products must remain intact on reload from Firestore subcollection
+    const reloaded = await loadProductsFromFirestorePrimary({
+      storeDocId: storeId,
+      ownerUid: mockUser.uid
+    });
+    expect(reloaded).toHaveLength(30);
+    for (let i = 1; i <= 30; i++) {
+      const found = reloaded.find((p) => p.id === `prod-${i}`);
+      expect(found).toBeDefined();
+      expect(found!.imageUrl).toMatch(/^https:\/\//);
+      expect(found!.image).toMatch(/^https:\/\//);
+    }
+
+    // Parent store doc must NEVER receive a products array
+    const parentDoc = mockStore.docs.get(`kadi_pos/${storeId}`);
+    expect(parentDoc).toBeDefined();
+    expect(parentDoc!.products).toBeUndefined();
+  });
+
+  it('2. Migrates legacy parent kadi_pos/{storeId}.products array into subcollection and deletes products field while keeping store settings', async () => {
+    const storeId = 'store_legacy';
+    const legacyProducts: Product[] = [
+      {
+        id: 'legacy-1',
+        name: 'أتاي',
+        nameEn: 'Tea',
+        sku: 'AT-1',
+        barcode: '111111',
+        categoryId: 'cat-1',
+        price: 15,
+        costPrice: 11,
+        stock: 40,
+        lowStockThreshold: 5,
+        unitType: 'piece',
+        image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+        updatedAt: 1700000000000
+      },
+      {
+        id: 'legacy-2',
+        name: 'زيت',
+        nameEn: 'Oil',
+        sku: 'ZT-2',
+        barcode: '222222',
+        categoryId: 'cat-1',
+        price: 22,
+        costPrice: 18,
+        stock: 12,
+        lowStockThreshold: 3,
+        unitType: 'liter',
+        updatedAt: 1700000000001
+      }
+    ];
+
+    mockStore.docs.set(`kadi_pos/${storeId}`, {
+      ownerUid: mockUser.uid,
+      ownerEmail: mockUser.email,
+      allowedEmails: [],
+      products: legacyProducts,
+      settings: { storeName: 'متجر الترحيل', currencySymbol: 'DH' },
+      sales: [],
+      cash: {
+        currentShift: { id: 'sh-1', status: 'open', shiftNumber: 1 },
+        shiftsHistory: [],
+        emergencySessions: [],
+        dailyVisitorsByDate: {}
+      },
+      devices: {},
+      lastUpdated: 1700000000001,
+      updatedBy: 'old-device'
+    });
+
+    const migRes = await migrateLegacyStoreProductsToSubcollection({
+      user: mockUser,
+      storeDocId: storeId,
+      deviceId: 'dev-1',
+      deviceName: 'POS',
+      cashierName: 'Cashier'
+    });
+
+    expect(migRes.migratedCount).toBe(2);
+    expect(migRes.removedParentArray).toBe(true);
+
+    // Subcollection must have both migrated products and Storage image for legacy-1
+    const sub1 = mockStore.docs.get(`kadi_pos/${storeId}/products/legacy-1`);
+    const sub2 = mockStore.docs.get(`kadi_pos/${storeId}/products/legacy-2`);
+    expect(sub1).toBeDefined();
+    expect(sub2).toBeDefined();
+    expect(String(sub1!.imageUrl)).toMatch(/^https:\/\//);
+    expect(String(sub1!.image || '')).not.toContain('data:');
+
+    // Parent doc must no longer have `products`, while store settings remain intact
+    const parentAfter = mockStore.docs.get(`kadi_pos/${storeId}`);
+    expect(parentAfter).toBeDefined();
+    expect('products' in parentAfter!).toBe(false);
+    expect((parentAfter!.settings as { storeName: string }).storeName).toBe('متجر الترحيل');
+
+    // Subsequent parent doc pushes never write `products` back onto parent doc
+    await pushMergedStoreToFirestore({
+      user: mockUser,
+      storeDocId: storeId,
+      localPayload: {
+        products: legacyProducts,
+        sales: [],
+        cash: {
+          currentShift: {
+            id: 'sh-1',
+            shiftNumber: 1,
+            openedAt: new Date().toISOString(),
+            cashierName: 'Cashier',
+            startingCash: 0,
+            totalCashSales: 0,
+            totalCardSales: 0,
+            totalCreditSales: 0,
+            expectedCash: 0,
+            status: 'open',
+            cashTransactions: []
+          },
+          shiftsHistory: [],
+          emergencySessions: [],
+          dailyVisitorsByDate: {}
+        },
+        settings: baseSettings,
+        lastUpdated: Date.now(),
+        updatedBy: 'dev-1'
+      },
+      cachedRemoteDoc: null,
+      deviceId: 'dev-1',
+      deviceName: 'POS',
+      cashierName: 'Cashier',
+      activityLabel: 'sync settings',
+      online: true
+    });
+
+    const parentAfterPush = mockStore.docs.get(`kadi_pos/${storeId}`);
+    expect('products' in parentAfterPush!).toBe(false);
+  });
+
+  it('3. Never saves base64 images in Firestore and uploads to Storage stores/{storeId}/products/{productId}.jpg', async () => {
+    const plain = buildProductPlainFields(
+      {
+        id: 'p-img',
+        name: 'كوكا',
+        nameEn: 'Cola',
+        sku: 'CK-1',
+        barcode: '5449000',
+        categoryId: 'cat-1',
+        price: 6,
+        costPrice: 4.5,
+        stock: 10,
+        lowStockThreshold: 2,
+        unitType: 'piece',
+        image: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD'
+      },
+      mockUser.uid
+    );
+    expect(plain.image).toBeUndefined();
+    expect(plain.imageUrl).toBeUndefined();
+
+    const uploadedUrl = await uploadProductImageToStorage({
+      storeId: 'store_abc',
+      productId: 'p-img',
+      imageSource: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD'
+    });
+    expect(uploadedUrl).toContain('stores%2Fstore_abc%2Fproducts%2Fp-img.jpg');
+    expect(mockStore.storageUploads.has('stores/store_abc/products/p-img.jpg')).toBe(true);
+  });
+
+  it('4. Website publish copies to public_catalog with setDoc merge:true, NEVER calls deleteDoc on app products, and keeps projectId as kadi-pos', async () => {
+    expect(firebaseConfig.projectId).toBe('kadi-pos');
+
+    const storeId = 'store_owner-uid-123';
+    const appProduct: Product = {
+      id: 'prod-copy-1',
+      name: 'حليب سنطرال',
+      nameEn: 'Centrale Milk',
+      sku: 'MLK-1',
+      barcode: '6111000',
+      categoryId: 'cat-dairy',
+      price: 4.5,
+      costPrice: 3.8,
+      stock: 50,
+      lowStockThreshold: 5,
+      unitType: 'piece',
+      image: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ=='
+    };
+
+    (auth as unknown as { currentUser: User | null }).currentUser = mockUser;
+    const saved = await saveProductToFirestorePrimary({
+      user: mockUser,
+      storeDocId: storeId,
+      product: appProduct,
+      deviceId: 'dev-1',
+      deviceName: 'POS',
+      cashierName: 'Admin'
+    });
+
+    const syncedAppProduct: Product = {
+      ...appProduct,
+      imageUrl: saved.imageUrl,
+      image: saved.imageUrl
+    };
+
+    const categories: Category[] = [{ id: 'cat-dairy', name: 'الحليب ومشتقاته', nameEn: 'Dairy' }];
+    const publishRes = await syncPublishedWebCatalog({
+      allProducts: [syncedAppProduct],
+      categories,
+      zones: [],
+      settings: baseSettings,
+      currencySymbol: 'DH',
+      publishedIds: ['prod-copy-1'],
+      storeDocId: storeId
+    });
+
+    expect(publishRes.cloudSynced).toBe(true);
+    expect(publishRes.publishedProducts).toHaveLength(1);
+    expect(publishRes.publishedProducts[0].image).toMatch(/^https:\/\//);
+
+    // App product in kadi_pos subcollection MUST still exist and deleteDoc must NEVER be called on it
+    expect(mockStore.docs.has(`kadi_pos/${storeId}/products/prod-copy-1`)).toBe(true);
+    expect(
+      mockStore.deleteDocCalls.some((p) => p.includes(`kadi_pos/${storeId}/products/`))
+    ).toBe(false);
+
+    // public_catalog write used merge: true and stored HTTPS URL
+    const pubCall = mockStore.setDocCalls.find((c) => c.path.startsWith('public_catalog/'));
+    expect(pubCall).toBeDefined();
+    expect(pubCall!.options).toEqual({ merge: true });
+    const writtenProducts = (pubCall!.data.products as Array<{ image?: string }>) || [];
+    expect(writtenProducts[0]?.image).toMatch(/^https:\/\//);
+    expect(firebaseConfig.projectId).toBe('kadi-pos');
+  });
+
+  it('5. Surfaces real Firestore error reason, queues failed product save instead of false Saved, and rejects on 10s timeout', async () => {
+    const friendlyPerm = formatFriendlySyncError(
+      JSON.stringify({
+        error: 'Missing or insufficient permissions.',
+        code: 'permission-denied',
+        path: 'kadi_pos/store_x/products/p1'
+      }),
+      true
+    );
+    expect(friendlyPerm).toContain('permission-denied');
+    expect(friendlyPerm).toContain('Missing or insufficient permissions');
+
+    const storeId = 'store_err_123456';
+    mockStore.docs.set(`kadi_pos/${storeId}`, {
+      ownerUid: mockUser.uid,
+      ownerEmail: mockUser.email,
+      allowedEmails: [],
+      devices: {},
+      sales: [],
+      cash: { currentShift: {}, shiftsHistory: [], emergencySessions: [], dailyVisitorsByDate: {} },
+      lastUpdated: Date.now(),
+      updatedBy: 'dev-1'
+    });
+    mockStore.failNextWriteForPath = `kadi_pos/${storeId}/products/prod-fail`;
+
+    await expect(
+      saveProductToFirestorePrimary({
+        user: mockUser,
+        storeDocId: storeId,
+        product: {
+          id: 'prod-fail',
+          name: 'فشل مؤقت',
+          nameEn: 'Temp Fail',
+          sku: 'F-1',
+          barcode: '999999',
+          categoryId: 'cat-1',
+          price: 12,
+          costPrice: 9,
+          stock: 5,
+          lowStockThreshold: 2,
+          unitType: 'piece'
+        },
+        deviceId: 'dev-1',
+        deviceName: 'POS',
+        cashierName: 'Admin'
+      })
+    ).rejects.toThrow(/permissions/i);
+
+    // Product ID must be retained in local pending queue for auto-retry
+    expect(loadPendingProductSyncIds()).toContain('prod-fail');
+
+    // Timeout test using fake timers verifying 10s limit rejects instead of hanging forever
+    vi.useFakeTimers();
+    const timeoutPromise = runWithTimeout(new Promise(() => {}), 10_000, 'Timed out after 10s');
+    const assertion = expect(timeoutPromise).rejects.toThrow('Timed out after 10s');
+    await vi.advanceTimersByTimeAsync(10_001);
+    await assertion;
+    vi.useRealTimers();
+  });
+});

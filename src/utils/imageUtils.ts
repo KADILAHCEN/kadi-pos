@@ -895,3 +895,180 @@ export async function compressInvoiceOcrImage(
     revokeUrl?.();
   }
 }
+
+export const MAX_STORAGE_IMAGE_WIDTH = 800;
+export const MAX_STORAGE_IMAGE_BYTES = 200 * 1024; // 200KB max
+
+/**
+ * Compresses any File/Blob/DataURL/URL image to JPEG with max width 800px
+ * and size <= 200KB ready for Firebase Storage upload.
+ */
+export async function compressImageToMax800And200KBBlob(
+  input: Blob | File | string,
+  maxWidth = MAX_STORAGE_IMAGE_WIDTH,
+  maxBytes = MAX_STORAGE_IMAGE_BYTES
+): Promise<Blob> {
+  if (input instanceof File) {
+    await assertValidRasterImageFile(input);
+  }
+  const sourceBlob = await inputToBlob(input);
+  if (!sourceBlob || sourceBlob.size === 0) {
+    throw new Error('ملف الصورة المختار فارغ');
+  }
+
+  let source: CanvasImageSource | null = null;
+  let srcW = 1;
+  let srcH = 1;
+  let cleanup: (() => void) | null = null;
+
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const objectUrl = URL.createObjectURL(sourceBlob);
+    try {
+      const img = await decodeImageElementFromSrc(objectUrl);
+      source = img;
+      srcW = Math.max(1, img.naturalWidth || img.width || 1);
+      srcH = Math.max(1, img.naturalHeight || img.height || 1);
+      cleanup = () => URL.revokeObjectURL(objectUrl);
+    } catch {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  if (!source && typeof createImageBitmap === 'function') {
+    const bitmap = await withTimeout(
+      createImageBitmap(sourceBlob, { imageOrientation: 'from-image' }),
+      8000,
+      'انتهت مهلة فك تشفير الصورة'
+    );
+    source = bitmap;
+    srcW = Math.max(1, bitmap.width);
+    srcH = Math.max(1, bitmap.height);
+    cleanup = () => bitmap.close();
+  }
+
+  if (!source) {
+    throw new Error('تعذر معالجة الصورة المختارة');
+  }
+
+  try {
+    const scale = srcW > maxWidth ? maxWidth / srcW : 1;
+    let outW = Math.max(1, Math.round(srcW * scale));
+    let outH = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+
+    const encodeBlob = async (w: number, h: number, q: number): Promise<Blob> => {
+      canvas.width = Math.max(1, w);
+      canvas.height = Math.max(1, h);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(source!, 0, 0, canvas.width, canvas.height);
+      return await canvasToJpegBlob(canvas, q);
+    };
+
+    try {
+      const qualities = [0.82, 0.72, 0.62, 0.52, 0.42, 0.34];
+      let best: Blob | null = null;
+      for (const q of qualities) {
+        const candidate = await encodeBlob(outW, outH, q);
+        best = candidate;
+        if (candidate.size <= maxBytes) {
+          return candidate;
+        }
+      }
+      for (const dimScale of [0.75, 0.55, 0.4]) {
+        const nextW = Math.max(120, Math.round(outW * dimScale));
+        const nextH = Math.max(120, Math.round(outH * dimScale));
+        const candidate = await encodeBlob(nextW, nextH, 0.45);
+        best = candidate;
+        if (candidate.size <= maxBytes) {
+          return candidate;
+        }
+      }
+      if (best && best.size > 0) return best;
+      throw new Error('تعذر ضغط الصورة تحت 200KB');
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  } finally {
+    cleanup?.();
+  }
+}
+
+export async function uploadProductImageToStorage(params: {
+  storeId: string;
+  productId: string;
+  imageSource?: string | Blob | File | null;
+  timeoutMs?: number;
+}): Promise<string> {
+  const { storeId, productId, imageSource, timeoutMs = 10_000 } = params;
+  if (!imageSource) return '';
+
+  const safeStoreId = storeId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeProductId = productId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const storagePath = `stores/${safeStoreId}/products/${safeProductId}.jpg`;
+
+  if (typeof imageSource === 'string') {
+    const trimmed = imageSource.trim();
+    if (!trimmed) return '';
+    if (
+      /^https:\/\//i.test(trimmed) &&
+      (trimmed.includes(encodeURIComponent(storagePath)) || trimmed.includes(storagePath))
+    ) {
+      return trimmed;
+    }
+    if (/^https?:\/\//i.test(trimmed)) {
+      // External non-Storage URL: try to re-host compressed copy in Storage, fall back to HTTPS URL if CORS blocks
+      try {
+        const blob = await withTimeout(
+          compressImageToMax800And200KBBlob(trimmed, MAX_STORAGE_IMAGE_WIDTH, MAX_STORAGE_IMAGE_BYTES),
+          timeoutMs,
+          'انتهت مهلة ضغط الصورة'
+        );
+        const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
+        const { storage } = await import('../firebase');
+        const fileRef = ref(storage, storagePath);
+        await withTimeout(
+          uploadBytes(fileRef, blob, {
+            contentType: 'image/jpeg',
+            cacheControl: 'public,max-age=31536000'
+          }),
+          timeoutMs,
+          'انتهت مهلة رفع الصورة إلى Firebase Storage (10 ثوانٍ)'
+        );
+        return await withTimeout(
+          getDownloadURL(fileRef),
+          timeoutMs,
+          'انتهت مهلة استرجاع رابط الصورة'
+        );
+      } catch {
+        return trimmed;
+      }
+    }
+  }
+
+  const compressedBlob = await withTimeout(
+    compressImageToMax800And200KBBlob(imageSource, MAX_STORAGE_IMAGE_WIDTH, MAX_STORAGE_IMAGE_BYTES),
+    timeoutMs,
+    'انتهت مهلة ضغط الصورة (10 ثوانٍ)'
+  );
+  const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
+  const { storage } = await import('../firebase');
+  const fileRef = ref(storage, storagePath);
+  await withTimeout(
+    uploadBytes(fileRef, compressedBlob, {
+      contentType: 'image/jpeg',
+      cacheControl: 'public,max-age=31536000'
+    }),
+    timeoutMs,
+    'انتهت مهلة رفع الصورة إلى Firebase Storage (10 ثوانٍ)'
+  );
+  return await withTimeout(
+    getDownloadURL(fileRef),
+    timeoutMs,
+    'انتهت مهلة استرجاع رابط الصورة (10 ثوانٍ)'
+  );
+}
+

@@ -52,7 +52,7 @@ interface AddProductModalProps {
   onClose: () => void;
   defaultCategoryId?: string;
   onAddedAndAddToCart?: (product: Product) => void;
-  onProductAdded?: (product: Product) => void;
+  onProductAdded?: (product: Product, syncMeta?: { cloudSynced: boolean; error?: string }) => void;
 }
 
 export const AddProductModal: React.FC<AddProductModalProps> = ({
@@ -62,7 +62,20 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   onAddedAndAddToCart,
   onProductAdded
 }) => {
-  const { products, categories, addCategory, addProduct, currencySymbol, language, settings, isOnline } = usePos();
+  const {
+    products,
+    categories,
+    addCategory,
+    addProductAndSync,
+    updateProductAndSync,
+    cloudSyncState,
+    currencySymbol,
+    language,
+    settings,
+    isOnline
+  } = usePos();
+  const [isSaving, setIsSaving] = useState(false);
+  const localDraftProductIdRef = useRef<string | null>(null);
   const t = getT(language);
   const isAr = language === 'ar';
   const isFr = language === 'fr';
@@ -131,6 +144,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   // Reset form cleanly whenever modal is opened
   React.useEffect(() => {
     if (isOpen) {
+      localDraftProductIdRef.current = null;
+      setIsSaving(false);
       setName('');
       setNameEn('');
       setCategoryId(
@@ -394,6 +409,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     if (!name.trim()) {
       playSound('error');
       setBarcodeErrorAlert(isAr ? '⚠️ يرجى إدخال اسم السلعة أولاً لحفظها' : 'Please enter item name first');
@@ -403,9 +419,12 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
     const finalBarcode = barcode.trim() || '628' + Math.floor(100000000 + Math.random() * 900000000).toString();
 
-    // Prevent duplicate barcode with explicit warning alert
+    // Prevent duplicate barcode with explicit warning alert (unless retrying same locally created item)
     const matchedDuplicate = products.find(
-      (p) => p.barcode && p.barcode.trim().toLowerCase() === finalBarcode.toLowerCase()
+      (p) =>
+        p.id !== localDraftProductIdRef.current &&
+        p.barcode &&
+        p.barcode.trim().toLowerCase() === finalBarcode.toLowerCase()
     );
     if (matchedDuplicate) {
       playSound('error');
@@ -512,47 +531,70 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       wholesalePrice: parsedWsPrice > 0 ? parsedWsPrice : undefined
     };
 
-    const serverValidation = await validateProductWithBackend(newProductData);
-    if (!serverValidation.ok) {
-      playSound('error');
-      setBarcodeErrorAlert(serverValidation.error || 'بيانات السلعة غير صالحة');
-      formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
+    setIsSaving(true);
+    try {
+      const serverValidation = await validateProductWithBackend(newProductData);
+      if (!serverValidation.ok) {
+        playSound('error');
+        setBarcodeErrorAlert(serverValidation.error || 'بيانات السلعة غير صالحة');
+        formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      const res = localDraftProductIdRef.current
+        ? await updateProductAndSync(localDraftProductIdRef.current, newProductData)
+        : await addProductAndSync(newProductData);
+
+      if (!res.success) {
+        playSound('error');
+        const msg = 'message' in res && typeof res.message === 'string' ? res.message : undefined;
+        setBarcodeErrorAlert(msg || res.error || 'حدث خطأ في إضافة السلعة');
+        formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      const createdItem: Product = res.product || {
+        ...newProductData,
+        id: localDraftProductIdRef.current || `prod-${Date.now()}`
+      };
+      localDraftProductIdRef.current = createdItem.id;
+
+      // If user is online & signed in to Google and Firestore failed, keep product locally and show real error — NEVER show "Saved"
+      if (isOnline && cloudSyncState.isSignedIn && !res.cloudSynced) {
+        playSound('error');
+        setBarcodeErrorAlert(
+          isAr
+            ? `تم الحفظ محلياً فقط، لكن فشل الحفظ في Firestore (${res.error || 'خطأ غير معروف'}). سيعاد الحفظ تلقائياً عند توفر الاتصال.`
+            : `Kept locally only — Firestore save failed (${res.error || 'Unknown error'}).`
+        );
+        formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      if (settings.enableSoundEffects) playSound('success');
+
+      if (newProductData.costPrice > 0 && newProductData.price <= newProductData.costPrice) {
+        recordPriceAlert({
+          productId: createdItem.id,
+          productName: createdItem.name,
+          costPrice: newProductData.costPrice,
+          sellPrice: newProductData.price,
+          type: newProductData.price < newProductData.costPrice ? 'loss' : 'zero_profit'
+        });
+      }
+
+      // Notify parent to switch view/category and display success toast
+      onProductAdded?.(createdItem, { cloudSynced: res.cloudSynced, error: res.error });
+
+      // Add to cart if checked
+      if (addToCartNow && onAddedAndAddToCart) {
+        onAddedAndAddToCart(createdItem);
+      }
+
+      onClose();
+    } finally {
+      setIsSaving(false);
     }
-
-    const res = addProduct(newProductData);
-    if (!res.success) {
-      playSound('error');
-      setBarcodeErrorAlert(res.message || 'حدث خطأ في إضافة السلعة');
-      return;
-    }
-
-    if (settings.enableSoundEffects) playSound('success');
-
-    const createdItem: Product = res.product || {
-      ...newProductData,
-      id: `prod-${Date.now()}`
-    };
-
-    if (newProductData.costPrice > 0 && newProductData.price <= newProductData.costPrice) {
-      recordPriceAlert({
-        productId: createdItem.id,
-        productName: createdItem.name,
-        costPrice: newProductData.costPrice,
-        sellPrice: newProductData.price,
-        type: newProductData.price < newProductData.costPrice ? 'loss' : 'zero_profit'
-      });
-    }
-
-    // Notify parent to switch view/category and display success toast
-    onProductAdded?.(createdItem);
-
-    // Add to cart if checked
-    if (addToCartNow && onAddedAndAddToCart) {
-      onAddedAndAddToCart(createdItem);
-    }
-
-    onClose();
   };
 
   return (
@@ -1602,10 +1644,19 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
             <button
               type="submit"
-              className="px-6 py-2.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-2"
+              disabled={isSaving}
+              className="px-6 py-2.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-2"
             >
-              <Check className="w-4 h-4 stroke-[3]" />
-              <span>{isAr ? 'حفظ السلعة في النظام' : 'Save Item'}</span>
+              {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4 stroke-[3]" />}
+              <span>
+                {isSaving
+                  ? isAr
+                    ? 'جاري الحفظ...'
+                    : 'Saving...'
+                  : isAr
+                  ? 'حفظ السلعة في النظام'
+                  : 'Save Item'}
+              </span>
             </button>
           </div>
         </form>

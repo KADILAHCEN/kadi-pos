@@ -19,6 +19,7 @@ import {
   doc,
   getDocFromServer
 } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 
 let appInstance: FirebaseApp | null = null;
@@ -49,8 +50,31 @@ function createFirestoreClient(firebaseApp: FirebaseApp): Firestore {
 export const app = getFirebaseApp();
 export const db = createFirestoreClient(app);
 export const auth = getAuth(app);
+export const storage = getStorage(app);
 void setPersistence(auth, browserLocalPersistence).catch(() => {});
 export const activeFirebaseConfig = firebaseConfig;
+
+export function runWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs = 10_000,
+  timeoutMessage = 'Request timed out after 10 seconds'
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`deadline-exceeded: ${timeoutMessage}`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 const syncGoogleProvider = new GoogleAuthProvider();
 syncGoogleProvider.setCustomParameters({ prompt: 'select_account' });

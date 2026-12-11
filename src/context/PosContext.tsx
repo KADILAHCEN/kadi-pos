@@ -211,7 +211,10 @@ import {
   archiveMonthToFirestore,
   clearDeletedProductTombstone,
   clearPendingCloudSyncFlag,
+  clearPendingProductSyncId,
+  enqueuePendingProductSyncId,
   estimateCompactStoreSizeBytes,
+  formatFriendlySyncError,
   getCustomStoreDocId,
   getOrCreateDeviceId,
   getPendingCloudSyncFlag,
@@ -221,6 +224,7 @@ import {
   listMonthlyArchivesFromFirestore,
   loadDeletedProductTombstones,
   loadKnownCloudProductIds,
+  loadPendingProductSyncIds,
   deleteProductFromFirestorePrimary,
   deleteProductsBatchFromFirestorePrimary,
   fetchRemoteStoreOnce,
@@ -231,6 +235,7 @@ import {
   loadDeletedCreditTxTombstones,
   loadDeletedOrderTombstones,
   mergePosStoreData,
+  migrateLegacyStoreProductsToSubcollection,
   pushMergedStoreToFirestore,
   recordDeletedProductTombstone,
   recordDeletedCustomerTombstone,
@@ -381,8 +386,31 @@ interface PosContextType {
   addCategory: (category: Omit<Category, 'id'>) => Category;
   deleteCategory: (id: string) => boolean;
   updateCategory: (id: string, updated: Partial<Category>) => void;
-  addProduct: (product: Omit<Product, 'id'>) => { success: boolean; message?: string; product?: Product };
-  updateProduct: (id: string, updated: Partial<Product>) => void;
+  addProduct: (
+    product: Omit<Product, 'id'>,
+    options?: { skipAutoCloudPush?: boolean }
+  ) => { success: boolean; message?: string; product?: Product };
+  addProductAndSync: (product: Omit<Product, 'id'>) => Promise<{
+    success: boolean;
+    message?: string;
+    product?: Product;
+    cloudSynced: boolean;
+    error?: string;
+  }>;
+  updateProduct: (
+    id: string,
+    updated: Partial<Product>,
+    options?: { skipAutoCloudPush?: boolean }
+  ) => void;
+  updateProductAndSync: (
+    id: string,
+    updated: Partial<Product>
+  ) => Promise<{
+    success: boolean;
+    cloudSynced: boolean;
+    error?: string;
+    product?: Product;
+  }>;
   bulkUpdateProducts: (
     updates: { id: string; changes: Partial<Product>; stockDelta?: number; reason?: string }[]
   ) => void;
@@ -779,6 +807,7 @@ interface PosContextType {
   cloudSyncEnabled: boolean;
   setCloudSyncEnabled: (enabled: boolean) => void;
   cloudSyncState: FirestoreSyncState;
+  pendingProductSyncCount: number;
   supabaseSyncState: SupabaseSyncState;
   syncSupabaseNow: (options?: { silent?: boolean }) => Promise<{
     success: boolean;
@@ -939,7 +968,9 @@ export type PosCatalogContextType = Pick<
   | 'deleteCategory'
   | 'updateCategory'
   | 'addProduct'
+  | 'addProductAndSync'
   | 'updateProduct'
+  | 'updateProductAndSync'
   | 'bulkUpdateProducts'
   | 'deleteProduct'
   | 'adjustStock'
@@ -1024,6 +1055,7 @@ export type PosSyncContextType = Pick<
   | 'cloudSyncEnabled'
   | 'setCloudSyncEnabled'
   | 'cloudSyncState'
+  | 'pendingProductSyncCount'
   | 'supabaseSyncState'
   | 'syncSupabaseNow'
   | 'signInCloudSync'
@@ -1815,8 +1847,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     void saveProductsToIndexedDB(nextProducts);
   };
 
-  const pushSingleProductToFirestorePrimaryRef = useRef<(product: Product) => void>(() => {});
-  const pushMultipleProductsToFirestorePrimaryRef = useRef<(prods: Product[]) => void>(() => {});
+  const pushSingleProductToFirestorePrimaryRef = useRef<
+    (product: Product) => Promise<{ cloudSynced: boolean; imageUrl?: string; error?: string }>
+  >(async () => ({ cloudSynced: false }));
+  const pushMultipleProductsToFirestorePrimaryRef = useRef<
+    (prods: Product[]) => Promise<{ cloudSynced: boolean; savedCount: number; error?: string }>
+  >(async () => ({ cloudSynced: false, savedCount: 0 }));
   const firestorePrimaryProductsReadyRef = useRef<boolean>(false);
   const [publishedWebProductIds, setPublishedWebProductIds] = useState<string[]>(() =>
     loadPublishedWebProductIds()
@@ -1863,20 +1899,19 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       setProducts((prev) => {
         let modified = false;
-        let updatedProdForCloud: Product | null = null;
         const next = prev.map((p) => {
           if (p.id !== productId) return p;
-          if (p.image === localDataUrl) return p;
           if (!p.image) return p; // Respect if user subsequently deleted image
+          // Keep HTTPS Storage URLs in state when already uploaded; vault holds offline thumbnail
+          if (/^https?:\/\//i.test(p.image) || /^https?:\/\//i.test(p.imageUrl || '')) {
+            return p;
+          }
+          if (p.image === localDataUrl) return p;
           modified = true;
-          updatedProdForCloud = { ...p, image: localDataUrl, updatedAt: updatedAt || Date.now() };
-          return updatedProdForCloud;
+          return { ...p, image: localDataUrl, updatedAt: updatedAt || Date.now() };
         });
         if (!modified) return prev;
         persistProductsNow(next);
-        if (updatedProdForCloud) {
-          pushSingleProductToFirestorePrimaryRef.current(updatedProdForCloud);
-        }
         return next;
       });
     };
@@ -2315,7 +2350,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     playSound('beep');
   };
 
-  const addProduct = (productData: Omit<Product, 'id'>) => {
+  const addProduct = (
+    productData: Omit<Product, 'id'>,
+    options?: { skipAutoCloudPush?: boolean }
+  ) => {
     const validation = validateProductPayload(productData);
     if (!validation.ok) {
       playSound('error');
@@ -2344,6 +2382,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const cachedImmediateImage = rawNormalizedImage
       ? getMemoryCachedProductImage(undefined, rawNormalizedImage) || rawNormalizedImage
       : undefined;
+    const initialRemoteUrl =
+      productData.imageUrl && /^https?:\/\//i.test(productData.imageUrl)
+        ? productData.imageUrl
+        : cachedImmediateImage && /^https?:\/\//i.test(cachedImmediateImage)
+        ? cachedImmediateImage
+        : undefined;
     const newProduct: Product = {
       ...productData,
       name: validation.sanitized.name,
@@ -2354,6 +2398,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       lowStockThreshold: validation.sanitized.lowStockThreshold,
       unitType: validation.sanitized.unitType,
       image: cachedImmediateImage,
+      ...(initialRemoteUrl ? { imageUrl: initialRemoteUrl } : {}),
       id: `prod-${nowTs}`,
       updatedAt: nowTs
     };
@@ -2373,22 +2418,70 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nextProducts = [newProduct, ...currentProducts];
     persistProductsNow(nextProducts);
     setProducts(nextProducts);
-    pushSingleProductToFirestorePrimaryRef.current(newProduct);
+    if (!options?.skipAutoCloudPush) {
+      void pushSingleProductToFirestorePrimaryRef.current(newProduct);
+    }
     if (newProduct.stock > 0) {
       markMatchingShopEarArrivedInternal(newProduct);
     }
-    playSound('beep');
+    if (!options?.skipAutoCloudPush) {
+      playSound('beep');
+    }
     return { success: true, product: newProduct };
   };
 
-  const updateProduct = (id: string, updated: Partial<Product>) => {
+  const addProductAndSync = async (
+    productData: Omit<Product, 'id'>
+  ): Promise<{
+    success: boolean;
+    message?: string;
+    product?: Product;
+    cloudSynced: boolean;
+    error?: string;
+  }> => {
+    const localRes = addProduct(productData, { skipAutoCloudPush: true });
+    if (!localRes.success || !localRes.product) {
+      return {
+        success: false,
+        message: localRes.message,
+        cloudSynced: false,
+        error: localRes.message
+      };
+    }
+
+    const pushRes = await pushSingleProductToFirestorePrimaryRef.current(localRes.product);
+    if (!pushRes.cloudSynced) {
+      return {
+        success: true,
+        product: localRes.product,
+        cloudSynced: false,
+        error: pushRes.error
+      };
+    }
+
+    const latestProd =
+      latestProductsRef.current.find((p) => p.id === localRes.product!.id) || localRes.product;
+    return {
+      success: true,
+      product: pushRes.imageUrl
+        ? { ...latestProd, imageUrl: pushRes.imageUrl, image: pushRes.imageUrl }
+        : latestProd,
+      cloudSynced: true
+    };
+  };
+
+  const updateProduct = (
+    id: string,
+    updated: Partial<Product>,
+    options?: { skipAutoCloudPush?: boolean }
+  ): Product | null => {
     const currentProducts = latestProductsRef.current;
     const prevProd = currentProducts.find((p) => p.id === id);
     if (prevProd) {
       const candidateCheck = validateProductPayload({ ...prevProd, ...updated });
       if (!candidateCheck.ok) {
         playSound('error');
-        return;
+        return null;
       }
     }
     const nowTs = Date.now();
@@ -2424,6 +2517,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ? false
         : prevProd?.needsPriceSetup;
 
+    const nextImageUrlPatch = hasExplicitImageField
+      ? normalizedUpdatedImage && /^https?:\/\//i.test(normalizedUpdatedImage)
+        ? { imageUrl: normalizedUpdatedImage }
+        : { imageUrl: undefined }
+      : {};
+
     let updatedProductForFirestore: Product | null = null;
     const nextProducts = currentProducts.map((p) => {
       if (p.id !== id) return p;
@@ -2431,6 +2530,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...p,
         ...updated,
         ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
+        ...nextImageUrlPatch,
         needsPriceSetup: resolvedNeedsPrice,
         updatedAt: nowTs
       };
@@ -2439,16 +2539,21 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     persistProductsNow(nextProducts);
     setProducts(nextProducts);
 
-    if (updatedProductForFirestore) {
-      pushSingleProductToFirestorePrimaryRef.current(updatedProductForFirestore);
-    } else if (prevProd) {
-      pushSingleProductToFirestorePrimaryRef.current({
-        ...prevProd,
-        ...updated,
-        ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
-        needsPriceSetup: resolvedNeedsPrice,
-        updatedAt: nowTs
-      });
+    const targetProductForCloud =
+      updatedProductForFirestore ||
+      (prevProd
+        ? {
+            ...prevProd,
+            ...updated,
+            ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
+            ...nextImageUrlPatch,
+            needsPriceSetup: resolvedNeedsPrice,
+            updatedAt: nowTs
+          }
+        : null);
+
+    if (targetProductForCloud && !options?.skipAutoCloudPush) {
+      void pushSingleProductToFirestorePrimaryRef.current(targetProductForCloud);
     }
     if (loadPublishedWebProductIds().includes(id)) {
       void syncWebCatalogWithProductsRef.current(nextProducts);
@@ -2483,6 +2588,45 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         price: updated.price ?? prevProd?.price
       });
     }
+    return targetProductForCloud;
+  };
+
+  const updateProductAndSync = async (
+    id: string,
+    updated: Partial<Product>
+  ): Promise<{
+    success: boolean;
+    cloudSynced: boolean;
+    error?: string;
+    product?: Product;
+  }> => {
+    const updatedProd = updateProduct(id, updated, { skipAutoCloudPush: true });
+    if (!updatedProd) {
+      return {
+        success: false,
+        cloudSynced: false,
+        error: 'بيانات المنتج غير صالحة أو غير موجودة'
+      };
+    }
+
+    const pushRes = await pushSingleProductToFirestorePrimaryRef.current(updatedProd);
+    if (!pushRes.cloudSynced) {
+      return {
+        success: true,
+        cloudSynced: false,
+        error: pushRes.error,
+        product: updatedProd
+      };
+    }
+
+    const latestProd = latestProductsRef.current.find((p) => p.id === id) || updatedProd;
+    return {
+      success: true,
+      cloudSynced: true,
+      product: pushRes.imageUrl
+        ? { ...latestProd, imageUrl: pushRes.imageUrl, image: pushRes.imageUrl }
+        : latestProd
+    };
   };
 
   const recordVoiceSale = (params: {
@@ -3621,6 +3765,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setPublishedWebProductIds(nextPublished);
       void syncWebCatalogWithProductsRef.current(remainingProductsAfterDelete, nextPublished);
     }
+    clearPendingProductSyncId(id);
+    setPendingProductSyncCount(loadPendingProductSyncIds().length);
     if (auth.currentUser?.emailVerified && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       void deleteProductFromFirestorePrimary({
         storeDocId: activeStoreDocIdRef.current,
@@ -10020,6 +10166,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [hasPendingLocalChanges, setHasPendingLocalChanges] = useState<boolean>(
     () => !!getPendingCloudSyncFlag()
   );
+  const [pendingProductSyncCount, setPendingProductSyncCount] = useState<number>(
+    () => loadPendingProductSyncIds().length
+  );
+  const syncRetryAttemptRef = useRef<number>(0);
 
   const setCloudSyncEnabled = useCallback((enabled: boolean) => {
     const next = Boolean(enabled);
@@ -10407,52 +10557,130 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, [pushCurrentStoreToCloud, setCloudSyncEnabled]);
 
   useEffect(() => {
-    pushSingleProductToFirestorePrimaryRef.current = (product: Product) => {
+    pushSingleProductToFirestorePrimaryRef.current = async (
+      product: Product
+    ): Promise<{ cloudSynced: boolean; imageUrl?: string; error?: string }> => {
       const user = auth.currentUser;
-      if (!user || !user.emailVerified) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      void saveProductToFirestorePrimary({
-        user,
-        storeDocId: activeStoreDocIdRef.current,
-        product,
-        deviceId: deviceIdRef.current,
-        deviceName: latestDeviceNameRef.current,
-        cashierName: latestCashierNameRef.current
-      })
-        .then(() => {
-          setCloudLastSyncedAtIso(new Date().toISOString());
-          setCloudSyncError(null);
-        })
-        .catch((err) => {
-          setCloudSyncError(err instanceof Error ? err.message : String(err));
+      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (!user || !user.emailVerified || !online) {
+        enqueuePendingProductSyncId(product.id);
+        setPendingProductSyncCount(loadPendingProductSyncIds().length);
+        const errText = !online
+          ? 'لا يوجد اتصال بالإنترنت — تم الحفظ محلياً فقط'
+          : 'يجب تسجيل الدخول بحساب Google المفعّل للحفظ في Firestore';
+        return { cloudSynced: false, error: errText };
+      }
+      try {
+        const res = await saveProductToFirestorePrimary({
+          user,
+          storeDocId: activeStoreDocIdRef.current,
+          product,
+          deviceId: deviceIdRef.current,
+          deviceName: latestDeviceNameRef.current,
+          cashierName: latestCashierNameRef.current,
+          timeoutMs: 10_000
         });
+        setPendingProductSyncCount(loadPendingProductSyncIds().length);
+        if (res.imageUrl) {
+          const uploadedUrl = res.imageUrl;
+          setProducts((prev) => {
+            let modified = false;
+            const next = prev.map((p) => {
+              if (p.id !== product.id) return p;
+              if (p.imageUrl === uploadedUrl && p.image === uploadedUrl) return p;
+              modified = true;
+              const updatedP: Product = { ...p, imageUrl: uploadedUrl, image: uploadedUrl };
+              prevItemSigsRef.current.products.set(
+                updatedP.id,
+                `${updatedP.name}|${updatedP.price}|${updatedP.costPrice}|${updatedP.stock}|${updatedP.lowStockThreshold}|${updatedP.barcode || ''}|${updatedP.categoryId || ''}|${updatedP.expiryDate || ''}|${updatedP.unitType || ''}|${updatedP.batches?.length || 0}|${updatedP.color || ''}|${getProductImageFingerprint(updatedP.image)}`
+              );
+              return updatedP;
+            });
+            if (modified) {
+              persistProductsNow(next);
+              return next;
+            }
+            return prev;
+          });
+        }
+        setCloudLastSyncedAtIso(new Date().toISOString());
+        setCloudSyncError(null);
+        return { cloudSynced: true, imageUrl: res.imageUrl };
+      } catch (err) {
+        enqueuePendingProductSyncId(product.id);
+        setPendingProductSyncCount(loadPendingProductSyncIds().length);
+        const msg = err instanceof Error ? err.message : String(err);
+        setCloudSyncError(msg);
+        return { cloudSynced: false, error: formatFriendlySyncError(msg, true) || msg };
+      }
     };
 
-    pushMultipleProductsToFirestorePrimaryRef.current = (prods: Product[]) => {
+    pushMultipleProductsToFirestorePrimaryRef.current = async (
+      prods: Product[]
+    ): Promise<{ cloudSynced: boolean; savedCount: number; error?: string }> => {
       const user = auth.currentUser;
-      if (!user || !user.emailVerified || prods.length === 0) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      void syncProductsBatchToFirestore({
-        user,
-        storeDocId: activeStoreDocIdRef.current,
-        products: prods,
-        deviceId: deviceIdRef.current,
-        deviceName: latestDeviceNameRef.current,
-        cashierName: latestCashierNameRef.current
-      })
-        .then(() => {
-          setCloudLastSyncedAtIso(new Date().toISOString());
-          setCloudSyncError(null);
-        })
-        .catch((err) => {
-          setCloudSyncError(err instanceof Error ? err.message : String(err));
+      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (prods.length === 0) return { cloudSynced: true, savedCount: 0 };
+      if (!user || !user.emailVerified || !online) {
+        prods.forEach((p) => enqueuePendingProductSyncId(p.id));
+        setPendingProductSyncCount(loadPendingProductSyncIds().length);
+        return {
+          cloudSynced: false,
+          savedCount: 0,
+          error: !online ? 'لا يوجد اتصال بالإنترنت' : 'تسجيل الدخول بـ Google مطلوب'
+        };
+      }
+      try {
+        const res = await syncProductsBatchToFirestore({
+          user,
+          storeDocId: activeStoreDocIdRef.current,
+          products: prods,
+          deviceId: deviceIdRef.current,
+          deviceName: latestDeviceNameRef.current,
+          cashierName: latestCashierNameRef.current
         });
+        setPendingProductSyncCount(loadPendingProductSyncIds().length);
+        if (Object.keys(res.uploadedUrls).length > 0) {
+          setProducts((prev) => {
+            let modified = false;
+            const next = prev.map((p) => {
+              const url = res.uploadedUrls[p.id];
+              if (!url || (p.imageUrl === url && p.image === url)) return p;
+              modified = true;
+              const updatedP: Product = { ...p, imageUrl: url, image: url };
+              prevItemSigsRef.current.products.set(
+                updatedP.id,
+                `${updatedP.name}|${updatedP.price}|${updatedP.costPrice}|${updatedP.stock}|${updatedP.lowStockThreshold}|${updatedP.barcode || ''}|${updatedP.categoryId || ''}|${updatedP.expiryDate || ''}|${updatedP.unitType || ''}|${updatedP.batches?.length || 0}|${updatedP.color || ''}|${getProductImageFingerprint(updatedP.image)}`
+              );
+              return updatedP;
+            });
+            if (modified) {
+              persistProductsNow(next);
+              return next;
+            }
+            return prev;
+          });
+        }
+        setCloudLastSyncedAtIso(new Date().toISOString());
+        setCloudSyncError(null);
+        return { cloudSynced: true, savedCount: res.savedCount };
+      } catch (err) {
+        prods.forEach((p) => enqueuePendingProductSyncId(p.id));
+        setPendingProductSyncCount(loadPendingProductSyncIds().length);
+        const msg = err instanceof Error ? err.message : String(err);
+        setCloudSyncError(msg);
+        return {
+          cloudSynced: false,
+          savedCount: 0,
+          error: formatFriendlySyncError(msg, true) || msg
+        };
+      }
     };
   }, []);
 
   // Primary Firestore Product Source (/kadi_pos/<storeDocId>/products):
-  // On app open/sign-in, load products from Firestore FIRST, migrate local/legacy products if empty,
-  // and keep a live real-time subscription on the products subcollection.
+  // On app open/sign-in, migrate legacy parent products array -> subcollection & delete parent array,
+  // upload images to Storage, load products from subcollection, and keep live real-time onSnapshot listener.
   useEffect(() => {
     if (!firebaseUser || !firebaseUser.emailVerified || !isOnline || !productsHydrated) {
       firestorePrimaryProductsReadyRef.current = false;
@@ -10472,12 +10700,30 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         (p) => !isSyntheticOrDemoProduct(p) && !isProductDeletedByTombstones(p, tombstones)
       );
 
+      // Keep any locally queued unsynced products so failed cloud writes are never lost locally
+      const pendingIds = new Set(loadPendingProductSyncIds());
+      const mergedById = new Map<string, Product>();
+      filtered.forEach((p) => mergedById.set(p.id, p));
+      if (pendingIds.size > 0) {
+        latestProductsRef.current.forEach((lp) => {
+          if (pendingIds.has(lp.id)) {
+            const remoteMatch = mergedById.get(lp.id);
+            if (!remoteMatch || (lp.updatedAt || 0) >= (remoteMatch.updatedAt || 0)) {
+              mergedById.set(lp.id, lp);
+            }
+          }
+        });
+      }
+      const combinedList = Array.from(mergedById.values()).sort(
+        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+      );
+
       // Update local image vault from Firestore product photos when newer/present
-      const vaultEntries = filtered
-        .filter((p) => Boolean(p && p.id && p.image))
+      const vaultEntries = combinedList
+        .filter((p) => Boolean(p && p.id && (p.imageUrl || p.image)))
         .map((p) => ({
           productId: p.id,
-          image: p.image,
+          image: p.imageUrl || p.image,
           updatedAt: p.updatedAt || Date.now()
         }));
       if (vaultEntries.length > 0) {
@@ -10491,17 +10737,19 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
       }
 
-      const hydrated = hydrateProductsWithImageVault(filtered, productImagesVaultRef.current);
+      const hydrated = hydrateProductsWithImageVault(combinedList, productImagesVaultRef.current).map(
+        (p) => (p.imageUrl && !p.image ? { ...p, image: p.imageUrl } : p)
+      );
       const nextSig = JSON.stringify(
         hydrated.map(
           (p) =>
-            `${p.id}:${p.price}:${p.costPrice}:${p.stock}:${p.name}:${p.categoryId}:${p.barcode || ''}:${p.expiryDate || ''}:${getProductImageFingerprint(p.image)}:${p.updatedAt || 0}`
+            `${p.id}:${p.price}:${p.costPrice}:${p.stock}:${p.name}:${p.categoryId}:${p.barcode || ''}:${p.expiryDate || ''}:${getProductImageFingerprint(p.imageUrl || p.image)}:${p.updatedAt || 0}`
         )
       );
       const curSig = JSON.stringify(
         latestProductsRef.current.map(
           (p) =>
-            `${p.id}:${p.price}:${p.costPrice}:${p.stock}:${p.name}:${p.categoryId}:${p.barcode || ''}:${p.expiryDate || ''}:${getProductImageFingerprint(p.image)}:${p.updatedAt || 0}`
+            `${p.id}:${p.price}:${p.costPrice}:${p.stock}:${p.name}:${p.categoryId}:${p.barcode || ''}:${p.expiryDate || ''}:${getProductImageFingerprint(p.imageUrl || p.image)}:${p.updatedAt || 0}`
         )
       );
 
@@ -10522,32 +10770,32 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           loadDeletedProductTombstones(),
           deletedProductSnapshotsRef.current
         );
-        const migratedKey = `kadi_firestore_products_migrated_v1_${targetStoreDocId}`;
-        let alreadyMigratedParent = false;
-        try {
-          alreadyMigratedParent = localStorage.getItem(migratedKey) === '1';
-        } catch {
-          alreadyMigratedParent = false;
-        }
 
-        // Resolve authoritative store owner UID (e.g. from parent doc or authenticated user)
         let ownerUidForQuery = cachedRemoteDocRef.current?.ownerUid || firebaseUser.uid;
-        let legacyParentProducts: Product[] = [];
-        const parentDoc = await fetchRemoteStoreOnce(targetStoreDocId).catch(() => null);
-        if (cancelled) return;
-        if (parentDoc) {
-          cachedRemoteDocRef.current = parentDoc;
-          if (parentDoc.ownerUid) {
-            ownerUidForQuery = parentDoc.ownerUid;
+
+        // 1. Migrate legacy parent document `products` array into subcollection + delete parent array
+        try {
+          const migRes = await migrateLegacyStoreProductsToSubcollection({
+            user: firebaseUser,
+            storeDocId: targetStoreDocId,
+            deviceId: deviceIdRef.current,
+            deviceName: latestDeviceNameRef.current,
+            cashierName: latestCashierNameRef.current,
+            tombstones: bootTombstones,
+            localProducts: latestProductsRef.current
+          });
+          if (cancelled) return;
+          if (migRes.removedParentArray) {
+            safeLocalStorageSet(`kadi_firestore_products_migrated_v1_${targetStoreDocId}`, '1');
           }
-          if (!alreadyMigratedParent && Array.isArray(parentDoc.products)) {
-            legacyParentProducts = parentDoc.products.filter(
-              (p) => !isSyntheticOrDemoProduct(p) && !isProductDeletedByTombstones(p, bootTombstones)
-            );
+        } catch (migErr) {
+          // Record error visibility without blocking subcollection reads
+          if (!cancelled) {
+            setCloudSyncError(migErr instanceof Error ? migErr.message : String(migErr));
           }
         }
 
-        // 1. Load products from Firestore /kadi_pos/<storeDocId>/products FIRST
+        // 2. Load products from Firestore /kadi_pos/<storeDocId>/products
         const firestoreProducts = await loadProductsFromFirestorePrimary({
           storeDocId: targetStoreDocId,
           ownerUid: ownerUidForQuery
@@ -10557,22 +10805,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         firestorePrimaryProductsReadyRef.current = true;
 
         if (firestoreProducts.length > 0) {
-          safeLocalStorageSet(migratedKey, '1');
+          safeLocalStorageSet(`kadi_firestore_products_migrated_v1_${targetStoreDocId}`, '1');
           applyAuthoritativeFirestoreProducts(firestoreProducts);
           setCloudLastSyncedAtIso(new Date().toISOString());
           setCloudSyncError(null);
-        } else if (!alreadyMigratedParent) {
-          // One-time seed migration from existing local/legacy catalog into primary subcollection
-          const candidateSeedMap = new Map<string, Product>();
-          legacyParentProducts.forEach((p) => candidateSeedMap.set(p.id, p));
-          latestProductsRef.current
-            .filter((p) => !isSyntheticOrDemoProduct(p) && !isProductDeletedByTombstones(p, bootTombstones))
-            .forEach((p) => candidateSeedMap.set(p.id, p));
+        } else {
+          // One-time seed from local catalog if subcollection is empty
           const seedList = hydrateProductsWithImageVault(
-            Array.from(candidateSeedMap.values()),
+            latestProductsRef.current.filter(
+              (p) => !isSyntheticOrDemoProduct(p) && !isProductDeletedByTombstones(p, bootTombstones)
+            ),
             productImagesVaultRef.current
           );
-          safeLocalStorageSet(migratedKey, '1');
           if (seedList.length > 0) {
             await syncProductsBatchToFirestore({
               user: firebaseUser,
@@ -10587,7 +10831,20 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           }
         }
 
-        // 2. Attach real-time subcollection listener so every product/price/photo/stock/expiry change reflects immediately
+        // Flush any locally queued unsynced product writes
+        const pendingIds = loadPendingProductSyncIds();
+        if (pendingIds.length > 0) {
+          const pendingProds = latestProductsRef.current.filter((p) => pendingIds.includes(p.id));
+          if (pendingProds.length > 0) {
+            await pushMultipleProductsToFirestorePrimaryRef.current(pendingProds);
+            if (cancelled) return;
+          } else {
+            pendingIds.forEach((pid) => clearPendingProductSyncId(pid));
+            setPendingProductSyncCount(loadPendingProductSyncIds().length);
+          }
+        }
+
+        // 3. Attach real-time subcollection listener with 10s timeout guard
         unsubSubcollection = subscribeProductsSubcollection({
           storeDocId: targetStoreDocId,
           ownerUid: ownerUidForQuery,
@@ -10597,17 +10854,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             applyAuthoritativeFirestoreProducts(liveProducts);
             if (!meta.fromCache) {
               setCloudLastSyncedAtIso(new Date().toISOString());
+              setCloudSyncError(null);
             }
           },
           onError: (errMsg) => {
             if (!cancelled) {
               setCloudSyncError(errMsg);
             }
+          },
+          onTimeout: () => {
+            if (!cancelled) {
+              setCloudSyncingNow(false);
+            }
           }
         });
       } catch (err) {
         if (!cancelled) {
           setCloudSyncError(err instanceof Error ? err.message : String(err));
+          setCloudSyncingNow(false);
         }
       }
     };
@@ -10660,9 +10924,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
 
         const prevKnownIds = loadKnownCloudProductIds();
-        if (cachedRemoteDocRef.current?.products) {
-          cachedRemoteDocRef.current.products.forEach((p) => prevKnownIds.add(p.id));
-        }
 
         cachedRemoteDocRef.current = remoteDoc;
         setStoreExistsInCloud(true);
@@ -10692,39 +10953,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             });
           }
           return;
-        }
-
-        // Auto-purge demo/synthetic/auto-ID products if present in Firestore without touching real user products
-        const remoteDemoProducts = remoteDoc.products.filter((rp) =>
-          isSyntheticOrDemoProduct(rp)
-        );
-        if (remoteDemoProducts.length > 0) {
-          const delTs = Date.now();
-          const demoSnaps: DeletedProductSnapshot[] = [];
-          const demoIds: string[] = [];
-          for (const remDemo of remoteDemoProducts) {
-            if (!remDemo.id) continue;
-            const snap: DeletedProductSnapshot = {
-              id: remDemo.id,
-              deletedAt: delTs,
-              name: remDemo.name,
-              barcode: remDemo.barcode
-            };
-            deletedProductSnapshotsRef.current[remDemo.id] = snap;
-            demoSnaps.push(snap);
-            demoIds.push(remDemo.id);
-            recordDeletedProductTombstone(remDemo.id, remDemo.barcode);
-            void recordDeletedProductSnapshotInKadiDB(snap, delTs);
-          }
-          if (demoSnaps.length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-            void pushDeletedProductsBatchToSupabase(demoSnaps);
-            if (firebaseUser?.emailVerified) {
-              void deleteProductsBatchFromFirestorePrimary({
-                storeDocId: activeStoreDocIdRef.current,
-                productIds: demoIds
-              }).catch(() => {});
-            }
-          }
         }
 
         // Merge remote + local data using concurrent conflict resolution & deletion tombstones
@@ -11162,16 +11390,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           setCloudSyncingNow(false);
         }
 
-        const mergedProdIds = new Set(merged.products.map((p) => p.id));
         const mergedCustIds = new Set((merged.customers || []).map((c) => c.id));
         const mergedCreditIds = new Set((merged.creditTransactions || []).map((tx) => tx.id));
         const localDeletionNeedsPush =
-          remoteDoc.products.some((rp) => !mergedProdIds.has(rp.id)) ||
           (remoteDoc.customers || []).some((rc) => !mergedCustIds.has(rc.id)) ||
           (remoteDoc.creditTransactions || []).some((rtx) => !mergedCreditIds.has(rtx.id));
         const myHeartbeatStale = !myDevice || Date.now() - (myDevice.lastUpdatedMs || 0) > 45_000;
 
-        // If this device isn't registered yet, marked offline, heartbeat is stale, has offline mutations, or has new merged records -> push back merged doc
+        // If this device isn't registered yet, marked offline, heartbeat is stale, has offline mutations, or has new merged non-product records -> push store metadata/sales
         if (
           !meta.fromCache &&
           (!myDevice ||
@@ -11179,7 +11405,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             myHeartbeatStale ||
             pendingOfflineActivity ||
             localDeletionNeedsPush ||
-            merged.products.length > remoteDoc.products.length ||
             merged.sales.length > remoteDoc.sales.length ||
             (merged.customers?.length || 0) > (remoteDoc.customers?.length || 0) ||
             (merged.creditTransactions?.length || 0) > (remoteDoc.creditTransactions?.length || 0) ||
@@ -11205,7 +11430,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       activeStoreDocId
     );
 
+    const syncingGuardTimer = setTimeout(() => {
+      setCloudSyncingNow(false);
+    }, 10_000);
+
     return () => {
+      clearTimeout(syncingGuardTimer);
       unsubscribe();
     };
   }, [
@@ -11218,6 +11448,58 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     firebaseUser,
     activeStoreDocId,
     buildCurrentLocalPayload,
+    pushCurrentStoreToCloud
+  ]);
+
+  // 10s safety timeout preventing cloudSyncingNow from ever staying stuck true
+  useEffect(() => {
+    if (!cloudSyncingNow) return;
+    const t = setTimeout(() => {
+      setCloudSyncingNow(false);
+    }, 10_500);
+    return () => clearTimeout(t);
+  }, [cloudSyncingNow]);
+
+  // Exponential backoff automatic retry (5s -> 15s -> 30s -> 60s) on failed Firestore sync or queued product writes
+  useEffect(() => {
+    const isAuthed = Boolean(firebaseUser && firebaseUser.emailVerified);
+    const needsRetry = Boolean(cloudSyncError || pendingProductSyncCount > 0 || hasPendingLocalChanges);
+    if (!isOnline || !isAuthed || !needsRetry) {
+      if (!needsRetry) {
+        syncRetryAttemptRef.current = 0;
+      }
+      return;
+    }
+
+    const delaysMs = [5_000, 15_000, 30_000, 60_000];
+    const delayMs = delaysMs[Math.min(syncRetryAttemptRef.current, delaysMs.length - 1)];
+
+    const timer = setTimeout(() => {
+      syncRetryAttemptRef.current = Math.min(syncRetryAttemptRef.current + 1, delaysMs.length - 1);
+      void (async () => {
+        const queuedIds = loadPendingProductSyncIds();
+        if (queuedIds.length > 0) {
+          const queuedProducts = latestProductsRef.current.filter((p) => queuedIds.includes(p.id));
+          if (queuedProducts.length > 0) {
+            await pushMultipleProductsToFirestorePrimaryRef.current(queuedProducts);
+          } else {
+            queuedIds.forEach((pid) => clearPendingProductSyncId(pid));
+            setPendingProductSyncCount(loadPendingProductSyncIds().length);
+          }
+        }
+        if (cloudSyncEnabledRef.current) {
+          await pushCurrentStoreToCloud('إعادة محاولة المزامنة التلقائية', true);
+        }
+      })();
+    }, delayMs);
+
+    return () => clearTimeout(timer);
+  }, [
+    isOnline,
+    firebaseUser,
+    cloudSyncError,
+    pendingProductSyncCount,
+    hasPendingLocalChanges,
     pushCurrentStoreToCloud
   ]);
 
@@ -12663,7 +12945,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     deleteCategory,
     updateCategory,
     addProduct,
+    addProductAndSync,
     updateProduct,
+    updateProductAndSync,
     bulkUpdateProducts,
     deleteProduct,
     adjustStock,
@@ -12822,7 +13106,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     deleteCategory,
     updateCategory,
     addProduct,
+    addProductAndSync,
     updateProduct,
+    updateProductAndSync,
     bulkUpdateProducts,
     deleteProduct,
     adjustStock,
@@ -12982,7 +13268,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       deleteCategory: (...args: Parameters<PosContextType['deleteCategory']>) => liveActionsRef.current.deleteCategory(...args),
       updateCategory: (...args: Parameters<PosContextType['updateCategory']>) => liveActionsRef.current.updateCategory(...args),
       addProduct: (...args: Parameters<PosContextType['addProduct']>) => liveActionsRef.current.addProduct(...args),
+      addProductAndSync: (...args: Parameters<PosContextType['addProductAndSync']>) => liveActionsRef.current.addProductAndSync(...args),
       updateProduct: (...args: Parameters<PosContextType['updateProduct']>) => liveActionsRef.current.updateProduct(...args),
+      updateProductAndSync: (...args: Parameters<PosContextType['updateProductAndSync']>) => liveActionsRef.current.updateProductAndSync(...args),
       bulkUpdateProducts: (...args: Parameters<PosContextType['bulkUpdateProducts']>) => liveActionsRef.current.bulkUpdateProducts(...args),
       deleteProduct: (...args: Parameters<PosContextType['deleteProduct']>) => liveActionsRef.current.deleteProduct(...args),
       adjustStock: (...args: Parameters<PosContextType['adjustStock']>) => liveActionsRef.current.adjustStock(...args),
@@ -13180,7 +13468,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       deleteCategory: stableActions.deleteCategory,
       updateCategory: stableActions.updateCategory,
       addProduct: stableActions.addProduct,
+      addProductAndSync: stableActions.addProductAndSync,
       updateProduct: stableActions.updateProduct,
+      updateProductAndSync: stableActions.updateProductAndSync,
       bulkUpdateProducts: stableActions.bulkUpdateProducts,
       deleteProduct: stableActions.deleteProduct,
       adjustStock: stableActions.adjustStock,
@@ -13311,6 +13601,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       cloudSyncEnabled,
       setCloudSyncEnabled: stableActions.setCloudSyncEnabled,
       cloudSyncState,
+      pendingProductSyncCount,
       supabaseSyncState,
       syncSupabaseNow: stableActions.syncSupabaseNow,
       signInCloudSync: stableActions.signInCloudSync,
@@ -13324,6 +13615,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     [
       cloudSyncEnabled,
       cloudSyncState,
+      pendingProductSyncCount,
       supabaseSyncState,
       offlineSalesQueue,
       isSyncingOfflineSales,

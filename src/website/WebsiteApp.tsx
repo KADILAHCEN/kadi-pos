@@ -257,10 +257,23 @@ export const WebsiteApp: React.FC = () => {
       }
     };
 
-    void loadCatalog();
+    const loadingGuard = setTimeout(() => {
+      if (!active) return;
+      setLoading((prev) => {
+        if (prev) {
+          setErrorMessage((cur) => cur || 'انتهت مهلة تحميل الكتالوج من Firestore (10 ثوانٍ).');
+        }
+        return false;
+      });
+    }, 10_000);
+
+    void loadCatalog().finally(() => {
+      clearTimeout(loadingGuard);
+    });
 
     return () => {
       active = false;
+      clearTimeout(loadingGuard);
       if (unsubFirestore) unsubFirestore();
     };
   }, [authReady, firebaseUser, requestedStoreId]);

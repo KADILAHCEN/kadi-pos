@@ -134,7 +134,9 @@ export const ScanPublishView: React.FC = () => {
     updateSettings,
     currencySymbol,
     language,
-    updateProduct,
+    updateProductAndSync,
+    cloudSyncState,
+    isOnline,
     bulkUpdateProducts,
     publishedWebProductIds,
     liveWebsiteProducts,
@@ -501,7 +503,7 @@ export const ScanPublishView: React.FC = () => {
         image: compressed,
         ...(shouldUpdatePrice ? { price: cleanPrice } : {})
       };
-      updateProduct(activeProduct.id, updates);
+      const syncRes = await updateProductAndSync(activeProduct.id, updates);
 
       if (shouldUpdatePrice) {
         setSlots((prev) =>
@@ -515,7 +517,8 @@ export const ScanPublishView: React.FC = () => {
         p.id === activeProduct.id
           ? {
               ...p,
-              image: compressed,
+              image: syncRes.product?.imageUrl || compressed,
+              ...(syncRes.product?.imageUrl ? { imageUrl: syncRes.product.imageUrl } : {}),
               ...(shouldUpdatePrice ? { price: cleanPrice } : {}),
               updatedAt: Date.now()
             }
@@ -526,6 +529,17 @@ export const ScanPublishView: React.FC = () => {
         mode: 'merge',
         productsOverride: nextProductsOverride
       });
+
+      if (isOnline && cloudSyncState.isSignedIn && (!syncRes.cloudSynced || !res.cloudSynced)) {
+        playSound('error');
+        showToast(
+          isAr
+            ? `فشل الحفظ السحابي: ${syncRes.error || res.error || 'خطأ في Firestore'}`
+            : `Cloud save failed: ${syncRes.error || res.error || 'Firestore error'}`,
+          false
+        );
+        return;
+      }
 
       playSound('beep');
       showToast(
@@ -550,7 +564,17 @@ export const ScanPublishView: React.FC = () => {
     if (!activeProduct || !pendingPhoto) return;
     setIsSavingPhoto(true);
     try {
-      updateProduct(activeProduct.id, { image: pendingPhoto });
+      const syncRes = await updateProductAndSync(activeProduct.id, { image: pendingPhoto });
+      if (isOnline && cloudSyncState.isSignedIn && !syncRes.cloudSynced) {
+        playSound('error');
+        showToast(
+          isAr
+            ? `فشل حفظ الصورة في Firestore: ${syncRes.error || 'خطأ غير معروف'}`
+            : `Firestore image save failed: ${syncRes.error || 'Unknown error'}`,
+          false
+        );
+        return;
+      }
       playSound('beep');
       showToast(
         isAr
@@ -563,20 +587,30 @@ export const ScanPublishView: React.FC = () => {
   };
 
   // Spotlight save edited price into app
-  const handleSaveSpotlightPriceOnly = () => {
+  const handleSaveSpotlightPriceOnly = async () => {
     if (!activeProduct) return;
     const cleanPrice = parsePriceNumber(draftPrice);
     if (cleanPrice <= 0) {
       showToast(isAr ? 'دخل ثمن صحيح أكبر من 0' : 'Enter a valid price > 0', false);
       return;
     }
-    updateProduct(activeProduct.id, { price: cleanPrice });
+    const syncRes = await updateProductAndSync(activeProduct.id, { price: cleanPrice });
     // Sync batch slot draft if this product is also in batch list
     setSlots((prev) =>
       prev.map((s) =>
         s.productId === activeProduct.id ? { ...s, priceDraft: String(cleanPrice) } : s
       )
     );
+    if (isOnline && cloudSyncState.isSignedIn && !syncRes.cloudSynced) {
+      playSound('error');
+      showToast(
+        isAr
+          ? `حفظ محلياً فقط — فشل تحديث الثمن في Firestore: ${syncRes.error || 'خطأ'}`
+          : `Kept locally — Firestore price save failed: ${syncRes.error || 'Error'}`,
+        false
+      );
+      return;
+    }
     playSound('beep');
     showToast(
       isAr
@@ -612,7 +646,17 @@ export const ScanPublishView: React.FC = () => {
       });
 
       if (Object.keys(updates).length > 0) {
-        updateProduct(activeProduct.id, updates);
+        const syncRes = await updateProductAndSync(activeProduct.id, updates);
+        if (isOnline && cloudSyncState.isSignedIn && !syncRes.cloudSynced) {
+          playSound('error');
+          showToast(
+            isAr
+              ? `حفظ محلياً فقط — فشل الحفظ في Firestore: ${syncRes.error || 'خطأ غير معروف'}`
+              : `Kept locally — Firestore save failed: ${syncRes.error || 'Unknown error'}`,
+            false
+          );
+          return;
+        }
       }
 
       setSlots((prev) =>
@@ -625,6 +669,17 @@ export const ScanPublishView: React.FC = () => {
         mode: 'merge',
         productsOverride: nextProductsOverride
       });
+
+      if (isOnline && cloudSyncState.isSignedIn && !res.cloudSynced) {
+        playSound('error');
+        showToast(
+          isAr
+            ? `فشل النشر في الموقع: ${res.error || 'خطأ في Firestore'}`
+            : `Publish failed: ${res.error || 'Firestore error'}`,
+          false
+        );
+        return;
+      }
 
       playSound('beep');
       showToast(
@@ -669,19 +724,20 @@ export const ScanPublishView: React.FC = () => {
         parsedDraft > 0 &&
         Number(parsedDraft) !== Number(existingProd?.price);
 
-      updateProduct(productId, {
+      const syncRes = await updateProductAndSync(productId, {
         image: compressed,
         ...(shouldUpdatePrice ? { price: parsedDraft } : {})
       });
       if (selectedProductId === productId) {
-        setPendingPhoto(compressed);
+        setPendingPhoto(syncRes.product?.imageUrl || compressed);
       }
 
       const nextProductsOverride = products.map((p) =>
         p.id === productId
           ? {
               ...p,
-              image: compressed,
+              image: syncRes.product?.imageUrl || compressed,
+              ...(syncRes.product?.imageUrl ? { imageUrl: syncRes.product.imageUrl } : {}),
               ...(shouldUpdatePrice ? { price: parsedDraft } : {}),
               updatedAt: Date.now()
             }
@@ -692,6 +748,17 @@ export const ScanPublishView: React.FC = () => {
         mode: 'merge',
         productsOverride: nextProductsOverride
       });
+
+      if (isOnline && cloudSyncState.isSignedIn && (!syncRes.cloudSynced || !res.cloudSynced)) {
+        playSound('error');
+        showToast(
+          isAr
+            ? `فشل الحفظ السحابي (البلاصة #${slotIndex + 1}): ${syncRes.error || res.error || 'خطأ في Firestore'}`
+            : `Cloud save failed (Slot #${slotIndex + 1}): ${syncRes.error || res.error || 'Firestore error'}`,
+          false
+        );
+        return;
+      }
 
       playSound('beep');
       showToast(
@@ -1795,13 +1862,26 @@ export const ScanPublishView: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         const cleanPrice = parsePriceNumber(draftPrice);
+                        const patch: Partial<Product> = {};
                         if (cleanPrice > 0 && cleanPrice !== Number(activeProduct.price)) {
-                          updateProduct(activeProduct.id, { price: cleanPrice });
+                          patch.price = cleanPrice;
                         }
                         if (pendingPhoto && pendingPhoto !== (activeProduct.image || '')) {
-                          updateProduct(activeProduct.id, { image: pendingPhoto });
+                          patch.image = pendingPhoto;
+                        }
+                        if (Object.keys(patch).length > 0) {
+                          const syncRes = await updateProductAndSync(activeProduct.id, patch);
+                          if (isOnline && cloudSyncState.isSignedIn && !syncRes.cloudSynced) {
+                            playSound('error');
+                            showToast(
+                              isAr
+                                ? `حفظ محلياً فقط — فشل الحفظ في Firestore: ${syncRes.error || 'خطأ'}`
+                                : `Kept locally — Firestore save failed: ${syncRes.error || 'Error'}`,
+                              false
+                            );
+                          }
                         }
                         assignProductToSlot({
                           ...activeProduct,

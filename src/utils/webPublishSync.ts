@@ -2,10 +2,9 @@ import { auth } from '../firebase';
 import { Category, DeliveryZone, Product, StoreSettings } from '../types';
 import {
   compressImageDataUrl,
-  MAX_WEB_PRODUCT_IMAGE_BYTES,
-  MAX_WEB_PRODUCT_IMAGE_DIM,
   MAX_WEBSITE_IMAGE_BYTES,
-  MAX_WEBSITE_IMAGE_DIM
+  MAX_WEBSITE_IMAGE_DIM,
+  uploadProductImageToStorage
 } from './imageUtils';
 import {
   DEFAULT_DELIVERY_ZONES,
@@ -137,11 +136,35 @@ export function resolvePublishedProductsList(
   return out;
 }
 
-async function prepareWebStorefrontProducts(products: Product[]): Promise<StorefrontProduct[]> {
-  const mapped: StorefrontProduct[] = products
+async function prepareWebStorefrontProducts(
+  products: Product[],
+  storeDocId: string
+): Promise<StorefrontProduct[]> {
+  const filtered = products
     .filter((p) => p && p.id && p.name && !isSyntheticOrDemoProduct(p))
-    .slice(0, 2500)
-    .map((p) => ({
+    .slice(0, 2500);
+
+  const out: StorefrontProduct[] = [];
+  for (const p of filtered) {
+    let imageUrl = '';
+    const rawCandidate = (p.imageUrl || p.image || '').trim();
+    if (/^https?:\/\//i.test(rawCandidate) && rawCandidate.length <= 2048) {
+      imageUrl = rawCandidate;
+    } else if (rawCandidate && (rawCandidate.startsWith('data:') || rawCandidate.startsWith('blob:'))) {
+      try {
+        imageUrl = await uploadProductImageToStorage({
+          storeId: storeDocId,
+          productId: p.id,
+          imageSource: rawCandidate,
+          timeoutMs: 10_000
+        });
+      } catch {
+        // Never write base64 into Firestore public_catalog if upload fails
+        imageUrl = '';
+      }
+    }
+
+    out.push({
       id: p.id,
       name: p.name.slice(0, 160),
       ...(p.nameEn ? { nameEn: p.nameEn.slice(0, 160) } : {}),
@@ -149,7 +172,7 @@ async function prepareWebStorefrontProducts(products: Product[]): Promise<Storef
       price: Number.isFinite(p.price) ? Number(Number(p.price).toFixed(2)) : 0,
       stock: Number.isFinite(p.stock) ? Number(Number(p.stock).toFixed(3)) : 0,
       unitType: p.unitType || 'piece',
-      ...(p.image ? { image: p.image } : {}),
+      ...(imageUrl ? { image: imageUrl } : {}),
       ...(p.color ? { color: p.color } : {}),
       ...(p.variants && p.variants.length > 0
         ? {
@@ -162,45 +185,10 @@ async function prepareWebStorefrontProducts(products: Product[]): Promise<Storef
           }
         : {}),
       ...(typeof p.updatedAt === 'number' ? { updatedAt: p.updatedAt } : {})
-    }));
-
-  // Keep individual storefront thumbnails lightweight (< ~58KB Data URL) even for small catalogs,
-  // and stay comfortably within Firestore 1 MiB document ceiling for large catalogs.
-  const hasHeavySinglePhoto = mapped.some(
-    (item) => item.image && item.image.startsWith('data:image/') && item.image.length > 62_000
-  );
-  const approxBytes = JSON.stringify(mapped).length;
-  if (approxBytes <= 680_000 && !hasHeavySinglePhoto) {
-    return mapped;
+    });
   }
 
-  const photosCount = Math.max(1, mapped.filter((x) => Boolean(x.image)).length);
-  const targetBytesPerPhoto =
-    approxBytes > 680_000
-      ? Math.max(6_500, Math.min(18_000, Math.floor(600_000 / photosCount)))
-      : MAX_WEB_PRODUCT_IMAGE_BYTES;
-
-  const compacted = await Promise.all(
-    mapped.map(async (item) => {
-      if (!item.image || !item.image.startsWith('data:image/')) return item;
-      const maxCharsThreshold = approxBytes > 680_000 ? targetBytesPerPhoto : 62_000;
-      if (item.image.length <= maxCharsThreshold) return item;
-      try {
-        const smaller = await compressImageDataUrl(
-          item.image,
-          approxBytes > 680_000 ? 240 : MAX_WEB_PRODUCT_IMAGE_DIM,
-          approxBytes > 680_000 ? 240 : MAX_WEB_PRODUCT_IMAGE_DIM,
-          approxBytes > 680_000 ? 0.56 : 0.66,
-          targetBytesPerPhoto
-        );
-        return { ...item, image: smaller || item.image };
-      } catch {
-        return item;
-      }
-    })
-  );
-
-  return compacted;
+  return out;
 }
 
 export function writeLocalPublicCatalogSnapshot(params: {
@@ -321,7 +309,8 @@ export async function syncPublishedWebCatalog(params: {
   }
 
   try {
-    const storefrontProducts = await prepareWebStorefrontProducts(publishedProducts);
+    const targetStoreId = params.storeDocId || `store_${user.uid}`;
+    const storefrontProducts = await prepareWebStorefrontProducts(publishedProducts, targetStoreId);
     const storefrontCategories = (params.categories || [])
       .filter((c) => c && c.id && c.id !== 'cat-all')
       .slice(0, 200)

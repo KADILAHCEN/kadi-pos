@@ -3251,14 +3251,22 @@ export const InventoryView: React.FC = () => {
         isOpen={showAddModal}
         onClose={() => setShowAddModal(false)}
         defaultCategoryId={selectedCat === 'all' ? undefined : selectedCat}
-        onProductAdded={(newProd) => {
+        onProductAdded={(newProd, syncMeta) => {
           setSelectedCat('all');
           setSearchQuery('');
           setOnlyLowStock(false);
           setOnlyExpiring(false);
           setTablePage(1);
-          setProductToast(isAr ? `✅ تمت إضافة سلعة "${newProd.name}" إلى المخزون بنجاح!` : `✅ Added "${newProd.name}" successfully!`);
-          setTimeout(() => setProductToast(null), 3500);
+          if (syncMeta && syncMeta.cloudSynced === false && syncMeta.error) {
+            setProductToast(
+              isAr
+                ? `⚠️ حُفظ "${newProd.name}" محلياً فقط — فشل الحفظ في Firestore: ${syncMeta.error}`
+                : `⚠️ "${newProd.name}" kept locally — Firestore error: ${syncMeta.error}`
+            );
+          } else {
+            setProductToast(isAr ? `✅ تمت إضافة سلعة "${newProd.name}" إلى المخزون بنجاح!` : `✅ Added "${newProd.name}" successfully!`);
+          }
+          setTimeout(() => setProductToast(null), 4000);
         }}
       />
 

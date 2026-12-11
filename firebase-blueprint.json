@@ -7,7 +7,7 @@
       "properties": {
         "products": {
           "type": "array",
-          "description": "Synced catalog products list with updatedAt timestamps for merge conflict resolution."
+          "description": "Deprecated legacy array migrated into /kadi_pos/{docId}/products subcollection and deleted from parent doc."
         },
         "sales": {
           "type": "array",
@@ -104,7 +104,6 @@
         }
       },
       "required": [
-        "products",
         "sales",
         "cash",
         "lastUpdated",
@@ -253,10 +252,15 @@
           "maxLength": 16,
           "description": "Unit of measure."
         },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Firebase Storage HTTPS download URL for compressed product photo (never base64)."
+        },
         "image": {
           "type": "string",
-          "maxLength": 260000,
-          "description": "Optional compressed product photo data URI or HTTPS image URL."
+          "maxLength": 2048,
+          "description": "Optional HTTPS image URL mirror (never base64 data URI)."
         },
         "color": {
           "type": "string",
@@ -327,8 +331,9 @@
           "description": "Whether quick-created item still needs price confirmation."
         },
         "updatedAt": {
-          "type": "number",
-          "description": "Client millisecond epoch timestamp for deterministic merge."
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when product was saved."
         },
         "ownerUid": {
           "type": "string",
@@ -344,7 +349,7 @@
         "updatedAtServer": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when product was last updated in Firestore."
+          "description": "Optional server timestamp mirror."
         }
       },
       "required": [
@@ -357,9 +362,7 @@
         "lowStockThreshold",
         "unitType",
         "updatedAt",
-        "ownerUid",
-        "createdAt",
-        "updatedAtServer"
+        "ownerUid"
       ]
     },
     "InvoiceDriveFile": {

@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -9,7 +10,9 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
   Unsubscribe,
+  updateDoc,
   where,
   writeBatch
 } from 'firebase/firestore';
@@ -34,8 +37,9 @@ import {
   SupplierInvoice,
   SupplierProfile
 } from '../types';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, OperationType, runWithTimeout } from '../firebase';
 import { safeLocalStorageSet } from './storage';
+import { uploadProductImageToStorage } from './imageUtils';
 import { RemiseBoxData, RemiseHistoryEntry, RemiseWallet } from './remiseVault';
 import { isSyntheticOrDemoProduct, mergeProductTombstones } from './defaultProductsCleanup';
 
@@ -48,6 +52,7 @@ const DEVICE_ID_STORAGE_KEY = 'kadi_pos_device_id';
 const DEVICE_NAME_STORAGE_KEY = 'kadi_pos_device_name';
 const LOCAL_CLOUD_BACKUP_KEY = 'kadi_pos_cloud_backup_v1';
 const PENDING_SYNC_ACTIVITY_KEY = 'kadi_pos_cloud_pending_activity';
+const PENDING_PRODUCT_WRITES_KEY = 'kadi_pending_product_writes_v1';
 const DELETED_PRODUCTS_TOMBSTONE_KEY = 'kadi_pos_deleted_products_v1';
 const DELETED_CUSTOMERS_TOMBSTONE_KEY = 'kadi_pos_deleted_customers_v1';
 const DELETED_CREDIT_TX_TOMBSTONE_KEY = 'kadi_pos_deleted_credit_tx_v1';
@@ -166,38 +171,88 @@ export interface MonthlyArchiveDocument {
   updatedAt?: unknown;
 }
 
-export function formatFriendlySyncError(rawError: string | null | undefined, isAr = true): string {
-  if (!rawError) return '';
-  let message = rawError;
+export function extractRealSyncErrorDetails(rawError: unknown): {
+  code: string;
+  message: string;
+  path?: string;
+} {
+  if (!rawError) return { code: '', message: '' };
+  const errObj = rawError as { code?: string; message?: string };
+  let message =
+    typeof rawError === 'string'
+      ? rawError
+      : errObj?.message || String(rawError);
+  let code = typeof errObj?.code === 'string' ? errObj.code : '';
+  let path: string | undefined;
+
   try {
-    const parsed = JSON.parse(rawError) as { error?: string; authInfo?: { email?: string | null } };
-    if (parsed && typeof parsed.error === 'string') {
-      message = parsed.error;
+    const parsed = JSON.parse(message) as {
+      error?: string;
+      code?: string;
+      path?: string;
+    };
+    if (parsed && typeof parsed === 'object') {
+      if (typeof parsed.error === 'string' && parsed.error) message = parsed.error;
+      if (typeof parsed.code === 'string' && parsed.code) code = parsed.code;
+      if (typeof parsed.path === 'string' && parsed.path) path = parsed.path;
     }
   } catch {
-    // plain text error
+    // not JSON
   }
 
-  const lower = message.toLowerCase();
+  if (!code) {
+    const codeMatch = message.match(/\b([a-z-]+\/[a-z-]+|permission-denied|unavailable|deadline-exceeded|resource-exhausted|failed-precondition|unauthenticated|aborted|cancelled)\b/i);
+    if (codeMatch) {
+      code = codeMatch[1].toLowerCase();
+    }
+  }
+
+  return { code, message: message.trim(), path };
+}
+
+export function formatFriendlySyncError(rawError: string | null | undefined, isAr = true): string {
+  if (!rawError) return '';
+  const { code, message, path } = extractRealSyncErrorDetails(rawError);
+  if (!message) return '';
+
+  const lower = `${code} ${message}`.toLowerCase();
+  const detailSuffix = code ? ` [${code}]` : '';
+  const rawShort = message.length > 180 ? `${message.slice(0, 177)}...` : message;
+
   if (lower.includes('permission') || lower.includes('insufficient permissions')) {
     return isAr
-      ? 'حساب Google الحالي غير مصرح له بالوصول إلى بيانات هذا المتجر. ادخل بنفس حساب المالك أو أضف هذا البريد في قائمة المصرح لهم من جهاز المالك.'
-      : 'Permission denied: sign in with the store owner account or authorize this Google email on the owner device.';
+      ? `رفض الصلاحية${detailSuffix}: حساب Google الحالي غير مصرح له أو قواعد Firestore رفضت العملية (${rawShort})`
+      : `Permission denied${detailSuffix}: ${rawShort}`;
+  }
+  if (lower.includes('deadline-exceeded') || lower.includes('timed out') || lower.includes('مهلة')) {
+    return isAr
+      ? `انتهت مهلة الاتصال بـ Firestore (10 ثوانٍ)${detailSuffix}: ${rawShort}`
+      : `Firestore request timed out (10s)${detailSuffix}: ${rawShort}`;
+  }
+  if (lower.includes('storage/')) {
+    return isAr
+      ? `تعذر رفع الصورة إلى Firebase Storage${detailSuffix}: ${rawShort}`
+      : `Firebase Storage upload failed${detailSuffix}: ${rawShort}`;
   }
   if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network')) {
     return isAr
-      ? 'تعذر الوصول إلى السحابة مؤقتاً (الاتصال ضعيف أو مقطوع). التغييرات محفوظة محلياً وستُرفع تلقائياً عند استقرار الإنترنت.'
-      : 'Cloud unreachable right now. Changes are saved locally and will sync automatically when online.';
+      ? `تعذر الوصول إلى خادم Firestore${detailSuffix}: ${rawShort}`
+      : `Firestore unreachable${detailSuffix}: ${rawShort}`;
   }
-  if (lower.includes('quota')) {
+  if (lower.includes('quota') || lower.includes('resource-exhausted')) {
     return isAr
-      ? 'تم تجاوز الحد اليومي المجاني لعمليات Firestore السحابية.'
-      : 'Firestore daily free quota exceeded.';
+      ? `تم تجاوز الحد المسموح في Firestore${detailSuffix}: ${rawShort}`
+      : `Firestore quota exceeded${detailSuffix}: ${rawShort}`;
   }
   if (lower.includes('maximum allowed size') || lower.includes('too large')) {
     return isAr
-      ? 'حجم البيانات كبير جداً للمزامنة الفورية — تم ضغط النسخة السحابية وتحتاج لإعادة المحاولة.'
-      : 'Sync payload exceeded document size limit; retry with compacted snapshot.';
+      ? `حجم المستند تجاوز حد 1MB في Firestore${detailSuffix}: ${rawShort}`
+      : `Document exceeded 1MB Firestore limit${detailSuffix}: ${rawShort}`;
+  }
+  if (lower.includes('failed-precondition') || lower.includes('requires an index')) {
+    return isAr
+      ? `خطأ شرط مسبق/فهرس في Firestore${detailSuffix}: ${rawShort}`
+      : `Firestore precondition/index error${detailSuffix}: ${rawShort}`;
   }
   if (
     lower.includes('disallowed_webview_oauth') ||
@@ -205,8 +260,8 @@ export function formatFriendlySyncError(rawError: string | null | undefined, isA
     lower.includes('webview')
   ) {
     return isAr
-      ? 'تسجيل الدخول بـ Google محظور داخل WebView الخاص ببعض نسخ APK المستقلة. للربط بـ Google استخدم متصفح Chrome على kadi-pos.vercel.app أو ثبّت التطبيق كـ TWA/PWA، أو استعمل النسخة الموحدة لنقل البيانات.'
-      : 'Google sign-in is blocked inside standalone APK WebView. Open kadi-pos.vercel.app in Chrome or install as TWA/PWA, or transfer data via Unified File.';
+      ? 'تسجيل الدخول بـ Google محظور داخل WebView. استخدم متصفح Chrome على kadi-pos.vercel.app أو ثبّت التطبيق كـ TWA/PWA.'
+      : 'Google sign-in is blocked inside WebView. Open kadi-pos.vercel.app in Chrome or install as TWA/PWA.';
   }
   if (lower.includes('unauthorized_domain') || lower.includes('unauthorized-domain')) {
     const parts = message.split(':');
@@ -221,7 +276,8 @@ export function formatFriendlySyncError(rawError: string | null | undefined, isA
   if (lower.includes('popup-closed-by-user') || lower.includes('cancelled-popup-request')) {
     return isAr ? 'تم إغلاق نافذة تسجيل الدخول بـ Google قبل إكمال الربط.' : 'Google sign-in popup was closed.';
   }
-  return message;
+  const pathHint = path ? ` (${path})` : '';
+  return `${rawShort}${detailSuffix}${pathHint}`;
 }
 
 export function getShortDevicePlatform(): string {
@@ -957,8 +1013,10 @@ export function estimateCompactStoreSizeBytes(payload: LocalStoreSyncPayload): {
   usagePercent: number;
 } {
   const maxBytes = 780_000;
-  const rawBytes = estimatePayloadBytes(payload);
-  const compact = compactStoreForFirestore(payload);
+  // Products live in /kadi_pos/{storeId}/products subcollection, not on the parent store doc
+  const parentOnlyPayload: LocalStoreSyncPayload = { ...payload, products: [] };
+  const rawBytes = estimatePayloadBytes(parentOnlyPayload);
+  const compact = compactStoreForFirestore(parentOnlyPayload);
   const compactBytes = estimatePayloadBytes(compact);
   const usagePercent = Math.min(100, Math.round((compactBytes / maxBytes) * 100));
   return { rawBytes, compactBytes, maxBytes, usagePercent };
@@ -1689,101 +1747,101 @@ export async function pushMergedStoreToFirestore(params: {
   const storeRef = doc(db, FIRESTORE_COLLECTION, targetDocId);
 
   try {
-    const written = await runTransaction(db, async (transaction) => {
-      const snap = await transaction.get(storeRef);
-      const baseRemote = snap.exists()
-        ? parseRemoteDocData(
-            snap.data() as Partial<FirestoreStoreDocument>,
-            user.uid,
-            user.email || ''
-          )
-        : cachedRemoteDoc;
+    const written = await runWithTimeout(
+      runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(storeRef);
+        const baseRemote = snap.exists()
+          ? parseRemoteDocData(
+              snap.data() as Partial<FirestoreStoreDocument>,
+              user.uid,
+              user.email || ''
+            )
+          : cachedRemoteDoc;
 
-      const knownCloudIds = loadKnownCloudProductIds();
-      if (baseRemote) {
-        baseRemote.products.forEach((p) => knownCloudIds.add(p.id));
-      }
+        const merged =
+          baseRemote && !overwriteRemoteStore
+            ? mergePosStoreData(localPayload, baseRemote, {
+                previouslySyncedProductIds: loadKnownCloudProductIds(),
+                locallyDeleted: loadDeletedProductTombstones(),
+                kadiDeletedSnapshots,
+                locallyDeletedCustomers: loadDeletedCustomerTombstones(),
+                locallyDeletedCreditTxs: loadDeletedCreditTxTombstones(),
+                locallyDeletedOrders: loadDeletedOrderTombstones()
+              })
+            : localPayload;
 
-      const merged =
-        baseRemote && !overwriteRemoteStore
-          ? mergePosStoreData(localPayload, baseRemote, {
-              previouslySyncedProductIds: knownCloudIds,
-              locallyDeleted: loadDeletedProductTombstones(),
-              kadiDeletedSnapshots,
-              locallyDeletedCustomers: loadDeletedCustomerTombstones(),
-              locallyDeletedCreditTxs: loadDeletedCreditTxTombstones(),
-              locallyDeletedOrders: loadDeletedOrderTombstones()
-            })
-          : {
-              ...localPayload,
-              products: localPayload.products.filter((p) => !isSyntheticOrDemoProduct(p))
-            };
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        // NEVER store products array inside parent kadi_pos/{storeId} doc — products live in subcollection
+        const compact = compactStoreForFirestore({
+          ...merged,
+          products: [],
+          lastUpdated: Math.max(nowMs, merged.lastUpdated || 0),
+          updatedBy: `${deviceId} · ${cashierName}`.slice(0, 160)
+        });
 
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      const compact = compactStoreForFirestore({
-        ...merged,
-        lastUpdated: Math.max(nowMs, merged.lastUpdated || 0),
-        updatedBy: `${deviceId} · ${cashierName}`.slice(0, 160)
-      });
+        const existingDevices = sanitizeDevicesMap(baseRemote?.devices);
+        // Keep max 45 other devices sorted by most recent activity
+        const deviceEntries = Object.entries(existingDevices)
+          .filter(([k]) => k !== deviceId)
+          .sort((a, b) => (b[1].lastUpdatedMs || 0) - (a[1].lastUpdatedMs || 0))
+          .slice(0, 45);
 
-      const existingDevices = sanitizeDevicesMap(baseRemote?.devices);
-      // Keep max 45 other devices sorted by most recent activity
-      const deviceEntries = Object.entries(existingDevices)
-        .filter(([k]) => k !== deviceId)
-        .sort((a, b) => (b[1].lastUpdatedMs || 0) - (a[1].lastUpdatedMs || 0))
-        .slice(0, 45);
+        const nextDevices: Record<string, ConnectedDeviceInfo> = Object.fromEntries(deviceEntries);
+        nextDevices[deviceId] = {
+          deviceId,
+          deviceName: deviceName.slice(0, 64),
+          userAgent: getShortDevicePlatform().slice(0, 64),
+          cashierName: cashierName.slice(0, 64),
+          lastActivity: activityLabel.slice(0, 120),
+          lastSyncAt: nowIso,
+          lastUpdatedMs: nowMs,
+          online
+        };
 
-      const nextDevices: Record<string, ConnectedDeviceInfo> = Object.fromEntries(deviceEntries);
-      nextDevices[deviceId] = {
-        deviceId,
-        deviceName: deviceName.slice(0, 64),
-        userAgent: getShortDevicePlatform().slice(0, 64),
-        cashierName: cashierName.slice(0, 64),
-        lastActivity: activityLabel.slice(0, 120),
-        lastSyncAt: nowIso,
-        lastUpdatedMs: nowMs,
-        online
-      };
+        const isOwnerAccount = !baseRemote || baseRemote.ownerUid === user.uid;
+        const effectiveSettings = isOwnerAccount ? compact.settings : baseRemote?.settings;
+        const effectiveStaffUsers = isOwnerAccount ? compact.staffUsers : baseRemote?.staffUsers;
+        const effectiveSecurityConfig = isOwnerAccount
+          ? compact.securityConfig
+          : baseRemote?.securityConfig;
 
-      const isOwnerAccount = !baseRemote || baseRemote.ownerUid === user.uid;
-      const effectiveSettings = isOwnerAccount ? compact.settings : baseRemote?.settings;
-      const effectiveStaffUsers = isOwnerAccount ? compact.staffUsers : baseRemote?.staffUsers;
-      const effectiveSecurityConfig = isOwnerAccount
-        ? compact.securityConfig
-        : baseRemote?.securityConfig;
+        const docToWrite: Record<string, unknown> = {
+          sales: compact.sales,
+          cash: compact.cash,
+          ...(compact.customers ? { customers: compact.customers } : {}),
+          ...(compact.creditTransactions ? { creditTransactions: compact.creditTransactions } : {}),
+          ...(compact.categories ? { categories: compact.categories } : {}),
+          ...(compact.expenses ? { expenses: compact.expenses } : {}),
+          ...(compact.supplierInvoices ? { supplierInvoices: compact.supplierInvoices } : {}),
+          ...(compact.suppliers ? { suppliers: compact.suppliers } : {}),
+          ...(compact.remiseBox ? { remiseBox: compact.remiseBox } : {}),
+          ...(compact.shopEarRequests ? { shopEarRequests: compact.shopEarRequests } : {}),
+          ...(compact.stockMovements ? { stockMovements: compact.stockMovements } : {}),
+          ...(compact.heldTickets ? { heldTickets: compact.heldTickets } : {}),
+          ...(effectiveSettings ? { settings: effectiveSettings } : {}),
+          ...(effectiveStaffUsers ? { staffUsers: effectiveStaffUsers } : {}),
+          ...(effectiveSecurityConfig ? { securityConfig: effectiveSecurityConfig } : {}),
+          lastUpdated: compact.lastUpdated,
+          updatedBy: compact.updatedBy,
+          devices: nextDevices,
+          ownerUid: baseRemote?.ownerUid || user.uid,
+          ownerEmail: baseRemote?.ownerEmail || user.email || '',
+          allowedEmails: (baseRemote?.allowedEmails || []).slice(0, 20),
+          serverSyncedAt: serverTimestamp()
+        };
 
-      const docToWrite: FirestoreStoreDocument = {
-        products: compact.products,
-        sales: compact.sales,
-        cash: compact.cash,
-        ...(compact.customers ? { customers: compact.customers } : {}),
-        ...(compact.creditTransactions ? { creditTransactions: compact.creditTransactions } : {}),
-        ...(compact.categories ? { categories: compact.categories } : {}),
-        ...(compact.expenses ? { expenses: compact.expenses } : {}),
-        ...(compact.supplierInvoices ? { supplierInvoices: compact.supplierInvoices } : {}),
-        ...(compact.suppliers ? { suppliers: compact.suppliers } : {}),
-        ...(compact.remiseBox ? { remiseBox: compact.remiseBox } : {}),
-        ...(compact.shopEarRequests ? { shopEarRequests: compact.shopEarRequests } : {}),
-        ...(compact.stockMovements ? { stockMovements: compact.stockMovements } : {}),
-        ...(compact.heldTickets ? { heldTickets: compact.heldTickets } : {}),
-        ...(effectiveSettings ? { settings: effectiveSettings } : {}),
-        ...(effectiveStaffUsers ? { staffUsers: effectiveStaffUsers } : {}),
-        ...(effectiveSecurityConfig ? { securityConfig: effectiveSecurityConfig } : {}),
-        lastUpdated: compact.lastUpdated,
-        updatedBy: compact.updatedBy,
-        devices: nextDevices,
-        ownerUid: baseRemote?.ownerUid || user.uid,
-        ownerEmail: baseRemote?.ownerEmail || user.email || '',
-        allowedEmails: (baseRemote?.allowedEmails || []).slice(0, 20),
-        serverSyncedAt: serverTimestamp()
-      };
+        // Write parent doc WITHOUT products array so parent stays lightweight under 1MB limit
+        transaction.set(storeRef, docToWrite, { merge: false });
+        return {
+          ...docToWrite,
+          products: []
+        } as unknown as FirestoreStoreDocument;
+      }),
+      10_000,
+      'انتهت مهلة حفظ بيانات المتجر في Firestore (10 ثوانٍ)'
+    );
 
-      transaction.set(storeRef, docToWrite, { merge: false });
-      return docToWrite;
-    });
-
-    saveKnownCloudProductIds(written.products.map((p) => p.id));
     clearPendingCloudSyncFlag();
     return written;
   } catch (err) {
@@ -1811,58 +1869,64 @@ export async function updateDeviceRegistryOnly(params: {
   const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}`;
   const storeRef = doc(db, FIRESTORE_COLLECTION, targetDocId);
   try {
-    return await runTransaction(db, async (transaction) => {
-      const snap = await transaction.get(storeRef);
-      const base = snap.exists()
-        ? parseRemoteDocData(
-            snap.data() as Partial<FirestoreStoreDocument>,
-            params.user.uid,
-            params.user.email || ''
-          )
-        : params.cachedRemoteDoc;
+    return await runWithTimeout(
+      runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(storeRef);
+        const base = snap.exists()
+          ? parseRemoteDocData(
+              snap.data() as Partial<FirestoreStoreDocument>,
+              params.user.uid,
+              params.user.email || ''
+            )
+          : params.cachedRemoteDoc;
 
-      if (!base) {
-        throw new Error('لا توجد بيانات متجر سحابية بعد لتحديث الأجهزة.');
-      }
+        if (!base) {
+          throw new Error('لا توجد بيانات متجر سحابية بعد لتحديث الأجهزة.');
+        }
 
-      const latestDevices = sanitizeDevicesMap(base.devices);
-      const computedDevices = params.transformDevices
-        ? params.transformDevices(latestDevices)
-        : params.nextDevices ?? latestDevices;
+        const latestDevices = sanitizeDevicesMap(base.devices);
+        const computedDevices = params.transformDevices
+          ? params.transformDevices(latestDevices)
+          : params.nextDevices ?? latestDevices;
 
-      const nowMs = Date.now();
-      const payload: FirestoreStoreDocument = {
-        products: base.products,
-        sales: base.sales,
-        cash: base.cash,
-        ...(base.customers ? { customers: base.customers } : {}),
-        ...(base.creditTransactions ? { creditTransactions: base.creditTransactions } : {}),
-        ...(base.categories ? { categories: base.categories } : {}),
-        ...(base.expenses ? { expenses: base.expenses } : {}),
-        ...(base.supplierInvoices ? { supplierInvoices: base.supplierInvoices } : {}),
-        ...(base.suppliers ? { suppliers: base.suppliers } : {}),
-        ...(base.remiseBox ? { remiseBox: base.remiseBox } : {}),
-        ...(base.settings ? { settings: base.settings } : {}),
-        ...(base.shopEarRequests ? { shopEarRequests: base.shopEarRequests } : {}),
-        ...(base.stockMovements ? { stockMovements: base.stockMovements } : {}),
-        ...(base.heldTickets ? { heldTickets: base.heldTickets } : {}),
-        ...(base.staffUsers ? { staffUsers: base.staffUsers } : {}),
-        ...(base.securityConfig ? { securityConfig: base.securityConfig } : {}),
-        lastUpdated: Math.max(nowMs, base.lastUpdated || 0),
-        updatedBy: `${params.deviceId} · ${params.cashierName}`.slice(0, 160),
-        devices: sanitizeDevicesMap(computedDevices),
-        ownerUid: base.ownerUid || params.user.uid,
-        ownerEmail: base.ownerEmail || params.user.email || '',
-        allowedEmails: (params.nextAllowedEmails ?? base.allowedEmails ?? [])
-          .map((e) => e.trim().toLowerCase())
-          .filter(Boolean)
-          .slice(0, 20),
-        serverSyncedAt: serverTimestamp()
-      };
+        const nowMs = Date.now();
+        const payload: Record<string, unknown> = {
+          sales: base.sales,
+          cash: base.cash,
+          ...(base.customers ? { customers: base.customers } : {}),
+          ...(base.creditTransactions ? { creditTransactions: base.creditTransactions } : {}),
+          ...(base.categories ? { categories: base.categories } : {}),
+          ...(base.expenses ? { expenses: base.expenses } : {}),
+          ...(base.supplierInvoices ? { supplierInvoices: base.supplierInvoices } : {}),
+          ...(base.suppliers ? { suppliers: base.suppliers } : {}),
+          ...(base.remiseBox ? { remiseBox: base.remiseBox } : {}),
+          ...(base.settings ? { settings: base.settings } : {}),
+          ...(base.shopEarRequests ? { shopEarRequests: base.shopEarRequests } : {}),
+          ...(base.stockMovements ? { stockMovements: base.stockMovements } : {}),
+          ...(base.heldTickets ? { heldTickets: base.heldTickets } : {}),
+          ...(base.staffUsers ? { staffUsers: base.staffUsers } : {}),
+          ...(base.securityConfig ? { securityConfig: base.securityConfig } : {}),
+          lastUpdated: Math.max(nowMs, base.lastUpdated || 0),
+          updatedBy: `${params.deviceId} · ${params.cashierName}`.slice(0, 160),
+          devices: sanitizeDevicesMap(computedDevices),
+          ownerUid: base.ownerUid || params.user.uid,
+          ownerEmail: base.ownerEmail || params.user.email || '',
+          allowedEmails: (params.nextAllowedEmails ?? base.allowedEmails ?? [])
+            .map((e) => e.trim().toLowerCase())
+            .filter(Boolean)
+            .slice(0, 20),
+          serverSyncedAt: serverTimestamp()
+        };
 
-      transaction.set(storeRef, payload, { merge: false });
-      return payload;
-    });
+        transaction.set(storeRef, payload, { merge: false });
+        return {
+          ...payload,
+          products: []
+        } as unknown as FirestoreStoreDocument;
+      }),
+      10_000,
+      'انتهت مهلة تحديث الأجهزة في Firestore'
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, targetPath);
   }
@@ -1875,7 +1939,11 @@ export async function fetchRemoteStoreOnce(
   const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}`;
   const storeRef = doc(db, FIRESTORE_COLLECTION, targetDocId);
   try {
-    const snap = await getDoc(storeRef);
+    const snap = await runWithTimeout(
+      getDoc(storeRef),
+      10_000,
+      'انتهت مهلة قراءة بيانات المتجر من Firestore (10 ثوانٍ)'
+    );
     if (!snap.exists()) return null;
     return parseRemoteDocData(snap.data() as Partial<FirestoreStoreDocument>);
   } catch (err) {
@@ -2068,10 +2136,9 @@ export async function loadMonthlyArchiveFromFirestore(params: {
 
 // =========================================================================
 // Primary Product Subcollection: /kadi_pos/{docId}/products/{productId}
-// Firestore is the primary source of truth for products, prices, photos,
+// Firestore is the primary source of truth for products, prices, photos (URL),
 // stock levels, and expiry dates across all devices.
 // =========================================================================
-const MAX_SUBCOLLECTION_PRODUCT_IMAGE_CHARS = 255000;
 const VALID_UNIT_TYPES = new Set(['piece', 'kg', 'gram', 'liter', 'box']);
 
 export function normalizeProductDocId(rawId: string): string {
@@ -2082,13 +2149,77 @@ export function normalizeProductDocId(rawId: string): string {
   return cleaned || `prod_${Date.now()}`;
 }
 
-function buildProductPlainFields(
+export function loadPendingProductSyncIds(): string[] {
+  try {
+    const raw = localStorage.getItem(PENDING_PRODUCT_WRITES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function enqueuePendingProductSyncId(productId: string): string[] {
+  const cleanId = (productId || '').trim();
+  if (!cleanId) return loadPendingProductSyncIds();
+  const next = Array.from(new Set([...loadPendingProductSyncIds(), cleanId]));
+  safeLocalStorageSet(PENDING_PRODUCT_WRITES_KEY, JSON.stringify(next));
+  return next;
+}
+
+export function clearPendingProductSyncId(productId: string): string[] {
+  const cleanId = (productId || '').trim();
+  const next = loadPendingProductSyncIds().filter((id) => id !== cleanId);
+  try {
+    if (next.length === 0) {
+      localStorage.removeItem(PENDING_PRODUCT_WRITES_KEY);
+    } else {
+      safeLocalStorageSet(PENDING_PRODUCT_WRITES_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+function isRemoteHttpUrl(val?: string | null): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return /^https?:\/\//i.test(trimmed) && trimmed.length <= 2048;
+}
+
+function parseTimestampMillis(rawValue: unknown, fallbackMs = Date.now()): number {
+  if (typeof rawValue === 'number' && Number.isFinite(rawValue)) return rawValue;
+  if (
+    rawValue &&
+    typeof rawValue === 'object' &&
+    typeof (rawValue as { toMillis?: () => number }).toMillis === 'function'
+  ) {
+    return (rawValue as { toMillis: () => number }).toMillis();
+  }
+  if (
+    rawValue &&
+    typeof rawValue === 'object' &&
+    typeof (rawValue as { seconds?: number }).seconds === 'number'
+  ) {
+    return (rawValue as { seconds: number }).seconds * 1000;
+  }
+  return fallbackMs;
+}
+
+export function buildProductPlainFields(
   product: Product,
-  ownerUid: string
+  ownerUid: string,
+  resolvedImageUrl?: string
 ): Record<string, unknown> {
   const safeId = normalizeProductDocId(product.id);
   const safeName = (product.name || product.nameEn || 'منتج').trim().slice(0, 200) || 'منتج';
-  const safeCategoryId = (product.categoryId || 'cat-oils-grains').trim().slice(0, 128) || 'cat-oils-grains';
+  const safeCategoryId =
+    (product.categoryId || 'cat-oils-grains').trim().slice(0, 128) || 'cat-oils-grains';
   const safeUnitType = VALID_UNIT_TYPES.has(product.unitType) ? product.unitType : 'piece';
 
   const base: Record<string, unknown> = {
@@ -2100,7 +2231,6 @@ function buildProductPlainFields(
     stock: Math.max(0, Number(product.stock) || 0),
     lowStockThreshold: Math.max(0, Number(product.lowStockThreshold) || 5),
     unitType: safeUnitType,
-    updatedAt: Math.max(0, Number(product.updatedAt) || Date.now()),
     ownerUid: ownerUid.trim().slice(0, 128)
   };
 
@@ -2113,13 +2243,20 @@ function buildProductPlainFields(
   if (typeof product.barcode === 'string' && product.barcode.trim()) {
     base.barcode = product.barcode.trim().slice(0, 80);
   }
-  if (
-    typeof product.image === 'string' &&
-    product.image.trim() &&
-    product.image.length <= MAX_SUBCOLLECTION_PRODUCT_IMAGE_CHARS
-  ) {
-    base.image = product.image;
+
+  // Strictly store ONLY remote imageUrl in Firestore — NEVER store base64 data URIs
+  const finalUrl = isRemoteHttpUrl(resolvedImageUrl)
+    ? resolvedImageUrl.trim()
+    : isRemoteHttpUrl(product.imageUrl)
+    ? product.imageUrl.trim()
+    : isRemoteHttpUrl(product.image)
+    ? product.image.trim()
+    : '';
+  if (finalUrl) {
+    base.imageUrl = finalUrl;
+    base.image = finalUrl;
   }
+
   if (typeof product.color === 'string' && product.color.trim()) {
     base.color = product.color.trim().slice(0, 32);
   }
@@ -2159,7 +2296,11 @@ function buildProductPlainFields(
   if (typeof product.boxChildProductId === 'string' && product.boxChildProductId.trim()) {
     base.boxChildProductId = product.boxChildProductId.trim().slice(0, 128);
   }
-  if (typeof product.unitsPerBox === 'number' && Number.isFinite(product.unitsPerBox) && product.unitsPerBox >= 0) {
+  if (
+    typeof product.unitsPerBox === 'number' &&
+    Number.isFinite(product.unitsPerBox) &&
+    product.unitsPerBox >= 0
+  ) {
     base.unitsPerBox = product.unitsPerBox;
   }
   if (
@@ -2205,19 +2346,32 @@ function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): 
   const rawUnit = typeof raw.unitType === 'string' ? raw.unitType : 'piece';
   const unitType = (VALID_UNIT_TYPES.has(rawUnit) ? rawUnit : 'piece') as Product['unitType'];
 
+  const remoteImageUrl =
+    isRemoteHttpUrl(raw.imageUrl as string)
+      ? (raw.imageUrl as string).trim()
+      : isRemoteHttpUrl(raw.image as string)
+      ? (raw.image as string).trim()
+      : undefined;
+
+  const updatedMs = Math.max(
+    parseTimestampMillis(raw.updatedAt, 0),
+    parseTimestampMillis(raw.updatedAtServer, 0)
+  );
+
   return {
     id,
     name,
     nameEn: typeof raw.nameEn === 'string' ? raw.nameEn : name,
     sku: typeof raw.sku === 'string' ? raw.sku : '',
     barcode: typeof raw.barcode === 'string' ? raw.barcode : '',
-    categoryId: typeof raw.categoryId === 'string' && raw.categoryId ? raw.categoryId : 'cat-oils-grains',
+    categoryId:
+      typeof raw.categoryId === 'string' && raw.categoryId ? raw.categoryId : 'cat-oils-grains',
     price: Math.max(0, Number(raw.price) || 0),
     costPrice: Math.max(0, Number(raw.costPrice) || 0),
     stock: Math.max(0, Number(raw.stock) || 0),
     lowStockThreshold: Math.max(0, Number(raw.lowStockThreshold) || 5),
     unitType,
-    ...(typeof raw.image === 'string' && raw.image ? { image: raw.image } : {}),
+    ...(remoteImageUrl ? { imageUrl: remoteImageUrl, image: remoteImageUrl } : {}),
     ...(typeof raw.color === 'string' && raw.color ? { color: raw.color } : {}),
     ...(typeof raw.taxExempt === 'boolean' ? { taxExempt: raw.taxExempt } : {}),
     ...(typeof raw.hasVariants === 'boolean' ? { hasVariants: raw.hasVariants } : {}),
@@ -2228,7 +2382,9 @@ function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): 
     ...(raw.branchStocks && typeof raw.branchStocks === 'object'
       ? { branchStocks: raw.branchStocks as Record<string, number> }
       : {}),
-    ...(typeof raw.expiryDate === 'string' && raw.expiryDate ? { expiryDate: raw.expiryDate } : {}),
+    ...(typeof raw.expiryDate === 'string' && raw.expiryDate
+      ? { expiryDate: raw.expiryDate }
+      : {}),
     ...(Array.isArray(raw.batches) ? { batches: raw.batches as Product['batches'] } : {}),
     ...(typeof raw.scalePlu === 'string' && raw.scalePlu ? { scalePlu: raw.scalePlu } : {}),
     ...(typeof raw.boxChildProductId === 'string' && raw.boxChildProductId
@@ -2241,10 +2397,14 @@ function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): 
     ...(typeof raw.semiWholesalePrice === 'number'
       ? { semiWholesalePrice: raw.semiWholesalePrice }
       : {}),
-    ...(typeof raw.wholesaleMinQty === 'number' ? { wholesaleMinQty: raw.wholesaleMinQty } : {}),
+    ...(typeof raw.wholesaleMinQty === 'number'
+      ? { wholesaleMinQty: raw.wholesaleMinQty }
+      : {}),
     ...(typeof raw.wholesalePrice === 'number' ? { wholesalePrice: raw.wholesalePrice } : {}),
-    ...(typeof raw.needsPriceSetup === 'boolean' ? { needsPriceSetup: raw.needsPriceSetup } : {}),
-    updatedAt: Number(raw.updatedAt) || Date.now()
+    ...(typeof raw.needsPriceSetup === 'boolean'
+      ? { needsPriceSetup: raw.needsPriceSetup }
+      : {}),
+    updatedAt: updatedMs || Date.now()
   };
 }
 
@@ -2263,18 +2423,23 @@ export async function ensureStoreParentDocExists(params: {
   const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}`;
 
   try {
-    const existingSnap = await getDoc(storeRef);
+    const existingSnap = await runWithTimeout(
+      getDoc(storeRef),
+      10_000,
+      'انتهت مهلة التحقق من وثيقة المتجر (10 ثوانٍ)'
+    );
     if (existingSnap.exists()) {
       const data = existingSnap.data() as Partial<FirestoreStoreDocument>;
       return {
         storeDocId: targetDocId,
-        ownerUid: typeof data.ownerUid === 'string' && data.ownerUid ? data.ownerUid : params.user.uid
+        ownerUid:
+          typeof data.ownerUid === 'string' && data.ownerUid ? data.ownerUid : params.user.uid
       };
     }
 
     const nowMs = Date.now();
-    const initialDoc: FirestoreStoreDocument = {
-      products: [],
+    // Create lightweight parent store settings doc WITHOUT any products array
+    const initialDoc: Record<string, unknown> = {
       sales: [],
       cash: {
         currentShift: {
@@ -2315,12 +2480,16 @@ export async function ensureStoreParentDocExists(params: {
       serverSyncedAt: serverTimestamp()
     };
 
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(storeRef);
-      if (!snap.exists()) {
-        tx.set(storeRef, initialDoc, { merge: false });
-      }
-    });
+    await runWithTimeout(
+      runTransaction(db, async (tx) => {
+        const snap = await tx.get(storeRef);
+        if (!snap.exists()) {
+          tx.set(storeRef, initialDoc, { merge: false });
+        }
+      }),
+      10_000,
+      'انتهت مهلة إنشاء وثيقة المتجر (10 ثوانٍ)'
+    );
 
     return { storeDocId: targetDocId, ownerUid: params.user.uid };
   } catch (err) {
@@ -2330,7 +2499,7 @@ export async function ensureStoreParentDocExists(params: {
 
 export async function loadProductsFromFirestorePrimary(params: {
   storeDocId: string;
-  ownerUid: string;
+  ownerUid?: string;
 }): Promise<Product[]> {
   const targetDocId = isValidStoreDocIdString(params.storeDocId)
     ? params.storeDocId
@@ -2340,10 +2509,13 @@ export async function loadProductsFromFirestorePrimary(params: {
   try {
     const q = query(
       collection(db, FIRESTORE_COLLECTION, targetDocId, 'products'),
-      where('ownerUid', '==', params.ownerUid),
       limit(2500)
     );
-    const snap = await getDocs(q);
+    const snap = await runWithTimeout(
+      getDocs(q),
+      10_000,
+      'انتهت مهلة تحميل السلع من Firestore (10 ثوانٍ)'
+    );
     const items: Product[] = [];
     snap.docs.forEach((d) => {
       const parsed = parseFirestoreProductDoc(d.data() as Record<string, unknown>, d.id);
@@ -2359,12 +2531,13 @@ export async function loadProductsFromFirestorePrimary(params: {
 
 export function subscribeProductsSubcollection(params: {
   storeDocId: string;
-  ownerUid: string;
+  ownerUid?: string;
   onProducts: (
     products: Product[],
     meta: { fromCache: boolean; hasPendingWrites: boolean }
   ) => void;
   onError: (errMsg: string) => void;
+  onTimeout?: () => void;
 }): Unsubscribe {
   const targetDocId = isValidStoreDocIdString(params.storeDocId)
     ? params.storeDocId
@@ -2372,14 +2545,25 @@ export function subscribeProductsSubcollection(params: {
   const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}/products`;
   const q = query(
     collection(db, FIRESTORE_COLLECTION, targetDocId, 'products'),
-    where('ownerUid', '==', params.ownerUid),
     limit(2500)
   );
 
-  return onSnapshot(
+  let settled = false;
+  const initialTimer = setTimeout(() => {
+    if (!settled) {
+      settled = true;
+      params.onTimeout?.();
+    }
+  }, 10_000);
+
+  const unsub = onSnapshot(
     q,
     { includeMetadataChanges: true },
     (snapshot) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(initialTimer);
+      }
       const items: Product[] = [];
       snapshot.docs.forEach((d) => {
         const parsed = parseFirestoreProductDoc(d.data() as Record<string, unknown>, d.id);
@@ -2394,6 +2578,10 @@ export function subscribeProductsSubcollection(params: {
       });
     },
     (error) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(initialTimer);
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, targetPath);
       } catch (wrapped) {
@@ -2401,6 +2589,11 @@ export function subscribeProductsSubcollection(params: {
       }
     }
   );
+
+  return () => {
+    clearTimeout(initialTimer);
+    unsub();
+  };
 }
 
 export async function saveProductToFirestorePrimary(params: {
@@ -2410,8 +2603,19 @@ export async function saveProductToFirestorePrimary(params: {
   deviceId: string;
   deviceName: string;
   cashierName: string;
-}): Promise<void> {
-  if (!params.user.emailVerified) return;
+  timeoutMs?: number;
+}): Promise<{ storeDocId: string; productId: string; imageUrl?: string }> {
+  if (!params.user) {
+    throw new Error('unauthenticated: يجب تسجيل الدخول بحساب Google أولاً');
+  }
+  if (!params.user.emailVerified) {
+    throw new Error('unauthenticated: حساب Google غير مؤكد (email not verified)');
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('unavailable: لا يوجد اتصال بالإنترنت');
+  }
+
+  const timeoutMs = params.timeoutMs ?? 10_000;
   const ensured = await ensureStoreParentDocExists({
     user: params.user,
     storeDocId: params.storeDocId,
@@ -2424,29 +2628,46 @@ export async function saveProductToFirestorePrimary(params: {
   const targetPath = `${FIRESTORE_COLLECTION}/${ensured.storeDocId}/products/${safeId}`;
   const productRef = doc(db, FIRESTORE_COLLECTION, ensured.storeDocId, 'products', safeId);
 
-  try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(productRef);
-      const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
-      const effectiveOwnerUid =
-        existingData && typeof existingData.ownerUid === 'string' && existingData.ownerUid
-          ? existingData.ownerUid
-          : ensured.ownerUid;
-
-      const plain = buildProductPlainFields(
-        { ...params.product, id: safeId },
-        effectiveOwnerUid
-      );
-
-      const payload: Record<string, unknown> = {
-        ...plain,
-        createdAt: existingData?.createdAt || serverTimestamp(),
-        updatedAtServer: serverTimestamp()
-      };
-
-      tx.set(productRef, payload, { merge: false });
+  // Never store base64 image in Firestore — upload compressed image (max 800px, <=200KB) to Firebase Storage first
+  let resolvedImageUrl = isRemoteHttpUrl(params.product.imageUrl)
+    ? params.product.imageUrl.trim()
+    : '';
+  const candidateImage = params.product.imageUrl || params.product.image;
+  if (candidateImage) {
+    resolvedImageUrl = await uploadProductImageToStorage({
+      storeId: ensured.storeDocId,
+      productId: safeId,
+      imageSource: candidateImage,
+      timeoutMs
     });
+  }
+
+  try {
+    const plain = buildProductPlainFields(
+      { ...params.product, id: safeId },
+      ensured.ownerUid,
+      resolvedImageUrl
+    );
+
+    const payload: Record<string, unknown> = {
+      ...plain,
+      updatedAt: serverTimestamp()
+    };
+
+    await runWithTimeout(
+      setDoc(productRef, payload, { merge: true }),
+      timeoutMs,
+      'انتهت مهلة حفظ المنتج في Firestore (10 ثوانٍ)'
+    );
+
+    clearPendingProductSyncId(params.product.id);
+    return {
+      storeDocId: ensured.storeDocId,
+      productId: safeId,
+      ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {})
+    };
   } catch (err) {
+    enqueuePendingProductSyncId(params.product.id);
     handleFirestoreError(err, OperationType.WRITE, targetPath);
   }
 }
@@ -2458,8 +2679,10 @@ export async function syncProductsBatchToFirestore(params: {
   deviceId: string;
   deviceName: string;
   cashierName: string;
-}): Promise<number> {
-  if (!params.user.emailVerified || params.products.length === 0) return 0;
+}): Promise<{ savedCount: number; uploadedUrls: Record<string, string> }> {
+  if (!params.user.emailVerified || params.products.length === 0) {
+    return { savedCount: 0, uploadedUrls: {} };
+  }
   const ensured = await ensureStoreParentDocExists({
     user: params.user,
     storeDocId: params.storeDocId,
@@ -2469,27 +2692,33 @@ export async function syncProductsBatchToFirestore(params: {
   });
 
   const targetColPath = `${FIRESTORE_COLLECTION}/${ensured.storeDocId}/products`;
+  const uploadedUrls: Record<string, string> = {};
 
   try {
-    const existingSnap = await getDocs(
-      query(
-        collection(db, FIRESTORE_COLLECTION, ensured.storeDocId, 'products'),
-        where('ownerUid', '==', ensured.ownerUid),
-        limit(2500)
-      )
-    );
-    const existingMeta = new Map<string, { createdAt: unknown; ownerUid: string }>();
-    existingSnap.docs.forEach((d) => {
-      const data = d.data() as Record<string, unknown>;
-      existingMeta.set(d.id, {
-        createdAt: data.createdAt,
-        ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : ensured.ownerUid
-      });
-    });
-
     const filtered = params.products
       .filter((p) => !isSyntheticOrDemoProduct(p))
       .slice(0, 2500);
+
+    // Upload any pending base64/blob images to Firebase Storage first (never store base64 in Firestore)
+    for (const p of filtered) {
+      const safeId = normalizeProductDocId(p.id);
+      const src = p.imageUrl || p.image;
+      if (src && !isRemoteHttpUrl(src)) {
+        try {
+          const url = await uploadProductImageToStorage({
+            storeId: ensured.storeDocId,
+            productId: safeId,
+            imageSource: src,
+            timeoutMs: 10_000
+          });
+          if (url) uploadedUrls[p.id] = url;
+        } catch {
+          // Skip broken/offline photo upload during bulk migration while still saving product metadata cleanly without base64
+        }
+      } else if (isRemoteHttpUrl(src)) {
+        uploadedUrls[p.id] = src.trim();
+      }
+    }
 
     let saved = 0;
     const CHUNK = 350;
@@ -2499,24 +2728,132 @@ export async function syncProductsBatchToFirestore(params: {
       slice.forEach((p) => {
         const safeId = normalizeProductDocId(p.id);
         const ref = doc(db, FIRESTORE_COLLECTION, ensured.storeDocId, 'products', safeId);
-        const prev = existingMeta.get(safeId);
         const plain = buildProductPlainFields(
           { ...p, id: safeId },
-          prev?.ownerUid || ensured.ownerUid
+          ensured.ownerUid,
+          uploadedUrls[p.id]
         );
-        batch.set(ref, {
-          ...plain,
-          createdAt: prev?.createdAt || serverTimestamp(),
-          updatedAtServer: serverTimestamp()
-        });
+        batch.set(
+          ref,
+          {
+            ...plain,
+            updatedAt: serverTimestamp()
+          },
+          { merge: true }
+        );
         saved++;
       });
-      await batch.commit();
+      await runWithTimeout(
+        batch.commit(),
+        10_000,
+        'انتهت مهلة حفظ دفعة المنتجات في Firestore (10 ثوانٍ)'
+      );
+      slice.forEach((p) => clearPendingProductSyncId(p.id));
     }
-    return saved;
+    return { savedCount: saved, uploadedUrls };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, targetColPath);
   }
+}
+
+/**
+ * One-time / automatic migration:
+ * If old `kadi_pos/{storeId}` document still contains a `products` array:
+ * 1) Splits all products into `/kadi_pos/{storeId}/products/{productId}` via `setDoc(..., { merge: true })`
+ * 2) Uploads any inline base64 images to Storage (`stores/{storeId}/products/{productId}.jpg`)
+ * 3) Deletes the `products` field from `kadi_pos/{storeId}` (`deleteField()`), preserving all store settings.
+ */
+export async function migrateLegacyStoreProductsToSubcollection(params: {
+  user: User;
+  storeDocId: string;
+  deviceId: string;
+  deviceName: string;
+  cashierName: string;
+  tombstones?: DeletedProductTombstones;
+  localProducts?: Product[];
+}): Promise<{
+  migratedCount: number;
+  removedParentArray: boolean;
+  uploadedUrls: Record<string, string>;
+}> {
+  const targetDocId = isValidStoreDocIdString(params.storeDocId)
+    ? params.storeDocId
+    : resolveActiveStoreDocId(params.user.uid);
+  const storeRef = doc(db, FIRESTORE_COLLECTION, targetDocId);
+  const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}`;
+
+  const parentSnap = await runWithTimeout(
+    getDoc(storeRef),
+    10_000,
+    'انتهت مهلة فحص ترحيل السلع (10 ثوانٍ)'
+  );
+  if (!parentSnap.exists()) {
+    return { migratedCount: 0, removedParentArray: false, uploadedUrls: {} };
+  }
+
+  const rawData = parentSnap.data() as Record<string, unknown>;
+  const hasProductsField = Object.prototype.hasOwnProperty.call(rawData, 'products');
+  if (!hasProductsField) {
+    return { migratedCount: 0, removedParentArray: false, uploadedUrls: {} };
+  }
+
+  const legacyList = Array.isArray(rawData.products) ? (rawData.products as Product[]) : [];
+  const tombstones = params.tombstones ?? loadDeletedProductTombstones();
+  const candidatesMap = new Map<string, Product>();
+
+  legacyList.forEach((p) => {
+    if (!p || !p.id || isSyntheticOrDemoProduct(p)) return;
+    const cleanBc = (p.barcode || '').trim().toLowerCase();
+    const delTs = Math.max(
+      tombstones.byId[p.id] || 0,
+      cleanBc ? tombstones.byBarcode[cleanBc] || 0 : 0
+    );
+    if (delTs > 0 && delTs >= (Number(p.updatedAt) || 0)) return;
+    candidatesMap.set(p.id, p);
+  });
+
+  // Preserve any newer local products when splitting into subcollection
+  (params.localProducts || []).forEach((lp) => {
+    if (!lp || !lp.id || isSyntheticOrDemoProduct(lp)) return;
+    const prev = candidatesMap.get(lp.id);
+    if (!prev || (Number(lp.updatedAt) || 0) >= (Number(prev.updatedAt) || 0)) {
+      candidatesMap.set(lp.id, lp);
+    }
+  });
+
+  const toMigrate = Array.from(candidatesMap.values());
+  let migratedCount = 0;
+  let uploadedUrls: Record<string, string> = {};
+
+  if (toMigrate.length > 0) {
+    const syncRes = await syncProductsBatchToFirestore({
+      user: params.user,
+      storeDocId: targetDocId,
+      products: toMigrate,
+      deviceId: params.deviceId,
+      deviceName: params.deviceName,
+      cashierName: params.cashierName
+    });
+    migratedCount = syncRes.savedCount;
+    uploadedUrls = syncRes.uploadedUrls;
+  }
+
+  try {
+    await runWithTimeout(
+      updateDoc(storeRef, {
+        products: deleteField(),
+        lastUpdated: Date.now(),
+        updatedBy: `${params.deviceId} · ${params.cashierName}`.slice(0, 160),
+        serverSyncedAt: serverTimestamp()
+      }),
+      10_000,
+      'انتهت مهلة حذف مصفوفة السلع القديمة من وثيقة المتجر'
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, targetPath);
+  }
+
+  return { migratedCount, removedParentArray: true, uploadedUrls };
 }
 
 export async function deleteProductFromFirestorePrimary(params: {
@@ -2529,7 +2866,11 @@ export async function deleteProductFromFirestorePrimary(params: {
   const safeId = normalizeProductDocId(params.productId);
   const targetPath = `${FIRESTORE_COLLECTION}/${targetDocId}/products/${safeId}`;
   try {
-    await deleteDoc(doc(db, FIRESTORE_COLLECTION, targetDocId, 'products', safeId));
+    await runWithTimeout(
+      deleteDoc(doc(db, FIRESTORE_COLLECTION, targetDocId, 'products', safeId)),
+      10_000,
+      'انتهت مهلة حذف المنتج من Firestore'
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, targetPath);
   }
@@ -2555,7 +2896,11 @@ export async function deleteProductsBatchFromFirestorePrimary(params: {
         batch.delete(doc(db, FIRESTORE_COLLECTION, targetDocId, 'products', safeId));
         deleted++;
       });
-      await batch.commit();
+      await runWithTimeout(
+        batch.commit(),
+        10_000,
+        'انتهت مهلة حذف دفعة المنتجات من Firestore'
+      );
     }
     return deleted;
   } catch (err) {

@@ -12,7 +12,7 @@ import {
   where
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, OperationType, runWithTimeout } from '../firebase';
 import {
   StorefrontCatalog,
   StorefrontCategory,
@@ -300,19 +300,36 @@ export function subscribeOwnerKadiPosCatalog(
   const cleanId = isValidFirestoreId(docId) ? docId : 'store';
   const targetPath = `${KADI_POS_COLLECTION}/${cleanId}`;
   const docRef = doc(db, KADI_POS_COLLECTION, cleanId);
+  const subColQuery = query(collection(db, KADI_POS_COLLECTION, cleanId, 'products'), limit(2500));
 
-  return onSnapshot(
+  let latestParentCatalog: StorefrontCatalog | null = null;
+  let latestSubProducts: StorefrontProduct[] | null = null;
+
+  const emitCombined = () => {
+    if (!latestParentCatalog) {
+      onData(null);
+      return;
+    }
+    if (latestSubProducts && latestSubProducts.length > 0) {
+      onData({ ...latestParentCatalog, products: latestSubProducts });
+    } else {
+      onData(latestParentCatalog);
+    }
+  };
+
+  const unsubParent = onSnapshot(
     docRef,
     (snapshot) => {
       if (!snapshot.exists()) {
+        latestParentCatalog = null;
         onData(null);
         return;
       }
-      const catalog = parseKadiPosStoreToCatalog(
+      latestParentCatalog = parseKadiPosStoreToCatalog(
         snapshot.id,
         snapshot.data() as Record<string, unknown>
       );
-      onData(catalog);
+      emitCombined();
     },
     (error) => {
       try {
@@ -322,6 +339,45 @@ export function subscribeOwnerKadiPosCatalog(
       }
     }
   );
+
+  const unsubSub = onSnapshot(
+    subColQuery,
+    (snapshot) => {
+      const mapped = snapshot.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const id = typeof data.id === 'string' && data.id ? data.id : d.id;
+          const img =
+            typeof data.imageUrl === 'string' && data.imageUrl
+              ? data.imageUrl
+              : typeof data.image === 'string'
+              ? data.image
+              : undefined;
+          return {
+            id,
+            name: typeof data.name === 'string' ? data.name : '',
+            nameEn: typeof data.nameEn === 'string' ? data.nameEn : undefined,
+            categoryId: typeof data.categoryId === 'string' ? data.categoryId : 'general',
+            price: Number(data.price) || 0,
+            stock: Number(data.stock) || 0,
+            unitType: sanitizeUnitType(data.unitType),
+            ...(img ? { image: img } : {}),
+            ...(typeof data.color === 'string' ? { color: data.color } : {})
+          } as StorefrontProduct;
+        })
+        .filter((p) => p.id && p.name && !isSyntheticOrDemoProduct(p));
+      latestSubProducts = mapped;
+      emitCombined();
+    },
+    () => {
+      // ignore if subcollection doesn't exist yet
+    }
+  );
+
+  return () => {
+    unsubParent();
+    unsubSub();
+  };
 }
 
 /**
@@ -338,7 +394,11 @@ export async function fetchPublicStorefrontCatalog(
 
   const targetPath = `${PUBLIC_CATALOG_COLLECTION}/${candidateId}`;
   try {
-    const directSnap = await getDoc(doc(db, PUBLIC_CATALOG_COLLECTION, candidateId));
+    const directSnap = await runWithTimeout(
+      getDoc(doc(db, PUBLIC_CATALOG_COLLECTION, candidateId)),
+      10_000,
+      'انتهت مهلة تحميل المتجر الإلكتروني (10 ثوانٍ)'
+    );
     if (directSnap.exists()) {
       const parsed = parsePublicCatalogDoc(
         directSnap.id,
@@ -362,7 +422,11 @@ export async function fetchPublicStorefrontCatalog(
       where('isPublished', '==', true),
       limit(1)
     );
-    const listSnap = await getDocs(q);
+    const listSnap = await runWithTimeout(
+      getDocs(q),
+      10_000,
+      'انتهت مهلة البحث عن الكتالوج المنشور (10 ثوانٍ)'
+    );
     if (!listSnap.empty) {
       const first = listSnap.docs[0];
       return parsePublicCatalogDoc(first.id, first.data() as Record<string, unknown>);
@@ -384,7 +448,11 @@ export async function fetchLivePublicCatalogForPos(
   const cleanUid = typeof ownerUid === 'string' ? ownerUid.trim() : '';
 
   try {
-    const mainSnap = await getDoc(doc(db, PUBLIC_CATALOG_COLLECTION, DEFAULT_PUBLIC_CATALOG_ID));
+    const mainSnap = await runWithTimeout(
+      getDoc(doc(db, PUBLIC_CATALOG_COLLECTION, DEFAULT_PUBLIC_CATALOG_ID)),
+      10_000,
+      'انتهت مهلة جلب المنتجات المنشورة من الموقع (10 ثوانٍ)'
+    );
     if (mainSnap.exists()) {
       const parsed = parsePublicCatalogDoc(
         mainSnap.id,
@@ -528,7 +596,11 @@ export async function publishCatalogSnapshot(params: {
   }));
 
   try {
-    const existingSnap = await getDoc(docRef);
+    const existingSnap = await runWithTimeout(
+      getDoc(docRef),
+      10_000,
+      'انتهت مهلة قراءة الكتالوج المنشور (10 ثوانٍ)'
+    );
     if (existingSnap.exists()) {
       const existingData = existingSnap.data() as Record<string, unknown>;
       // Only update if owned by this user; otherwise write to owner-scoped doc ID
@@ -566,7 +638,11 @@ export async function publishCatalogSnapshot(params: {
         updatePayload.storeDescription = params.catalog.storeDescription.trim().slice(0, 500);
       }
 
-      await setDoc(docRef, updatePayload, { merge: false });
+      await runWithTimeout(
+        setDoc(docRef, updatePayload, { merge: true }),
+        10_000,
+        'انتهت مهلة نشر الكتالوج في الموقع (10 ثوانٍ)'
+      );
       return targetId;
     }
 
@@ -599,7 +675,11 @@ export async function publishCatalogSnapshot(params: {
       createPayload.storeDescription = params.catalog.storeDescription.trim().slice(0, 500);
     }
 
-    await setDoc(docRef, createPayload);
+    await runWithTimeout(
+      setDoc(docRef, createPayload, { merge: true }),
+      10_000,
+      'انتهت مهلة إنشاء الكتالوج في الموقع (10 ثوانٍ)'
+    );
     return targetId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, targetPath);

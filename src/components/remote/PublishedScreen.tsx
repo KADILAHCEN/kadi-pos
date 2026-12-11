@@ -55,7 +55,9 @@ export function PublishedScreen({
     refreshPublishedCatalogFromWebsite,
     currencySymbol,
     language,
-    updateProduct,
+    updateProductAndSync,
+    cloudSyncState,
+    isOnline,
     publishProductsToWeb,
     unpublishProductFromWeb
   } = usePos();
@@ -142,8 +144,12 @@ export function PublishedScreen({
         MAX_WEB_PRODUCT_IMAGE_BYTES
       );
 
+      let cloudErr: string | undefined;
+      let productSavedOk = true;
       if (productsById.has(productId)) {
-        updateProduct(productId, { image: compressed });
+        const syncRes = await updateProductAndSync(productId, { image: compressed });
+        productSavedOk = syncRes.cloudSynced;
+        cloudErr = syncRes.error;
       }
       onProductPhotoUpdated?.(productId, compressed);
 
@@ -168,6 +174,17 @@ export function PublishedScreen({
         mode: 'merge',
         productsOverride: nextProductsOverride
       });
+
+      if (isOnline && cloudSyncState.isSignedIn && (!productSavedOk || !res.cloudSynced)) {
+        playSound('error');
+        notify(
+          isAr
+            ? `فشل الحفظ السحابي للصورة: ${cloudErr || res.error || 'خطأ غير معروف'}`
+            : `Cloud image save failed: ${cloudErr || res.error || 'Unknown error'}`,
+          false
+        );
+        return;
+      }
 
       playSound('beep');
       notify(

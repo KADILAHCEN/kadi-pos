@@ -29,7 +29,6 @@ service cloud.firestore {
 
     function isValidStoreDoc(data) {
       return data.keys().hasAll([
-          'products',
           'sales',
           'cash',
           'lastUpdated',
@@ -65,8 +64,7 @@ service cloud.firestore {
           'allowedEmails',
           'serverSyncedAt'
         ])
-        && data.products is list
-        && data.products.size() <= 2500
+        && (!('products' in data) || (data.products is list && data.products.size() <= 2500))
         && data.sales is list
         && data.sales.size() <= 600
         && data.cash is map
@@ -180,9 +178,7 @@ service cloud.firestore {
           'lowStockThreshold',
           'unitType',
           'updatedAt',
-          'ownerUid',
-          'createdAt',
-          'updatedAtServer'
+          'ownerUid'
         ])
         && data.keys().hasOnly([
           'id',
@@ -196,6 +192,7 @@ service cloud.firestore {
           'stock',
           'lowStockThreshold',
           'unitType',
+          'imageUrl',
           'image',
           'color',
           'taxExempt',
@@ -237,7 +234,8 @@ service cloud.firestore {
         && data.lowStockThreshold is number
         && data.lowStockThreshold >= 0
         && data.unitType in ['piece', 'kg', 'gram', 'liter', 'box']
-        && (!('image' in data) || (data.image is string && data.image.size() <= 260000))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && !data.imageUrl.matches('^data:.*')))
+        && (!('image' in data) || (data.image is string && data.image.size() <= 2048 && !data.image.matches('^data:.*')))
         && (!('color' in data) || (data.color is string && data.color.size() <= 32))
         && (!('taxExempt' in data) || data.taxExempt is bool)
         && (!('hasVariants' in data) || data.hasVariants is bool)
@@ -254,11 +252,10 @@ service cloud.firestore {
         && (!('wholesaleMinQty' in data) || (data.wholesaleMinQty is number && data.wholesaleMinQty >= 0))
         && (!('wholesalePrice' in data) || (data.wholesalePrice is number && data.wholesalePrice >= 0))
         && (!('needsPriceSetup' in data) || data.needsPriceSetup is bool)
-        && data.updatedAt is number
-        && data.updatedAt >= 0
+        && (data.updatedAt is timestamp || (data.updatedAt is number && data.updatedAt >= 0))
         && isValidId(data.ownerUid)
-        && data.createdAt is timestamp
-        && data.updatedAtServer is timestamp;
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('updatedAtServer' in data) || data.updatedAtServer is timestamp);
     }
 
     function isValidInvoiceFile(data) {
@@ -548,9 +545,10 @@ service cloud.firestore {
           );
 
         allow list: if isVerifiedUser()
+          && isValidStoreDocId(docId)
           && (
-            existing().ownerUid == request.auth.uid
-            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+            (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+            || existing().ownerUid == request.auth.uid
           );
 
         allow create: if isVerifiedUser()
@@ -561,8 +559,8 @@ service cloud.firestore {
           && isValidStoreProduct(incoming())
           && incoming().id == productId
           && incoming().ownerUid == storeParent(docId).ownerUid
-          && incoming().createdAt == request.time
-          && incoming().updatedAtServer == request.time;
+          && (!('createdAt' in incoming()) || incoming().createdAt == request.time)
+          && incoming().updatedAt == request.time;
 
         allow update: if isVerifiedUser()
           && isValidStoreDocId(docId)
@@ -572,8 +570,8 @@ service cloud.firestore {
           && isValidStoreProduct(incoming())
           && incoming().id == existing().id
           && incoming().ownerUid == existing().ownerUid
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAtServer == request.time
+          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+          && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
             'nameEn',
@@ -585,6 +583,7 @@ service cloud.firestore {
             'stock',
             'lowStockThreshold',
             'unitType',
+            'imageUrl',
             'image',
             'color',
             'taxExempt',

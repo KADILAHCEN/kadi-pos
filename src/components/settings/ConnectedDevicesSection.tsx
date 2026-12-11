@@ -181,8 +181,8 @@ export const ConnectedDevicesSection: React.FC = () => {
       : 'Offline (Local Mode) ⚠️'
     : hasSyncError
     ? isAr
-      ? 'خطأ في صلاحيات أو مزامنة السحابة ⚠️'
-      : 'Cloud Sync Error ⚠️'
+      ? `توقف المزامنة: ${formatFriendlySyncError(cloudSyncState.lastError, true) || 'خطأ في الاتصال بـ Firestore'} ⚠️`
+      : `Sync Error: ${formatFriendlySyncError(cloudSyncState.lastError, false) || 'Firestore sync error'} ⚠️`
     : isAr
     ? 'غير متصل بحساب Google ⚠️'
     : 'Google Sign-In Required ⚠️';
@@ -495,7 +495,10 @@ export const ConnectedDevicesSection: React.FC = () => {
           }`}
         >
           <span>{isAr ? '3. حالة المزامنة' : '3. Cloud Sync'}</span>
-          <span>
+          <span
+            className="truncate max-w-[180px]"
+            title={hasSyncError ? formatFriendlySyncError(cloudSyncState.lastError, isAr) : ''}
+          >
             {cloudSyncState.status === 'syncing'
               ? isAr
                 ? 'جاري الرفع...'
@@ -505,9 +508,8 @@ export const ConnectedDevicesSection: React.FC = () => {
                 ? 'متزامن لحظياً ✅'
                 : 'Live ✅'
               : hasSyncError
-              ? isAr
-                ? 'متوقف (خطأ) ⚠️'
-                : 'Error ⚠️'
+              ? formatFriendlySyncError(cloudSyncState.lastError, isAr) ||
+                (isAr ? 'خطأ غير معروف في المزامنة' : 'Unknown sync error')
               : isAr
               ? 'في الانتظار'
               : 'Standby'}

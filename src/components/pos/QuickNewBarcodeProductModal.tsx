@@ -30,7 +30,9 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
   onClose,
   onProductSaved
 }) => {
-  const { categories, addProduct, currencySymbol, settings, language, isOnline } = usePos();
+  const { categories, addProductAndSync, updateProductAndSync, cloudSyncState, currencySymbol, settings, language, isOnline } = usePos();
+  const [isSaving, setIsSaving] = useState(false);
+  const savedLocalIdRef = useRef<string | null>(null);
   const isAr = language === 'ar';
 
   const defaultCatId =
@@ -174,7 +176,7 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = name.trim();
     const cleanPrice = parseFloat(price);
@@ -199,7 +201,7 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
     const parsedStock = Number.isFinite(rawStockNum) && rawStockNum >= 0 ? rawStockNum : 0;
     const cleanCode = scannedBarcode.trim();
 
-    const result = addProduct({
+    const payload = {
       name: cleanName,
       nameEn: nameEn.trim() || cleanName,
       sku: cleanCode.length > 0 ? `BC-${cleanCode.slice(-6)}` : `SKU-${Date.now().toString().slice(-5)}`,
@@ -215,32 +217,58 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
         (foundImageUrl ? getMemoryCachedProductImage(undefined, foundImageUrl) || foundImageUrl : '') ||
         '',
       hasVariants: false
-    });
+    };
 
-    if (!result.success || !result.product) {
-      setErrorMsg(
-        result.message ||
-          (isAr ? 'تعذر حفظ السلعة، تحقق من الباركود' : 'Could not save product')
-      );
-      return;
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      const result = savedLocalIdRef.current
+        ? await updateProductAndSync(savedLocalIdRef.current, payload)
+        : await addProductAndSync(payload);
+
+      if (!result.success || !result.product) {
+        const msg =
+          'message' in result && typeof result.message === 'string' ? result.message : undefined;
+        setErrorMsg(
+          msg ||
+            result.error ||
+            (isAr ? 'تعذر حفظ السلعة، تحقق من الباركود' : 'Could not save product')
+        );
+        return;
+      }
+
+      savedLocalIdRef.current = result.product.id;
+
+      if (finalCost > 0 && cleanPrice <= finalCost) {
+        recordPriceAlert({
+          productId: result.product.id,
+          productName: result.product.name,
+          costPrice: finalCost,
+          sellPrice: Number(cleanPrice.toFixed(2)),
+          type: cleanPrice < finalCost ? 'loss' : 'zero_profit'
+        });
+      }
+
+      if (isOnline && cloudSyncState.isSignedIn && !result.cloudSynced) {
+        playSound('error');
+        setErrorMsg(
+          isAr
+            ? `تحفظات محلياً فقط — فشل الحفظ في Firestore: ${result.error || 'خطأ غير معروف'}`
+            : `Kept locally only — Firestore save failed: ${result.error || 'Unknown error'}`
+        );
+        return;
+      }
+
+      if (settings.bluetoothSoundFeedback !== false) {
+        playSound('beep');
+      }
+
+      onProductSaved(result.product);
+      savedLocalIdRef.current = null;
+      onClose();
+    } finally {
+      setIsSaving(false);
     }
-
-    if (finalCost > 0 && cleanPrice <= finalCost) {
-      recordPriceAlert({
-        productId: result.product.id,
-        productName: result.product.name,
-        costPrice: finalCost,
-        sellPrice: Number(cleanPrice.toFixed(2)),
-        type: cleanPrice < finalCost ? 'loss' : 'zero_profit'
-      });
-    }
-
-    if (settings.bluetoothSoundFeedback !== false) {
-      playSound('beep');
-    }
-
-    onProductSaved(result.product);
-    onClose();
   };
 
   return (
@@ -528,9 +556,10 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black flex items-center gap-2 shadow-sm transition-colors"
+              disabled={isSaving}
+              className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black flex items-center gap-2 shadow-sm transition-colors"
             >
-              <CheckCircle2 className="w-4 h-4" />
+              {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
               <span>
                 {sourceContext === 'pos'
                   ? isAr

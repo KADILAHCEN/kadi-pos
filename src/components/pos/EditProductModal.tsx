@@ -63,7 +63,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   isOpen,
   onClose
 }) => {
-  const { products, categories, updateProduct, currencySymbol, language, settings, isOnline } = usePos();
+  const { products, categories, updateProductAndSync, cloudSyncState, currencySymbol, language, settings, isOnline } = usePos();
+  const [isSaving, setIsSaving] = useState(false);
   const t = getT(language);
   const isAr = language === 'ar';
   const isFr = language === 'fr';
@@ -306,6 +307,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     setEditFormError(null);
     if (!name.trim()) return;
     if (duplicateOtherProduct) {
@@ -364,29 +366,49 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       wholesalePrice: parsedWsPrice > 0 ? parsedWsPrice : undefined
     };
 
-    const serverValidation = await validateProductWithBackend(updatedPayload);
-    if (!serverValidation.ok) {
-      setEditFormError(serverValidation.error || 'بيانات المنتج غير صالحة');
-      playSound('error');
-      return;
+    setIsSaving(true);
+    try {
+      const serverValidation = await validateProductWithBackend(updatedPayload);
+      if (!serverValidation.ok) {
+        setEditFormError(serverValidation.error || 'بيانات المنتج غير صالحة');
+        playSound('error');
+        return;
+      }
+
+      const res = await updateProductAndSync(product.id, updatedPayload);
+      if (!res.success) {
+        setEditFormError(res.error || 'تعذر حفظ التعديلات');
+        playSound('error');
+        return;
+      }
+
+      if (nextCost > 0 && nextPrice <= nextCost) {
+        recordPriceAlert({
+          productId: product.id,
+          productName: name.trim(),
+          costPrice: nextCost,
+          sellPrice: nextPrice,
+          type: nextPrice < nextCost ? 'loss' : 'zero_profit'
+        });
+      } else if (nextPrice > nextCost) {
+        markPriceAlertFixed(product.id);
+      }
+
+      if (isOnline && cloudSyncState.isSignedIn && !res.cloudSynced) {
+        setEditFormError(
+          isAr
+            ? `حفظ محلياً فقط — فشل الحفظ في Firestore: ${res.error || 'خطأ غير معروف'}`
+            : `Kept locally only — Firestore save failed: ${res.error || 'Unknown error'}`
+        );
+        playSound('error');
+        return;
+      }
+
+      playSound('success');
+      onClose();
+    } finally {
+      setIsSaving(false);
     }
-
-    updateProduct(product.id, updatedPayload);
-
-    if (nextCost > 0 && nextPrice <= nextCost) {
-      recordPriceAlert({
-        productId: product.id,
-        productName: name.trim(),
-        costPrice: nextCost,
-        sellPrice: nextPrice,
-        type: nextPrice < nextCost ? 'loss' : 'zero_profit'
-      });
-    } else if (nextPrice > nextCost) {
-      markPriceAlertFixed(product.id);
-    }
-
-    playSound('success');
-    onClose();
   };
 
   const profit = price - costPrice;
@@ -1194,11 +1216,19 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={costPrice > 0 && price + 0.0001 < costPrice}
+                disabled={isSaving || (costPrice > 0 && price + 0.0001 < costPrice)}
                 className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-extrabold shadow-sm hover:shadow transition-all flex items-center gap-2 active:scale-95"
               >
-                <Check className="w-4 h-4 stroke-[3]" />
-                <span>{isAr ? 'حفظ التعديلات' : 'Save Changes'}</span>
+                {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4 stroke-[3]" />}
+                <span>
+                  {isSaving
+                    ? isAr
+                      ? 'جاري الحفظ...'
+                      : 'Saving...'
+                    : isAr
+                    ? 'حفظ التعديلات'
+                    : 'Save Changes'}
+                </span>
               </button>
             </div>
           </div>
