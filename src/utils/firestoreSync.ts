@@ -45,7 +45,10 @@ import {
   runWithTimeout
 } from '../firebase';
 import { safeLocalStorageSet } from './storage';
-import { uploadProductImageToStorage } from './imageUtils';
+import {
+  compressImageToFirestoreBase64,
+  MAX_FIRESTORE_BASE64_LIMIT_BYTES
+} from './imageUtils';
 import { RemiseBoxData, RemiseHistoryEntry, RemiseWallet } from './remiseVault';
 import { isSyntheticOrDemoProduct, mergeProductTombstones } from './defaultProductsCleanup';
 
@@ -273,11 +276,6 @@ export function formatFriendlySyncError(rawError: string | null | undefined, isA
     return isAr
       ? `انتهت مهلة الاتصال بـ Firestore (10 ثوانٍ)${detailSuffix}: ${rawShort}`
       : `Firestore request timed out (10s)${detailSuffix}: ${rawShort}`;
-  }
-  if (lower.includes('storage/')) {
-    return isAr
-      ? `تعذر رفع الصورة إلى Firebase Storage${detailSuffix}: ${rawShort}`
-      : `Firebase Storage upload failed${detailSuffix}: ${rawShort}`;
   }
   if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network')) {
     return isAr
@@ -2269,6 +2267,16 @@ function isRemoteHttpUrl(val?: string | null): val is string {
   return /^https?:\/\//i.test(trimmed) && trimmed.length <= 2048;
 }
 
+function isValidFirestoreImageBase64(val?: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed.length < MAX_FIRESTORE_BASE64_LIMIT_BYTES &&
+    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
+  );
+}
+
 function parseTimestampMillis(rawValue: unknown, fallbackMs = Date.now()): number {
   if (typeof rawValue === 'number' && Number.isFinite(rawValue)) return rawValue;
   if (
@@ -2291,7 +2299,7 @@ function parseTimestampMillis(rawValue: unknown, fallbackMs = Date.now()): numbe
 export function buildProductPlainFields(
   product: Product,
   ownerUid: string,
-  resolvedImageUrl?: string
+  resolvedImageSource?: string
 ): Record<string, unknown> {
   const safeId = normalizeProductDocId(product.id);
   const safeStr = (val: unknown, maxLen: number): string =>
@@ -2306,9 +2314,17 @@ export function buildProductPlainFields(
   const safeCategoryId = safeStr(product.categoryId, 128) || 'cat-oils-grains';
   const safeUnitType = VALID_UNIT_TYPES.has(product.unitType) ? product.unitType : 'piece';
 
-  // Strictly store ONLY remote imageUrl in Firestore — NEVER store base64 data URIs or blob URLs
-  const finalUrl = isRemoteHttpUrl(resolvedImageUrl)
-    ? resolvedImageUrl.trim().slice(0, 2048)
+  // Store compressed Base64 (< 300KB) in imageBase64, and optional HTTPS URL in imageUrl/image (no Firebase Storage)
+  const finalBase64 = isValidFirestoreImageBase64(resolvedImageSource)
+    ? resolvedImageSource.trim()
+    : isValidFirestoreImageBase64(product.imageBase64)
+    ? product.imageBase64.trim()
+    : isValidFirestoreImageBase64(product.image)
+    ? product.image.trim()
+    : '';
+
+  const finalUrl = isRemoteHttpUrl(resolvedImageSource)
+    ? resolvedImageSource.trim().slice(0, 2048)
     : isRemoteHttpUrl(product.imageUrl)
     ? product.imageUrl.trim().slice(0, 2048)
     : isRemoteHttpUrl(product.image)
@@ -2368,6 +2384,7 @@ export function buildProductPlainFields(
     stock: safeNum(product.stock, 0),
     lowStockThreshold: safeNum(product.lowStockThreshold, 5),
     unitType: safeUnitType,
+    imageBase64: finalBase64,
     imageUrl: finalUrl,
     image: finalUrl,
     color: safeStr(product.color, 32),
@@ -2400,12 +2417,18 @@ function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): 
   const rawUnit = typeof raw.unitType === 'string' ? raw.unitType : 'piece';
   const unitType = (VALID_UNIT_TYPES.has(rawUnit) ? rawUnit : 'piece') as Product['unitType'];
 
+  const imageBase64 = isValidFirestoreImageBase64(raw.imageBase64)
+    ? raw.imageBase64.trim()
+    : undefined;
+
   const remoteImageUrl =
     isRemoteHttpUrl(raw.imageUrl as string)
       ? (raw.imageUrl as string).trim()
       : isRemoteHttpUrl(raw.image as string)
       ? (raw.image as string).trim()
       : undefined;
+
+  const displayImg = imageBase64 || remoteImageUrl;
 
   const updatedMs = Math.max(
     parseTimestampMillis(raw.updatedAt, 0),
@@ -2425,7 +2448,9 @@ function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): 
     stock: Math.max(0, Number(raw.stock) || 0),
     lowStockThreshold: Math.max(0, Number(raw.lowStockThreshold) || 5),
     unitType,
-    ...(remoteImageUrl ? { imageUrl: remoteImageUrl, image: remoteImageUrl } : {}),
+    ...(imageBase64 ? { imageBase64 } : {}),
+    ...(remoteImageUrl ? { imageUrl: remoteImageUrl } : {}),
+    ...(displayImg ? { image: displayImg } : {}),
     ...(typeof raw.color === 'string' && raw.color ? { color: raw.color } : {}),
     ...(typeof raw.taxExempt === 'boolean' ? { taxExempt: raw.taxExempt } : {}),
     ...(typeof raw.hasVariants === 'boolean' ? { hasVariants: raw.hasVariants } : {}),
@@ -2658,7 +2683,7 @@ export async function saveProductToFirestorePrimary(params: {
   deviceName: string;
   cashierName: string;
   timeoutMs?: number;
-}): Promise<{ storeDocId: string; productId: string; imageUrl?: string }> {
+}): Promise<{ storeDocId: string; productId: string; imageBase64?: string; imageUrl?: string }> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new Error('unavailable: لا يوجد اتصال بالإنترنت');
   }
@@ -2679,38 +2704,38 @@ export async function saveProductToFirestorePrimary(params: {
   const targetPath = `${FIRESTORE_COLLECTION}/${ensured.storeDocId}/products/${safeId}`;
   const productRef = doc(db, FIRESTORE_COLLECTION, ensured.storeDocId, 'products', safeId);
 
-  // Never store base64 image in Firestore — upload compressed image (max 800px, <=200KB) to Firebase Storage first,
-  // or strip base64 cleanly if upload fails so product data still saves to Firestore.
+  // Compress product image to < 300KB Base64 stored directly in Firestore (`imageBase64`), without Firebase Storage
+  let resolvedImageBase64 = isValidFirestoreImageBase64(params.product.imageBase64)
+    ? params.product.imageBase64.trim()
+    : '';
   let resolvedImageUrl = isRemoteHttpUrl(params.product.imageUrl)
     ? params.product.imageUrl.trim()
     : '';
-  const candidateImage = params.product.imageUrl || params.product.image;
+  const candidateImage = (params.product.imageBase64 || params.product.image || params.product.imageUrl || '').trim();
+
   if (candidateImage) {
-    if (isRemoteHttpUrl(candidateImage)) {
-      resolvedImageUrl = candidateImage.trim();
-    } else {
-      try {
-        resolvedImageUrl = await uploadProductImageToStorage({
-          storeId: ensured.storeDocId,
-          productId: safeId,
-          imageSource: candidateImage,
-          timeoutMs
-        });
-      } catch (storageErr) {
-        console.error(
-          'Firebase Storage upload failed — stripping base64 before saving product to Firestore:',
-          storageErr
-        );
-        resolvedImageUrl = '';
+    try {
+      const compressed = await compressImageToFirestoreBase64(candidateImage);
+      if (isValidFirestoreImageBase64(compressed)) {
+        resolvedImageBase64 = compressed;
+      } else if (isRemoteHttpUrl(candidateImage)) {
+        resolvedImageUrl = candidateImage;
+      }
+    } catch (compressErr) {
+      console.error('Image compression for Firestore failed:', compressErr);
+      if (isRemoteHttpUrl(candidateImage)) {
+        resolvedImageUrl = candidateImage;
       }
     }
   }
+
+  const resolvedImageSource = resolvedImageBase64 || resolvedImageUrl;
 
   try {
     const plain = buildProductPlainFields(
       { ...params.product, id: safeId },
       ensured.ownerUid,
-      resolvedImageUrl
+      resolvedImageSource
     );
 
     const payload: Record<string, unknown> = {
@@ -2728,6 +2753,7 @@ export async function saveProductToFirestorePrimary(params: {
     return {
       storeDocId: ensured.storeDocId,
       productId: safeId,
+      ...(resolvedImageBase64 ? { imageBase64: resolvedImageBase64 } : {}),
       ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {})
     };
   } catch (err) {
@@ -2765,24 +2791,21 @@ export async function syncProductsBatchToFirestore(params: {
       .filter((p) => !isSyntheticOrDemoProduct(p))
       .slice(0, 2500);
 
-    // Upload any pending base64/blob images to Firebase Storage first (never store base64 in Firestore)
+    // Compress any inline images to < 300KB Base64 directly for Firestore (no Firebase Storage)
     for (const p of filtered) {
-      const safeId = normalizeProductDocId(p.id);
-      const src = p.imageUrl || p.image;
-      if (src && !isRemoteHttpUrl(src)) {
-        try {
-          const url = await uploadProductImageToStorage({
-            storeId: ensured.storeDocId,
-            productId: safeId,
-            imageSource: src,
-            timeoutMs: 10_000
-          });
-          if (url) uploadedUrls[p.id] = url;
-        } catch {
-          // Skip broken/offline photo upload during bulk migration while still saving product metadata cleanly without base64
+      const src = (p.imageBase64 || p.image || p.imageUrl || '').trim();
+      if (!src) continue;
+      try {
+        const compressed = await compressImageToFirestoreBase64(src);
+        if (isValidFirestoreImageBase64(compressed)) {
+          uploadedUrls[p.id] = compressed;
+        } else if (isRemoteHttpUrl(src)) {
+          uploadedUrls[p.id] = src;
         }
-      } else if (isRemoteHttpUrl(src)) {
-        uploadedUrls[p.id] = src.trim();
+      } catch {
+        if (isRemoteHttpUrl(src)) {
+          uploadedUrls[p.id] = src;
+        }
       }
     }
 

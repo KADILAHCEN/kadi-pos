@@ -252,15 +252,20 @@
           "maxLength": 16,
           "description": "Unit of measure."
         },
+        "imageBase64": {
+          "type": "string",
+          "maxLength": 307200,
+          "description": "Compressed JPEG/WebP/PNG Base64 data URI (< 300KB) stored directly in Firestore."
+        },
         "imageUrl": {
           "type": "string",
           "maxLength": 2048,
-          "description": "Firebase Storage HTTPS download URL for compressed product photo (never base64)."
+          "description": "Optional external HTTPS image URL."
         },
         "image": {
           "type": "string",
           "maxLength": 2048,
-          "description": "Optional HTTPS image URL mirror (never base64 data URI)."
+          "description": "Optional external HTTPS image URL mirror."
         },
         "color": {
           "type": "string",
@@ -589,8 +594,8 @@
         },
         "storeImage": {
           "type": "string",
-          "maxLength": 2048,
-          "description": "Optional compressed store photo HTTPS URL stored in Firebase Storage (never base64)."
+          "maxLength": 204800,
+          "description": "Optional compressed store photo Base64 data URI (< 200KB) or HTTPS URL."
         },
         "storeDescription": {
           "type": "string",
@@ -653,7 +658,7 @@
     },
     "PublicCatalogProduct": {
       "title": "PublicCatalogProduct",
-      "description": "Single published storefront product document under /public_catalog/{catalogId}/products/{productId} with a 400x400 JPEG image stored in Firebase Storage (HTTPS URL only).",
+      "description": "Single published storefront product document under /public_catalog/{catalogId}/products/{productId} with compressed imageBase64 (< 300KB) stored directly in Firestore.",
       "type": "object",
       "properties": {
         "id": {
@@ -693,15 +698,20 @@
           "enum": ["piece", "kg", "gram", "liter", "box"],
           "description": "Unit type."
         },
+        "imageBase64": {
+          "type": "string",
+          "maxLength": 307200,
+          "description": "Compressed JPEG/WebP/PNG Base64 data URI (< 300KB) stored directly in Firestore."
+        },
         "imageUrl": {
           "type": "string",
           "maxLength": 2048,
-          "description": "Firebase Storage HTTPS URL of compressed 400x400 product image."
+          "description": "Optional external HTTPS URL of product image."
         },
         "image": {
           "type": "string",
           "maxLength": 2048,
-          "description": "Alias HTTPS URL of compressed 400x400 product image."
+          "description": "Optional external HTTPS URL alias of product image."
         },
         "color": {
           "type": "string",

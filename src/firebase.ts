@@ -19,7 +19,6 @@ import {
   doc,
   getDocFromServer
 } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 
 let appInstance: FirebaseApp | null = null;
@@ -50,7 +49,6 @@ function createFirestoreClient(firebaseApp: FirebaseApp): Firestore {
 export const app = getFirebaseApp();
 export const db = createFirestoreClient(app);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
 void setPersistence(auth, browserLocalPersistence).catch(() => {});
 export const activeFirebaseConfig = firebaseConfig;
 

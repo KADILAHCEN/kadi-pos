@@ -191,6 +191,7 @@ service cloud.firestore {
           'stock',
           'lowStockThreshold',
           'unitType',
+          'imageBase64',
           'imageUrl',
           'image',
           'color',
@@ -233,6 +234,7 @@ service cloud.firestore {
         && data.lowStockThreshold is number
         && data.lowStockThreshold >= 0
         && data.unitType in ['piece', 'kg', 'gram', 'liter', 'box']
+        && (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() < 307200 && (data.imageBase64 == '' || data.imageBase64.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && !data.imageUrl.matches('^data:.*')))
         && (!('image' in data) || (data.image is string && data.image.size() <= 2048 && !data.image.matches('^data:.*')))
         && (!('color' in data) || (data.color is string && data.color.size() <= 32))
@@ -589,6 +591,7 @@ service cloud.firestore {
             'stock',
             'lowStockThreshold',
             'unitType',
+            'imageBase64',
             'imageUrl',
             'image',
             'color',
@@ -689,7 +692,7 @@ service cloud.firestore {
         && data.storeName.size() <= 160
         && (!('storeAddress' in data) || (data.storeAddress is string && data.storeAddress.size() <= 240))
         && (!('storePhone' in data) || (data.storePhone is string && data.storePhone.size() <= 40))
-        && (!('storeImage' in data) || (data.storeImage is string && data.storeImage.size() <= 2048 && !data.storeImage.matches('^data:.*')))
+        && (!('storeImage' in data) || (data.storeImage is string && data.storeImage.size() < 204800))
         && (!('storeDescription' in data) || (data.storeDescription is string && data.storeDescription.size() <= 500))
         && data.currency is string
         && data.currency.size() > 0
@@ -729,6 +732,7 @@ service cloud.firestore {
           'price',
           'stock',
           'unitType',
+          'imageBase64',
           'imageUrl',
           'image',
           'color',
@@ -751,6 +755,7 @@ service cloud.firestore {
         && data.stock is number
         && data.stock >= 0
         && data.unitType in ['piece', 'kg', 'gram', 'liter', 'box']
+        && (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() < 307200 && (data.imageBase64 == '' || data.imageBase64.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && !data.imageUrl.matches('^data:.*')))
         && (!('image' in data) || (data.image is string && data.image.size() <= 2048 && !data.image.matches('^data:.*')))
         && (!('color' in data) || (data.color is string && data.color.size() <= 32))
@@ -872,7 +877,7 @@ service cloud.firestore {
       allow delete: if canWritePublicStore(storeId)
         && isValidId(storeId);
 
-      // Single-product documents published one-by-one with 400x400 Firebase Storage URLs
+      // Single-product documents published one-by-one with compressed <300KB imageBase64 in Firestore
       match /products/{productId} {
         allow get: if isValidId(storeId) && isValidId(productId);
 
@@ -904,6 +909,7 @@ service cloud.firestore {
             'price',
             'stock',
             'unitType',
+            'imageBase64',
             'imageUrl',
             'image',
             'color',
@@ -920,6 +926,7 @@ service cloud.firestore {
             'price',
             'stock',
             'unitType',
+            'imageBase64',
             'imageUrl',
             'image',
             'color',

@@ -1869,7 +1869,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const pushSingleProductToFirestorePrimaryRef = useRef<
-    (product: Product) => Promise<{ cloudSynced: boolean; imageUrl?: string; error?: string }>
+    (product: Product) => Promise<{ cloudSynced: boolean; imageBase64?: string; imageUrl?: string; error?: string }>
   >(async () => ({ cloudSynced: false }));
   const pushMultipleProductsToFirestorePrimaryRef = useRef<
     (prods: Product[]) => Promise<{ cloudSynced: boolean; savedCount: number; error?: string }>
@@ -2505,10 +2505,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const latestProd =
       latestProductsRef.current.find((p) => p.id === localRes.product!.id) || localRes.product;
+    const syncedDisplayImg = pushRes.imageBase64 || pushRes.imageUrl;
     return {
       success: true,
-      product: pushRes.imageUrl
-        ? { ...latestProd, imageUrl: pushRes.imageUrl, image: pushRes.imageUrl }
+      product: syncedDisplayImg
+        ? {
+            ...latestProd,
+            ...(pushRes.imageBase64 ? { imageBase64: pushRes.imageBase64 } : {}),
+            ...(pushRes.imageUrl ? { imageUrl: pushRes.imageUrl } : {}),
+            image: syncedDisplayImg
+          }
         : latestProd,
       updatedExisting: localRes.updatedExisting,
       duplicateBarcodeMessage: localRes.duplicateBarcodeMessage,
@@ -2667,11 +2673,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     const latestProd = latestProductsRef.current.find((p) => p.id === id) || updatedProd;
+    const syncedDisplayImg = pushRes.imageBase64 || pushRes.imageUrl;
     return {
       success: true,
       cloudSynced: true,
-      product: pushRes.imageUrl
-        ? { ...latestProd, imageUrl: pushRes.imageUrl, image: pushRes.imageUrl }
+      product: syncedDisplayImg
+        ? {
+            ...latestProd,
+            ...(pushRes.imageBase64 ? { imageBase64: pushRes.imageBase64 } : {}),
+            ...(pushRes.imageUrl ? { imageUrl: pushRes.imageUrl } : {}),
+            image: syncedDisplayImg
+          }
         : latestProd
     };
   };
@@ -10624,7 +10636,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     pushSingleProductToFirestorePrimaryRef.current = async (
       product: Product
-    ): Promise<{ cloudSynced: boolean; imageUrl?: string; error?: string }> => {
+    ): Promise<{ cloudSynced: boolean; imageBase64?: string; imageUrl?: string; error?: string }> => {
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
       if (!online) {
         enqueuePendingProductSyncId(product.id);
@@ -10647,15 +10659,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           timeoutMs: 10_000
         });
         setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        if (res.imageUrl) {
-          const uploadedUrl = res.imageUrl;
+        const resolvedCloudImg = res.imageBase64 || res.imageUrl;
+        if (resolvedCloudImg) {
           setProducts((prev) => {
             let modified = false;
             const next = prev.map((p) => {
               if (p.id !== product.id) return p;
-              if (p.imageUrl === uploadedUrl && p.image === uploadedUrl) return p;
+              if (
+                p.image === resolvedCloudImg &&
+                (!res.imageBase64 || p.imageBase64 === res.imageBase64) &&
+                (!res.imageUrl || p.imageUrl === res.imageUrl)
+              ) {
+                return p;
+              }
               modified = true;
-              const updatedP: Product = { ...p, imageUrl: uploadedUrl, image: uploadedUrl };
+              const updatedP: Product = {
+                ...p,
+                ...(res.imageBase64 ? { imageBase64: res.imageBase64 } : {}),
+                ...(res.imageUrl ? { imageUrl: res.imageUrl } : {}),
+                image: resolvedCloudImg
+              };
               prevItemSigsRef.current.products.set(
                 updatedP.id,
                 `${updatedP.name}|${updatedP.price}|${updatedP.costPrice}|${updatedP.stock}|${updatedP.lowStockThreshold}|${updatedP.barcode || ''}|${updatedP.categoryId || ''}|${updatedP.expiryDate || ''}|${updatedP.unitType || ''}|${updatedP.batches?.length || 0}|${updatedP.color || ''}|${getProductImageFingerprint(updatedP.image)}`
@@ -10671,7 +10694,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
         setCloudLastSyncedAtIso(new Date().toISOString());
         setCloudSyncError(null);
-        return { cloudSynced: true, imageUrl: res.imageUrl };
+        return { cloudSynced: true, imageBase64: res.imageBase64, imageUrl: res.imageUrl };
       } catch (err) {
         console.error('Firebase product save error:', err);
         enqueuePendingProductSyncId(product.id);
@@ -10715,10 +10738,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           setProducts((prev) => {
             let modified = false;
             const next = prev.map((p) => {
-              const url = res.uploadedUrls[p.id];
-              if (!url || (p.imageUrl === url && p.image === url)) return p;
+              const img = res.uploadedUrls[p.id];
+              if (!img || p.image === img) return p;
               modified = true;
-              const updatedP: Product = { ...p, imageUrl: url, image: url };
+              const updatedP: Product = {
+                ...p,
+                ...(img.startsWith('data:image/') ? { imageBase64: img } : { imageUrl: img }),
+                image: img
+              };
               prevItemSigsRef.current.products.set(
                 updatedP.id,
                 `${updatedP.name}|${updatedP.price}|${updatedP.costPrice}|${updatedP.stock}|${updatedP.lowStockThreshold}|${updatedP.barcode || ''}|${updatedP.categoryId || ''}|${updatedP.expiryDate || ''}|${updatedP.unitType || ''}|${updatedP.batches?.length || 0}|${updatedP.color || ''}|${getProductImageFingerprint(updatedP.image)}`
@@ -10792,10 +10819,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       // Update local image vault from Firestore product photos when newer/present
       const vaultEntries = combinedList
-        .filter((p) => Boolean(p && p.id && (p.imageUrl || p.image)))
+        .filter((p) => Boolean(p && p.id && (p.imageBase64 || p.imageUrl || p.image)))
         .map((p) => ({
           productId: p.id,
-          image: p.imageUrl || p.image,
+          image: p.imageBase64 || p.imageUrl || p.image,
           updatedAt: p.updatedAt || Date.now()
         }));
       if (vaultEntries.length > 0) {
@@ -10810,18 +10837,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
 
       const hydrated = hydrateProductsWithImageVault(combinedList, productImagesVaultRef.current).map(
-        (p) => (p.imageUrl && !p.image ? { ...p, image: p.imageUrl } : p)
+        (p) => ((p.imageBase64 || p.imageUrl) && !p.image ? { ...p, image: p.imageBase64 || p.imageUrl } : p)
       );
       const nextSig = JSON.stringify(
         hydrated.map(
           (p) =>
-            `${p.id}:${p.price}:${p.costPrice}:${p.stock}:${p.name}:${p.categoryId}:${p.barcode || ''}:${p.expiryDate || ''}:${getProductImageFingerprint(p.imageUrl || p.image)}:${p.updatedAt || 0}`
+            `${p.id}:${p.price}:${p.costPrice}:${p.stock}:${p.name}:${p.categoryId}:${p.barcode || ''}:${p.expiryDate || ''}:${getProductImageFingerprint(p.imageBase64 || p.imageUrl || p.image)}:${p.updatedAt || 0}`
         )
       );
       const curSig = JSON.stringify(
         latestProductsRef.current.map(
           (p) =>
-            `${p.id}:${p.price}:${p.costPrice}:${p.stock}:${p.name}:${p.categoryId}:${p.barcode || ''}:${p.expiryDate || ''}:${getProductImageFingerprint(p.imageUrl || p.image)}:${p.updatedAt || 0}`
+            `${p.id}:${p.price}:${p.costPrice}:${p.stock}:${p.name}:${p.categoryId}:${p.barcode || ''}:${p.expiryDate || ''}:${getProductImageFingerprint(p.imageBase64 || p.imageUrl || p.image)}:${p.updatedAt || 0}`
         )
       );
 

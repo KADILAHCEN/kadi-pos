@@ -22,12 +22,10 @@ const mockStore = vi.hoisted(() => {
   }
   return {
     docs: new Map<string, Record<string, unknown>>(),
-    storageUploads: new Map<string, { size: number; contentType?: string; url: string }>(),
     setDocCalls: [] as Array<{ path: string; data: Record<string, unknown>; options?: unknown }>,
     updateDocCalls: [] as Array<{ path: string; data: Record<string, unknown> }>,
     deleteDocCalls: [] as string[],
     failNextWriteForPath: null as string | null,
-    failNextStoragePath: null as string | null,
     hangNextWrite: false
   };
 });
@@ -175,38 +173,6 @@ vi.mock('firebase/firestore', () => ({
   onSnapshot: () => () => {}
 }));
 
-vi.mock('firebase/storage', () => ({
-  ref: (_storage: unknown, path: string) => ({ fullPath: path }),
-  uploadBytes: async (
-    storageRef: { fullPath: string },
-    blob: Blob,
-    meta?: { contentType?: string }
-  ) => {
-    if (mockStore.failNextStoragePath && storageRef.fullPath.includes(mockStore.failNextStoragePath)) {
-      mockStore.failNextStoragePath = null;
-      const err = new Error('User does not have permission to access this object.');
-      (err as Error & { code?: string }).code = 'storage/unauthorized';
-      throw err;
-    }
-    mockStore.storageUploads.set(storageRef.fullPath, {
-      size: blob.size,
-      contentType: meta?.contentType,
-      url: `https://firebasestorage.googleapis.com/v0/b/kadi-pos.firebasestorage.app/o/${encodeURIComponent(
-        storageRef.fullPath
-      )}?alt=media`
-    });
-    return { ref: storageRef };
-  },
-  getDownloadURL: async (storageRef: { fullPath: string }) => {
-    return (
-      mockStore.storageUploads.get(storageRef.fullPath)?.url ||
-      `https://firebasestorage.googleapis.com/v0/b/kadi-pos.firebasestorage.app/o/${encodeURIComponent(
-        storageRef.fullPath
-      )}?alt=media`
-    );
-  }
-}));
-
 vi.mock('../../firebase', () => ({
   db: {},
   auth: { currentUser: null },
@@ -248,7 +214,7 @@ vi.mock('../../firebase', () => ({
   }
 }));
 
-// Deterministic compression & Storage upload mock verifying 400x400 / 120KB constraints without DOM Canvas dependency in Node
+// Deterministic inline Base64 compression mock verifying 400x400 / <300KB constraints without DOM Canvas dependency in Node
 vi.mock('../imageUtils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../imageUtils')>();
   const mockCompress = async (source: Blob | File | string) => {
@@ -262,39 +228,29 @@ vi.mock('../imageUtils', async (importOriginal) => {
     ...actual,
     compressImageToMax800And200KBBlob: mockCompress,
     compressImageToMax400Blob: mockCompress,
-    uploadProductImageToStorage: async ({
-      storeId,
-      productId,
-      imageSource,
-      storagePathOverride
-    }: {
-      storeId: string;
-      productId: string;
-      imageSource?: string | Blob | File | null;
-      timeoutMs?: number;
-      storagePathOverride?: string;
-    }) => {
+    compressImageToFirestoreBase64: async (
+      imageSource?: string | Blob | File | null,
+      _maxDim = actual.MAX_FIRESTORE_IMAGE_DIM,
+      maxBase64Chars = actual.MAX_FIRESTORE_BASE64_BYTES
+    ) => {
       if (!imageSource) return '';
-      if (typeof imageSource === 'string' && /^https:\/\//i.test(imageSource.trim())) {
-        return imageSource.trim();
+      if (typeof imageSource === 'string') {
+        const trimmed = imageSource.trim();
+        if (!trimmed) return '';
+        if (/^https?:\/\//i.test(trimmed)) {
+          return '';
+        }
+        if (
+          /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(trimmed) &&
+          trimmed.length <= 160 * 1024
+        ) {
+          return trimmed;
+        }
+        const safeCap = Math.min(maxBase64Chars, actual.MAX_FIRESTORE_BASE64_LIMIT_BYTES - 1);
+        const compressedPayload = 'C'.repeat(Math.min(48_000, Math.max(1024, safeCap - 64)));
+        return `data:image/jpeg;base64,${compressedPayload}`;
       }
-      const compressed = await mockCompress(imageSource);
-      if (compressed.size > actual.MAX_STORAGE_IMAGE_BYTES) {
-        throw new Error('Compressed image exceeds Storage byte limit');
-      }
-      const safeStoreId = storeId.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const safeProductId = productId.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const storagePath = storagePathOverride
-        ? storagePathOverride.replace(/^\/+/, '')
-        : `stores/${safeStoreId}/products/${safeProductId}.jpg`;
-      const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
-      const { storage } = await import('../../firebase');
-      const fileRef = ref(storage, storagePath);
-      await uploadBytes(fileRef, compressed, {
-        contentType: 'image/jpeg',
-        cacheControl: 'public,max-age=31536000'
-      });
-      return await getDownloadURL(fileRef);
+      return `data:image/jpeg;base64,${'C'.repeat(8_000)}`;
     }
   };
 });
@@ -314,10 +270,10 @@ import {
   saveProductToFirestorePrimary
 } from '../firestoreSync';
 import {
-  MAX_STORAGE_IMAGE_DIM,
-  MAX_STORAGE_IMAGE_UPLOAD_BYTES,
-  MAX_STORAGE_IMAGE_WIDTH,
-  uploadProductImageToStorage
+  compressImageToFirestoreBase64,
+  MAX_FIRESTORE_BASE64_BYTES,
+  MAX_FIRESTORE_BASE64_LIMIT_BYTES,
+  MAX_FIRESTORE_IMAGE_DIM
 } from '../imageUtils';
 import { syncPublishedWebCatalog, syncSingleProductToWebCatalog } from '../webPublishSync';
 import { fetchPublicStorefrontCatalog } from '../../website/catalogService';
@@ -355,10 +311,9 @@ const baseSettings: StoreSettings = {
   managerPin: '0000'
 };
 
-describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', () => {
+describe('Kadi POS Subcollection, Inline <300KB Base64 Images, Copy Publish & Robust Sync', () => {
   beforeEach(() => {
     mockStore.docs.clear();
-    mockStore.storageUploads.clear();
     mockStore.setDocCalls.length = 0;
     mockStore.updateDocCalls.length = 0;
     mockStore.deleteDocCalls.length = 0;
@@ -368,9 +323,9 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     localStorage.clear();
   });
 
-  it('1. Saves 30 products one by one as individual subcollection docs with merge:true, Storage imageUrl (no base64), and updatedAt serverTimestamp()', async () => {
+  it('1. Saves 30 products one by one as individual subcollection docs with merge:true, <300KB imageBase64 (no Storage), and updatedAt serverTimestamp()', async () => {
     const storeId = 'store_owner-uid-123';
-    const fakeBase64Img = `data:image/jpeg;base64,${'A'.repeat(250_000)}`;
+    const oversizedBase64Img = `data:image/jpeg;base64,${'A'.repeat(420_000)}`;
 
     for (let i = 1; i <= 30; i++) {
       const product: Product = {
@@ -385,7 +340,7 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
         stock: 25,
         lowStockThreshold: 5,
         unitType: 'piece',
-        image: fakeBase64Img,
+        image: oversizedBase64Img,
         updatedAt: Date.now()
       };
 
@@ -399,22 +354,19 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
       });
 
       expect(saved.productId).toBe(`prod-${i}`);
-      expect(saved.imageUrl).toContain(`stores%2F${storeId}%2Fproducts%2Fprod-${i}.jpg`);
+      expect(saved.imageBase64).toMatch(/^data:image\/jpeg;base64,/);
+      expect(saved.imageBase64!.length).toBeLessThan(300 * 1024);
 
-      // Verify Storage upload respects <= 200KB and path stores/{storeId}/products/{productId}.jpg
-      const uploaded = mockStore.storageUploads.get(`stores/${storeId}/products/prod-${i}.jpg`);
-      expect(uploaded).toBeDefined();
-      expect(uploaded!.size).toBeLessThanOrEqual(200 * 1024);
-
-      // Verify Firestore doc NEVER contains base64 and uses merge: true + serverTimestamp()
+      // Verify Firestore doc stores compressed <300KB imageBase64 and uses merge: true + serverTimestamp()
       const call = mockStore.setDocCalls.find(
         (c) => c.path === `kadi_pos/${storeId}/products/prod-${i}`
       );
       expect(call).toBeDefined();
       expect(call!.options).toEqual({ merge: true });
       expect(call!.data.updatedAt).toEqual(SERVER_TS_SENTINEL);
-      expect(String(call!.data.imageUrl || '')).toMatch(/^https:\/\//);
-      expect(String(call!.data.image || '')).not.toContain('data:');
+      expect(String(call!.data.imageBase64 || '')).toMatch(/^data:image\/jpeg;base64,/);
+      expect(String(call!.data.imageBase64 || '').length).toBeLessThan(300 * 1024);
+      expect(call!.data.imageUrl).toBe('');
     }
 
     // All 30 products must remain intact on reload from Firestore subcollection
@@ -426,8 +378,8 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     for (let i = 1; i <= 30; i++) {
       const found = reloaded.find((p) => p.id === `prod-${i}`);
       expect(found).toBeDefined();
-      expect(found!.imageUrl).toMatch(/^https:\/\//);
-      expect(found!.image).toMatch(/^https:\/\//);
+      expect(found!.imageBase64).toMatch(/^data:image\/jpeg;base64,/);
+      expect(found!.image).toBe(found!.imageBase64);
     }
 
     // Parent store doc must NEVER receive a products array
@@ -499,13 +451,13 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     expect(migRes.migratedCount).toBe(2);
     expect(migRes.removedParentArray).toBe(true);
 
-    // Subcollection must have both migrated products and Storage image for legacy-1
+    // Subcollection must have both migrated products and <300KB imageBase64 for legacy-1
     const sub1 = mockStore.docs.get(`kadi_pos/${storeId}/products/legacy-1`);
     const sub2 = mockStore.docs.get(`kadi_pos/${storeId}/products/legacy-2`);
     expect(sub1).toBeDefined();
     expect(sub2).toBeDefined();
-    expect(String(sub1!.imageUrl)).toMatch(/^https:\/\//);
-    expect(String(sub1!.image || '')).not.toContain('data:');
+    expect(String(sub1!.imageBase64)).toMatch(/^data:image\//);
+    expect(String(sub1!.imageBase64).length).toBeLessThan(300 * 1024);
 
     // Parent doc must no longer have `products`, while store settings remain intact
     const parentAfter = mockStore.docs.get(`kadi_pos/${storeId}`);
@@ -554,7 +506,8 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     expect('products' in parentAfterPush!).toBe(false);
   });
 
-  it('3. Never saves base64 images or null/undefined fields in Firestore and uploads to Storage stores/{storeId}/products/{productId}.jpg', async () => {
+  it('3. Compresses images strictly <300KB into imageBase64, strips null/undefined fields, and avoids Firebase Storage', async () => {
+    const sampleDataUri = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD=';
     const plain = buildProductPlainFields(
       {
         id: 'p-img',
@@ -568,12 +521,13 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
         stock: 10,
         lowStockThreshold: 2,
         unitType: 'piece',
-        image: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD',
+        image: sampleDataUri,
         scalePlu: undefined,
         expiryDate: undefined
       },
       mockUser.uid
     );
+    expect(plain.imageBase64).toBe(sampleDataUri);
     expect(plain.image).toBe('');
     expect(plain.imageUrl).toBe('');
     expect(plain.scalePlu).toBe('');
@@ -584,16 +538,13 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
       expect(v, `Field ${k} must not be null`).not.toBeNull();
     }
 
-    const uploadedUrl = await uploadProductImageToStorage({
-      storeId: 'store_abc',
-      productId: 'p-img',
-      imageSource: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD'
-    });
-    expect(uploadedUrl).toContain('stores%2Fstore_abc%2Fproducts%2Fp-img.jpg');
-    expect(mockStore.storageUploads.has('stores/store_abc/products/p-img.jpg')).toBe(true);
+    const oversized = `data:image/jpeg;base64,${'X'.repeat(450_000)}`;
+    const compressedBase64 = await compressImageToFirestoreBase64(oversized);
+    expect(compressedBase64).toMatch(/^data:image\/jpeg;base64,/);
+    expect(compressedBase64.length).toBeLessThan(300 * 1024);
   });
 
-  it('4. Website publish copies to public_catalog with setDoc merge:true, NEVER calls deleteDoc on app products, and keeps projectId as kadi-pos', async () => {
+  it('4. Website publish copies to public_catalog with setDoc merge:true and <300KB imageBase64, NEVER deletes app products, and keeps projectId as kadi-pos', async () => {
     expect(firebaseConfig.projectId).toBe('kadi-pos');
 
     const storeId = 'store_owner-uid-123';
@@ -624,8 +575,8 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
 
     const syncedAppProduct: Product = {
       ...appProduct,
-      imageUrl: saved.imageUrl,
-      image: saved.imageUrl
+      imageBase64: saved.imageBase64,
+      image: saved.imageBase64
     };
 
     const categories: Category[] = [{ id: 'cat-dairy', name: 'الحليب ومشتقاته', nameEn: 'Dairy' }];
@@ -641,7 +592,8 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
 
     expect(publishRes.cloudSynced).toBe(true);
     expect(publishRes.publishedProducts).toHaveLength(1);
-    expect(publishRes.publishedProducts[0].image).toMatch(/^https:\/\//);
+    expect(publishRes.publishedProducts[0].imageBase64).toMatch(/^data:image\/jpeg;base64,/);
+    expect(publishRes.publishedProducts[0].image).toBe(publishRes.publishedProducts[0].imageBase64);
 
     // App product in kadi_pos subcollection MUST still exist and deleteDoc must NEVER be called on it
     expect(mockStore.docs.has(`kadi_pos/${storeId}/products/prod-copy-1`)).toBe(true);
@@ -652,7 +604,7 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     // Legacy public_catalog/main cleanup attempted; app products untouched
     expect(mockStore.deleteDocCalls).toContain('public_catalog/main');
 
-    // public_catalog/storefront header & subcollection product doc written with merge:true and HTTPS URL
+    // public_catalog/storefront header & subcollection product doc written with merge:true and imageBase64 (<300KB)
     const headerCall = mockStore.setDocCalls.find((c) => c.path === 'public_catalog/storefront');
     expect(headerCall).toBeDefined();
     expect(headerCall!.options).toEqual({ merge: true });
@@ -664,8 +616,8 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     expect(subProdCall).toBeDefined();
     expect(subProdCall!.options).toEqual({ merge: true });
     expect(subProdCall!.data.isPublished).toBe(true);
-    expect(String(subProdCall!.data.imageUrl || '')).toMatch(/^https:\/\//);
-    expect(String(subProdCall!.data.image || '')).not.toContain('data:');
+    expect(String(subProdCall!.data.imageBase64 || '')).toMatch(/^data:image\/jpeg;base64,/);
+    expect(String(subProdCall!.data.imageBase64 || '').length).toBeLessThan(300 * 1024);
     expect(firebaseConfig.projectId).toBe('kadi-pos');
     expect(firebaseConfig.authDomain).toBe('kadi-pos.firebaseapp.com');
   });
@@ -799,10 +751,9 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     }
   });
 
-  it('7. Publishes single product "حمص بلدي" (15 DH) with 400x400 Storage image, deletes legacy public_catalog/main, and validates auth helpers', async () => {
-    // 1. Verify 400x400 Storage image bounds and auth account formatting
-    expect(MAX_STORAGE_IMAGE_DIM).toBe(400);
-    expect(MAX_STORAGE_IMAGE_WIDTH).toBe(400);
+  it('7. Publishes single product "حمص بلدي" (15 DH) with <300KB imageBase64, deletes legacy public_catalog/main, and validates auth helpers', async () => {
+    expect(MAX_FIRESTORE_IMAGE_DIM).toBe(400);
+    expect(MAX_FIRESTORE_BASE64_BYTES).toBeLessThan(MAX_FIRESTORE_BASE64_LIMIT_BYTES);
     expect(firebaseConfig.authDomain).toBe('kadi-pos.firebaseapp.com');
 
     expect(
@@ -823,8 +774,7 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
 
     expect(isCloudAuthenticatedUser({ uid: 'anon-1', isAnonymous: true, emailVerified: false } as User)).toBe(true);
 
-    // 2. Seed legacy public_catalog/main AND a legacy-shaped public_catalog/storefront doc
-    // (extra keys, data: storeImage, string createdAt, old products array) to ensure zero permission-denied
+    // Seed legacy public_catalog/main AND a legacy-shaped public_catalog/storefront doc
     mockStore.docs.set('public_catalog/main', {
       storeName: 'Old Monolithic Catalog',
       products: [{ id: 'stale', name: 'Old', price: 1 }],
@@ -854,13 +804,12 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
       stock: 25,
       lowStockThreshold: 5,
       unitType: 'kg',
-      image: `data:image/jpeg;base64,${'B'.repeat(240_000)}`,
+      image: `data:image/jpeg;base64,${'B'.repeat(420_000)}`,
       updatedAt: Date.now()
     };
 
     const categories: Category[] = [{ id: 'cat-grains', name: 'القطاني', nameEn: 'Grains' }];
 
-    // Leave auth.currentUser null so anonymous fallback auth is exercised automatically
     const singleRes = await syncSingleProductToWebCatalog({
       product: hummusProduct,
       allPublishedProducts: [hummusProduct],
@@ -875,25 +824,17 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     expect(singleRes.catalogId).toBe('storefront');
     expect(singleRes.publishedProduct.name).toBe('حمص بلدي');
     expect(singleRes.publishedProduct.price).toBe(15);
-    expect(singleRes.publishedProduct.image).toMatch(/^https:\/\//);
+    expect(singleRes.publishedProduct.imageBase64).toMatch(/^data:image\/jpeg;base64,/);
+    expect(singleRes.publishedProduct.imageBase64!.length).toBeLessThan(300 * 1024);
 
     // Legacy public_catalog/main MUST be deleted
     expect(mockStore.docs.has('public_catalog/main')).toBe(false);
     expect(mockStore.deleteDocCalls).toContain('public_catalog/main');
 
-    // Product image MUST live in Firebase Storage (not base64 in Firestore)
-    const storageEntry = mockStore.storageUploads.get(
-      'public_catalog/storefront/products/hummus-baladi.jpg'
-    );
-    expect(storageEntry).toBeDefined();
-    expect(storageEntry!.size).toBeLessThanOrEqual(120 * 1024);
-
-    // Header doc has NO monolithic products array, NO legacy zones, NO base64 storeImage, and valid serverTimestamp
     const headerDoc = mockStore.docs.get('public_catalog/storefront');
     expect(headerDoc).toBeDefined();
     expect(headerDoc!.products).toBeUndefined();
     expect(headerDoc!.zones).toBeUndefined();
-    expect(headerDoc!.storeImage).toBeUndefined();
     expect(headerDoc!.isPublished).toBe(true);
     expect(headerDoc!.ownerUid).toBe('anon-uid-999');
     expect(typeof (headerDoc!.createdAt as { toMillis?: unknown })?.toMillis).toBe('function');
@@ -903,8 +844,8 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     expect(prodDoc!.name).toBe('حمص بلدي');
     expect(prodDoc!.price).toBe(15);
     expect(prodDoc!.isPublished).toBe(true);
-    expect(String(prodDoc!.imageUrl || '')).toMatch(/^https:\/\//);
-    expect(String(prodDoc!.image || '')).not.toContain('data:');
+    expect(String(prodDoc!.imageBase64 || '')).toMatch(/^data:image\/jpeg;base64,/);
+    expect(String(prodDoc!.imageBase64 || '').length).toBeLessThan(300 * 1024);
 
     // Public storefront fetch merges header + subcollection products cleanly
     const fetchedCatalog = await fetchPublicStorefrontCatalog();
@@ -912,14 +853,14 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     expect(fetchedCatalog!.products).toHaveLength(1);
     expect(fetchedCatalog!.products[0].name).toBe('حمص بلدي');
     expect(fetchedCatalog!.products[0].price).toBe(15);
-    expect(fetchedCatalog!.products[0].image).toMatch(/^https:\/\//);
-    expect(fetchedCatalog!.products[0].imageUrl).toMatch(/^https:\/\//);
+    expect(fetchedCatalog!.products[0].imageBase64).toMatch(/^data:image\/jpeg;base64,/);
+    expect(fetchedCatalog!.products[0].image).toBe(fetchedCatalog!.products[0].imageBase64);
   });
 
-  it('8. Publishes "فرشاة أسنان sensodyne" with >500KB image compressed <500KB to Storage, stores downloadURL in imageUrl, supports Storage path fallback, and displays imageUrl in live website', async () => {
-    expect(MAX_STORAGE_IMAGE_UPLOAD_BYTES).toBeLessThan(500 * 1024);
+  it('8. Publishes "فرشاة أسنان sensodyne" with >500KB image compressed <300KB directly in Firestore imageBase64 (zero Firebase Storage) and displays on live website', async () => {
+    expect(MAX_FIRESTORE_BASE64_BYTES).toBeLessThan(300 * 1024);
 
-    // Simulate > 500KB raw image captured by merchant camera
+    // Simulate oversized > 500KB camera photo on POS product
     const oversizedBase64 = `data:image/jpeg;base64,${'S'.repeat(680_000)}`;
     const sensodyneProduct: Product = {
       id: 'sensodyne-brush',
@@ -939,8 +880,7 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
 
     const categories: Category[] = [{ id: 'cat-hygiene', name: 'العناية الشخصية', nameEn: 'Personal Care' }];
 
-    // First verify primary public_catalog Storage upload -> imageUrl in Firestore -> live storefront read
-    const resPrimary = await syncSingleProductToWebCatalog({
+    const res = await syncSingleProductToWebCatalog({
       product: sensodyneProduct,
       allPublishedProducts: [sensodyneProduct],
       categories,
@@ -949,56 +889,28 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
       currencySymbol: 'د.م'
     });
 
-    expect(resPrimary.cloudSynced).toBe(true);
-    expect(resPrimary.publishedProduct.imageUrl).toMatch(
-      /^https:\/\/firebasestorage\.googleapis\.com\//
-    );
-    expect(resPrimary.publishedProduct.image).toBe(resPrimary.publishedProduct.imageUrl);
+    expect(res.cloudSynced).toBe(true);
+    expect(res.error).toBeUndefined();
+    expect(res.publishedProduct.imageBase64).toMatch(/^data:image\/jpeg;base64,/);
+    expect(res.publishedProduct.imageBase64!.length).toBeLessThan(300 * 1024);
+    expect(res.publishedProduct.image).toBe(res.publishedProduct.imageBase64);
 
-    const primaryUpload = mockStore.storageUploads.get(
-      'public_catalog/storefront/products/sensodyne-brush.jpg'
-    );
-    expect(primaryUpload).toBeDefined();
-    expect(primaryUpload!.size).toBeLessThan(500 * 1024);
-
+    // Verify imageBase64 (< 300KB) is stored directly inside the Firestore product document
     const savedDoc = mockStore.docs.get('public_catalog/storefront/products/sensodyne-brush');
     expect(savedDoc).toBeDefined();
     expect(savedDoc!.name).toBe('فرشاة أسنان sensodyne');
-    expect(savedDoc!.imageUrl).toBe(primaryUpload!.url);
-    expect(savedDoc!.image).toBe(primaryUpload!.url);
+    expect(savedDoc!.price).toBe(35);
+    expect(String(savedDoc!.imageBase64 || '')).toMatch(/^data:image\/jpeg;base64,/);
+    expect(String(savedDoc!.imageBase64 || '').length).toBeLessThan(300 * 1024);
+    expect(savedDoc!.imageUrl).toBeUndefined();
 
-    // Live website reader MUST populate imageUrl (and image alias) so ProductImage displays it
+    // Live website catalog reader receives imageBase64 directly and sets display image without Storage
     const liveCatalog = await fetchPublicStorefrontCatalog('storefront');
     expect(liveCatalog).not.toBeNull();
     const liveSensodyne = liveCatalog!.products.find((p) => p.id === 'sensodyne-brush');
     expect(liveSensodyne).toBeDefined();
     expect(liveSensodyne!.name).toBe('فرشاة أسنان sensodyne');
-    expect(liveSensodyne!.imageUrl).toBe(primaryUpload!.url);
-    expect(liveSensodyne!.image).toBe(primaryUpload!.url);
-
-    // Second: verify automatic Storage fallback to /stores/{storeId}/products/{id}.jpg if primary path returns storage/unauthorized
-    mockStore.storageUploads.clear();
-    mockStore.failNextStoragePath = 'public_catalog/storefront/products/sensodyne-brush.jpg';
-
-    const resFallback = await syncSingleProductToWebCatalog({
-      product: sensodyneProduct,
-      allPublishedProducts: [sensodyneProduct],
-      categories,
-      zones: [],
-      settings: baseSettings,
-      currencySymbol: 'د.م',
-      storeDocId: 'store_anon-uid-999'
-    });
-
-    expect(resFallback.cloudSynced).toBe(true);
-    const fallbackUpload = mockStore.storageUploads.get(
-      'stores/store_anon-uid-999/products/sensodyne-brush.jpg'
-    );
-    expect(fallbackUpload).toBeDefined();
-    expect(fallbackUpload!.size).toBeLessThan(500 * 1024);
-    expect(resFallback.publishedProduct.imageUrl).toBe(fallbackUpload!.url);
-
-    const fallbackDoc = mockStore.docs.get('public_catalog/storefront/products/sensodyne-brush');
-    expect(fallbackDoc!.imageUrl).toBe(fallbackUpload!.url);
+    expect(liveSensodyne!.imageBase64).toBe(savedDoc!.imageBase64);
+    expect(liveSensodyne!.image).toBe(savedDoc!.imageBase64);
   });
 });

@@ -30,7 +30,7 @@ export const ProductImage: React.FC<ProductImageProps> = ({
         src={cleanSrc}
         alt={alt}
         referrerPolicy="no-referrer"
-        loading="lazy"
+        loading={cleanSrc.startsWith('data:') ? 'eager' : 'lazy'}
         onError={() => setHasError(true)}
         className={`w-full h-full object-cover ${className}`}
       />

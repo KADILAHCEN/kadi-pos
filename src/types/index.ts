@@ -56,6 +56,7 @@ export interface Product {
   lowStockThreshold: number;
   unitType: UnitType; // 'piece' (حبة), 'kg' (كيلو), 'liter' (لتر), 'box' (كرتون)
   image?: string;
+  imageBase64?: string;
   imageUrl?: string;
   color?: string;
   taxExempt?: boolean;

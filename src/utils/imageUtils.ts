@@ -896,24 +896,24 @@ export async function compressInvoiceOcrImage(
   }
 }
 
-export const MAX_STORAGE_IMAGE_DIM = 400;
-export const MAX_STORAGE_IMAGE_WIDTH = MAX_STORAGE_IMAGE_DIM;
-export const MAX_STORAGE_IMAGE_BYTES = 120 * 1024; // Fast target ~120KB for 400x400 Storage photo
-export const MAX_STORAGE_IMAGE_UPLOAD_BYTES = 490 * 1024; // Strictly under 500KB limit
+export const MAX_FIRESTORE_IMAGE_DIM = 400;
+export const MAX_FIRESTORE_IMAGE_JPEG_BYTES = 190 * 1024; // ~254KB Base64 after encoding (strictly < 300KB)
+export const MAX_FIRESTORE_BASE64_BYTES = 295 * 1024; // Safety target strictly under 300KB (307,200 bytes)
+export const MAX_FIRESTORE_BASE64_LIMIT_BYTES = 300 * 1024;
 
 /**
  * Compresses any File/Blob/DataURL/URL image to JPEG within a 400x400px bounding box
- * and strictly under 500KB (targeting <=120KB) ready for Firebase Storage upload.
+ * so its Base64 data URI stays strictly under 300KB for direct Firestore storage.
  */
 export async function compressImageToMax800And200KBBlob(
   input: Blob | File | string,
-  maxWidth = MAX_STORAGE_IMAGE_DIM,
-  maxBytes = MAX_STORAGE_IMAGE_BYTES
+  maxWidth = MAX_FIRESTORE_IMAGE_DIM,
+  maxBytes = MAX_FIRESTORE_IMAGE_JPEG_BYTES
 ): Promise<Blob> {
   if (input instanceof File) {
     await assertValidRasterImageFile(input);
   }
-  const effectiveMaxBytes = Math.min(maxBytes, MAX_STORAGE_IMAGE_UPLOAD_BYTES);
+  const effectiveMaxBytes = Math.min(maxBytes, MAX_FIRESTORE_IMAGE_JPEG_BYTES);
   const sourceBlob = await inputToBlob(input);
   if (!sourceBlob || sourceBlob.size === 0) {
     throw new Error('ملف الصورة المختار فارغ');
@@ -972,7 +972,7 @@ export async function compressImageToMax800And200KBBlob(
     };
 
     try {
-      const qualities = [0.82, 0.72, 0.62, 0.52, 0.42, 0.34];
+      const qualities = [0.8, 0.7, 0.6, 0.5, 0.4, 0.32];
       let best: Blob | null = null;
       for (const q of qualities) {
         const candidate = await encodeBlob(outW, outH, q);
@@ -984,23 +984,24 @@ export async function compressImageToMax800And200KBBlob(
       for (const dimScale of [0.75, 0.55, 0.4]) {
         const nextW = Math.max(120, Math.round(outW * dimScale));
         const nextH = Math.max(120, Math.round(outH * dimScale));
-        const candidate = await encodeBlob(nextW, nextH, 0.45);
+        const candidate = await encodeBlob(nextW, nextH, 0.42);
         best = candidate;
         if (candidate.size <= effectiveMaxBytes) {
           return candidate;
         }
       }
-      if (best && best.size > 0 && best.size <= MAX_STORAGE_IMAGE_UPLOAD_BYTES) {
+      if (best && best.size > 0 && best.size <= MAX_FIRESTORE_IMAGE_JPEG_BYTES) {
         return best;
       }
-      // Final aggressive squeeze if still >= 500KB
       const squeezed = await encodeBlob(
-        Math.min(240, outW),
-        Math.min(240, outH),
-        0.32
+        Math.min(220, outW),
+        Math.min(220, outH),
+        0.3
       );
-      if (squeezed && squeezed.size > 0) return squeezed;
-      throw new Error('تعذر ضغط الصورة تحت 500 كيلوبايت');
+      if (squeezed && squeezed.size > 0 && squeezed.size <= MAX_FIRESTORE_IMAGE_JPEG_BYTES) {
+        return squeezed;
+      }
+      throw new Error('تعذر ضغط الصورة تحت 300 كيلوبايت');
     } finally {
       canvas.width = 0;
       canvas.height = 0;
@@ -1012,93 +1013,67 @@ export async function compressImageToMax800And200KBBlob(
 
 export const compressImageToMax400Blob = compressImageToMax800And200KBBlob;
 
-async function uploadBlobToFirebaseStoragePath(
-  storagePath: string,
-  blob: Blob,
-  timeoutMs: number
+/**
+ * Compresses any product image (File, Blob, blob: URL, data: URI, or CORS-enabled HTTPS URL)
+ * into a JPEG Base64 data URI strictly smaller than 300KB ready to store directly in Firestore (`imageBase64`).
+ */
+export async function compressImageToFirestoreBase64(
+  imageSource?: string | Blob | File | null,
+  maxDim = MAX_FIRESTORE_IMAGE_DIM,
+  maxBase64Chars = MAX_FIRESTORE_BASE64_BYTES
 ): Promise<string> {
-  const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
-  const { storage } = await import('../firebase');
-  const fileRef = ref(storage, storagePath);
-  await withTimeout(
-    uploadBytes(fileRef, blob, {
-      contentType: 'image/jpeg',
-      cacheControl: 'public,max-age=31536000'
-    }),
-    timeoutMs,
-    'انتهت مهلة رفع الصورة إلى Firebase Storage'
-  );
-  return await withTimeout(
-    getDownloadURL(fileRef),
-    timeoutMs,
-    'انتهت مهلة استرجاع رابط الصورة'
-  );
-}
-
-export async function uploadProductImageToStorage(params: {
-  storeId: string;
-  productId: string;
-  imageSource?: string | Blob | File | null;
-  timeoutMs?: number;
-  storagePathOverride?: string;
-}): Promise<string> {
-  const { storeId, productId, imageSource, timeoutMs = 15_000, storagePathOverride } = params;
   if (!imageSource) return '';
 
-  const safeStoreId = storeId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const safeProductId = productId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const defaultStoragePath = `stores/${safeStoreId}/products/${safeProductId}.jpg`;
-  const primaryStoragePath =
-    storagePathOverride && storagePathOverride.trim()
-      ? storagePathOverride.trim()
-      : defaultStoragePath;
+  const safeMaxBase64Chars = Math.min(maxBase64Chars, MAX_FIRESTORE_BASE64_LIMIT_BYTES - 1);
+  const maxRawBytes = Math.max(24 * 1024, Math.floor((safeMaxBase64Chars - 64) * 0.72));
 
   if (typeof imageSource === 'string') {
     const trimmed = imageSource.trim();
     if (!trimmed) return '';
-    if (
-      /^https:\/\//i.test(trimmed) &&
-      (trimmed.includes('firebasestorage.googleapis.com') ||
-        trimmed.includes(encodeURIComponent(primaryStoragePath)) ||
-        trimmed.includes(primaryStoragePath))
-    ) {
-      return trimmed;
-    }
-    if (/^https?:\/\//i.test(trimmed)) {
-      // External non-Storage URL: try to re-host 400x400 (<500KB) copy in Storage, fall back to HTTPS URL if CORS blocks
-      try {
-        const blob = await withTimeout(
-          compressImageToMax800And200KBBlob(trimmed, MAX_STORAGE_IMAGE_DIM, MAX_STORAGE_IMAGE_BYTES),
-          timeoutMs,
-          'انتهت مهلة ضغط الصورة'
-        );
-        try {
-          return await uploadBlobToFirebaseStoragePath(primaryStoragePath, blob, timeoutMs);
-        } catch (primaryErr) {
-          if (primaryStoragePath !== defaultStoragePath) {
-            return await uploadBlobToFirebaseStoragePath(defaultStoragePath, blob, timeoutMs);
-          }
-          throw primaryErr;
-        }
-      } catch {
+
+    if (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(trimmed)) {
+      if (trimmed.length <= 160 * 1024) {
         return trimmed;
       }
+      try {
+        const blob = await compressImageToMax800And200KBBlob(trimmed, maxDim, maxRawBytes);
+        const dataUrl = await blobToDataUrl(blob);
+        if (dataUrl.length <= safeMaxBase64Chars) {
+          return dataUrl;
+        }
+      } catch {
+        if (trimmed.length <= safeMaxBase64Chars) {
+          return trimmed;
+        }
+      }
+      if (trimmed.length <= safeMaxBase64Chars) {
+        return trimmed;
+      }
+      throw new Error('الصورة المضغوطة تتجاوز حد 300 كيلوبايت في Firestore');
+    }
+
+    if (/^https?:\/\//i.test(trimmed)) {
+      try {
+        const blob = await compressImageToMax800And200KBBlob(trimmed, maxDim, maxRawBytes);
+        const dataUrl = await blobToDataUrl(blob);
+        return dataUrl.length <= safeMaxBase64Chars ? dataUrl : '';
+      } catch {
+        // Remote CORS-protected URL cannot be converted client-side; caller may retain HTTPS URL if valid
+        return '';
+      }
+    }
+
+    if (!trimmed.startsWith('blob:') && !trimmed.startsWith('data:')) {
+      return '';
     }
   }
 
-  const compressedBlob = await withTimeout(
-    compressImageToMax800And200KBBlob(imageSource, MAX_STORAGE_IMAGE_DIM, MAX_STORAGE_IMAGE_BYTES),
-    timeoutMs,
-    'انتهت مهلة ضغط الصورة'
-  );
-
-  try {
-    return await uploadBlobToFirebaseStoragePath(primaryStoragePath, compressedBlob, timeoutMs);
-  } catch (primaryErr) {
-    if (primaryStoragePath !== defaultStoragePath) {
-      return await uploadBlobToFirebaseStoragePath(defaultStoragePath, compressedBlob, timeoutMs);
-    }
-    throw primaryErr;
+  const compressedBlob = await compressImageToMax800And200KBBlob(imageSource, maxDim, maxRawBytes);
+  const dataUrl = await blobToDataUrl(compressedBlob);
+  if (dataUrl.length > safeMaxBase64Chars) {
+    throw new Error('الصورة المضغوطة تتجاوز حد 300 كيلوبايت في Firestore');
   }
+  return dataUrl;
 }
+
 

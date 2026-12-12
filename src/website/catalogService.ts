@@ -22,7 +22,10 @@ import {
   StorefrontUnitType
 } from './types';
 import { isSyntheticOrDemoProduct } from '../utils/defaultProductsCleanup';
-import { uploadProductImageToStorage } from '../utils/imageUtils';
+import {
+  compressImageToFirestoreBase64,
+  MAX_FIRESTORE_BASE64_LIMIT_BYTES
+} from '../utils/imageUtils';
 import { loadCachedProductImageFromIDB } from '../utils/storage';
 
 const KADI_POS_COLLECTION = 'kadi_pos';
@@ -95,6 +98,35 @@ function sanitizeHttpsUrlForFirestore(raw: unknown): string | undefined {
   return undefined;
 }
 
+function sanitizeImageBase64ForFirestore(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (
+    trimmed.length < MAX_FIRESTORE_BASE64_LIMIT_BYTES &&
+    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function sanitizeStoreImageForFirestore(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || /^blob:/i.test(trimmed)) return undefined;
+  if (/^https?:\/\//i.test(trimmed) && trimmed.length <= 2048) {
+    return trimmed;
+  }
+  if (
+    trimmed.length < 204800 &&
+    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return undefined;
+}
+
 const ALLOWED_PUBLIC_CATALOG_KEYS = new Set([
   'storeName',
   'storeAddress',
@@ -120,6 +152,7 @@ const ALLOWED_PUBLIC_CATALOG_PRODUCT_KEYS = new Set([
   'price',
   'stock',
   'unitType',
+  'imageBase64',
   'imageUrl',
   'image',
   'color',
@@ -149,12 +182,15 @@ function parseSingleRawProduct(
 
   const priceNum = Number(p.price);
   const stockNum = Number(p.stock);
-  const rawImg =
-    typeof p.imageUrl === 'string' && p.imageUrl.trim()
-      ? p.imageUrl.trim()
-      : typeof p.image === 'string' && p.image.trim()
-      ? p.image.trim()
-      : undefined;
+  const rawBase64 = sanitizeImageBase64ForFirestore(p.imageBase64);
+  const rawImageField = typeof p.image === 'string' && p.image.trim() ? p.image.trim() : undefined;
+  const rawUrl = sanitizeHttpsUrlForFirestore(p.imageUrl) || sanitizeHttpsUrlForFirestore(p.image);
+  const fallbackBase64 =
+    rawBase64 ||
+    (rawImageField && sanitizeImageBase64ForFirestore(rawImageField)) ||
+    (typeof p.imageUrl === 'string' && sanitizeImageBase64ForFirestore(p.imageUrl)) ||
+    undefined;
+  const displayImg = fallbackBase64 || rawUrl || (rawImageField && rawImageField.length < MAX_FIRESTORE_BASE64_LIMIT_BYTES ? rawImageField : undefined);
 
   const variants = Array.isArray(p.variants)
     ? p.variants
@@ -180,7 +216,9 @@ function parseSingleRawProduct(
     price: Number.isFinite(priceNum) && priceNum >= 0 ? Number(priceNum.toFixed(2)) : 0,
     stock: Number.isFinite(stockNum) ? Number(stockNum.toFixed(3)) : 0,
     unitType: sanitizeUnitType(p.unitType),
-    ...(rawImg && rawImg.length <= 200000 ? { imageUrl: rawImg, image: rawImg } : {}),
+    ...(fallbackBase64 ? { imageBase64: fallbackBase64 } : {}),
+    ...(rawUrl ? { imageUrl: rawUrl } : {}),
+    ...(displayImg ? { image: displayImg } : {}),
     ...(typeof p.color === 'string' && p.color.trim() ? { color: p.color.trim().slice(0, 32) } : {}),
     ...(variants && variants.length > 0 ? { variants } : {}),
     ...(Number.isFinite(Number(p.updatedAt)) ? { updatedAt: Number(p.updatedAt) } : {})
@@ -299,7 +337,7 @@ function parsePublicCatalogDoc(
       ? { storePhone: data.storePhone.trim().slice(0, 40) }
       : {}),
     ...(typeof data.storeImage === 'string' && data.storeImage.trim()
-      ? { storeImage: data.storeImage.trim().slice(0, 140000) }
+      ? { storeImage: data.storeImage.trim().slice(0, 210000) }
       : {}),
     ...(typeof data.storeDescription === 'string' && data.storeDescription.trim()
       ? { storeDescription: data.storeDescription.trim().slice(0, 500) }
@@ -734,7 +772,7 @@ export async function ensurePublicCatalogHeaderDoc(params: {
         ? existingData.sourceDocId.trim()
         : '';
 
-    const safeStoreImage = sanitizeHttpsUrlForFirestore(params.catalog?.storeImage);
+    const safeStoreImage = sanitizeStoreImageForFirestore(params.catalog?.storeImage);
     const payload: Record<string, unknown> = {
       storeName: ((params.catalog?.storeName || existingStoreName || 'Kadi POS') as string)
         .trim()
@@ -772,10 +810,7 @@ export async function ensurePublicCatalogHeaderDoc(params: {
     } else if (
       existingData &&
       'storeImage' in existingData &&
-      (typeof existingData.storeImage !== 'string' ||
-        /^data:/i.test(existingData.storeImage) ||
-        /^blob:/i.test(existingData.storeImage) ||
-        existingData.storeImage.length > 2048)
+      !sanitizeStoreImageForFirestore(existingData.storeImage)
     ) {
       payload.storeImage = deleteField();
     }
@@ -847,8 +882,8 @@ export async function publishSingleProductToCatalog(params: {
     });
   }
 
-  // Ensure product image lives in Firebase Storage (< 500KB), never base64 in Firestore
-  let rawImage = (params.product.imageUrl || params.product.image || '').trim();
+  // Compress product image directly to Base64 (< 300KB) for Firestore `imageBase64` (no Firebase Storage)
+  let rawImage = (params.product.imageBase64 || params.product.image || params.product.imageUrl || '').trim();
   if (!rawImage || (!/^https?:\/\//i.test(rawImage) && !rawImage.startsWith('data:'))) {
     try {
       const cachedOfflineImg = await loadCachedProductImageFromIDB(params.product.id, rawImage);
@@ -860,32 +895,20 @@ export async function publishSingleProductToCatalog(params: {
     }
   }
 
+  let imageBase64 = sanitizeImageBase64ForFirestore(rawImage) || '';
   let httpsImageUrl = sanitizeHttpsUrlForFirestore(rawImage) || '';
-  if (!httpsImageUrl && rawImage && (rawImage.startsWith('data:') || rawImage.startsWith('blob:'))) {
+
+  if (!imageBase64 && rawImage) {
     try {
-      const uploaded = await uploadProductImageToStorage({
-        storeId: params.storeId || `store_${params.user.uid}`,
-        productId: safeProdId,
-        imageSource: rawImage,
-        timeoutMs: 20_000,
-        storagePathOverride: `public_catalog/${targetId}/products/${safeProdId}.jpg`
-      });
-      httpsImageUrl = sanitizeHttpsUrlForFirestore(uploaded) || '';
-    } catch {
-      // Fallback: upload to default /stores/{storeId}/products/{id}.jpg path if public_catalog Storage rule isn't active
-      try {
-        const uploadedFallback = await uploadProductImageToStorage({
-          storeId: params.storeId || `store_${params.user.uid}`,
-          productId: safeProdId,
-          imageSource: rawImage,
-          timeoutMs: 20_000
-        });
-        httpsImageUrl = sanitizeHttpsUrlForFirestore(uploadedFallback) || '';
-      } catch (storageErr) {
-        console.error('Failed to upload product image to Firebase Storage:', storageErr);
-        httpsImageUrl = '';
-      }
+      const compressed = await compressImageToFirestoreBase64(rawImage);
+      imageBase64 = sanitizeImageBase64ForFirestore(compressed) || '';
+    } catch (compressErr) {
+      console.error('Failed to compress product image for Firestore imageBase64:', compressErr);
+      imageBase64 = '';
     }
+  }
+  if (imageBase64) {
+    httpsImageUrl = '';
   }
 
   const cleanName = (params.product.name || '').trim().slice(0, 160);
@@ -926,13 +949,18 @@ export async function publishSingleProductToCatalog(params: {
     }
 
     if (
+      !imageBase64 &&
       !httpsImageUrl &&
+      params.product.imageBase64 === undefined &&
       params.product.image === undefined &&
       params.product.imageUrl === undefined &&
       existingProductData
     ) {
-      httpsImageUrl =
-        sanitizeHttpsUrlForFirestore(existingProductData.imageUrl || existingProductData.image) || '';
+      imageBase64 = sanitizeImageBase64ForFirestore(existingProductData.imageBase64) || '';
+      if (!imageBase64) {
+        httpsImageUrl =
+          sanitizeHttpsUrlForFirestore(existingProductData.imageUrl || existingProductData.image) || '';
+      }
     }
 
     const docPayload: Record<string, unknown> = {
@@ -951,23 +979,36 @@ export async function publishSingleProductToCatalog(params: {
     };
 
     if (cleanNameEn) docPayload.nameEn = cleanNameEn;
-    if (httpsImageUrl) {
+    if (imageBase64) {
+      docPayload.imageBase64 = imageBase64;
+      if (existingProductData && 'imageUrl' in existingProductData) {
+        docPayload.imageUrl = deleteField();
+      }
+      if (existingProductData && 'image' in existingProductData) {
+        docPayload.image = deleteField();
+      }
+    } else if (httpsImageUrl) {
       docPayload.imageUrl = httpsImageUrl;
       docPayload.image = httpsImageUrl;
+      if (existingProductData && 'imageBase64' in existingProductData) {
+        docPayload.imageBase64 = deleteField();
+      }
     } else if (existingProductData) {
       if (
+        'imageBase64' in existingProductData &&
+        !sanitizeImageBase64ForFirestore(existingProductData.imageBase64)
+      ) {
+        docPayload.imageBase64 = deleteField();
+      }
+      if (
         'imageUrl' in existingProductData &&
-        (typeof existingProductData.imageUrl !== 'string' ||
-          /^data:/i.test(existingProductData.imageUrl) ||
-          existingProductData.imageUrl.length > 2048)
+        !sanitizeHttpsUrlForFirestore(existingProductData.imageUrl)
       ) {
         docPayload.imageUrl = deleteField();
       }
       if (
         'image' in existingProductData &&
-        (typeof existingProductData.image !== 'string' ||
-          /^data:/i.test(existingProductData.image) ||
-          existingProductData.image.length > 2048)
+        !sanitizeHttpsUrlForFirestore(existingProductData.image)
       ) {
         docPayload.image = deleteField();
       }
@@ -989,6 +1030,7 @@ export async function publishSingleProductToCatalog(params: {
       `انتهت مهلة نشر المنتوج (${cleanName}) في الموقع (10 ثوانٍ)`
     );
 
+    const displayImg = imageBase64 || httpsImageUrl;
     const publishedProduct: StorefrontProduct = {
       id: safeProdId,
       name: cleanName,
@@ -997,7 +1039,9 @@ export async function publishSingleProductToCatalog(params: {
       price: cleanPrice,
       stock: cleanStock,
       unitType: cleanUnitType,
-      ...(httpsImageUrl ? { imageUrl: httpsImageUrl, image: httpsImageUrl } : {}),
+      ...(imageBase64 ? { imageBase64 } : {}),
+      ...(httpsImageUrl ? { imageUrl: httpsImageUrl } : {}),
+      ...(displayImg ? { image: displayImg } : {}),
       ...(cleanColor ? { color: cleanColor } : {}),
       ...(cleanVariants && cleanVariants.length > 0 ? { variants: cleanVariants } : {}),
       updatedAt: Date.now()
