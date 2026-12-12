@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -91,6 +92,49 @@ function sanitizeHttpsUrlForFirestore(raw: unknown): string | undefined {
     return trimmed;
   }
   return undefined;
+}
+
+const ALLOWED_PUBLIC_CATALOG_KEYS = new Set([
+  'storeName',
+  'storeAddress',
+  'storePhone',
+  'storeImage',
+  'storeDescription',
+  'currency',
+  'categories',
+  'products',
+  'isPublished',
+  'sourceDocId',
+  'sourceLastUpdated',
+  'ownerUid',
+  'createdAt',
+  'updatedAt'
+]);
+
+const ALLOWED_PUBLIC_CATALOG_PRODUCT_KEYS = new Set([
+  'id',
+  'name',
+  'nameEn',
+  'categoryId',
+  'price',
+  'stock',
+  'unitType',
+  'imageUrl',
+  'image',
+  'color',
+  'variants',
+  'isPublished',
+  'ownerUid',
+  'createdAt',
+  'updatedAt'
+]);
+
+function isFirestoreTimestampLike(value: unknown): boolean {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      typeof (value as { toMillis?: unknown }).toMillis === 'function'
+  );
 }
 
 function parseSingleRawProduct(
@@ -650,55 +694,111 @@ export async function ensurePublicCatalogHeaderDoc(params: {
   const targetPath = `${PUBLIC_CATALOG_COLLECTION}/${targetId}`;
   const docRef = doc(db, PUBLIC_CATALOG_COLLECTION, targetId);
 
-  const compactCategories = (params.catalog?.categories || []).slice(0, 200).map((c) => ({
-    id: c.id.slice(0, 128),
-    name: c.name.slice(0, 120),
-    ...(c.nameEn ? { nameEn: c.nameEn.slice(0, 120) } : {}),
-    ...(c.color ? { color: c.color.slice(0, 32) } : {})
-  }));
+  const compactCategories = (params.catalog?.categories || [])
+    .filter((c) => c && typeof c.id === 'string' && typeof c.name === 'string' && c.id.trim() && c.name.trim())
+    .slice(0, 200)
+    .map((c) => ({
+      id: c.id.trim().slice(0, 128),
+      name: c.name.trim().slice(0, 120),
+      ...(c.nameEn && typeof c.nameEn === 'string' ? { nameEn: c.nameEn.trim().slice(0, 120) } : {}),
+      ...(c.color && typeof c.color === 'string' ? { color: c.color.trim().slice(0, 32) } : {})
+    }));
 
   try {
-    const existingSnap = await runWithTimeout(
-      getDoc(docRef),
-      10_000,
-      'انتهت مهلة قراءة بيانات المتجر المنشور (10 ثوانٍ)'
-    );
-    const existingData = existingSnap.exists()
-      ? (existingSnap.data() as Record<string, unknown>)
-      : null;
+    let existingData: Record<string, unknown> | null = null;
+    try {
+      const existingSnap = await runWithTimeout(
+        getDoc(docRef),
+        10_000,
+        'انتهت مهلة قراءة بيانات المتجر المنشور (10 ثوانٍ)'
+      );
+      existingData = existingSnap.exists()
+        ? (existingSnap.data() as Record<string, unknown>)
+        : null;
+    } catch {
+      existingData = null;
+    }
+
+    const existingCategories = mapRawCategories(existingData?.categories);
+    const existingStoreName =
+      typeof existingData?.storeName === 'string' && existingData.storeName.trim()
+        ? existingData.storeName.trim()
+        : '';
+    const existingCurrency =
+      typeof existingData?.currency === 'string' && existingData.currency.trim()
+        ? existingData.currency.trim()
+        : '';
+    const existingSourceDocId =
+      typeof existingData?.sourceDocId === 'string' && existingData.sourceDocId.trim()
+        ? existingData.sourceDocId.trim()
+        : '';
 
     const safeStoreImage = sanitizeHttpsUrlForFirestore(params.catalog?.storeImage);
     const payload: Record<string, unknown> = {
-      storeName: ((params.catalog?.storeName || existingData?.storeName || 'Kadi POS') as string)
+      storeName: ((params.catalog?.storeName || existingStoreName || 'Kadi POS') as string)
         .trim()
-        .slice(0, 160),
-      currency: ((params.catalog?.currency || existingData?.currency || 'د.م') as string)
+        .slice(0, 160) || 'Kadi POS',
+      currency: ((params.catalog?.currency || existingCurrency || 'د.م') as string)
         .trim()
-        .slice(0, 16),
-      categories: compactCategories.length > 0 ? compactCategories : existingData?.categories || [],
+        .slice(0, 16) || 'د.م',
+      categories: compactCategories.length > 0 ? compactCategories : existingCategories,
       isPublished: true,
       sourceDocId: (
-        (params.catalog?.sourceDocId || existingData?.sourceDocId || `store_${params.user.uid}`) as string
+        (params.catalog?.sourceDocId || existingSourceDocId || `store_${params.user.uid}`) as string
       ).slice(0, 128),
       sourceLastUpdated: params.catalog?.sourceLastUpdated || Date.now(),
       ownerUid: params.user.uid,
-      createdAt: existingData?.createdAt ?? serverTimestamp(),
+      createdAt: isFirestoreTimestampLike(existingData?.createdAt)
+        ? existingData!.createdAt
+        : serverTimestamp(),
       updatedAt: serverTimestamp()
     };
 
     if (params.catalog?.storeAddress && params.catalog.storeAddress.trim()) {
       payload.storeAddress = params.catalog.storeAddress.trim().slice(0, 240);
+    } else if (existingData && 'storeAddress' in existingData && typeof existingData.storeAddress !== 'string') {
+      payload.storeAddress = deleteField();
     }
+
     if (params.catalog?.storePhone && params.catalog.storePhone.trim()) {
       payload.storePhone = params.catalog.storePhone.trim().slice(0, 40);
+    } else if (existingData && 'storePhone' in existingData && typeof existingData.storePhone !== 'string') {
+      payload.storePhone = deleteField();
     }
+
     if (safeStoreImage) {
       payload.storeImage = safeStoreImage;
-    } else if (typeof existingData?.storeImage === 'string' && /^data:/i.test(existingData.storeImage)) {
-      payload.storeImage = '';
+    } else if (
+      existingData &&
+      'storeImage' in existingData &&
+      (typeof existingData.storeImage !== 'string' ||
+        /^data:/i.test(existingData.storeImage) ||
+        /^blob:/i.test(existingData.storeImage) ||
+        existingData.storeImage.length > 2048)
+    ) {
+      payload.storeImage = deleteField();
     }
+
     if (params.catalog?.storeDescription && params.catalog.storeDescription.trim()) {
       payload.storeDescription = params.catalog.storeDescription.trim().slice(0, 500);
+    } else if (
+      existingData &&
+      'storeDescription' in existingData &&
+      typeof existingData.storeDescription !== 'string'
+    ) {
+      payload.storeDescription = deleteField();
+    }
+
+    // Remove any legacy/unexpected fields (e.g., zones, whatsappPhone, monolithic products array)
+    if (existingData) {
+      if ('products' in existingData) {
+        payload.products = deleteField();
+      }
+      for (const existingKey of Object.keys(existingData)) {
+        if (!ALLOWED_PUBLIC_CATALOG_KEYS.has(existingKey)) {
+          payload[existingKey] = deleteField();
+        }
+      }
     }
 
     await runWithTimeout(
@@ -787,7 +887,7 @@ export async function publishSingleProductToCatalog(params: {
   const prodRef = doc(db, PUBLIC_CATALOG_COLLECTION, targetId, 'products', safeProdId);
 
   try {
-    let existingCreatedAt: unknown = null;
+    let existingProductData: Record<string, unknown> | null = null;
     try {
       const existingSnap = await runWithTimeout(
         getDoc(prodRef),
@@ -795,10 +895,10 @@ export async function publishSingleProductToCatalog(params: {
         'انتهت مهلة قراءة بيانات المنتوج المنشور'
       );
       if (existingSnap.exists()) {
-        existingCreatedAt = existingSnap.data()?.createdAt ?? null;
+        existingProductData = existingSnap.data() as Record<string, unknown>;
       }
     } catch {
-      existingCreatedAt = null;
+      existingProductData = null;
     }
 
     const docPayload: Record<string, unknown> = {
@@ -810,7 +910,9 @@ export async function publishSingleProductToCatalog(params: {
       unitType: cleanUnitType,
       isPublished: true,
       ownerUid: params.user.uid,
-      createdAt: existingCreatedAt ?? serverTimestamp(),
+      createdAt: isFirestoreTimestampLike(existingProductData?.createdAt)
+        ? existingProductData!.createdAt
+        : serverTimestamp(),
       updatedAt: serverTimestamp()
     };
 
@@ -818,9 +920,34 @@ export async function publishSingleProductToCatalog(params: {
     if (httpsImageUrl) {
       docPayload.imageUrl = httpsImageUrl;
       docPayload.image = httpsImageUrl;
+    } else if (existingProductData) {
+      if (
+        'imageUrl' in existingProductData &&
+        (typeof existingProductData.imageUrl !== 'string' ||
+          /^data:/i.test(existingProductData.imageUrl) ||
+          existingProductData.imageUrl.length > 2048)
+      ) {
+        docPayload.imageUrl = deleteField();
+      }
+      if (
+        'image' in existingProductData &&
+        (typeof existingProductData.image !== 'string' ||
+          /^data:/i.test(existingProductData.image) ||
+          existingProductData.image.length > 2048)
+      ) {
+        docPayload.image = deleteField();
+      }
     }
     if (cleanColor) docPayload.color = cleanColor;
     if (cleanVariants && cleanVariants.length > 0) docPayload.variants = cleanVariants;
+
+    if (existingProductData) {
+      for (const existingKey of Object.keys(existingProductData)) {
+        if (!ALLOWED_PUBLIC_CATALOG_PRODUCT_KEYS.has(existingKey)) {
+          docPayload[existingKey] = deleteField();
+        }
+      }
+    }
 
     await runWithTimeout(
       setDoc(prodRef, docPayload, { merge: true }),

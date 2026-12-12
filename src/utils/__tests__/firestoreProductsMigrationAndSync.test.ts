@@ -815,11 +815,23 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
 
     expect(isCloudAuthenticatedUser({ uid: 'anon-1', isAnonymous: true, emailVerified: false } as User)).toBe(true);
 
-    // 2. Seed legacy public_catalog/main to confirm automatic cleanup
+    // 2. Seed legacy public_catalog/main AND a legacy-shaped public_catalog/storefront doc
+    // (extra keys, data: storeImage, string createdAt, old products array) to ensure zero permission-denied
     mockStore.docs.set('public_catalog/main', {
       storeName: 'Old Monolithic Catalog',
       products: [{ id: 'stale', name: 'Old', price: 1 }],
       isPublished: true
+    });
+    mockStore.docs.set('public_catalog/storefront', {
+      storeName: 'Old Storefront',
+      currency: 'MAD',
+      categories: [],
+      products: [{ id: 'old-1', name: 'Old Item', price: 5 }],
+      storeImage: 'data:image/jpeg;base64,/9j/legacybase64',
+      zones: [{ id: 'z1', name: 'Zone 1', fee: 10 }],
+      createdAt: '2025-01-01T00:00:00Z',
+      ownerUid: 'previous-uid-abc',
+      isPublished: false
     });
 
     const hummusProduct: Product = {
@@ -851,6 +863,7 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     });
 
     expect(singleRes.cloudSynced).toBe(true);
+    expect(singleRes.error).toBeUndefined();
     expect(singleRes.catalogId).toBe('storefront');
     expect(singleRes.publishedProduct.name).toBe('حمص بلدي');
     expect(singleRes.publishedProduct.price).toBe(15);
@@ -867,10 +880,15 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     expect(storageEntry).toBeDefined();
     expect(storageEntry!.size).toBeLessThanOrEqual(120 * 1024);
 
-    // Header doc has NO monolithic products array; product lives in subcollection
+    // Header doc has NO monolithic products array, NO legacy zones, NO base64 storeImage, and valid serverTimestamp
     const headerDoc = mockStore.docs.get('public_catalog/storefront');
     expect(headerDoc).toBeDefined();
     expect(headerDoc!.products).toBeUndefined();
+    expect(headerDoc!.zones).toBeUndefined();
+    expect(headerDoc!.storeImage).toBeUndefined();
+    expect(headerDoc!.isPublished).toBe(true);
+    expect(headerDoc!.ownerUid).toBe('anon-uid-999');
+    expect(typeof (headerDoc!.createdAt as { toMillis?: unknown })?.toMillis).toBe('function');
 
     const prodDoc = mockStore.docs.get('public_catalog/storefront/products/hummus-baladi');
     expect(prodDoc).toBeDefined();

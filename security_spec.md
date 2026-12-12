@@ -2,12 +2,11 @@
 
 ## 1. Data Invariants
 1. **Default-Deny Catch-All**: All unmatched Firestore paths are denied by `match /{document=**} { allow read, write: if false; }`.
-2. **Public Storefront Readability (`/public_catalog/{catalogId}` & `/public_catalog/{catalogId}/products/{productId}`)**:
-   - Unauthenticated and authenticated visitors can `get` and `list` only when `isPublished == true` (or `resource == null` for single-doc existence checks).
-   - Unpublished records (`isPublished == false`) remain private to `ownerUid == request.auth.uid`.
-3. **Authenticated Publishing Only (Google & Anonymous Sync)**:
-   - Creating, updating, or deleting `public_catalog/{catalogId}` header docs or `/products/{productId}` docs requires `request.auth != null`, strict schema validation (`isValidPublicCatalog`, `isValidPublicCatalogProduct`), `ownerUid == request.auth.uid`, and server timestamps (`request.time`).
-   - Legacy `public_catalog/main` cannot be created or updated (`catalogId != 'main'`), only deleted by signed-in merchants (`deleteLegacyPublicCatalogMain`).
+2. **Public Storefront Readability (`/public_catalog/{storeId}` & `/public_catalog/{storeId}/products/{productId}`)**:
+   - Public `get` and `list` allowed for all storefront visitors (`storefront`, `main`, `store_<uid>`) when valid document IDs are provided.
+3. **Authenticated Publishing Only (`storefront`, `main`, and `store_<uid>`)**:
+   - Creating, updating, or deleting `public_catalog/{storeId}` header docs or `/products/{productId}` docs requires `request.auth != null`, store ownership (`storeId == 'storefront' || storeId == 'main' || storeId == 'store_' + request.auth.uid || existing().ownerUid == request.auth.uid`), strict schema validation (`isValidPublicCatalog`, `isValidPublicCatalogProduct`), `ownerUid == request.auth.uid`, and server timestamps (`request.time`).
+   - Legacy fields (`zones`, `products`, `data:` URIs, non-Timestamp `createdAt`) on existing documents are automatically stripped via `deleteField()` and validated via `addedKeys()` / `changedKeys()`.
 4. **Master Gate & Zero Base64 Blobs**:
    - Every `/public_catalog/{catalogId}/products/{productId}` write enforces `exists(/databases/$(database)/documents/public_catalog/$(catalogId))` and `incoming().id == productId`.
    - Product and store images (`image`, `imageUrl`, `storeImage`) must be HTTPS URLs `<= 2048` chars stored in Firebase Storage (`400x400` JPEG, `<= 260 KB`) and MUST NOT match `^data:.*`.

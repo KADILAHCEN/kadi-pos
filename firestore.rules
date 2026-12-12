@@ -803,32 +803,40 @@ service cloud.firestore {
         && existing().userId == request.auth.uid;
     }
 
-    // Public Storefront Catalog synced from Kadi POS (public read, signed-in merchant write)
-    match /public_catalog/{catalogId} {
-      allow get: if isValidId(catalogId)
-        && (
-          resource == null
-          || existing().isPublished == true
-          || (isSignedIn() && existing().ownerUid == request.auth.uid)
-        );
+    function canWritePublicStore(storeId) {
+      return isSignedIn() && (
+        storeId == 'storefront'
+        || storeId == 'main'
+        || storeId == ('store_' + request.auth.uid)
+        || (
+          !storeId.matches('^store_.*')
+          && (
+            resource == null
+            || !('ownerUid' in existing())
+            || existing().ownerUid == request.auth.uid
+          )
+        )
+      );
+    }
 
-      allow list: if existing().isPublished == true
-        || (isSignedIn() && existing().ownerUid == request.auth.uid);
+    // Public Storefront Catalog synced from Kadi POS (public read, signed-in owner write on storefront, main, or store_<uid>)
+    match /public_catalog/{storeId} {
+      allow get: if isValidId(storeId);
 
-      allow create: if isSignedIn()
-        && isValidId(catalogId)
-        && catalogId != 'main'
+      allow list: if true;
+
+      allow create: if canWritePublicStore(storeId)
+        && isValidId(storeId)
         && isValidPublicCatalog(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isValidId(catalogId)
-        && catalogId != 'main'
+      allow update: if canWritePublicStore(storeId)
+        && isValidId(storeId)
         && isValidPublicCatalog(incoming())
-        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
+        && incoming().diff(existing()).addedKeys().hasOnly([
           'storeName',
           'storeAddress',
           'storePhone',
@@ -841,49 +849,55 @@ service cloud.firestore {
           'sourceDocId',
           'sourceLastUpdated',
           'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && incoming().diff(existing()).changedKeys().hasOnly([
+          'storeName',
+          'storeAddress',
+          'storePhone',
+          'storeImage',
+          'storeDescription',
+          'currency',
+          'categories',
+          'products',
+          'isPublished',
+          'sourceDocId',
+          'sourceLastUpdated',
+          'ownerUid',
+          'createdAt',
           'updatedAt'
         ]);
 
-      allow delete: if isSignedIn()
-        && isValidId(catalogId)
-        && (catalogId == 'main' || existing().ownerUid == request.auth.uid);
+      allow delete: if canWritePublicStore(storeId)
+        && isValidId(storeId);
 
       // Single-product documents published one-by-one with 400x400 Firebase Storage URLs
       match /products/{productId} {
-        allow get: if isValidId(catalogId)
-          && isValidId(productId)
-          && (
-            resource == null
-            || existing().isPublished == true
-            || (isSignedIn() && existing().ownerUid == request.auth.uid)
-          );
+        allow get: if isValidId(storeId) && isValidId(productId);
 
-        allow list: if isValidId(catalogId)
-          && (
-            existing().isPublished == true
-            || (isSignedIn() && existing().ownerUid == request.auth.uid)
-          );
+        allow list: if isValidId(storeId);
 
-        allow create: if isSignedIn()
-          && isValidId(catalogId)
+        allow create: if canWritePublicStore(storeId)
+          && isValidId(storeId)
           && isValidId(productId)
-          && catalogId != 'main'
-          && exists(/databases/$(database)/documents/public_catalog/$(catalogId))
+          && exists(/databases/$(database)/documents/public_catalog/$(storeId))
           && isValidPublicCatalogProduct(incoming())
           && incoming().id == productId
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isSignedIn()
-          && isValidId(catalogId)
+        allow update: if canWritePublicStore(storeId)
+          && isValidId(storeId)
           && isValidId(productId)
-          && catalogId != 'main'
-          && exists(/databases/$(database)/documents/public_catalog/$(catalogId))
+          && exists(/databases/$(database)/documents/public_catalog/$(storeId))
           && isValidPublicCatalogProduct(incoming())
-          && incoming().id == existing().id
-          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+          && (!('id' in existing()) || incoming().id == existing().id)
+          && incoming().id == productId
+          && (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt)
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
+          && incoming().diff(existing()).addedKeys().hasOnly([
+            'id',
             'name',
             'nameEn',
             'categoryId',
@@ -896,13 +910,29 @@ service cloud.firestore {
             'variants',
             'isPublished',
             'ownerUid',
+            'createdAt',
+            'updatedAt'
+          ])
+          && incoming().diff(existing()).changedKeys().hasOnly([
+            'name',
+            'nameEn',
+            'categoryId',
+            'price',
+            'stock',
+            'unitType',
+            'imageUrl',
+            'image',
+            'color',
+            'variants',
+            'isPublished',
+            'ownerUid',
+            'createdAt',
             'updatedAt'
           ]);
 
-        allow delete: if isSignedIn()
-          && isValidId(catalogId)
-          && isValidId(productId)
-          && (catalogId == 'main' || exists(/databases/$(database)/documents/public_catalog/$(catalogId)));
+        allow delete: if canWritePublicStore(storeId)
+          && isValidId(storeId)
+          && isValidId(productId);
       }
     }
   }
