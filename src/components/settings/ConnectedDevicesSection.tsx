@@ -28,6 +28,7 @@ import {
   MonthlyArchiveSummary,
   DEVICE_ACTIVE_WINDOW_MS,
   FIRESTORE_COLLECTION,
+  formatConnectedAccountName,
   formatFriendlySyncError
 } from '../../utils/firestoreSync';
 import {
@@ -36,7 +37,10 @@ import {
   pruneOldCompressedOcrScans
 } from '../../utils/storage';
 import { formatCompactBytes } from '../../utils/imageUtils';
-import { isCapacitorNativeOrWebView } from '../../firebase';
+import {
+  getFirebaseAuthorizedDomainInfo,
+  isCapacitorNativeOrWebView
+} from '../../firebase';
 
 function formatRelativeTime(ms: number, nowMs: number, isAr: boolean): string {
   if (!ms || ms <= 0) return isAr ? 'غير متوفر' : 'N/A';
@@ -75,6 +79,7 @@ export const ConnectedDevicesSection: React.FC = () => {
     setCloudSyncEnabled,
     cloudSyncState,
     signInCloudSync,
+    continueWithoutGoogleAccount,
     signOutCloudSync,
     forceCloudSyncNow,
     renameCurrentDevice,
@@ -168,13 +173,17 @@ export const ConnectedDevicesSection: React.FC = () => {
   const hasSyncError =
     cloudSyncEnabled && isOnline && cloudSyncState.isSignedIn && cloudSyncState.status === 'error';
 
+  const connectedAccountLabel = formatConnectedAccountName(cloudSyncState, isAr);
+  const authDomainInfo = getFirebaseAuthorizedDomainInfo();
   const count = cloudSyncState.activeDevicesCount;
   const statusHeadline = !cloudSyncEnabled
     ? isAr
       ? 'وضع محلي 100% — المزامنة متوقفة (OFF)'
       : '100% Local Offline-First (Sync OFF)'
     : isConnectedAndSynced
-    ? `متصل ومزامن مع ${count} أجهزة ✅`
+    ? isAr
+      ? `${connectedAccountLabel} · متصل ومزامن مع ${count} أجهزة ✅`
+      : `${connectedAccountLabel} · Synced (${count}) ✅`
     : !isOnline
     ? isAr
       ? 'لا يوجد إنترنت (وضع محلي) ⚠️'
@@ -207,6 +216,23 @@ export const ConnectedDevicesSection: React.FC = () => {
         text: isAr
           ? 'تم ربط حسابك وتفعيل المزامنة الفورية مع Firestore بنجاح'
           : 'Signed in & Firestore real-time sync active'
+      });
+    }
+  };
+
+  const handleContinueWithoutAccount = async () => {
+    setIsAuthBusy(true);
+    setActionMsg(null);
+    const res = await continueWithoutGoogleAccount();
+    setIsAuthBusy(false);
+    if (!res.success && res.error) {
+      setActionMsg({ type: 'err', text: formatFriendlySyncError(res.error, isAr) });
+    } else if (res.success) {
+      setActionMsg({
+        type: 'ok',
+        text: isAr
+          ? 'تم تفعيل المزامنة التلقائية بدون حساب Google بنجاح ✅'
+          : 'Anonymous sync activated successfully ✅'
       });
     }
   };
@@ -387,23 +413,34 @@ export const ConnectedDevicesSection: React.FC = () => {
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              disabled={!isOnline || isAuthBusy}
-              onClick={() => void handleSignIn()}
-              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 transition-colors shadow-sm"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>
-                {isAuthBusy
-                  ? isAr
-                    ? 'جاري الربط...'
-                    : 'Connecting...'
-                  : isAr
-                  ? 'ربط حساب Google (اختياري)'
-                  : 'Sign In with Google (Optional)'}
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!isOnline || isAuthBusy}
+                onClick={() => void handleSignIn()}
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 transition-colors shadow-sm"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>
+                  {isAuthBusy
+                    ? isAr
+                      ? 'جاري الربط...'
+                      : 'Connecting...'
+                    : isAr
+                    ? 'ربط حساب Google (Redirect)'
+                    : 'Sign In with Google'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={!isOnline || isAuthBusy}
+                onClick={() => void handleContinueWithoutAccount()}
+                className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-black flex items-center gap-1.5 transition-colors"
+              >
+                <UserCheck className="w-4 h-4 text-emerald-600" />
+                <span>{isAr ? 'متابعة بدون حساب' : 'Continue without account'}</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -475,13 +512,16 @@ export const ConnectedDevicesSection: React.FC = () => {
               : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300'
           }`}
         >
-          <span>{isAr ? '2. حساب Google' : '2. Google Auth'}</span>
-          <span className="truncate max-w-[140px]" title={cloudSyncState.userEmail || ''}>
+          <span>{isAr ? '2. الحساب المتصل' : '2. Account'}</span>
+          <span
+            className="truncate max-w-[180px]"
+            title={`${connectedAccountLabel} · authDomain: ${authDomainInfo.authDomain}`}
+          >
             {cloudSyncState.isSignedIn
-              ? cloudSyncState.userEmail || (isAr ? 'مفعّل ✅' : 'Signed in ✅')
+              ? `${connectedAccountLabel} ✅`
               : isAr
-              ? 'غير مسجل ⚠️'
-              : 'Required ⚠️'}
+              ? 'غير متصل بحساب Google ⚠️'
+              : 'Not connected ⚠️'}
           </span>
         </div>
 
@@ -515,6 +555,16 @@ export const ConnectedDevicesSection: React.FC = () => {
               : 'Standby'}
           </span>
         </div>
+      </div>
+
+      {/* Firebase Authorized Domain Status */}
+      <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="font-bold text-slate-600 dark:text-slate-300">
+          {isAr ? 'نطاق المصادقة المعتمد (Authorized domain):' : 'Firebase Auth Domain:'}
+        </span>
+        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400" dir="ltr">
+          {authDomainInfo.authDomain} {authDomainInfo.isExpectedAuthDomain ? '✅' : ''}
+        </span>
       </div>
 
       {/* Firestore Capacity & IndexedDB Storage Health Card */}
@@ -776,41 +826,55 @@ export const ConnectedDevicesSection: React.FC = () => {
       )}
 
       {/* Auth / Error Feedback Banner */}
-      {(cloudSyncState.lastError || actionMsg) && (
+      {(cloudSyncState.googleRedirectFailed || cloudSyncState.lastError || actionMsg) && (
         <div
           className={`p-3.5 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-3 ${
-            cloudSyncState.lastError || actionMsg?.type === 'err'
+            cloudSyncState.googleRedirectFailed || cloudSyncState.lastError || actionMsg?.type === 'err'
               ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
               : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
           }`}
         >
           <div className="flex items-start gap-2 flex-1 min-w-[200px]">
-            {(cloudSyncState.lastError || actionMsg?.type === 'err') && (
+            {(cloudSyncState.googleRedirectFailed || cloudSyncState.lastError || actionMsg?.type === 'err') && (
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             )}
             <span>
-              {cloudSyncState.lastError
+              {cloudSyncState.googleRedirectError
+                ? formatFriendlySyncError(cloudSyncState.googleRedirectError, isAr)
+                : cloudSyncState.lastError
                 ? formatFriendlySyncError(cloudSyncState.lastError, isAr)
                 : actionMsg?.text}
             </span>
           </div>
-          {cloudSyncState.lastError && isOnline && (
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={isSyncBusy}
-                onClick={() => void handleManualSync()}
-                className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black"
-              >
-                {isAr ? 'إعادة المحاولة' : 'Retry Sync'}
-              </button>
+          {(cloudSyncState.googleRedirectFailed || cloudSyncState.lastError || actionMsg?.type === 'err') && isOnline && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!cloudSyncState.isSignedIn && (
+                <button
+                  type="button"
+                  disabled={isAuthBusy}
+                  onClick={() => void handleContinueWithoutAccount()}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black"
+                >
+                  {isAr ? 'متابعة بدون حساب' : 'Continue without account'}
+                </button>
+              )}
+              {cloudSyncState.isSignedIn && (
+                <button
+                  type="button"
+                  disabled={isSyncBusy}
+                  onClick={() => void handleManualSync()}
+                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black"
+                >
+                  {isAr ? 'إعادة المحاولة' : 'Retry Sync'}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={isAuthBusy}
                 onClick={() => void handleSignIn()}
                 className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 text-[11px] font-black"
               >
-                {isAr ? 'تبديل حساب Google' : 'Switch Google'}
+                {isAr ? 'إعادة الدخول بـ Google' : 'Try Google Again'}
               </button>
             </div>
           )}
@@ -1020,11 +1084,9 @@ export const ConnectedDevicesSection: React.FC = () => {
                   : 'Copy Join Link'}
               </span>
             </button>
-            {cloudSyncState.userEmail && (
-              <span className="font-bold text-slate-700 dark:text-slate-300">
-                · {cloudSyncState.userEmail}
-              </span>
-            )}
+            <span className="font-bold text-slate-700 dark:text-slate-300">
+              · {connectedAccountLabel}
+            </span>
           </div>
         </div>
       </div>

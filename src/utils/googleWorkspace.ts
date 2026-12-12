@@ -1,14 +1,13 @@
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithPopup,
   signInWithRedirect,
-  User
+  User,
+  UserCredential
 } from 'firebase/auth';
 import {
   auth,
   consumeGoogleRedirectCredential,
-  isCapacitorNativeOrWebView,
   normalizeGoogleAuthError
 } from '../firebase';
 
@@ -39,6 +38,16 @@ function setCachedToken(token: string | null) {
   notifyWorkspaceAuthChanged();
 }
 
+export function captureWorkspaceCredentialFromResult(result: UserCredential | null): string | null {
+  if (!result) return null;
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const token = credential?.accessToken || null;
+  if (token) {
+    setCachedToken(token);
+  }
+  return token;
+}
+
 function notifyWorkspaceAuthChanged() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
@@ -65,10 +74,9 @@ export const initGoogleWorkspaceAuth = (
   let cancelled = false;
   void consumeGoogleRedirectCredential().then((result) => {
     if (cancelled || !result?.user) return;
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (credential?.accessToken) {
-      setCachedToken(credential.accessToken);
-      onAuthSuccess?.(result.user, credential.accessToken);
+    const token = captureWorkspaceCredentialFromResult(result);
+    if (token) {
+      onAuthSuccess?.(result.user, token);
     }
   });
 
@@ -97,36 +105,9 @@ export const signInWithGoogleWorkspace = async (): Promise<{
 }> => {
   isSigningIn = true;
   try {
-    const res = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(res);
-    const token = credential?.accessToken || null;
-    if (token) {
-      setCachedToken(token);
-    }
-    return {
-      user: res.user,
-      accessToken: token,
-      redirected: false
-    };
+    await signInWithRedirect(auth, provider);
+    return { user: null, accessToken: null, redirected: true };
   } catch (err) {
-    const code = (err as { code?: string })?.code || '';
-    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-    if (
-      !isCapacitorNativeOrWebView() &&
-      (code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment')
-    ) {
-      await signInWithRedirect(auth, provider);
-      return { user: null, accessToken: null, redirected: true };
-    }
-    if (
-      isCapacitorNativeOrWebView() &&
-      (code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        msg.includes('disallowed_useragent'))
-    ) {
-      throw new Error('DISALLOWED_WEBVIEW_OAUTH');
-    }
     throw normalizeGoogleAuthError(err);
   } finally {
     isSigningIn = false;

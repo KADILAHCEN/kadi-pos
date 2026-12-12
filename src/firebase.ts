@@ -6,7 +6,6 @@ import {
   GoogleAuthProvider,
   setPersistence,
   signInAnonymously,
-  signInWithPopup,
   signInWithRedirect,
   signOut,
   User,
@@ -54,6 +53,23 @@ export const auth = getAuth(app);
 export const storage = getStorage(app);
 void setPersistence(auth, browserLocalPersistence).catch(() => {});
 export const activeFirebaseConfig = firebaseConfig;
+
+export const REQUIRED_FIREBASE_AUTH_DOMAIN = 'kadi-pos.firebaseapp.com';
+const GOOGLE_REDIRECT_PENDING_KEY = 'kadi_google_redirect_pending_v1';
+
+export function getFirebaseAuthorizedDomainInfo(): {
+  authDomain: string;
+  isExpectedAuthDomain: boolean;
+  currentHost: string;
+} {
+  const authDomain = (firebaseConfig.authDomain || '').trim();
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname || '' : '';
+  return {
+    authDomain,
+    isExpectedAuthDomain: authDomain === REQUIRED_FIREBASE_AUTH_DOMAIN,
+    currentHost
+  };
+}
 
 export function runWithTimeout<T>(
   promise: Promise<T>,
@@ -108,52 +124,98 @@ export function normalizeGoogleAuthError(err: unknown): Error {
   return err instanceof Error ? err : new Error(msg);
 }
 
+function markGoogleRedirectPending(pending: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (pending) {
+      window.sessionStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, String(Date.now()));
+    } else {
+      window.sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function consumeGoogleRedirectPendingFlag(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY);
+    if (!raw) return false;
+    window.sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    const ts = Number(raw);
+    return Number.isFinite(ts) && Date.now() - ts < 15 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
+
 export async function signInWithGoogleForFirestore(): Promise<User | null> {
   try {
-    const cred = await signInWithPopup(auth, syncGoogleProvider);
-    return cred.user;
+    markGoogleRedirectPending(true);
+    await signInWithRedirect(auth, syncGoogleProvider);
+    return null;
   } catch (err) {
-    const code = (err as { code?: string })?.code || '';
-    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-    if (
-      !isCapacitorNativeOrWebView() &&
-      (code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment')
-    ) {
-      await signInWithRedirect(auth, syncGoogleProvider);
-      return null;
-    }
-    if (
-      isCapacitorNativeOrWebView() &&
-      (code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        msg.includes('disallowed_useragent'))
-    ) {
-      throw new Error('DISALLOWED_WEBVIEW_OAUTH');
-    }
+    markGoogleRedirectPending(false);
     throw normalizeGoogleAuthError(err);
   }
 }
 
-let pendingRedirectResultPromise: Promise<UserCredential | null> | null = null;
+export interface GoogleRedirectOutcome {
+  user: User | null;
+  credential: UserCredential | null;
+  wasRedirectAttempt: boolean;
+  error: Error | null;
+}
 
-export function consumeGoogleRedirectCredential(): Promise<UserCredential | null> {
-  if (!pendingRedirectResultPromise) {
-    pendingRedirectResultPromise = getRedirectResult(auth)
+let pendingRedirectOutcomePromise: Promise<GoogleRedirectOutcome> | null = null;
+
+export function consumeGoogleRedirectOutcome(): Promise<GoogleRedirectOutcome> {
+  if (!pendingRedirectOutcomePromise) {
+    const wasRedirectAttempt = consumeGoogleRedirectPendingFlag();
+    pendingRedirectOutcomePromise = getRedirectResult(auth)
       .then((result) => {
-        return result ?? null;
+        const user = result?.user || (wasRedirectAttempt ? auth.currentUser : null);
+        if (wasRedirectAttempt && !user) {
+          return {
+            user: null,
+            credential: null,
+            wasRedirectAttempt: true,
+            error: new Error('GOOGLE_REDIRECT_INCOMPLETE')
+          };
+        }
+        return {
+          user: user || null,
+          credential: result ?? null,
+          wasRedirectAttempt,
+          error: null
+        };
       })
-      .catch(() => null);
+      .catch((err) => ({
+        user: null,
+        credential: null,
+        wasRedirectAttempt,
+        error: normalizeGoogleAuthError(err)
+      }));
   }
-  return pendingRedirectResultPromise;
+  return pendingRedirectOutcomePromise;
+}
+
+if (typeof window !== 'undefined') {
+  void consumeGoogleRedirectOutcome();
+}
+
+export async function consumeGoogleRedirectCredential(): Promise<UserCredential | null> {
+  const outcome = await consumeGoogleRedirectOutcome();
+  return outcome.credential;
 }
 
 export async function consumeGoogleRedirectResult(): Promise<User | null> {
-  const res = await consumeGoogleRedirectCredential();
-  return res?.user || null;
+  const outcome = await consumeGoogleRedirectOutcome();
+  return outcome.user;
 }
 
-export async function ensureFirebaseAuthSession(): Promise<User> {
+export async function signInAnonymouslyForSync(): Promise<User> {
   if (auth.currentUser) {
     return auth.currentUser;
   }
@@ -161,7 +223,7 @@ export async function ensureFirebaseAuthSession(): Promise<User> {
     const cred = await runWithTimeout(
       signInAnonymously(auth),
       10_000,
-      'انتهت مهلة تسجيل الدخول التلقائي (signInAnonymously)'
+      'انتهت مهلة المتابعة بدون حساب (signInAnonymously)'
     );
     return cred.user;
   } catch (err) {
@@ -170,7 +232,12 @@ export async function ensureFirebaseAuthSession(): Promise<User> {
   }
 }
 
+export async function ensureFirebaseAuthSession(): Promise<User> {
+  return signInAnonymouslyForSync();
+}
+
 export async function signOutFromFirestore(): Promise<void> {
+  markGoogleRedirectPending(false);
   await signOut(auth);
 }
 

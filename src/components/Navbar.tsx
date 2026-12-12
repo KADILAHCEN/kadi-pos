@@ -41,7 +41,7 @@ import {
   POS_TAB_CATALOG,
   resolveTabVisual
 } from '../utils/tabCustomization';
-import { formatFriendlySyncError } from '../utils/firestoreSync';
+import { formatConnectedAccountName, formatFriendlySyncError } from '../utils/firestoreSync';
 import {
   getWorkspaceAccessToken,
   signInWithGoogleWorkspace,
@@ -86,6 +86,7 @@ export const Navbar: React.FC = () => {
     setCloudSyncEnabled,
     cloudSyncState,
     signInCloudSync,
+    continueWithoutGoogleAccount,
     isSyncingOfflineSales,
     forceCloudSyncNow
   } = usePosSync();
@@ -503,8 +504,8 @@ export const Navbar: React.FC = () => {
                       : '100% Local Offline-First mode.'
                     : isCloudSynced
                     ? isAr
-                      ? `متصل: ${cloudSyncState.userEmail || shortEmail || cloudSyncState.deviceName} · متزامن مع ${count} أجهزة`
-                      : `Synced live across ${count} devices`
+                      ? `متصل: ${formatConnectedAccountName(cloudSyncState, isAr)} · متزامن مع ${count} أجهزة`
+                      : `${formatConnectedAccountName(cloudSyncState, isAr)} · Synced across ${count} devices`
                     : !isOnline
                     ? isAr
                       ? 'لا يوجد إنترنت — العمل محفوظ محلياً'
@@ -525,40 +526,59 @@ export const Navbar: React.FC = () => {
               </button>
 
               {cloudSyncState.enabled && isOnline && (!cloudSyncState.isSignedIn || hasSyncError) && (
-                <button
-                  type="button"
-                  disabled={isSigningInGoogle}
-                  onClick={async () => {
-                    setIsSigningInGoogle(true);
-                    try {
-                      await signInCloudSync();
-                    } finally {
-                      setIsSigningInGoogle(false);
+                <>
+                  {!cloudSyncState.isSignedIn && cloudSyncState.googleRedirectFailed && (
+                    <button
+                      type="button"
+                      disabled={isSigningInGoogle}
+                      onClick={async () => {
+                        setIsSigningInGoogle(true);
+                        try {
+                          await continueWithoutGoogleAccount();
+                        } finally {
+                          setIsSigningInGoogle(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-black rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {isAr ? 'متابعة بدون حساب' : 'Continue without account'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isSigningInGoogle}
+                    onClick={async () => {
+                      setIsSigningInGoogle(true);
+                      try {
+                        await signInCloudSync();
+                      } finally {
+                        setIsSigningInGoogle(false);
+                      }
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-black rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-60 text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
+                    title={
+                      hasSyncError
+                        ? isAr
+                          ? 'تبديل حساب Google المصرح له بالمزامنة'
+                          : 'Switch Google Account'
+                        : isAr
+                        ? 'تسجيل الدخول بحساب Google للمزامنة الفورية'
+                        : 'Sign in with Google'
                     }
-                  }}
-                  className="px-2.5 py-1 text-[11px] font-black rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-60 text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
-                  title={
-                    hasSyncError
+                  >
+                    {isSigningInGoogle
                       ? isAr
-                        ? 'تبديل حساب Google المصرح له بالمزامنة'
-                        : 'Switch Google Account'
+                        ? 'جاري الدخول...'
+                        : 'Signing in...'
+                      : hasSyncError
+                      ? isAr
+                        ? 'تبديل Google'
+                        : 'Switch Google'
                       : isAr
-                      ? 'تسجيل الدخول بحساب Google للمزامنة الفورية'
-                      : 'Sign in with Google'
-                  }
-                >
-                  {isSigningInGoogle
-                    ? isAr
-                      ? 'جاري الدخول...'
-                      : 'Signing in...'
-                    : hasSyncError
-                    ? isAr
-                      ? 'تبديل Google'
-                      : 'Switch Google'
-                    : isAr
-                    ? 'دخول بـ Google'
-                    : 'Google Login'}
-                </button>
+                      ? 'دخول بـ Google'
+                      : 'Google Login'}
+                  </button>
+                </>
               )}
 
               {isOnline &&

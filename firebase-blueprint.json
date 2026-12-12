@@ -589,8 +589,8 @@
         },
         "storeImage": {
           "type": "string",
-          "maxLength": 140000,
-          "description": "Optional compressed store photo or logo displayed on the public website."
+          "maxLength": 2048,
+          "description": "Optional compressed store photo HTTPS URL stored in Firebase Storage (never base64)."
         },
         "storeDescription": {
           "type": "string",
@@ -609,7 +609,7 @@
         },
         "products": {
           "type": "array",
-          "description": "Public storefront products with id, name, nameEn, categoryId, price, stock, unitType, image, color (max 2500)."
+          "description": "Legacy optional array (deprecated in favor of /public_catalog/{catalogId}/products/{productId} subcollection)."
         },
         "isPublished": {
           "type": "boolean",
@@ -645,7 +645,101 @@
         "storeName",
         "currency",
         "categories",
-        "products",
+        "isPublished",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicCatalogProduct": {
+      "title": "PublicCatalogProduct",
+      "description": "Single published storefront product document under /public_catalog/{catalogId}/products/{productId} with a 400x400 JPEG image stored in Firebase Storage (HTTPS URL only).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Product document identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Public product display name."
+        },
+        "nameEn": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional English product name."
+        },
+        "categoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Category identifier."
+        },
+        "price": {
+          "type": "number",
+          "description": "Public selling price (>= 0)."
+        },
+        "stock": {
+          "type": "number",
+          "description": "Available stock quantity (>= 0)."
+        },
+        "unitType": {
+          "type": "string",
+          "enum": ["piece", "kg", "gram", "liter", "box"],
+          "description": "Unit type."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Firebase Storage HTTPS URL of compressed 400x400 product image."
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Alias HTTPS URL of compressed 400x400 product image."
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional fallback card color."
+        },
+        "variants": {
+          "type": "array",
+          "description": "Optional public product variants (max 20)."
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Whether the product is visible on the public website."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase UID of the publisher."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "categoryId",
+        "price",
+        "stock",
+        "unitType",
         "isPublished",
         "ownerUid",
         "createdAt",
@@ -688,7 +782,13 @@
       "schema": {
         "$ref": "#/entities/PublicCatalog"
       },
-      "description": "Publicly readable storefront catalog synchronized by the merchant from Kadi POS for the standalone website."
+      "description": "Publicly readable storefront catalog header synchronized by the merchant from Kadi POS for the standalone website."
+    },
+    "/public_catalog/{catalogId}/products/{productId}": {
+      "schema": {
+        "$ref": "#/entities/PublicCatalogProduct"
+      },
+      "description": "Individual published product documents published one-by-one from Kadi POS with 400x400 Storage image URLs."
     }
   }
 }

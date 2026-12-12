@@ -840,6 +840,7 @@ export interface FirestoreSyncState {
   deviceId: string;
   deviceName: string;
   isSignedIn: boolean;
+  isAnonymous: boolean;
   userEmail: string | null;
   userDisplayName: string | null;
   isOwner: boolean;
@@ -857,6 +858,8 @@ export interface FirestoreSyncState {
   storeDocId: string;
   customStoreDocId: string | null;
   lastError: string | null;
+  googleRedirectFailed: boolean;
+  googleRedirectError: string | null;
 }
 
 

@@ -663,7 +663,6 @@ service cloud.firestore {
           'storeName',
           'currency',
           'categories',
-          'products',
           'isPublished',
           'ownerUid',
           'createdAt',
@@ -690,7 +689,7 @@ service cloud.firestore {
         && data.storeName.size() <= 160
         && (!('storeAddress' in data) || (data.storeAddress is string && data.storeAddress.size() <= 240))
         && (!('storePhone' in data) || (data.storePhone is string && data.storePhone.size() <= 40))
-        && (!('storeImage' in data) || (data.storeImage is string && data.storeImage.size() <= 140000))
+        && (!('storeImage' in data) || (data.storeImage is string && data.storeImage.size() <= 2048 && !data.storeImage.matches('^data:.*')))
         && (!('storeDescription' in data) || (data.storeDescription is string && data.storeDescription.size() <= 500))
         && data.currency is string
         && data.currency.size() > 0
@@ -698,12 +697,65 @@ service cloud.firestore {
         && data.categories is list
         && data.categories.size() <= 200
         && (data.categories.size() == 0 || data.categories[0] is map)
-        && data.products is list
-        && data.products.size() <= 2500
-        && (data.products.size() == 0 || data.products[0] is map)
+        && (!('products' in data) || (data.products is list && data.products.size() <= 2500 && (data.products.size() == 0 || data.products[0] is map)))
         && data.isPublished is bool
         && (!('sourceDocId' in data) || (data.sourceDocId is string && data.sourceDocId.size() <= 128))
         && (!('sourceLastUpdated' in data) || (data.sourceLastUpdated is number && data.sourceLastUpdated >= 0))
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicCatalogProduct(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'categoryId',
+          'price',
+          'stock',
+          'unitType',
+          'isPublished',
+          'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'nameEn',
+          'categoryId',
+          'price',
+          'stock',
+          'unitType',
+          'imageUrl',
+          'image',
+          'color',
+          'variants',
+          'isPublished',
+          'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 160
+        && (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 160))
+        && data.categoryId is string
+        && data.categoryId.size() > 0
+        && data.categoryId.size() <= 128
+        && data.price is number
+        && data.price >= 0
+        && data.stock is number
+        && data.stock >= 0
+        && data.unitType in ['piece', 'kg', 'gram', 'liter', 'box']
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && !data.imageUrl.matches('^data:.*')))
+        && (!('image' in data) || (data.image is string && data.image.size() <= 2048 && !data.image.matches('^data:.*')))
+        && (!('color' in data) || (data.color is string && data.color.size() <= 32))
+        && (!('variants' in data) || (data.variants is list && data.variants.size() <= 20 && (data.variants.size() == 0 || data.variants[0] is map)))
+        && data.isPublished is bool
         && data.ownerUid is string
         && isValidId(data.ownerUid)
         && data.ownerUid == request.auth.uid
@@ -751,30 +803,30 @@ service cloud.firestore {
         && existing().userId == request.auth.uid;
     }
 
-    // Public Storefront Catalog synced from Kadi POS (products: name, image, price, stock, unitType, category)
+    // Public Storefront Catalog synced from Kadi POS (public read, signed-in merchant write)
     match /public_catalog/{catalogId} {
       allow get: if isValidId(catalogId)
         && (
           resource == null
           || existing().isPublished == true
-          || (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+          || (isSignedIn() && existing().ownerUid == request.auth.uid)
         );
 
       allow list: if existing().isPublished == true
-        || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+        || (isSignedIn() && existing().ownerUid == request.auth.uid);
 
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(catalogId)
+        && catalogId != 'main'
         && isValidPublicCatalog(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidId(catalogId)
+        && catalogId != 'main'
         && isValidPublicCatalog(incoming())
-        && existing().ownerUid == request.auth.uid
-        && incoming().ownerUid == existing().ownerUid
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'storeName',
@@ -788,12 +840,70 @@ service cloud.firestore {
           'isPublished',
           'sourceDocId',
           'sourceLastUpdated',
+          'ownerUid',
           'updatedAt'
         ]);
 
-      allow delete: if isVerifiedUser()
+      allow delete: if isSignedIn()
         && isValidId(catalogId)
-        && existing().ownerUid == request.auth.uid;
+        && (catalogId == 'main' || existing().ownerUid == request.auth.uid);
+
+      // Single-product documents published one-by-one with 400x400 Firebase Storage URLs
+      match /products/{productId} {
+        allow get: if isValidId(catalogId)
+          && isValidId(productId)
+          && (
+            resource == null
+            || existing().isPublished == true
+            || (isSignedIn() && existing().ownerUid == request.auth.uid)
+          );
+
+        allow list: if isValidId(catalogId)
+          && (
+            existing().isPublished == true
+            || (isSignedIn() && existing().ownerUid == request.auth.uid)
+          );
+
+        allow create: if isSignedIn()
+          && isValidId(catalogId)
+          && isValidId(productId)
+          && catalogId != 'main'
+          && exists(/databases/$(database)/documents/public_catalog/$(catalogId))
+          && isValidPublicCatalogProduct(incoming())
+          && incoming().id == productId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn()
+          && isValidId(catalogId)
+          && isValidId(productId)
+          && catalogId != 'main'
+          && exists(/databases/$(database)/documents/public_catalog/$(catalogId))
+          && isValidPublicCatalogProduct(incoming())
+          && incoming().id == existing().id
+          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'nameEn',
+            'categoryId',
+            'price',
+            'stock',
+            'unitType',
+            'imageUrl',
+            'image',
+            'color',
+            'variants',
+            'isPublished',
+            'ownerUid',
+            'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn()
+          && isValidId(catalogId)
+          && isValidId(productId)
+          && (catalogId == 'main' || exists(/databases/$(database)/documents/public_catalog/$(catalogId)));
+      }
     }
   }
 }

@@ -896,16 +896,17 @@ export async function compressInvoiceOcrImage(
   }
 }
 
-export const MAX_STORAGE_IMAGE_WIDTH = 800;
-export const MAX_STORAGE_IMAGE_BYTES = 200 * 1024; // 200KB max
+export const MAX_STORAGE_IMAGE_DIM = 400;
+export const MAX_STORAGE_IMAGE_WIDTH = MAX_STORAGE_IMAGE_DIM;
+export const MAX_STORAGE_IMAGE_BYTES = 120 * 1024; // 120KB max for 400x400 Storage photo
 
 /**
- * Compresses any File/Blob/DataURL/URL image to JPEG with max width 800px
- * and size <= 200KB ready for Firebase Storage upload.
+ * Compresses any File/Blob/DataURL/URL image to JPEG within a 400x400px bounding box
+ * and size <= 120KB ready for Firebase Storage upload.
  */
 export async function compressImageToMax800And200KBBlob(
   input: Blob | File | string,
-  maxWidth = MAX_STORAGE_IMAGE_WIDTH,
+  maxWidth = MAX_STORAGE_IMAGE_DIM,
   maxBytes = MAX_STORAGE_IMAGE_BYTES
 ): Promise<Blob> {
   if (input instanceof File) {
@@ -951,7 +952,8 @@ export async function compressImageToMax800And200KBBlob(
   }
 
   try {
-    const scale = srcW > maxWidth ? maxWidth / srcW : 1;
+    const maxSrcDim = Math.max(srcW, srcH);
+    const scale = maxSrcDim > maxWidth ? maxWidth / maxSrcDim : 1;
     let outW = Math.max(1, Math.round(srcW * scale));
     let outH = Math.max(1, Math.round(srcH * scale));
     const canvas = document.createElement('canvas');
@@ -987,7 +989,7 @@ export async function compressImageToMax800And200KBBlob(
         }
       }
       if (best && best.size > 0) return best;
-      throw new Error('تعذر ضغط الصورة تحت 200KB');
+      throw new Error('تعذر ضغط الصورة تحت الحد المسموح');
     } finally {
       canvas.width = 0;
       canvas.height = 0;
@@ -997,18 +999,24 @@ export async function compressImageToMax800And200KBBlob(
   }
 }
 
+export const compressImageToMax400Blob = compressImageToMax800And200KBBlob;
+
 export async function uploadProductImageToStorage(params: {
   storeId: string;
   productId: string;
   imageSource?: string | Blob | File | null;
   timeoutMs?: number;
+  storagePathOverride?: string;
 }): Promise<string> {
-  const { storeId, productId, imageSource, timeoutMs = 10_000 } = params;
+  const { storeId, productId, imageSource, timeoutMs = 10_000, storagePathOverride } = params;
   if (!imageSource) return '';
 
   const safeStoreId = storeId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeProductId = productId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const storagePath = `stores/${safeStoreId}/products/${safeProductId}.jpg`;
+  const storagePath =
+    storagePathOverride && storagePathOverride.trim()
+      ? storagePathOverride.trim()
+      : `stores/${safeStoreId}/products/${safeProductId}.jpg`;
 
   if (typeof imageSource === 'string') {
     const trimmed = imageSource.trim();
@@ -1020,10 +1028,10 @@ export async function uploadProductImageToStorage(params: {
       return trimmed;
     }
     if (/^https?:\/\//i.test(trimmed)) {
-      // External non-Storage URL: try to re-host compressed copy in Storage, fall back to HTTPS URL if CORS blocks
+      // External non-Storage URL: try to re-host 400x400 compressed copy in Storage, fall back to HTTPS URL if CORS blocks
       try {
         const blob = await withTimeout(
-          compressImageToMax800And200KBBlob(trimmed, MAX_STORAGE_IMAGE_WIDTH, MAX_STORAGE_IMAGE_BYTES),
+          compressImageToMax800And200KBBlob(trimmed, MAX_STORAGE_IMAGE_DIM, MAX_STORAGE_IMAGE_BYTES),
           timeoutMs,
           'انتهت مهلة ضغط الصورة'
         );
@@ -1050,7 +1058,7 @@ export async function uploadProductImageToStorage(params: {
   }
 
   const compressedBlob = await withTimeout(
-    compressImageToMax800And200KBBlob(imageSource, MAX_STORAGE_IMAGE_WIDTH, MAX_STORAGE_IMAGE_BYTES),
+    compressImageToMax800And200KBBlob(imageSource, MAX_STORAGE_IMAGE_DIM, MAX_STORAGE_IMAGE_BYTES),
     timeoutMs,
     'انتهت مهلة ضغط الصورة (10 ثوانٍ)'
   );

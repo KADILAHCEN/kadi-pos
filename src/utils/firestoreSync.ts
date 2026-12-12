@@ -97,6 +97,10 @@ export function setCustomStoreDocId(docId: string | null): void {
   }
 }
 
+export function isCloudAuthenticatedUser(user?: User | null): user is User {
+  return Boolean(user && (user.isAnonymous || user.emailVerified));
+}
+
 export function resolveActiveStoreDocId(userUid?: string | null): string {
   const custom = getCustomStoreDocId();
   if (custom) return custom;
@@ -104,6 +108,33 @@ export function resolveActiveStoreDocId(userUid?: string | null): string {
     return `store_${userUid}`;
   }
   return FIRESTORE_STORE_DOC_ID;
+}
+
+export function resolveActiveStoreDocIdForUser(user?: User | null): string {
+  return resolveActiveStoreDocId(user?.uid || null);
+}
+
+export function formatConnectedAccountName(
+  state: {
+    isSignedIn: boolean;
+    isAnonymous?: boolean;
+    userEmail?: string | null;
+    userDisplayName?: string | null;
+  },
+  isAr = true
+): string {
+  if (!state.isSignedIn) {
+    return isAr ? 'غير متصل بحساب Google' : 'Not connected';
+  }
+  if (state.isAnonymous) {
+    return isAr ? 'متابعة بدون حساب (مزامنة تلقائية)' : 'Guest Sync (Anonymous)';
+  }
+  const email = (state.userEmail || '').trim();
+  const name = (state.userDisplayName || '').trim();
+  if (name && email && name.toLowerCase() !== email.toLowerCase()) {
+    return `${name} (${email})`;
+  }
+  return email || name || (isAr ? 'حساب Google متصل' : 'Google Connected');
 }
 
 // Devices with no heartbeat within this window are treated as idle/offline in counts
@@ -284,8 +315,10 @@ export function formatFriendlySyncError(rawError: string | null | undefined, isA
       ? `النطاق الحالي${domainHint} غير مضاف في Authorized domains داخل Firebase Authentication.`
       : `Current domain${domainHint} is not listed in Firebase Authentication Authorized domains.`;
   }
-  if (lower.includes('redirect-initiated')) {
-    return isAr ? 'جاري التحويل لتسجيل الدخول بحساب Google...' : 'Redirecting to Google sign-in...';
+  if (lower.includes('google_redirect_incomplete') || lower.includes('redirect-initiated')) {
+    return isAr
+      ? 'تعذر إكمال العودة من تسجيل الدخول بحساب Google. يمكنك الضغط على "متابعة بدون حساب" للمزامنة التلقائية فوراً.'
+      : 'Could not complete Google redirect sign-in. You can tap "Continue without account" to sync immediately.';
   }
   if (lower.includes('popup-closed-by-user') || lower.includes('cancelled-popup-request')) {
     return isAr ? 'تم إغلاق نافذة تسجيل الدخول بـ Google قبل إكمال الربط.' : 'Google sign-in popup was closed.';

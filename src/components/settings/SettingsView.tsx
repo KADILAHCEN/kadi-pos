@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { usePos } from '../../context/PosContext';
+import { formatConnectedAccountName } from '../../utils/firestoreSync';
 import { getT } from '../../utils/translations';
 import { AppPalette, CurrencyCode, ThemeMode, TheftAlertSettings, UserRole } from '../../types';
 import { DEFAULT_THEFT_ALERT_SETTINGS } from '../../data/initialData';
@@ -752,6 +753,11 @@ export const SettingsView: React.FC = () => {
               >
                 {cloudSyncState.devices.length}
               </span>
+              {cloudSyncState.isSignedIn && (
+                <span className="hidden sm:inline text-[10px] font-bold text-emerald-700 dark:text-emerald-400 truncate max-w-[160px]">
+                  · {formatConnectedAccountName(cloudSyncState, isAr)}
+                </span>
+              )}
             </button>
           </div>
 

@@ -27,6 +27,7 @@ import {
 } from '../firebase';
 import heroDisplayImg from '../assets/images/hero_storefront_display_1796573053298.jpg';
 import {
+  DEFAULT_PUBLIC_CATALOG_ID,
   fetchPublicStorefrontCatalog,
   formatUnitLabel,
   publishCatalogSnapshot,
@@ -34,6 +35,7 @@ import {
   subscribeOwnerKadiPosCatalog,
   subscribePublicStorefrontCatalog
 } from './catalogService';
+import { isCloudAuthenticatedUser } from '../utils/firestoreSync';
 import { ProductImage } from './ProductImage';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
 
@@ -179,7 +181,7 @@ export const WebsiteApp: React.FC = () => {
       setErrorMessage(null);
 
       try {
-        if (firebaseUser && firebaseUser.emailVerified) {
+        if (isCloudAuthenticatedUser(firebaseUser)) {
           const existingPub = await fetchPublicStorefrontCatalog(requestedStoreId);
           if (!active) return;
           if (existingPub && existingPub.isPublished) {
@@ -287,7 +289,7 @@ export const WebsiteApp: React.FC = () => {
         await publishCatalogSnapshot({
           user: firebaseUser,
           catalog,
-          catalogId: requestedStoreId || 'main'
+          catalogId: requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID
         });
         setPublicCatalogTimestamp(catalog.sourceLastUpdated || Date.now());
         lastAutoPublishedTsRef.current = catalog.sourceLastUpdated || Date.now();
@@ -310,7 +312,7 @@ export const WebsiteApp: React.FC = () => {
 
   // Debounced auto-sync to public_catalog ONLY when owner is viewing & sourceLastUpdated changed
   useEffect(() => {
-    if (!firebaseUser || !firebaseUser.emailVerified || !catalog) return;
+    if (!isCloudAuthenticatedUser(firebaseUser) || !catalog) return;
     if (!catalog.ownerUid || catalog.ownerUid !== firebaseUser.uid) return;
     if (catalog.products.length === 0) return;
 
@@ -521,8 +523,7 @@ export const WebsiteApp: React.FC = () => {
   }, [catalog?.storePhone, cart, customerName, customerPhone, customerAddress, storeName, currency, cartTotal]);
 
   const isOwnerSession = Boolean(
-    firebaseUser &&
-      firebaseUser.emailVerified &&
+    isCloudAuthenticatedUser(firebaseUser) &&
       catalog?.ownerUid &&
       catalog.ownerUid === firebaseUser.uid
   );

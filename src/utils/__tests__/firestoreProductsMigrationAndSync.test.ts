@@ -241,7 +241,7 @@ vi.mock('../../firebase', () => ({
   }
 }));
 
-// Deterministic compression & Storage upload mock verifying 800px / 200KB constraints without DOM Canvas dependency in Node
+// Deterministic compression & Storage upload mock verifying 400x400 / 120KB constraints without DOM Canvas dependency in Node
 vi.mock('../imageUtils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../imageUtils')>();
   const mockCompress = async (source: Blob | File | string) => {
@@ -254,15 +254,18 @@ vi.mock('../imageUtils', async (importOriginal) => {
   return {
     ...actual,
     compressImageToMax800And200KBBlob: mockCompress,
+    compressImageToMax400Blob: mockCompress,
     uploadProductImageToStorage: async ({
       storeId,
       productId,
-      imageSource
+      imageSource,
+      storagePathOverride
     }: {
       storeId: string;
       productId: string;
       imageSource?: string | Blob | File | null;
       timeoutMs?: number;
+      storagePathOverride?: string;
     }) => {
       if (!imageSource) return '';
       if (typeof imageSource === 'string' && /^https:\/\//i.test(imageSource.trim())) {
@@ -270,11 +273,13 @@ vi.mock('../imageUtils', async (importOriginal) => {
       }
       const compressed = await mockCompress(imageSource);
       if (compressed.size > actual.MAX_STORAGE_IMAGE_BYTES) {
-        throw new Error('Compressed image exceeds 200KB limit');
+        throw new Error('Compressed image exceeds Storage byte limit');
       }
       const safeStoreId = storeId.replace(/[^a-zA-Z0-9_-]/g, '_');
       const safeProductId = productId.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const storagePath = `stores/${safeStoreId}/products/${safeProductId}.jpg`;
+      const storagePath = storagePathOverride
+        ? storagePathOverride.replace(/^\/+/, '')
+        : `stores/${safeStoreId}/products/${safeProductId}.jpg`;
       const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
       const { storage } = await import('../../firebase');
       const fileRef = ref(storage, storagePath);
@@ -291,16 +296,23 @@ import type { User } from 'firebase/auth';
 import type { Category, Product, StoreSettings } from '../../types';
 import {
   buildProductPlainFields,
+  formatConnectedAccountName,
   formatFriendlySyncError,
   formatRealFirebaseError,
+  isCloudAuthenticatedUser,
   loadPendingProductSyncIds,
   loadProductsFromFirestorePrimary,
   migrateLegacyStoreProductsToSubcollection,
   pushMergedStoreToFirestore,
   saveProductToFirestorePrimary
 } from '../firestoreSync';
-import { uploadProductImageToStorage } from '../imageUtils';
-import { syncPublishedWebCatalog } from '../webPublishSync';
+import {
+  MAX_STORAGE_IMAGE_DIM,
+  MAX_STORAGE_IMAGE_WIDTH,
+  uploadProductImageToStorage
+} from '../imageUtils';
+import { syncPublishedWebCatalog, syncSingleProductToWebCatalog } from '../webPublishSync';
+import { fetchPublicStorefrontCatalog } from '../../website/catalogService';
 import { validateProductWithBackend } from '../backendSecurityClient';
 import { auth, ensureFirebaseAuthSession, runWithTimeout } from '../../firebase';
 
@@ -629,13 +641,25 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
       mockStore.deleteDocCalls.some((p) => p.includes(`kadi_pos/${storeId}/products/`))
     ).toBe(false);
 
-    // public_catalog write used merge: true and stored HTTPS URL
-    const pubCall = mockStore.setDocCalls.find((c) => c.path.startsWith('public_catalog/'));
-    expect(pubCall).toBeDefined();
-    expect(pubCall!.options).toEqual({ merge: true });
-    const writtenProducts = (pubCall!.data.products as Array<{ image?: string }>) || [];
-    expect(writtenProducts[0]?.image).toMatch(/^https:\/\//);
+    // Legacy public_catalog/main cleanup attempted; app products untouched
+    expect(mockStore.deleteDocCalls).toContain('public_catalog/main');
+
+    // public_catalog/storefront header & subcollection product doc written with merge:true and HTTPS URL
+    const headerCall = mockStore.setDocCalls.find((c) => c.path === 'public_catalog/storefront');
+    expect(headerCall).toBeDefined();
+    expect(headerCall!.options).toEqual({ merge: true });
+    expect(headerCall!.data.products).toBeUndefined();
+
+    const subProdCall = mockStore.setDocCalls.find(
+      (c) => c.path === 'public_catalog/storefront/products/prod-copy-1'
+    );
+    expect(subProdCall).toBeDefined();
+    expect(subProdCall!.options).toEqual({ merge: true });
+    expect(subProdCall!.data.isPublished).toBe(true);
+    expect(String(subProdCall!.data.imageUrl || '')).toMatch(/^https:\/\//);
+    expect(String(subProdCall!.data.image || '')).not.toContain('data:');
     expect(firebaseConfig.projectId).toBe('kadi-pos');
+    expect(firebaseConfig.authDomain).toBe('kadi-pos.firebaseapp.com');
   });
 
   it('5. Surfaces real Firestore error reason, queues failed product save instead of false Saved, and rejects on 10s timeout', async () => {
@@ -765,5 +789,103 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
       (globalThis as { window?: unknown }).window = origWindow;
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('7. Publishes single product "حمص بلدي" (15 DH) with 400x400 Storage image, deletes legacy public_catalog/main, and validates auth helpers', async () => {
+    // 1. Verify 400x400 Storage image bounds and auth account formatting
+    expect(MAX_STORAGE_IMAGE_DIM).toBe(400);
+    expect(MAX_STORAGE_IMAGE_WIDTH).toBe(400);
+    expect(firebaseConfig.authDomain).toBe('kadi-pos.firebaseapp.com');
+
+    expect(
+      formatConnectedAccountName({
+        isSignedIn: true,
+        userEmail: 'kadilahcen@gmail.com',
+        isAnonymous: false
+      })
+    ).toBe('kadilahcen@gmail.com');
+    expect(
+      formatConnectedAccountName({
+        isSignedIn: true,
+        userEmail: '',
+        isAnonymous: true
+      })
+    ).toBe('متابعة بدون حساب (مزامنة تلقائية)');
+    expect(formatConnectedAccountName({ isSignedIn: false })).toBe('غير متصل بحساب Google');
+
+    expect(isCloudAuthenticatedUser({ uid: 'anon-1', isAnonymous: true, emailVerified: false } as User)).toBe(true);
+
+    // 2. Seed legacy public_catalog/main to confirm automatic cleanup
+    mockStore.docs.set('public_catalog/main', {
+      storeName: 'Old Monolithic Catalog',
+      products: [{ id: 'stale', name: 'Old', price: 1 }],
+      isPublished: true
+    });
+
+    const hummusProduct: Product = {
+      id: 'hummus-baladi',
+      name: 'حمص بلدي',
+      nameEn: 'Hummus Baladi',
+      sku: 'HB-15',
+      barcode: '6111222333444',
+      categoryId: 'cat-grains',
+      price: 15,
+      costPrice: 11,
+      stock: 25,
+      lowStockThreshold: 5,
+      unitType: 'kg',
+      image: `data:image/jpeg;base64,${'B'.repeat(240_000)}`,
+      updatedAt: Date.now()
+    };
+
+    const categories: Category[] = [{ id: 'cat-grains', name: 'القطاني', nameEn: 'Grains' }];
+
+    // Leave auth.currentUser null so anonymous fallback auth is exercised automatically
+    const singleRes = await syncSingleProductToWebCatalog({
+      product: hummusProduct,
+      allPublishedProducts: [hummusProduct],
+      categories,
+      zones: [],
+      settings: baseSettings,
+      currencySymbol: 'د.م'
+    });
+
+    expect(singleRes.cloudSynced).toBe(true);
+    expect(singleRes.catalogId).toBe('storefront');
+    expect(singleRes.publishedProduct.name).toBe('حمص بلدي');
+    expect(singleRes.publishedProduct.price).toBe(15);
+    expect(singleRes.publishedProduct.image).toMatch(/^https:\/\//);
+
+    // Legacy public_catalog/main MUST be deleted
+    expect(mockStore.docs.has('public_catalog/main')).toBe(false);
+    expect(mockStore.deleteDocCalls).toContain('public_catalog/main');
+
+    // Product image MUST live in Firebase Storage (not base64 in Firestore)
+    const storageEntry = mockStore.storageUploads.get(
+      'public_catalog/storefront/products/hummus-baladi.jpg'
+    );
+    expect(storageEntry).toBeDefined();
+    expect(storageEntry!.size).toBeLessThanOrEqual(120 * 1024);
+
+    // Header doc has NO monolithic products array; product lives in subcollection
+    const headerDoc = mockStore.docs.get('public_catalog/storefront');
+    expect(headerDoc).toBeDefined();
+    expect(headerDoc!.products).toBeUndefined();
+
+    const prodDoc = mockStore.docs.get('public_catalog/storefront/products/hummus-baladi');
+    expect(prodDoc).toBeDefined();
+    expect(prodDoc!.name).toBe('حمص بلدي');
+    expect(prodDoc!.price).toBe(15);
+    expect(prodDoc!.isPublished).toBe(true);
+    expect(String(prodDoc!.imageUrl || '')).toMatch(/^https:\/\//);
+    expect(String(prodDoc!.image || '')).not.toContain('data:');
+
+    // Public storefront fetch merges header + subcollection products cleanly
+    const fetchedCatalog = await fetchPublicStorefrontCatalog();
+    expect(fetchedCatalog).not.toBeNull();
+    expect(fetchedCatalog!.products).toHaveLength(1);
+    expect(fetchedCatalog!.products[0].name).toBe('حمص بلدي');
+    expect(fetchedCatalog!.products[0].price).toBe(15);
+    expect(fetchedCatalog!.products[0].image).toMatch(/^https:\/\//);
   });
 });

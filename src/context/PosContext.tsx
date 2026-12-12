@@ -198,8 +198,9 @@ import { BUILT_IN_PALETTES, applyPaletteToDocument } from '../utils/palettes';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   auth,
-  consumeGoogleRedirectResult,
+  consumeGoogleRedirectOutcome,
   ensureFirebaseAuthSession,
+  signInAnonymouslyForSync,
   signInWithGoogleForFirestore,
   signOutFromFirestore
 } from '../firebase';
@@ -222,6 +223,7 @@ import {
   getPendingCloudSyncFlag,
   getShortDevicePlatform,
   getStoredDeviceName,
+  isCloudAuthenticatedUser,
   isValidStoreDocIdString,
   listMonthlyArchivesFromFirestore,
   loadDeletedProductTombstones,
@@ -281,7 +283,11 @@ import {
   validateAndComputeOrderPayload,
   validateProductPayload
 } from '../utils/criticalValidation';
-import { getWorkspaceAccessToken, uploadJsonBackupToGoogleDrive } from '../utils/googleWorkspace';
+import {
+  captureWorkspaceCredentialFromResult,
+  getWorkspaceAccessToken,
+  uploadJsonBackupToGoogleDrive
+} from '../utils/googleWorkspace';
 import { loadRemiseBoxData, RemiseBoxData, saveRemiseBoxData } from '../utils/remiseVault';
 import { saveOrShareFileToDevice } from '../utils/fileExport';
 import {
@@ -305,11 +311,14 @@ import {
 import {
   hasCuratedWebCatalog,
   loadPublishedWebProductIds,
+  removeProductFromWebCatalog,
   savePublishedWebProductIds,
   storefrontProductToPosProduct,
-  syncPublishedWebCatalog
+  syncPublishedWebCatalog,
+  syncSingleProductToWebCatalog
 } from '../utils/webPublishSync';
 import {
+  DEFAULT_PUBLIC_CATALOG_ID,
   fetchLivePublicCatalogForPos,
   subscribePublicStorefrontCatalog
 } from '../website/catalogService';
@@ -825,6 +834,7 @@ interface PosContextType {
     error?: string;
   }>;
   signInCloudSync: () => Promise<{ success: boolean; redirected?: boolean; error?: string }>;
+  continueWithoutGoogleAccount: () => Promise<{ success: boolean; error?: string }>;
   signOutCloudSync: () => Promise<void>;
   forceCloudSyncNow: (activityLabel?: string) => Promise<{ success: boolean; error?: string }>;
   renameCurrentDevice: (newName: string) => Promise<void>;
@@ -1069,6 +1079,7 @@ export type PosSyncContextType = Pick<
   | 'supabaseSyncState'
   | 'syncSupabaseNow'
   | 'signInCloudSync'
+  | 'continueWithoutGoogleAccount'
   | 'signOutCloudSync'
   | 'forceCloudSyncNow'
   | 'offlineSalesQueue'
@@ -3803,7 +3814,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     clearPendingProductSyncId(id);
     setPendingProductSyncCount(loadPendingProductSyncIds().length);
-    if (auth.currentUser?.emailVerified && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    if (isCloudAuthenticatedUser(auth.currentUser) && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       void deleteProductFromFirestorePrimary({
         storeDocId: activeStoreDocIdRef.current,
         productId: id
@@ -3889,7 +3900,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
       void pushDeletedProductsBatchToSupabase(removedSnaps);
-      if (auth.currentUser?.emailVerified) {
+      if (isCloudAuthenticatedUser(auth.currentUser)) {
         void deleteProductsBatchFromFirestorePrimary({
           storeDocId: activeStoreDocIdRef.current,
           productIds: removedIds
@@ -9643,7 +9654,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       await Promise.all(idbWrites);
 
       const nowOnline = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
-      if (auth.currentUser?.emailVerified && nowOnline) {
+      if (isCloudAuthenticatedUser(auth.currentUser) && nowOnline) {
         await pushCurrentStoreToCloud(
           isFullStoreBackup ? 'استرجاع نسخة احتياطية شاملة' : 'استيراد كتالوج السلع',
           true,
@@ -9666,7 +9677,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (!data) return false;
       const { isFullStoreBackup } = applyExtractedBackupPayload(data);
       const nowOnline = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
-      if (auth.currentUser?.emailVerified && nowOnline) {
+      if (isCloudAuthenticatedUser(auth.currentUser) && nowOnline) {
         void pushCurrentStoreToCloud(
           isFullStoreBackup ? 'استرجاع نسخة احتياطية شاملة' : 'استيراد كتالوج السلع',
           true,
@@ -10196,6 +10207,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [storeExistsInCloud, setStoreExistsInCloud] = useState<boolean>(false);
   const [cloudSyncingNow, setCloudSyncingNow] = useState<boolean>(false);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [googleRedirectFailed, setGoogleRedirectFailed] = useState<boolean>(false);
+  const [googleRedirectError, setGoogleRedirectError] = useState<string | null>(null);
   const [cloudFromCache, setCloudFromCache] = useState<boolean>(true);
   const [cloudHasPendingWrites, setCloudHasPendingWrites] = useState<boolean>(false);
   const [cloudLastSyncedAtIso, setCloudLastSyncedAtIso] = useState<string | null>(null);
@@ -10439,7 +10452,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
-      if (user && user.emailVerified) {
+      if (isCloudAuthenticatedUser(user)) {
+        setGoogleRedirectFailed(false);
+        setGoogleRedirectError(null);
         try {
           if (localStorage.getItem(CLOUD_SYNC_ENABLED_KEY) !== '0') {
             setCloudSyncEnabled(true);
@@ -10468,7 +10483,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     ): Promise<{ success: boolean; error?: string }> => {
       const user = auth.currentUser;
       const nowOnline = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
-      if (!user || !user.emailVerified || !nowOnline) {
+      if (!isCloudAuthenticatedUser(user) || !nowOnline) {
         const label = activityLabel || lastLocalActivityRef.current;
         setPendingCloudSyncFlag(label);
         setHasPendingLocalChanges(true);
@@ -10476,7 +10491,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           success: false,
           error: !nowOnline
             ? 'لا يوجد اتصال بالإنترنت حالياً. تم حفظ التعديلات محلياً وستُرفع تلقائياً عند العودة.'
-            : 'يرجى تسجيل الدخول بحساب Google المفعّل لتفعيل المزامنة السحابية.'
+            : 'يرجى تسجيل الدخول بحساب Google أو المتابعة بدون حساب لتفعيل المزامنة السحابية.'
         };
       }
       if (cloudPushInFlightRef.current) {
@@ -10554,7 +10569,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         cloudPushInFlightRef.current = false;
         const queued = pendingPushAfterFlightRef.current;
         pendingPushAfterFlightRef.current = null;
-        if (queued && navigator.onLine && auth.currentUser?.emailVerified) {
+        if (queued && navigator.onLine && isCloudAuthenticatedUser(auth.currentUser)) {
           void pushCurrentStoreToCloud(queued.label, queued.onlineFlag);
         } else {
           setCloudSyncingNow(false);
@@ -10569,22 +10584,36 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     if (redirectHandledRef.current) return;
     let active = true;
-    void consumeGoogleRedirectResult()
-      .then((redirectedUser) => {
-        if (!active || !redirectedUser || redirectHandledRef.current) return;
+    void consumeGoogleRedirectOutcome()
+      .then((outcome) => {
+        if (!active || redirectHandledRef.current) return;
         redirectHandledRef.current = true;
-        setFirebaseUser(redirectedUser);
-        setCloudSyncError(null);
-        setCloudSyncEnabled(true);
-        if (redirectedUser.emailVerified && navigator.onLine) {
-          window.setTimeout(() => {
-            void pushCurrentStoreToCloud('ربط حساب Google وبدء المزامنة', true);
-          }, 120);
+        if (outcome.user) {
+          setFirebaseUser(outcome.user);
+          captureWorkspaceCredentialFromResult(outcome.credential);
+          setCloudSyncError(null);
+          setGoogleRedirectFailed(false);
+          setGoogleRedirectError(null);
+          setCloudSyncEnabled(true);
+          if (isCloudAuthenticatedUser(outcome.user) && navigator.onLine) {
+            window.setTimeout(() => {
+              void pushCurrentStoreToCloud('ربط حساب Google وبدء المزامنة', true);
+            }, 120);
+          }
+          return;
+        }
+        if (outcome.error || outcome.wasRedirectAttempt) {
+          const msg = outcome.error?.message || 'GOOGLE_REDIRECT_INCOMPLETE';
+          setGoogleRedirectFailed(true);
+          setGoogleRedirectError(msg);
+          setCloudSyncError(msg);
         }
       })
       .catch((err) => {
         if (!active) return;
         const msg = err instanceof Error ? err.message : String(err);
+        setGoogleRedirectFailed(true);
+        setGoogleRedirectError(msg);
         setCloudSyncError(msg);
       });
     return () => {
@@ -10933,8 +10962,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const isCoreHydrated =
       productsHydrated && ordersHydrated && customersHydrated && creditTxsHydrated;
     if (
-      !firebaseUser ||
-      !firebaseUser.emailVerified ||
+      !isCloudAuthenticatedUser(firebaseUser) ||
       !shouldRunCloudSync({
         cloudSyncEnabled,
         isOnline,
@@ -11505,7 +11533,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Exponential backoff automatic retry (5s -> 15s -> 30s -> 60s) on failed Firestore sync or queued product writes
   useEffect(() => {
-    const isAuthed = Boolean(firebaseUser && firebaseUser.emailVerified);
+    const isAuthed = isCloudAuthenticatedUser(firebaseUser);
     const needsRetry = Boolean(cloudSyncError || pendingProductSyncCount > 0 || hasPendingLocalChanges);
     if (!isOnline || !isAuthed || !needsRetry) {
       if (!needsRetry) {
@@ -11820,7 +11848,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     void saveCloudBackupToIDB(latestPayload);
 
     const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
-    const authed = !!firebaseUser && firebaseUser.emailVerified;
+    const authed = isCloudAuthenticatedUser(firebaseUser);
 
     // When optional cloud sync is OFF, local storage/IndexedDB is already updated; do zero Firestore pushes
     if (!cloudSyncEnabled) {
@@ -11883,7 +11911,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       !shouldRunCloudSync({
         cloudSyncEnabled,
         isOnline,
-        isAuthenticated: Boolean(firebaseUser && firebaseUser.emailVerified),
+        isAuthenticated: isCloudAuthenticatedUser(firebaseUser),
         isCoreHydrated: true
       })
     ) {
@@ -11996,7 +12024,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (offlineQueueRef.current.length > 0) {
         void syncPendingOfflineSales();
       }
-      if (cloudSyncEnabledRef.current && auth.currentUser?.emailVerified) {
+      if (cloudSyncEnabledRef.current && isCloudAuthenticatedUser(auth.currentUser)) {
         void pushCurrentStoreToCloud('استعادة الاتصال والمزامنة التلقائية', true);
       }
     };
@@ -12022,6 +12050,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }> => {
     try {
       setCloudSyncError(null);
+      setGoogleRedirectFailed(false);
+      setGoogleRedirectError(null);
       cachedRemoteDocRef.current = null;
       const user = await signInWithGoogleForFirestore();
       if (!user) {
@@ -12029,9 +12059,36 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       setFirebaseUser(user);
       setCloudSyncEnabled(true);
-      if (user.emailVerified && navigator.onLine) {
+      if (isCloudAuthenticatedUser(user) && navigator.onLine) {
         window.setTimeout(() => {
           void pushCurrentStoreToCloud('ربط حساب Google وبدء المزامنة', true);
+        }, 120);
+      }
+      return { success: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGoogleRedirectFailed(true);
+      setGoogleRedirectError(msg);
+      setCloudSyncError(msg);
+      return { success: false, error: msg };
+    }
+  }, [pushCurrentStoreToCloud, setCloudSyncEnabled]);
+
+  const continueWithoutGoogleAccount = useCallback(async (): Promise<{
+    success: boolean;
+    error?: string;
+  }> => {
+    try {
+      setCloudSyncError(null);
+      setGoogleRedirectFailed(false);
+      setGoogleRedirectError(null);
+      cachedRemoteDocRef.current = null;
+      const user = await signInAnonymouslyForSync();
+      setFirebaseUser(user);
+      setCloudSyncEnabled(true);
+      if (navigator.onLine) {
+        window.setTimeout(() => {
+          void pushCurrentStoreToCloud('متابعة بدون حساب وتفعيل المزامنة', true);
         }, 120);
       }
       return { success: true };
@@ -12311,7 +12368,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const saved = saveStoredDeviceName(newName);
       setDeviceName(saved);
       latestDeviceNameRef.current = saved;
-      if (auth.currentUser?.emailVerified && isOnline) {
+      if (isCloudAuthenticatedUser(auth.currentUser) && isOnline) {
         await pushCurrentStoreToCloud(`تغيير اسم الجهاز إلى: ${saved}`, true);
       }
     },
@@ -12691,7 +12748,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   );
 
   const cloudSyncState = useMemo<FirestoreSyncState>(() => {
-    const isSignedIn = !!firebaseUser && firebaseUser.emailVerified;
+    const isSignedIn = isCloudAuthenticatedUser(firebaseUser);
     let status: FirestoreSyncStatus = 'offline';
     if (!cloudSyncEnabled || !isOnline) {
       status = 'offline';
@@ -12720,6 +12777,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       deviceId: deviceIdRef.current,
       deviceName,
       isSignedIn,
+      isAnonymous: Boolean(firebaseUser?.isAnonymous),
+      googleRedirectFailed,
+      googleRedirectError,
       userEmail: firebaseUser?.email || null,
       userDisplayName: firebaseUser?.displayName || null,
       isOwner: cloudIsOwner,
@@ -12743,6 +12803,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     firebaseUser,
     isOnline,
     cloudSyncError,
+    googleRedirectFailed,
+    googleRedirectError,
     cloudSyncingNow,
     cloudFromCache,
     cloudHasPendingWrites,
@@ -12851,7 +12913,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const syncAndWatch = async () => {
       const res = await refreshPublishedCatalogFromWebsite();
       if (cancelled) return;
-      const targetCatalogId = res.catalogId || 'main';
+      const targetCatalogId = res.catalogId || DEFAULT_PUBLIC_CATALOG_ID;
       unsub = subscribePublicStorefrontCatalog(
         targetCatalogId,
         (updated) => {
@@ -12890,6 +12952,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         : loadPublishedWebProductIds();
 
     let idsForSync: string[];
+    let targetIdsToPush: string[] | undefined;
+    let idsToUnpublish: string[] | undefined;
+
     if (options?.profileOnly) {
       if (hasCuratedWebCatalog() || liveWebsiteCatalogSyncedRef.current) {
         idsForSync = baseIds;
@@ -12899,12 +12964,69 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           .slice(0, 80)
           .map((p) => p.id);
       }
+      targetIdsToPush = [];
     } else {
       const cleanIncoming = productIds.map((x) => x.trim()).filter(Boolean);
       const existingIds = options?.mode === 'replace' ? [] : baseIds;
       const mergedIds = savePublishedWebProductIds([...existingIds, ...cleanIncoming]);
       setPublishedWebProductIds(mergedIds);
       idsForSync = mergedIds;
+      targetIdsToPush = cleanIncoming;
+      if (options?.mode === 'replace') {
+        const incomingSet = new Set(cleanIncoming);
+        idsToUnpublish = baseIds.filter((id) => !incomingSet.has(id));
+      }
+
+      // Fast single-product path: publish strictly ONE product document at a time
+      if (options?.mode !== 'replace' && cleanIncoming.length === 1) {
+        const singleId = cleanIncoming[0];
+        const targetProd =
+          sourceProducts.find((p) => p.id === singleId) ||
+          liveWebsiteProductsRef.current.find((p) => p.id === singleId);
+
+        if (targetProd) {
+          const allPublishedForSnapshot = idsForSync
+            .map((id) => {
+              if (id === singleId) return targetProd;
+              return (
+                sourceProducts.find((p) => p.id === id) ||
+                liveWebsiteProductsRef.current.find((p) => p.id === id)
+              );
+            })
+            .filter((p): p is Product => Boolean(p));
+
+          const singleRes = await syncSingleProductToWebCatalog({
+            product: targetProd,
+            allPublishedProducts: allPublishedForSnapshot,
+            categories,
+            zones: deliveryZones,
+            settings: effectiveSettings,
+            currencySymbol: effectiveSettings.currencySymbol,
+            storeDocId: activeStoreDocIdRef.current
+          });
+
+          const nextLiveList = allPublishedForSnapshot.map((p) =>
+            p.id === singleId ? singleRes.publishedProduct : p
+          );
+
+          if (singleRes.cloudSynced) {
+            liveWebsiteProductsRef.current = nextLiveList;
+            liveWebsiteCatalogSyncedRef.current = true;
+            setLiveWebsiteProducts(nextLiveList);
+            setLiveWebsiteCatalogSynced(true);
+            if (singleRes.catalogId) {
+              setLiveWebsiteCatalogId(singleRes.catalogId);
+            }
+          }
+
+          return {
+            count: nextLiveList.length,
+            cloudSynced: singleRes.cloudSynced,
+            catalogId: singleRes.catalogId,
+            error: singleRes.error
+          };
+        }
+      }
     }
 
     const res = await syncPublishedWebCatalog({
@@ -12914,6 +13036,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       settings: effectiveSettings,
       currencySymbol: effectiveSettings.currencySymbol,
       publishedIds: idsForSync,
+      targetProductIds: targetIdsToPush,
+      unpublishProductIds: idsToUnpublish,
       storeDocId: activeStoreDocIdRef.current,
       fallbackRemoteProducts: liveWebsiteProductsRef.current
     });
@@ -12943,16 +13067,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         : loadPublishedWebProductIds();
     const nextIds = savePublishedWebProductIds(baseIds.filter((id) => id !== productId));
     setPublishedWebProductIds(nextIds);
-    const nextRemoteFallback = liveWebsiteProductsRef.current.filter((p) => p.id !== productId);
-    const res = await syncPublishedWebCatalog({
-      allProducts: latestProductsRef.current,
+    const nextRemainingProducts = liveWebsiteProductsRef.current.filter((p) => p.id !== productId);
+    const res = await removeProductFromWebCatalog({
+      productId,
+      remainingPublishedProducts: nextRemainingProducts,
       categories,
       zones: deliveryZones,
       settings,
-      currencySymbol: settings.currencySymbol,
-      publishedIds: nextIds,
-      storeDocId: activeStoreDocIdRef.current,
-      fallbackRemoteProducts: nextRemoteFallback
+      currencySymbol: settings.currencySymbol
     });
 
     if (res.cloudSynced) {
@@ -13100,6 +13222,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCloudSyncEnabled,
     syncSupabaseNow,
     signInCloudSync,
+    continueWithoutGoogleAccount,
     signOutCloudSync,
     forceCloudSyncNow,
     renameCurrentDevice,
@@ -13261,6 +13384,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCloudSyncEnabled,
     syncSupabaseNow,
     signInCloudSync,
+    continueWithoutGoogleAccount,
     signOutCloudSync,
     forceCloudSyncNow,
     renameCurrentDevice,
@@ -13423,6 +13547,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setCloudSyncEnabled: (...args: Parameters<PosContextType['setCloudSyncEnabled']>) => liveActionsRef.current.setCloudSyncEnabled(...args),
       syncSupabaseNow: (...args: Parameters<PosContextType['syncSupabaseNow']>) => liveActionsRef.current.syncSupabaseNow(...args),
       signInCloudSync: () => liveActionsRef.current.signInCloudSync(),
+      continueWithoutGoogleAccount: () => liveActionsRef.current.continueWithoutGoogleAccount(),
       signOutCloudSync: () => liveActionsRef.current.signOutCloudSync(),
       forceCloudSyncNow: (...args: Parameters<PosContextType['forceCloudSyncNow']>) => liveActionsRef.current.forceCloudSyncNow(...args),
       renameCurrentDevice: (...args: Parameters<PosContextType['renameCurrentDevice']>) => liveActionsRef.current.renameCurrentDevice(...args),
@@ -13648,6 +13773,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       supabaseSyncState,
       syncSupabaseNow: stableActions.syncSupabaseNow,
       signInCloudSync: stableActions.signInCloudSync,
+      continueWithoutGoogleAccount: stableActions.continueWithoutGoogleAccount,
       signOutCloudSync: stableActions.signOutCloudSync,
       forceCloudSyncNow: stableActions.forceCloudSyncNow,
       offlineSalesQueue,

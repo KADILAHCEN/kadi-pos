@@ -27,6 +27,7 @@ export const OfflineIndicator: React.FC = () => {
     cloudSyncState,
     forceCloudSyncNow,
     signInCloudSync,
+    continueWithoutGoogleAccount,
     setCurrentTab
   } = usePos();
 
@@ -130,6 +131,19 @@ export const OfflineIndicator: React.FC = () => {
     setIsConnectingGoogle(true);
     try {
       const res = await signInCloudSync();
+      if (!res.success && res.error) {
+        setLocalActionError(formatFriendlySyncError(res.error, isAr));
+      }
+    } finally {
+      setIsConnectingGoogle(false);
+    }
+  };
+
+  const handleContinueWithoutAccount = async () => {
+    setLocalActionError(null);
+    setIsConnectingGoogle(true);
+    try {
+      const res = await continueWithoutGoogleAccount();
       if (!res.success && res.error) {
         setLocalActionError(formatFriendlySyncError(res.error, isAr));
       }
@@ -255,8 +269,12 @@ export const OfflineIndicator: React.FC = () => {
 
   // 2) OFF: Online but not signed in with Google / Firestore Auth required
   if (!cloudSyncState.isSignedIn) {
+    const redirectErrText = cloudSyncState.googleRedirectFailed
+      ? formatFriendlySyncError(cloudSyncState.googleRedirectError, isAr)
+      : null;
     const signInFullText =
       localActionError ||
+      redirectErrText ||
       (isAr
         ? 'مزامنة Firestore متوقفة — التعديلات محفوظة على هذا الجهاز فقط ولن تصل للأجهزة الأخرى'
         : isFr
@@ -277,8 +295,8 @@ export const OfflineIndicator: React.FC = () => {
           </span>
           <CloudOff className="w-3 h-3 shrink-0 text-amber-100" />
           <span className="truncate">
-            {localActionError
-              ? localActionError
+            {localActionError || redirectErrText
+              ? localActionError || redirectErrText
               : isAr
               ? 'المزامنة متوقفة (حفظ محلي فقط)'
               : isFr
@@ -292,27 +310,37 @@ export const OfflineIndicator: React.FC = () => {
           )}
         </div>
 
-        <button
-          type="button"
-          disabled={isConnectingGoogle}
-          onClick={() => void handleGoogleSignIn()}
-          className="px-2 py-0.5 rounded-md bg-white text-amber-900 hover:bg-amber-50 disabled:opacity-60 text-[9.5px] font-black transition-colors flex items-center gap-1 shrink-0 shadow-2xs whitespace-nowrap"
-        >
-          {isConnectingGoogle ? (
-            <RefreshCw className="w-2.5 h-2.5 animate-spin" />
-          ) : (
-            <LogIn className="w-2.5 h-2.5" />
-          )}
-          <span>
-            {isConnectingGoogle
-              ? isAr
-                ? 'جاري الربط...'
-                : 'Connecting...'
-              : isAr
-              ? 'تفعيل المزامنة'
-              : 'Enable Sync'}
-          </span>
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            disabled={isConnectingGoogle}
+            onClick={() => void handleContinueWithoutAccount()}
+            className="px-2 py-0.5 rounded-md bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-60 text-[9.5px] font-black transition-colors shrink-0 whitespace-nowrap"
+          >
+            {isAr ? 'متابعة بدون حساب' : 'Continue without account'}
+          </button>
+          <button
+            type="button"
+            disabled={isConnectingGoogle}
+            onClick={() => void handleGoogleSignIn()}
+            className="px-2 py-0.5 rounded-md bg-white text-amber-900 hover:bg-amber-50 disabled:opacity-60 text-[9.5px] font-black transition-colors flex items-center gap-1 shrink-0 shadow-2xs whitespace-nowrap"
+          >
+            {isConnectingGoogle ? (
+              <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+            ) : (
+              <LogIn className="w-2.5 h-2.5" />
+            )}
+            <span>
+              {isConnectingGoogle
+                ? isAr
+                  ? 'جاري الربط...'
+                  : 'Connecting...'
+                : isAr
+                ? 'دخول بـ Google'
+                : 'Google Login'}
+            </span>
+          </button>
+        </div>
       </div>
     );
   }
