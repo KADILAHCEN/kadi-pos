@@ -27,6 +27,7 @@ const mockStore = vi.hoisted(() => {
     updateDocCalls: [] as Array<{ path: string; data: Record<string, unknown> }>,
     deleteDocCalls: [] as string[],
     failNextWriteForPath: null as string | null,
+    failNextStoragePath: null as string | null,
     hangNextWrite: false
   };
 });
@@ -181,6 +182,12 @@ vi.mock('firebase/storage', () => ({
     blob: Blob,
     meta?: { contentType?: string }
   ) => {
+    if (mockStore.failNextStoragePath && storageRef.fullPath.includes(mockStore.failNextStoragePath)) {
+      mockStore.failNextStoragePath = null;
+      const err = new Error('User does not have permission to access this object.');
+      (err as Error & { code?: string }).code = 'storage/unauthorized';
+      throw err;
+    }
     mockStore.storageUploads.set(storageRef.fullPath, {
       size: blob.size,
       contentType: meta?.contentType,
@@ -308,6 +315,7 @@ import {
 } from '../firestoreSync';
 import {
   MAX_STORAGE_IMAGE_DIM,
+  MAX_STORAGE_IMAGE_UPLOAD_BYTES,
   MAX_STORAGE_IMAGE_WIDTH,
   uploadProductImageToStorage
 } from '../imageUtils';
@@ -905,5 +913,92 @@ describe('Kadi POS Subcollection, Storage Images, Copy Publish & Robust Sync', (
     expect(fetchedCatalog!.products[0].name).toBe('حمص بلدي');
     expect(fetchedCatalog!.products[0].price).toBe(15);
     expect(fetchedCatalog!.products[0].image).toMatch(/^https:\/\//);
+    expect(fetchedCatalog!.products[0].imageUrl).toMatch(/^https:\/\//);
+  });
+
+  it('8. Publishes "فرشاة أسنان sensodyne" with >500KB image compressed <500KB to Storage, stores downloadURL in imageUrl, supports Storage path fallback, and displays imageUrl in live website', async () => {
+    expect(MAX_STORAGE_IMAGE_UPLOAD_BYTES).toBeLessThan(500 * 1024);
+
+    // Simulate > 500KB raw image captured by merchant camera
+    const oversizedBase64 = `data:image/jpeg;base64,${'S'.repeat(680_000)}`;
+    const sensodyneProduct: Product = {
+      id: 'sensodyne-brush',
+      name: 'فرشاة أسنان sensodyne',
+      nameEn: 'Sensodyne Toothbrush',
+      sku: 'SENS-01',
+      barcode: '3054080054012',
+      categoryId: 'cat-hygiene',
+      price: 35,
+      costPrice: 22,
+      stock: 18,
+      lowStockThreshold: 4,
+      unitType: 'piece',
+      image: oversizedBase64,
+      updatedAt: Date.now()
+    };
+
+    const categories: Category[] = [{ id: 'cat-hygiene', name: 'العناية الشخصية', nameEn: 'Personal Care' }];
+
+    // First verify primary public_catalog Storage upload -> imageUrl in Firestore -> live storefront read
+    const resPrimary = await syncSingleProductToWebCatalog({
+      product: sensodyneProduct,
+      allPublishedProducts: [sensodyneProduct],
+      categories,
+      zones: [],
+      settings: baseSettings,
+      currencySymbol: 'د.م'
+    });
+
+    expect(resPrimary.cloudSynced).toBe(true);
+    expect(resPrimary.publishedProduct.imageUrl).toMatch(
+      /^https:\/\/firebasestorage\.googleapis\.com\//
+    );
+    expect(resPrimary.publishedProduct.image).toBe(resPrimary.publishedProduct.imageUrl);
+
+    const primaryUpload = mockStore.storageUploads.get(
+      'public_catalog/storefront/products/sensodyne-brush.jpg'
+    );
+    expect(primaryUpload).toBeDefined();
+    expect(primaryUpload!.size).toBeLessThan(500 * 1024);
+
+    const savedDoc = mockStore.docs.get('public_catalog/storefront/products/sensodyne-brush');
+    expect(savedDoc).toBeDefined();
+    expect(savedDoc!.name).toBe('فرشاة أسنان sensodyne');
+    expect(savedDoc!.imageUrl).toBe(primaryUpload!.url);
+    expect(savedDoc!.image).toBe(primaryUpload!.url);
+
+    // Live website reader MUST populate imageUrl (and image alias) so ProductImage displays it
+    const liveCatalog = await fetchPublicStorefrontCatalog('storefront');
+    expect(liveCatalog).not.toBeNull();
+    const liveSensodyne = liveCatalog!.products.find((p) => p.id === 'sensodyne-brush');
+    expect(liveSensodyne).toBeDefined();
+    expect(liveSensodyne!.name).toBe('فرشاة أسنان sensodyne');
+    expect(liveSensodyne!.imageUrl).toBe(primaryUpload!.url);
+    expect(liveSensodyne!.image).toBe(primaryUpload!.url);
+
+    // Second: verify automatic Storage fallback to /stores/{storeId}/products/{id}.jpg if primary path returns storage/unauthorized
+    mockStore.storageUploads.clear();
+    mockStore.failNextStoragePath = 'public_catalog/storefront/products/sensodyne-brush.jpg';
+
+    const resFallback = await syncSingleProductToWebCatalog({
+      product: sensodyneProduct,
+      allPublishedProducts: [sensodyneProduct],
+      categories,
+      zones: [],
+      settings: baseSettings,
+      currencySymbol: 'د.م',
+      storeDocId: 'store_anon-uid-999'
+    });
+
+    expect(resFallback.cloudSynced).toBe(true);
+    const fallbackUpload = mockStore.storageUploads.get(
+      'stores/store_anon-uid-999/products/sensodyne-brush.jpg'
+    );
+    expect(fallbackUpload).toBeDefined();
+    expect(fallbackUpload!.size).toBeLessThan(500 * 1024);
+    expect(resFallback.publishedProduct.imageUrl).toBe(fallbackUpload!.url);
+
+    const fallbackDoc = mockStore.docs.get('public_catalog/storefront/products/sensodyne-brush');
+    expect(fallbackDoc!.imageUrl).toBe(fallbackUpload!.url);
   });
 });

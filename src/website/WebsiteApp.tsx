@@ -910,7 +910,7 @@ export const WebsiteApp: React.FC = () => {
                       className="relative aspect-[4/3] w-full overflow-hidden bg-stone-100 dark:bg-slate-800 text-right focus:outline-none"
                     >
                       <ProductImage
-                        src={product.image}
+                        src={product.imageUrl || product.image}
                         alt={product.name}
                         accentColor={product.color}
                         className="transition-transform duration-300 group-hover:scale-[1.02]"
@@ -1057,7 +1057,7 @@ export const WebsiteApp: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2">
               <div className="aspect-[4/3] md:aspect-auto md:min-h-[340px] bg-stone-100 dark:bg-slate-800">
                 <ProductImage
-                  src={activeProduct.image}
+                  src={activeProduct.imageUrl || activeProduct.image}
                   alt={activeProduct.name}
                   accentColor={activeProduct.color}
                 />

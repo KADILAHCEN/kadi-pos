@@ -23,6 +23,7 @@ import {
 } from './types';
 import { isSyntheticOrDemoProduct } from '../utils/defaultProductsCleanup';
 import { uploadProductImageToStorage } from '../utils/imageUtils';
+import { loadCachedProductImageFromIDB } from '../utils/storage';
 
 const KADI_POS_COLLECTION = 'kadi_pos';
 export const PUBLIC_CATALOG_COLLECTION = 'public_catalog';
@@ -179,7 +180,7 @@ function parseSingleRawProduct(
     price: Number.isFinite(priceNum) && priceNum >= 0 ? Number(priceNum.toFixed(2)) : 0,
     stock: Number.isFinite(stockNum) ? Number(stockNum.toFixed(3)) : 0,
     unitType: sanitizeUnitType(p.unitType),
-    ...(rawImg && rawImg.length <= 200000 ? { image: rawImg } : {}),
+    ...(rawImg && rawImg.length <= 200000 ? { imageUrl: rawImg, image: rawImg } : {}),
     ...(typeof p.color === 'string' && p.color.trim() ? { color: p.color.trim().slice(0, 32) } : {}),
     ...(variants && variants.length > 0 ? { variants } : {}),
     ...(Number.isFinite(Number(p.updatedAt)) ? { updatedAt: Number(p.updatedAt) } : {})
@@ -846,21 +847,44 @@ export async function publishSingleProductToCatalog(params: {
     });
   }
 
-  // Ensure product image lives in Firebase Storage (400x400), never base64 in Firestore
-  let httpsImageUrl = sanitizeHttpsUrlForFirestore(params.product.image) || '';
-  const rawImage = (params.product.image || '').trim();
-  if (!httpsImageUrl && rawImage) {
+  // Ensure product image lives in Firebase Storage (< 500KB), never base64 in Firestore
+  let rawImage = (params.product.imageUrl || params.product.image || '').trim();
+  if (!rawImage || (!/^https?:\/\//i.test(rawImage) && !rawImage.startsWith('data:'))) {
+    try {
+      const cachedOfflineImg = await loadCachedProductImageFromIDB(params.product.id, rawImage);
+      if (cachedOfflineImg) {
+        rawImage = cachedOfflineImg.trim();
+      }
+    } catch {
+      // Ignore IndexedDB unavailability
+    }
+  }
+
+  let httpsImageUrl = sanitizeHttpsUrlForFirestore(rawImage) || '';
+  if (!httpsImageUrl && rawImage && (rawImage.startsWith('data:') || rawImage.startsWith('blob:'))) {
     try {
       const uploaded = await uploadProductImageToStorage({
         storeId: params.storeId || `store_${params.user.uid}`,
         productId: safeProdId,
         imageSource: rawImage,
-        timeoutMs: 10_000,
+        timeoutMs: 20_000,
         storagePathOverride: `public_catalog/${targetId}/products/${safeProdId}.jpg`
       });
       httpsImageUrl = sanitizeHttpsUrlForFirestore(uploaded) || '';
     } catch {
-      httpsImageUrl = '';
+      // Fallback: upload to default /stores/{storeId}/products/{id}.jpg path if public_catalog Storage rule isn't active
+      try {
+        const uploadedFallback = await uploadProductImageToStorage({
+          storeId: params.storeId || `store_${params.user.uid}`,
+          productId: safeProdId,
+          imageSource: rawImage,
+          timeoutMs: 20_000
+        });
+        httpsImageUrl = sanitizeHttpsUrlForFirestore(uploadedFallback) || '';
+      } catch (storageErr) {
+        console.error('Failed to upload product image to Firebase Storage:', storageErr);
+        httpsImageUrl = '';
+      }
     }
   }
 
@@ -899,6 +923,16 @@ export async function publishSingleProductToCatalog(params: {
       }
     } catch {
       existingProductData = null;
+    }
+
+    if (
+      !httpsImageUrl &&
+      params.product.image === undefined &&
+      params.product.imageUrl === undefined &&
+      existingProductData
+    ) {
+      httpsImageUrl =
+        sanitizeHttpsUrlForFirestore(existingProductData.imageUrl || existingProductData.image) || '';
     }
 
     const docPayload: Record<string, unknown> = {
@@ -963,7 +997,7 @@ export async function publishSingleProductToCatalog(params: {
       price: cleanPrice,
       stock: cleanStock,
       unitType: cleanUnitType,
-      ...(httpsImageUrl ? { image: httpsImageUrl } : {}),
+      ...(httpsImageUrl ? { imageUrl: httpsImageUrl, image: httpsImageUrl } : {}),
       ...(cleanColor ? { color: cleanColor } : {}),
       ...(cleanVariants && cleanVariants.length > 0 ? { variants: cleanVariants } : {}),
       updatedAt: Date.now()

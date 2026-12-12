@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
 import emptyShelfImg from '../assets/images/catalog_empty_shelf_1796573053200.jpg';
 
@@ -17,6 +17,11 @@ export const ProductImage: React.FC<ProductImageProps> = ({
 }) => {
   const [hasError, setHasError] = useState(false);
   const cleanSrc = (src || '').trim();
+
+  useEffect(() => {
+    setHasError(false);
+  }, [cleanSrc]);
+
   const showRealImage = Boolean(cleanSrc) && !hasError;
 
   if (showRealImage) {

@@ -15,6 +15,7 @@ export interface StorefrontProduct {
   price: number;
   stock: number;
   unitType: StorefrontUnitType;
+  imageUrl?: string;
   image?: string;
   color?: string;
   variants?: StorefrontVariant[];

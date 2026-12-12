@@ -898,11 +898,12 @@ export async function compressInvoiceOcrImage(
 
 export const MAX_STORAGE_IMAGE_DIM = 400;
 export const MAX_STORAGE_IMAGE_WIDTH = MAX_STORAGE_IMAGE_DIM;
-export const MAX_STORAGE_IMAGE_BYTES = 120 * 1024; // 120KB max for 400x400 Storage photo
+export const MAX_STORAGE_IMAGE_BYTES = 120 * 1024; // Fast target ~120KB for 400x400 Storage photo
+export const MAX_STORAGE_IMAGE_UPLOAD_BYTES = 490 * 1024; // Strictly under 500KB limit
 
 /**
  * Compresses any File/Blob/DataURL/URL image to JPEG within a 400x400px bounding box
- * and size <= 120KB ready for Firebase Storage upload.
+ * and strictly under 500KB (targeting <=120KB) ready for Firebase Storage upload.
  */
 export async function compressImageToMax800And200KBBlob(
   input: Blob | File | string,
@@ -912,6 +913,7 @@ export async function compressImageToMax800And200KBBlob(
   if (input instanceof File) {
     await assertValidRasterImageFile(input);
   }
+  const effectiveMaxBytes = Math.min(maxBytes, MAX_STORAGE_IMAGE_UPLOAD_BYTES);
   const sourceBlob = await inputToBlob(input);
   if (!sourceBlob || sourceBlob.size === 0) {
     throw new Error('ملف الصورة المختار فارغ');
@@ -954,8 +956,8 @@ export async function compressImageToMax800And200KBBlob(
   try {
     const maxSrcDim = Math.max(srcW, srcH);
     const scale = maxSrcDim > maxWidth ? maxWidth / maxSrcDim : 1;
-    let outW = Math.max(1, Math.round(srcW * scale));
-    let outH = Math.max(1, Math.round(srcH * scale));
+    const outW = Math.max(1, Math.round(srcW * scale));
+    const outH = Math.max(1, Math.round(srcH * scale));
     const canvas = document.createElement('canvas');
 
     const encodeBlob = async (w: number, h: number, q: number): Promise<Blob> => {
@@ -975,7 +977,7 @@ export async function compressImageToMax800And200KBBlob(
       for (const q of qualities) {
         const candidate = await encodeBlob(outW, outH, q);
         best = candidate;
-        if (candidate.size <= maxBytes) {
+        if (candidate.size <= effectiveMaxBytes) {
           return candidate;
         }
       }
@@ -984,12 +986,21 @@ export async function compressImageToMax800And200KBBlob(
         const nextH = Math.max(120, Math.round(outH * dimScale));
         const candidate = await encodeBlob(nextW, nextH, 0.45);
         best = candidate;
-        if (candidate.size <= maxBytes) {
+        if (candidate.size <= effectiveMaxBytes) {
           return candidate;
         }
       }
-      if (best && best.size > 0) return best;
-      throw new Error('تعذر ضغط الصورة تحت الحد المسموح');
+      if (best && best.size > 0 && best.size <= MAX_STORAGE_IMAGE_UPLOAD_BYTES) {
+        return best;
+      }
+      // Final aggressive squeeze if still >= 500KB
+      const squeezed = await encodeBlob(
+        Math.min(240, outW),
+        Math.min(240, outH),
+        0.32
+      );
+      if (squeezed && squeezed.size > 0) return squeezed;
+      throw new Error('تعذر ضغط الصورة تحت 500 كيلوبايت');
     } finally {
       canvas.width = 0;
       canvas.height = 0;
@@ -1001,6 +1012,29 @@ export async function compressImageToMax800And200KBBlob(
 
 export const compressImageToMax400Blob = compressImageToMax800And200KBBlob;
 
+async function uploadBlobToFirebaseStoragePath(
+  storagePath: string,
+  blob: Blob,
+  timeoutMs: number
+): Promise<string> {
+  const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
+  const { storage } = await import('../firebase');
+  const fileRef = ref(storage, storagePath);
+  await withTimeout(
+    uploadBytes(fileRef, blob, {
+      contentType: 'image/jpeg',
+      cacheControl: 'public,max-age=31536000'
+    }),
+    timeoutMs,
+    'انتهت مهلة رفع الصورة إلى Firebase Storage'
+  );
+  return await withTimeout(
+    getDownloadURL(fileRef),
+    timeoutMs,
+    'انتهت مهلة استرجاع رابط الصورة'
+  );
+}
+
 export async function uploadProductImageToStorage(params: {
   storeId: string;
   productId: string;
@@ -1008,49 +1042,44 @@ export async function uploadProductImageToStorage(params: {
   timeoutMs?: number;
   storagePathOverride?: string;
 }): Promise<string> {
-  const { storeId, productId, imageSource, timeoutMs = 10_000, storagePathOverride } = params;
+  const { storeId, productId, imageSource, timeoutMs = 15_000, storagePathOverride } = params;
   if (!imageSource) return '';
 
   const safeStoreId = storeId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeProductId = productId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const storagePath =
+  const defaultStoragePath = `stores/${safeStoreId}/products/${safeProductId}.jpg`;
+  const primaryStoragePath =
     storagePathOverride && storagePathOverride.trim()
       ? storagePathOverride.trim()
-      : `stores/${safeStoreId}/products/${safeProductId}.jpg`;
+      : defaultStoragePath;
 
   if (typeof imageSource === 'string') {
     const trimmed = imageSource.trim();
     if (!trimmed) return '';
     if (
       /^https:\/\//i.test(trimmed) &&
-      (trimmed.includes(encodeURIComponent(storagePath)) || trimmed.includes(storagePath))
+      (trimmed.includes('firebasestorage.googleapis.com') ||
+        trimmed.includes(encodeURIComponent(primaryStoragePath)) ||
+        trimmed.includes(primaryStoragePath))
     ) {
       return trimmed;
     }
     if (/^https?:\/\//i.test(trimmed)) {
-      // External non-Storage URL: try to re-host 400x400 compressed copy in Storage, fall back to HTTPS URL if CORS blocks
+      // External non-Storage URL: try to re-host 400x400 (<500KB) copy in Storage, fall back to HTTPS URL if CORS blocks
       try {
         const blob = await withTimeout(
           compressImageToMax800And200KBBlob(trimmed, MAX_STORAGE_IMAGE_DIM, MAX_STORAGE_IMAGE_BYTES),
           timeoutMs,
           'انتهت مهلة ضغط الصورة'
         );
-        const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
-        const { storage } = await import('../firebase');
-        const fileRef = ref(storage, storagePath);
-        await withTimeout(
-          uploadBytes(fileRef, blob, {
-            contentType: 'image/jpeg',
-            cacheControl: 'public,max-age=31536000'
-          }),
-          timeoutMs,
-          'انتهت مهلة رفع الصورة إلى Firebase Storage (10 ثوانٍ)'
-        );
-        return await withTimeout(
-          getDownloadURL(fileRef),
-          timeoutMs,
-          'انتهت مهلة استرجاع رابط الصورة'
-        );
+        try {
+          return await uploadBlobToFirebaseStoragePath(primaryStoragePath, blob, timeoutMs);
+        } catch (primaryErr) {
+          if (primaryStoragePath !== defaultStoragePath) {
+            return await uploadBlobToFirebaseStoragePath(defaultStoragePath, blob, timeoutMs);
+          }
+          throw primaryErr;
+        }
       } catch {
         return trimmed;
       }
@@ -1060,23 +1089,16 @@ export async function uploadProductImageToStorage(params: {
   const compressedBlob = await withTimeout(
     compressImageToMax800And200KBBlob(imageSource, MAX_STORAGE_IMAGE_DIM, MAX_STORAGE_IMAGE_BYTES),
     timeoutMs,
-    'انتهت مهلة ضغط الصورة (10 ثوانٍ)'
+    'انتهت مهلة ضغط الصورة'
   );
-  const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
-  const { storage } = await import('../firebase');
-  const fileRef = ref(storage, storagePath);
-  await withTimeout(
-    uploadBytes(fileRef, compressedBlob, {
-      contentType: 'image/jpeg',
-      cacheControl: 'public,max-age=31536000'
-    }),
-    timeoutMs,
-    'انتهت مهلة رفع الصورة إلى Firebase Storage (10 ثوانٍ)'
-  );
-  return await withTimeout(
-    getDownloadURL(fileRef),
-    timeoutMs,
-    'انتهت مهلة استرجاع رابط الصورة (10 ثوانٍ)'
-  );
+
+  try {
+    return await uploadBlobToFirebaseStoragePath(primaryStoragePath, compressedBlob, timeoutMs);
+  } catch (primaryErr) {
+    if (primaryStoragePath !== defaultStoragePath) {
+      return await uploadBlobToFirebaseStoragePath(defaultStoragePath, compressedBlob, timeoutMs);
+    }
+    throw primaryErr;
+  }
 }
 

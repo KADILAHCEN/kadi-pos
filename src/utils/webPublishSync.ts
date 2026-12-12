@@ -19,6 +19,7 @@ import {
 import { StorefrontCatalog, StorefrontProduct } from '../website/types';
 import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
 import { isCloudAuthenticatedUser } from './firestoreSync';
+import { loadCachedProductImageFromIDB } from './storage';
 
 export const PUBLISHED_WEB_IDS_KEY = 'kadi_pos_published_web_product_ids_v1';
 export const REMOTE_CATALOG_BROADCAST_CHANNEL = 'kadi_pos_remote_catalog';
@@ -94,7 +95,7 @@ export function storefrontProductToPosProduct(sp: StorefrontProduct): Product {
     sku: '',
     barcode: '',
     unitType: sp.unitType || 'piece',
-    ...(sp.image ? { image: sp.image } : {}),
+    ...((sp.imageUrl || sp.image) ? { image: sp.imageUrl || sp.image, imageUrl: sp.imageUrl || sp.image } : {}),
     ...(sp.color ? { color: sp.color } : {}),
     ...(sp.variants
       ? {
@@ -148,7 +149,19 @@ async function prepareSingleWebStorefrontProduct(
 ): Promise<StorefrontProduct> {
   const safeId = normalizePublicProductId(p.id);
   let imageUrl = '';
-  const rawCandidate = (p.imageUrl || p.image || '').trim();
+  let rawCandidate = (p.imageUrl || p.image || '').trim();
+
+  if (!rawCandidate || (!/^https?:\/\//i.test(rawCandidate) && !rawCandidate.startsWith('data:'))) {
+    try {
+      const cachedOfflineImg = await loadCachedProductImageFromIDB(p.id, rawCandidate);
+      if (cachedOfflineImg) {
+        rawCandidate = cachedOfflineImg.trim();
+      }
+    } catch {
+      // Ignore IndexedDB unavailability in non-browser/SSR contexts
+    }
+  }
+
   if (/^https?:\/\//i.test(rawCandidate) && rawCandidate.length <= 2048) {
     imageUrl = rawCandidate;
   } else if (rawCandidate && (rawCandidate.startsWith('data:') || rawCandidate.startsWith('blob:'))) {
@@ -157,12 +170,22 @@ async function prepareSingleWebStorefrontProduct(
         storeId: storeDocId,
         productId: safeId,
         imageSource: rawCandidate,
-        timeoutMs: 10_000,
+        timeoutMs: 20_000,
         storagePathOverride: `public_catalog/${catalogId}/products/${safeId}.jpg`
       });
     } catch {
-      // Never write base64 into Firestore public_catalog if Storage upload fails
-      imageUrl = '';
+      // Fallback: try default /stores/{storeId}/products/{id}.jpg path if public_catalog Storage rule isn't deployed yet
+      try {
+        imageUrl = await uploadProductImageToStorage({
+          storeId: storeDocId,
+          productId: safeId,
+          imageSource: rawCandidate,
+          timeoutMs: 20_000
+        });
+      } catch (storageErr) {
+        console.error('Failed to upload product image to Firebase Storage:', storageErr);
+        imageUrl = '';
+      }
     }
   }
 
@@ -174,7 +197,7 @@ async function prepareSingleWebStorefrontProduct(
     price: Number.isFinite(p.price) ? Number(Number(p.price).toFixed(2)) : 0,
     stock: Number.isFinite(p.stock) ? Math.max(0, Number(Number(p.stock).toFixed(3))) : 0,
     unitType: p.unitType || 'piece',
-    ...(imageUrl ? { image: imageUrl } : {}),
+    ...(imageUrl ? { imageUrl, image: imageUrl } : {}),
     ...(p.color ? { color: p.color } : {}),
     ...(p.variants && p.variants.length > 0
       ? {
@@ -218,7 +241,8 @@ export function writeLocalPublicCatalogSnapshot(params: {
       price: Number(p.price || 0),
       costPrice: Number(p.costPrice || 0),
       stock: Number(p.stock || 0),
-      image: p.image,
+      image: p.imageUrl || p.image,
+      ...(p.imageUrl || p.image ? { imageUrl: p.imageUrl || p.image } : {}),
       unitType: p.unitType,
       ...(p.categoryId ? { categoryId: p.categoryId } : {})
     })) as SharedCatalogPayload['products'],
@@ -386,9 +410,10 @@ export async function syncSingleProductToWebCatalog(params: {
       catalogHeader: header
     });
 
+    const resolvedUrl = savedSfProduct.imageUrl || savedSfProduct.image || '';
     const syncedPosProduct: Product = {
       ...params.product,
-      ...(savedSfProduct.image ? { image: savedSfProduct.image, imageUrl: savedSfProduct.image } : {}),
+      ...(resolvedUrl ? { image: resolvedUrl, imageUrl: resolvedUrl } : {}),
       updatedAt: savedSfProduct.updatedAt || Date.now()
     };
 
@@ -551,11 +576,12 @@ export async function syncPublishedWebCatalog(params: {
         skipHeaderEnsure: true,
         skipLegacyCleanup: true
       });
-      if (savedSf.image) {
+      const resolvedSfUrl = savedSf.imageUrl || savedSf.image || '';
+      if (resolvedSfUrl) {
         syncedById.set(product.id, {
           ...product,
-          image: savedSf.image,
-          imageUrl: savedSf.image,
+          image: resolvedSfUrl,
+          imageUrl: resolvedSfUrl,
           updatedAt: savedSf.updatedAt || Date.now()
         });
       }
