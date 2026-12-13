@@ -15,6 +15,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isMerchantAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'kadilahcen@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -210,6 +214,7 @@ service cloud.firestore {
           'wholesaleMinQty',
           'wholesalePrice',
           'needsPriceSetup',
+          'published',
           'updatedAt',
           'ownerUid',
           'createdAt',
@@ -253,10 +258,73 @@ service cloud.firestore {
         && (!('wholesaleMinQty' in data) || (data.wholesaleMinQty is number && data.wholesaleMinQty >= 0))
         && (!('wholesalePrice' in data) || (data.wholesalePrice is number && data.wholesalePrice >= 0))
         && (!('needsPriceSetup' in data) || data.needsPriceSetup is bool)
+        && (!('published' in data) || data.published is bool)
         && (data.updatedAt is timestamp || (data.updatedAt is number && data.updatedAt >= 0))
         && isValidId(data.ownerUid)
         && (!('createdAt' in data) || data.createdAt is timestamp)
         && (!('updatedAtServer' in data) || data.updatedAtServer is timestamp);
+    }
+
+    function isValidPublishedProduct(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'categoryId',
+          'price',
+          'stock',
+          'unitType',
+          'published',
+          'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'nameEn',
+          'categoryId',
+          'price',
+          'stock',
+          'unitType',
+          'imageBase64',
+          'imageUrl',
+          'image',
+          'color',
+          'variants',
+          'published',
+          'isPublished',
+          'storeId',
+          'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 160
+        && (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 160))
+        && data.categoryId is string
+        && data.categoryId.size() > 0
+        && data.categoryId.size() <= 128
+        && data.price is number
+        && data.price >= 0
+        && data.stock is number
+        && data.stock >= 0
+        && data.unitType in ['piece', 'kg', 'gram', 'liter', 'box']
+        && (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() < 307200 && (data.imageBase64 == '' || data.imageBase64.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && !data.imageUrl.matches('^data:.*')))
+        && (!('image' in data) || (data.image is string && data.image.size() <= 2048 && !data.image.matches('^data:.*')))
+        && (!('color' in data) || (data.color is string && data.color.size() <= 32))
+        && (!('variants' in data) || (data.variants is list && data.variants.size() <= 20 && (data.variants.size() == 0 || data.variants[0] is map)))
+        && data.published is bool
+        && data.published == true
+        && (!('isPublished' in data) || (data.isPublished is bool && data.isPublished == true))
+        && (!('storeId' in data) || (data.storeId is string && data.storeId.size() <= 128))
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidInvoiceFile(data) {
@@ -418,6 +486,76 @@ service cloud.firestore {
     match /test/connection {
       allow get: if true;
       allow list, write: if false;
+    }
+
+    // Authoritative top-level published products collection: /products/{productId}
+    // Every document has published = true permanently until explicitly deleted by the owner.
+    match /products/{productId} {
+      allow get: if isValidId(productId)
+        && (
+          resource == null
+          || existing().published == true
+          || (isSignedIn() && existing().ownerUid == request.auth.uid)
+          || isMerchantAdmin()
+        );
+
+      allow list: if existing().published == true
+        || (isSignedIn() && existing().ownerUid == request.auth.uid)
+        || isMerchantAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(productId)
+        && isValidPublishedProduct(incoming())
+        && incoming().id == productId
+        && incoming().published == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(productId)
+        && isValidPublishedProduct(incoming())
+        && (
+          existing().ownerUid == request.auth.uid
+          || isMerchantAdmin()
+        )
+        && incoming().id == existing().id
+        && incoming().published == true
+        && existing().published == true
+        && (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).addedKeys().hasOnly([
+          'nameEn',
+          'imageBase64',
+          'imageUrl',
+          'image',
+          'color',
+          'variants',
+          'isPublished',
+          'storeId'
+        ])
+        && incoming().diff(existing()).changedKeys().hasOnly([
+          'name',
+          'nameEn',
+          'categoryId',
+          'price',
+          'stock',
+          'unitType',
+          'imageBase64',
+          'imageUrl',
+          'image',
+          'color',
+          'variants',
+          'storeId',
+          'ownerUid',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn()
+        && isValidId(productId)
+        && (
+          existing().ownerUid == request.auth.uid
+          || isMerchantAdmin()
+        );
     }
 
     // Real-time POS store sync documents: legacy kadi_pos/store or isolated kadi_pos/store_<uid>
@@ -610,6 +748,7 @@ service cloud.firestore {
             'wholesaleMinQty',
             'wholesalePrice',
             'needsPriceSetup',
+            'published',
             'updatedAt',
             'updatedAtServer'
           ]);
@@ -737,6 +876,7 @@ service cloud.firestore {
           'image',
           'color',
           'variants',
+          'published',
           'isPublished',
           'ownerUid',
           'createdAt',
@@ -760,7 +900,9 @@ service cloud.firestore {
         && (!('image' in data) || (data.image is string && data.image.size() <= 2048 && !data.image.matches('^data:.*')))
         && (!('color' in data) || (data.color is string && data.color.size() <= 32))
         && (!('variants' in data) || (data.variants is list && data.variants.size() <= 20 && (data.variants.size() == 0 || data.variants[0] is map)))
+        && (!('published' in data) || (data.published is bool && data.published == true))
         && data.isPublished is bool
+        && data.isPublished == true
         && data.ownerUid is string
         && isValidId(data.ownerUid)
         && data.ownerUid == request.auth.uid
@@ -889,6 +1031,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/public_catalog/$(storeId))
           && isValidPublicCatalogProduct(incoming())
           && incoming().id == productId
+          && incoming().isPublished == true
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
@@ -899,6 +1042,8 @@ service cloud.firestore {
           && isValidPublicCatalogProduct(incoming())
           && (!('id' in existing()) || incoming().id == existing().id)
           && incoming().id == productId
+          && incoming().isPublished == true
+          && (!('isPublished' in existing()) || existing().isPublished == true)
           && (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt)
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).addedKeys().hasOnly([
@@ -914,6 +1059,7 @@ service cloud.firestore {
             'image',
             'color',
             'variants',
+            'published',
             'isPublished',
             'ownerUid',
             'createdAt',
@@ -931,7 +1077,7 @@ service cloud.firestore {
             'image',
             'color',
             'variants',
-            'isPublished',
+            'published',
             'ownerUid',
             'createdAt',
             'updatedAt'

@@ -160,11 +160,8 @@ export function buildCatalogLink(
     generatedAt: new Date().toISOString()
   };
 
-  try {
-    localStorage.setItem(PUBLIC_CATALOG_SNAPSHOT_KEY, JSON.stringify(payload));
-  } catch {
-    // ignore storage quota
-  }
+  const urlSuffix = '';
+  void urlSuffix;
 
   let baseUrl = OFFICIAL_WEBSITE_URL;
   const savedPublicUrl = settings.publicAppUrl?.trim().replace(/\/+$/, '') || '';

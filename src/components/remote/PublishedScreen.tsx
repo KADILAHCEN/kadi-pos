@@ -111,22 +111,18 @@ export function PublishedScreen({
   }, [products]);
 
   const publishedProductsList = useMemo(() => {
-    if (liveWebsiteCatalogSynced) {
-      return liveWebsiteProducts.map((wp) => {
-        const localMatch = productsById.get(wp.id);
-        if (!localMatch) return wp;
-        return {
-          ...localMatch,
-          image: localMatch.image || wp.image,
-          price: Number.isFinite(Number(localMatch.price)) ? localMatch.price : wp.price,
-          name: localMatch.name || wp.name
-        };
-      });
-    }
-    return publishedWebProductIds
-      .map((id) => productsById.get(id))
-      .filter((p): p is Product => Boolean(p));
-  }, [liveWebsiteCatalogSynced, liveWebsiteProducts, publishedWebProductIds, productsById]);
+    return liveWebsiteProducts.map((wp) => {
+      const localMatch = productsById.get(wp.id);
+      if (!localMatch) return wp;
+      return {
+        ...localMatch,
+        image: localMatch.image || wp.image,
+        price: Number.isFinite(Number(localMatch.price)) ? localMatch.price : wp.price,
+        name: localMatch.name || wp.name,
+        published: true
+      };
+    });
+  }, [liveWebsiteProducts, productsById]);
 
   const handlePhotoUpload = async (
     productId: string,
@@ -175,11 +171,11 @@ export function PublishedScreen({
         productsOverride: nextProductsOverride
       });
 
-      if (isOnline && cloudSyncState.isSignedIn && (!productSavedOk || !res.cloudSynced)) {
+      if (!productSavedOk || !res.cloudSynced) {
         playSound('error');
         notify(
           isAr
-            ? `فشل الحفظ السحابي للصورة: ${cloudErr || res.error || 'خطأ غير معروف'}`
+            ? `فشل الحفظ السحابي للصورة في Firestore: ${cloudErr || res.error || 'خطأ غير معروف'}`
             : `Cloud image save failed: ${cloudErr || res.error || 'Unknown error'}`,
           false
         );
@@ -188,14 +184,9 @@ export function PublishedScreen({
 
       playSound('beep');
       notify(
-        res.cloudSynced
-          ? isAr
-            ? 'تم رفع الصورة الجديدة وتحديثها فالموقع!'
-            : 'New photo uploaded & updated live on website!'
-          : isAr
-          ? 'تحفظات محلياً — سجّل الدخول بـ Google فالإعدادات لتحديث الموقع المباشر'
-          : 'Saved locally — sign in with Google in Settings to sync live website',
-        res.cloudSynced
+        isAr
+          ? 'تم رفع الصورة الجديدة وتأكيد حفظها في Firestore والموقع!'
+          : 'New photo uploaded & verified in Firestore!'
       );
     } catch {
       notify(isAr ? 'تعذر معالجة الصورة المختارة' : 'Image compression failed', false);
@@ -211,16 +202,21 @@ export function PublishedScreen({
     setIsUnpublishingProduct(true);
     try {
       const res = await unpublishProductFromWeb(targetProduct.id);
+      if (!res.cloudSynced) {
+        playSound('error');
+        notify(
+          isAr
+            ? `فشل حذف المنتوج من Firestore: ${res.error || 'خطأ غير معروف'}`
+            : `Failed to delete product from Firestore: ${res.error || 'Unknown error'}`,
+          false
+        );
+        return;
+      }
       playSound('click');
       notify(
-        res.cloudSynced
-          ? isAr
-            ? 'تحيدات من الموقع'
-            : 'Removed from website'
-          : isAr
-          ? 'تحيدات محلياً — سجّل الدخول بـ Google فالإعدادات باش تتحيد من الموقع المباشر'
-          : 'Removed locally — sign in with Google in Settings to update live site',
-        res.cloudSynced
+        isAr
+          ? 'تم حذف المنتوج من Firestore والموقع بنجاح'
+          : 'Removed from Firestore & website'
       );
       setPendingUnpublishProduct(null);
     } catch {

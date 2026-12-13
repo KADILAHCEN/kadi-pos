@@ -6,7 +6,6 @@ import {
 } from '../../types';
 import {
   DEFAULT_DELIVERY_ZONES,
-  PUBLIC_CATALOG_SNAPSHOT_KEY,
   REMOTE_ORDERS_CHANNEL,
   SharedCatalogPayload,
   buildCustomerWhatsAppOrderUrl,
@@ -15,9 +14,7 @@ import {
 } from '../../utils/remoteCatalog';
 import {
   PUBLISHED_WEB_CATALOG_CHANGED_EVENT,
-  REMOTE_CATALOG_BROADCAST_CHANNEL,
-  hasCuratedWebCatalog,
-  resolvePublishedProductsList
+  REMOTE_CATALOG_BROADCAST_CHANNEL
 } from '../../utils/webPublishSync';
 import {
   fetchPublicStorefrontCatalog,
@@ -63,12 +60,12 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     currencySymbol: ctxCurrency,
     language,
     createRemoteOrder,
-    publishedWebProductIds
+    liveWebsiteProducts,
+    liveWebsiteCatalogSynced
   } = usePos();
 
   const isAr = language === 'ar';
   const [liveCloudCatalog, setLiveCloudCatalog] = useState<StorefrontCatalog | null>(null);
-  const [snapshotTick, setSnapshotTick] = useState(0);
 
   // Decode hash payload (#cat=...) when opened via shared catalog link on any phone/browser
   const hashCatalog: SharedCatalogPayload | null = useMemo(() => {
@@ -76,32 +73,37 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     return decodeCatalogFromHash();
   }, [isPreview]);
 
-  // Listen for live BroadcastChannel / storage / curated-catalog updates across tabs
+  // Listen for live BroadcastChannel updates across tabs
   useEffect(() => {
-    const bump = () => setSnapshotTick((n) => n + 1);
-    window.addEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, bump);
-    window.addEventListener('storage', bump);
+    const refreshFromCloud = () => {
+      const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const requestedStore = params?.get('storeId') || params?.get('store') || null;
+      void fetchPublicStorefrontCatalog(requestedStore)
+        .then((cat) => {
+          if (cat) setLiveCloudCatalog(cat);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, refreshFromCloud);
 
     let bc: BroadcastChannel | null = null;
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         bc = new BroadcastChannel(REMOTE_CATALOG_BROADCAST_CHANNEL);
-        bc.onmessage = () => bump();
+        bc.onmessage = () => refreshFromCloud();
       }
     } catch {
       // ignore BroadcastChannel errors
     }
 
     return () => {
-      window.removeEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, bump);
-      window.removeEventListener('storage', bump);
+      window.removeEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, refreshFromCloud);
       bc?.close();
     };
   }, []);
 
-  // Also subscribe to Firestore public_catalog when opened publicly (?catalog=1) on another device
+  // Subscribe strictly to Firestore published products (`products` where `published == true` + `public_catalog` header)
   useEffect(() => {
-    if (isPreview) return;
     let active = true;
     let unsub: (() => void) | null = null;
     const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -127,62 +129,43 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
         }
       })
       .catch(() => {
-        // fallback cleanly to local snapshot / hash payload
+        // fallback cleanly to hash payload if link contains #cat=
       });
 
     return () => {
       active = false;
       unsub?.();
     };
-  }, [isPreview]);
+  }, []);
 
-  // Read localStorage snapshot as reactive fallback
-  const snapshot: SharedCatalogPayload | null = useMemo(() => {
-    try {
-      const raw = localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY);
-      return raw ? (JSON.parse(raw) as SharedCatalogPayload) : null;
-    } catch {
-      return null;
-    }
-  }, [snapshotTick]);
-
-  const isCurated = hasCuratedWebCatalog();
-  const externalPayload =
-    hashCatalog || (!isPreview && contextProducts.length === 0 ? snapshot : null);
+  const externalPayload = hashCatalog;
 
   const catalogProducts = useMemo(() => {
-    // 1. If opened locally or previewing while Scan & Publish curated catalog is active, strictly show published items
-    if (contextProducts.length > 0 && isCurated) {
-      return resolvePublishedProductsList(contextProducts, publishedWebProductIds);
-    }
-    // 2. External public visitor: prefer live Firestore public_catalog when available
-    if (!isPreview && contextProducts.length === 0 && liveCloudCatalog) {
+    // 1. Live Firestore `products` collection (published == true)
+    if (liveCloudCatalog && liveCloudCatalog.products.length > 0) {
       return liveCloudCatalog.products.map((p) => ({
         id: p.id,
         name: p.name,
         price: p.price,
         costPrice: 0,
         stock: p.stock,
-        image: p.image,
+        image: p.imageBase64 || p.imageUrl || p.image,
         unitType: p.unitType,
         categoryId: p.categoryId
       }));
     }
+    if (liveWebsiteCatalogSynced && liveWebsiteProducts.length > 0) {
+      return liveWebsiteProducts;
+    }
     if (externalPayload && externalPayload.products.length > 0) {
       return externalPayload.products;
     }
-    if (contextProducts && contextProducts.length > 0) {
-      return contextProducts.filter((p) => (p.stock || 0) > 0).slice(0, 80);
-    }
-    return snapshot?.products || [];
+    return [];
   }, [
-    contextProducts,
-    isCurated,
-    publishedWebProductIds,
-    isPreview,
     liveCloudCatalog,
-    externalPayload,
-    snapshot
+    liveWebsiteCatalogSynced,
+    liveWebsiteProducts,
+    externalPayload
   ]);
 
   const activeZones: DeliveryZone[] = useMemo(() => {
@@ -191,10 +174,10 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
         ? externalPayload.zones
         : contextZones && contextZones.length > 0
         ? contextZones
-        : snapshot?.zones || DEFAULT_DELIVERY_ZONES;
+        : DEFAULT_DELIVERY_ZONES;
     const filtered = src.filter((z) => z.active);
     return filtered.length > 0 ? filtered : DEFAULT_DELIVERY_ZONES;
-  }, [externalPayload, contextZones, snapshot]);
+  }, [externalPayload, contextZones]);
 
   const preferCloudStoreMeta =
     !isPreview && contextProducts.length === 0 && Boolean(liveCloudCatalog);
@@ -202,39 +185,39 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     (preferCloudStoreMeta ? liveCloudCatalog?.storeName : undefined) ||
     externalPayload?.storeName ||
     settings.storeName ||
-    snapshot?.storeName ||
+    liveCloudCatalog?.storeName ||
     'متجر كادي';
   const storeAddress =
     (preferCloudStoreMeta ? liveCloudCatalog?.storeAddress : undefined) ||
     externalPayload?.storeAddress ||
     settings.address ||
-    snapshot?.storeAddress ||
+    liveCloudCatalog?.storeAddress ||
     '';
   const storeDescription =
     (preferCloudStoreMeta ? liveCloudCatalog?.storeDescription : undefined) ||
     externalPayload?.storeDescription ||
     settings.storeDescription ||
-    snapshot?.storeDescription ||
+    liveCloudCatalog?.storeDescription ||
     '';
   const storeImage =
     (preferCloudStoreMeta ? liveCloudCatalog?.storeImage : undefined) ||
     externalPayload?.storeImage ||
     settings.websiteImage ||
     settings.storeLogo ||
-    snapshot?.storeImage ||
+    liveCloudCatalog?.storeImage ||
     '';
   const currencySymbol =
     (preferCloudStoreMeta ? liveCloudCatalog?.currency : undefined) ||
     externalPayload?.currencySymbol ||
     ctxCurrency ||
-    snapshot?.currencySymbol ||
+    liveCloudCatalog?.currency ||
     'د.م';
   const merchantWa =
     (preferCloudStoreMeta ? liveCloudCatalog?.storePhone : undefined) ||
     externalPayload?.whatsappPhone ||
     settings.whatsappBusinessPhone ||
     settings.phone ||
-    snapshot?.whatsappPhone ||
+    liveCloudCatalog?.storePhone ||
     '';
 
   const [searchTerm, setSearchTerm] = useState('');

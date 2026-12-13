@@ -25,6 +25,7 @@ const mockStore = vi.hoisted(() => {
     setDocCalls: [] as Array<{ path: string; data: Record<string, unknown>; options?: unknown }>,
     updateDocCalls: [] as Array<{ path: string; data: Record<string, unknown> }>,
     deleteDocCalls: [] as string[],
+    getDocFromServerCalls: [] as string[],
     failNextWriteForPath: null as string | null,
     hangNextWrite: false
   };
@@ -50,6 +51,15 @@ vi.mock('firebase/firestore', () => ({
   serverTimestamp: () => SERVER_TS_SENTINEL,
   deleteField: () => DELETE_FIELD_SENTINEL,
   getDoc: async (docRef: { path: string }) => {
+    const data = mockStore.docs.get(docRef.path);
+    return {
+      id: docRef.path.split('/').pop() || '',
+      exists: () => data !== undefined,
+      data: () => (data ? { ...data } : undefined)
+    };
+  },
+  getDocFromServer: async (docRef: { path: string }) => {
+    mockStore.getDocFromServerCalls.push(docRef.path);
     const data = mockStore.docs.get(docRef.path);
     return {
       id: docRef.path.split('/').pop() || '',
@@ -275,7 +285,13 @@ import {
   MAX_FIRESTORE_BASE64_LIMIT_BYTES,
   MAX_FIRESTORE_IMAGE_DIM
 } from '../imageUtils';
-import { syncPublishedWebCatalog, syncSingleProductToWebCatalog } from '../webPublishSync';
+import {
+  PUBLISHED_WEB_IDS_KEY,
+  removeProductFromWebCatalog,
+  syncPublishedWebCatalog,
+  syncSingleProductToWebCatalog
+} from '../webPublishSync';
+import { PUBLIC_CATALOG_SNAPSHOT_KEY } from '../remoteCatalog';
 import { fetchPublicStorefrontCatalog } from '../../website/catalogService';
 import { validateProductWithBackend } from '../backendSecurityClient';
 import { auth, ensureFirebaseAuthSession, runWithTimeout } from '../../firebase';
@@ -317,6 +333,7 @@ describe('Kadi POS Subcollection, Inline <300KB Base64 Images, Copy Publish & Ro
     mockStore.setDocCalls.length = 0;
     mockStore.updateDocCalls.length = 0;
     mockStore.deleteDocCalls.length = 0;
+    mockStore.getDocFromServerCalls.length = 0;
     mockStore.failNextWriteForPath = null;
     mockStore.hangNextWrite = false;
     (auth as unknown as { currentUser: User | null }).currentUser = null;
@@ -895,7 +912,19 @@ describe('Kadi POS Subcollection, Inline <300KB Base64 Images, Copy Publish & Ro
     expect(res.publishedProduct.imageBase64!.length).toBeLessThan(300 * 1024);
     expect(res.publishedProduct.image).toBe(res.publishedProduct.imageBase64);
 
-    // Verify imageBase64 (< 300KB) is stored directly inside the Firestore product document
+    // Verify imageBase64 (< 300KB) is stored directly inside Firestore `products` collection & mirror
+    const topDoc = mockStore.docs.get('products/sensodyne-brush');
+    expect(topDoc).toBeDefined();
+    expect(topDoc!.published).toBe(true);
+    expect(topDoc!.name).toBe('فرشاة أسنان sensodyne');
+    expect(topDoc!.price).toBe(35);
+    expect(String(topDoc!.imageBase64 || '')).toMatch(/^data:image\/jpeg;base64,/);
+    expect(String(topDoc!.imageBase64 || '').length).toBeLessThan(300 * 1024);
+    expect(topDoc!.imageUrl).toBeUndefined();
+
+    // Verify read-after-write server confirmation was executed on `products/sensodyne-brush`
+    expect(mockStore.getDocFromServerCalls).toContain('products/sensodyne-brush');
+
     const savedDoc = mockStore.docs.get('public_catalog/storefront/products/sensodyne-brush');
     expect(savedDoc).toBeDefined();
     expect(savedDoc!.name).toBe('فرشاة أسنان sensodyne');
@@ -912,5 +941,76 @@ describe('Kadi POS Subcollection, Inline <300KB Base64 Images, Copy Publish & Ro
     expect(liveSensodyne!.name).toBe('فرشاة أسنان sensodyne');
     expect(liveSensodyne!.imageBase64).toBe(savedDoc!.imageBase64);
     expect(liveSensodyne!.image).toBe(savedDoc!.imageBase64);
+  });
+
+  it('9. Saves published products permanently in Firestore `products` collection with `published = true`, zero localStorage, confirms via getDocFromServer, and removes only on explicit delete', async () => {
+    const product: Product = {
+      id: 'perm-olive-oil',
+      name: 'زيت الزيتون البكر',
+      nameEn: 'Virgin Olive Oil',
+      sku: 'OIL-01',
+      barcode: '6111999888777',
+      categoryId: 'cat-oils',
+      price: 85,
+      costPrice: 70,
+      stock: 15,
+      lowStockThreshold: 3,
+      unitType: 'liter',
+      image: `data:image/jpeg;base64,${'O'.repeat(350_000)}`,
+      updatedAt: Date.now()
+    };
+
+    const categories: Category[] = [{ id: 'cat-oils', name: 'الزيوت', nameEn: 'Oils' }];
+    const publishRes = await syncSingleProductToWebCatalog({
+      product,
+      allPublishedProducts: [product],
+      categories,
+      zones: [],
+      settings: baseSettings,
+      currencySymbol: 'د.م'
+    });
+
+    expect(publishRes.cloudSynced).toBe(true);
+    expect(publishRes.verified).toBe(true);
+    expect(publishRes.publishedProduct.published).toBe(true);
+
+    // Zero localStorage usage for published IDs or catalog snapshots
+    expect(localStorage.getItem(PUBLISHED_WEB_IDS_KEY)).toBeNull();
+    expect(localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)).toBeNull();
+
+    // Saved directly in top-level Firestore `products/perm-olive-oil` and read back from server
+    const topDoc = mockStore.docs.get('products/perm-olive-oil');
+    expect(topDoc).toBeDefined();
+    expect(topDoc!.published).toBe(true);
+    expect(mockStore.getDocFromServerCalls).toContain('products/perm-olive-oil');
+
+    // Subsequent update (e.g. price change) keeps published = true
+    const updateRes = await syncSingleProductToWebCatalog({
+      product: { ...product, price: 92 },
+      allPublishedProducts: [{ ...product, price: 92 }],
+      categories,
+      zones: [],
+      settings: baseSettings,
+      currencySymbol: 'د.م'
+    });
+    expect(updateRes.cloudSynced).toBe(true);
+    expect(updateRes.verified).toBe(true);
+    expect(mockStore.docs.get('products/perm-olive-oil')!.price).toBe(92);
+    expect(mockStore.docs.get('products/perm-olive-oil')!.published).toBe(true);
+
+    // Removed ONLY when explicitly deleted by the merchant
+    const delRes = await removeProductFromWebCatalog({
+      productId: 'perm-olive-oil',
+      remainingPublishedProducts: [],
+      categories,
+      zones: [],
+      settings: baseSettings,
+      currencySymbol: 'د.م'
+    });
+    expect(delRes.cloudSynced).toBe(true);
+    expect(mockStore.docs.has('products/perm-olive-oil')).toBe(false);
+    expect(mockStore.deleteDocCalls).toContain('products/perm-olive-oil');
+    expect(localStorage.getItem(PUBLISHED_WEB_IDS_KEY)).toBeNull();
+    expect(localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)).toBeNull();
   });
 });

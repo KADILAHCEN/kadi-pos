@@ -30,9 +30,6 @@ import {
   DEFAULT_PUBLIC_CATALOG_ID,
   fetchPublicStorefrontCatalog,
   formatUnitLabel,
-  publishCatalogSnapshot,
-  resolveOwnerKadiPosDocId,
-  subscribeOwnerKadiPosCatalog,
   subscribePublicStorefrontCatalog
 } from './catalogService';
 import { isCloudAuthenticatedUser } from '../utils/firestoreSync';
@@ -132,11 +129,10 @@ export const WebsiteApp: React.FC = () => {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [catalog, setCatalog] = useState<StorefrontCatalog | null>(null);
-  const [publicCatalogTimestamp, setPublicCatalogTimestamp] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
-  const [publishing, setPublishing] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [publishNotice, setPublishNotice] = useState<string | null>(null);
 
   // Filters & search
@@ -156,8 +152,6 @@ export const WebsiteApp: React.FC = () => {
   const [customerAddress, setCustomerAddress] = useState('');
   const [orderCopied, setOrderCopied] = useState(false);
 
-  const lastAutoPublishedTsRef = useRef<number>(0);
-
   // Handle Google redirect sign-in completion if popup was blocked
   useEffect(() => {
     void consumeGoogleRedirectResult();
@@ -168,9 +162,7 @@ export const WebsiteApp: React.FC = () => {
     return () => unsub();
   }, []);
 
-  // Load catalog from Firestore:
-  // 1) If signed in with a verified Google account that owns a kadi_pos store, subscribe live to kadi_pos/{docId}.
-  // 2) Otherwise (and initially for all visitors), read from public_catalog in Firestore.
+  // Always read and subscribe strictly to Firestore published products (`products` where `published == true`)
   useEffect(() => {
     if (!authReady) return;
     let active = true;
@@ -181,73 +173,24 @@ export const WebsiteApp: React.FC = () => {
       setErrorMessage(null);
 
       try {
-        if (isCloudAuthenticatedUser(firebaseUser)) {
-          const existingPub = await fetchPublicStorefrontCatalog(requestedStoreId);
-          if (!active) return;
-          if (existingPub && existingPub.isPublished) {
-            setCatalog(existingPub);
-            setPublicCatalogTimestamp(existingPub.sourceLastUpdated || 0);
-            setLoading(false);
-
-            unsubFirestore = subscribePublicStorefrontCatalog(
-              existingPub.catalogId,
-              (updated) => {
-                if (!active) return;
-                if (updated && updated.isPublished) {
-                  setCatalog(updated);
-                  setPublicCatalogTimestamp(updated.sourceLastUpdated || 0);
-                }
-              },
-              () => {
-                // Keep snapshot if listener disconnects
-              }
-            );
-            return;
-          }
-
-          const ownerDocId = await resolveOwnerKadiPosDocId(firebaseUser);
-          if (!active) return;
-
-          if (ownerDocId) {
-            unsubFirestore = subscribeOwnerKadiPosCatalog(
-              ownerDocId,
-              (liveCatalog) => {
-                if (!active) return;
-                setCatalog(liveCatalog);
-                setLoading(false);
-              },
-              (err) => {
-                if (!active) return;
-                setErrorMessage(err.message);
-                setLoading(false);
-              }
-            );
-            return;
-          }
-        }
-
-        // Public visitor mode: read published storefront catalog from Firestore
         const publicData = await fetchPublicStorefrontCatalog(requestedStoreId);
         if (!active) return;
         setCatalog(publicData);
-        setPublicCatalogTimestamp(publicData?.sourceLastUpdated || 0);
         setLoading(false);
 
-        if (publicData?.catalogId) {
-          unsubFirestore = subscribePublicStorefrontCatalog(
-            publicData.catalogId,
-            (updated) => {
-              if (!active) return;
-              if (updated && updated.isPublished) {
-                setCatalog(updated);
-                setPublicCatalogTimestamp(updated.sourceLastUpdated || 0);
-              }
-            },
-            () => {
-              // Keep already-loaded snapshot if realtime subscription fails
+        const subId = publicData?.catalogId || requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID;
+        unsubFirestore = subscribePublicStorefrontCatalog(
+          subId,
+          (updated) => {
+            if (!active || !updated) return;
+            if (updated.isPublished !== false) {
+              setCatalog(updated);
             }
-          );
-        }
+          },
+          () => {
+            // Keep already-loaded snapshot if realtime subscription fails
+          }
+        );
       } catch (err) {
         if (!active) return;
         setErrorMessage(
@@ -280,54 +223,22 @@ export const WebsiteApp: React.FC = () => {
     };
   }, [authReady, firebaseUser, requestedStoreId]);
 
-  const handlePublishCatalog = useCallback(
-    async (silent = false) => {
-      if (!firebaseUser || !catalog || !catalog.ownerUid) return;
-      if (catalog.ownerUid !== firebaseUser.uid) return;
-      setPublishing(true);
-      try {
-        await publishCatalogSnapshot({
-          user: firebaseUser,
-          catalog,
-          catalogId: requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID
-        });
-        setPublicCatalogTimestamp(catalog.sourceLastUpdated || Date.now());
-        lastAutoPublishedTsRef.current = catalog.sourceLastUpdated || Date.now();
-        if (!silent) {
-          setPublishNotice('تم تحديث الكتالوج العام بنجاح ليشاهده جميع الزوار');
-          window.setTimeout(() => setPublishNotice(null), 4000);
-        }
-      } catch (err) {
-        if (!silent) {
-          setErrorMessage(
-            err instanceof Error ? err.message : 'تعذر نشر الكتالوج العام في Firestore'
-          );
-        }
-      } finally {
-        setPublishing(false);
-      }
-    },
-    [firebaseUser, catalog, requestedStoreId]
-  );
-
-  // Debounced auto-sync to public_catalog ONLY when owner is viewing & sourceLastUpdated changed
-  useEffect(() => {
-    if (!isCloudAuthenticatedUser(firebaseUser) || !catalog) return;
-    if (!catalog.ownerUid || catalog.ownerUid !== firebaseUser.uid) return;
-    if (catalog.products.length === 0) return;
-
-    const sourceTs = catalog.sourceLastUpdated || 0;
-    if (sourceTs <= publicCatalogTimestamp || sourceTs === lastAutoPublishedTsRef.current) {
-      return;
+  const handleRefreshCatalog = useCallback(async () => {
+    setRefreshing(true);
+    setErrorMessage(null);
+    try {
+      const fresh = await fetchPublicStorefrontCatalog(requestedStoreId);
+      setCatalog(fresh);
+      setPublishNotice('تم تحديث المنتجات المنشورة مباشرة من Firestore');
+      window.setTimeout(() => setPublishNotice(null), 4000);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'تعذر تحديث المنتجات من Firestore'
+      );
+    } finally {
+      setRefreshing(false);
     }
-
-    const timer = window.setTimeout(() => {
-      lastAutoPublishedTsRef.current = sourceTs;
-      void handlePublishCatalog(true);
-    }, 1500);
-
-    return () => window.clearTimeout(timer);
-  }, [firebaseUser, catalog, publicCatalogTimestamp, handlePublishCatalog]);
+  }, [requestedStoreId]);
 
   const handleGoogleSignIn = async () => {
     setAuthBusy(true);
@@ -652,14 +563,14 @@ export const WebsiteApp: React.FC = () => {
                       {isOwnerSession && (
                         <button
                           type="button"
-                          onClick={() => handlePublishCatalog(false)}
-                          disabled={publishing}
+                          onClick={() => void handleRefreshCatalog()}
+                          disabled={refreshing}
                           className="inline-flex items-center gap-2 px-5 py-3 rounded-lg border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
                         >
                           <RefreshCw
-                            className={`w-4 h-4 shrink-0 ${publishing ? 'animate-spin' : ''}`}
+                            className={`w-4 h-4 shrink-0 ${refreshing ? 'animate-spin' : ''}`}
                           />
-                          <span>{publishing ? 'جاري التحديث...' : 'تحديث الكتالوج للزوار'}</span>
+                          <span>{refreshing ? 'جاري التحديث...' : 'تحديث المنتجات'}</span>
                         </button>
                       )}
                       <button

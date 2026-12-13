@@ -4,6 +4,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -29,6 +30,7 @@ import {
 import { loadCachedProductImageFromIDB } from '../utils/storage';
 
 const KADI_POS_COLLECTION = 'kadi_pos';
+export const PUBLISHED_PRODUCTS_COLLECTION = 'products';
 export const PUBLIC_CATALOG_COLLECTION = 'public_catalog';
 export const LEGACY_PUBLIC_CATALOG_ID = 'main';
 export const DEFAULT_PUBLIC_CATALOG_ID = 'storefront';
@@ -144,6 +146,27 @@ const ALLOWED_PUBLIC_CATALOG_KEYS = new Set([
   'updatedAt'
 ]);
 
+const ALLOWED_PUBLISHED_PRODUCT_KEYS = new Set([
+  'id',
+  'name',
+  'nameEn',
+  'categoryId',
+  'price',
+  'stock',
+  'unitType',
+  'imageBase64',
+  'imageUrl',
+  'image',
+  'color',
+  'variants',
+  'published',
+  'isPublished',
+  'storeId',
+  'ownerUid',
+  'createdAt',
+  'updatedAt'
+]);
+
 const ALLOWED_PUBLIC_CATALOG_PRODUCT_KEYS = new Set([
   'id',
   'name',
@@ -157,6 +180,7 @@ const ALLOWED_PUBLIC_CATALOG_PRODUCT_KEYS = new Set([
   'image',
   'color',
   'variants',
+  'published',
   'isPublished',
   'ownerUid',
   'createdAt',
@@ -169,6 +193,21 @@ function isFirestoreTimestampLike(value: unknown): boolean {
       typeof value === 'object' &&
       typeof (value as { toMillis?: unknown }).toMillis === 'function'
   );
+}
+
+function resolveUpdatedAtMillis(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw;
+  }
+  if (isFirestoreTimestampLike(raw)) {
+    try {
+      const ms = (raw as { toMillis: () => number }).toMillis();
+      if (Number.isFinite(ms)) return ms;
+    } catch {
+      // ignore
+    }
+  }
+  return undefined;
 }
 
 function parseSingleRawProduct(
@@ -205,6 +244,8 @@ function parseSingleRawProduct(
         .filter((v) => v.id && v.name)
     : undefined;
 
+  const resolvedUpdatedAt = resolveUpdatedAtMillis(p.updatedAt);
+
   return {
     id,
     name,
@@ -221,7 +262,8 @@ function parseSingleRawProduct(
     ...(displayImg ? { image: displayImg } : {}),
     ...(typeof p.color === 'string' && p.color.trim() ? { color: p.color.trim().slice(0, 32) } : {}),
     ...(variants && variants.length > 0 ? { variants } : {}),
-    ...(Number.isFinite(Number(p.updatedAt)) ? { updatedAt: Number(p.updatedAt) } : {})
+    ...(p.published === true || p.isPublished === true ? { published: true } : {}),
+    ...(resolvedUpdatedAt !== undefined ? { updatedAt: resolvedUpdatedAt } : {})
   };
 }
 
@@ -355,6 +397,93 @@ function parsePublicCatalogDoc(
     isPublished: data.isPublished !== false,
     ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : undefined
   };
+}
+
+function mergePublishedProductLists(
+  primaryProducts: StorefrontProduct[],
+  secondaryProducts: StorefrontProduct[]
+): StorefrontProduct[] {
+  const byId = new Map<string, StorefrontProduct>();
+  for (const sp of secondaryProducts) {
+    if (sp && sp.id && !isSyntheticOrDemoProduct(sp)) {
+      byId.set(sp.id, { ...sp, published: true });
+    }
+  }
+  for (const pp of primaryProducts) {
+    if (pp && pp.id && !isSyntheticOrDemoProduct(pp)) {
+      byId.set(pp.id, { ...pp, published: true });
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+/**
+ * Fetch all permanently published products directly from top-level Firestore `/products`
+ * collection (`where('published', '==', true)`).
+ */
+export async function fetchPublishedProductsFromFirestore(): Promise<StorefrontProduct[]> {
+  try {
+    const q = query(
+      collection(db, PUBLISHED_PRODUCTS_COLLECTION),
+      where('published', '==', true),
+      limit(2500)
+    );
+    const snap = await runWithTimeout(
+      getDocs(q),
+      10_000,
+      'انتهت مهلة قراءة المنتجات المنشورة من Firestore (10 ثوانٍ)'
+    );
+    const out: StorefrontProduct[] = [];
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      if (data.published !== true) continue;
+      const parsed = parseSingleRawProduct(d.id, data);
+      if (parsed) {
+        out.push({ ...parsed, published: true });
+      }
+    }
+    return out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    if (code === 'permission-denied') {
+      handleFirestoreError(error, OperationType.LIST, PUBLISHED_PRODUCTS_COLLECTION);
+    }
+    return [];
+  }
+}
+
+export function subscribePublishedProductsFromFirestore(
+  onProducts: (products: StorefrontProduct[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, PUBLISHED_PRODUCTS_COLLECTION),
+    where('published', '==', true),
+    limit(2500)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const out: StorefrontProduct[] = [];
+      for (const d of snapshot.docs) {
+        const data = d.data() as Record<string, unknown>;
+        if (data.published !== true) continue;
+        const parsed = parseSingleRawProduct(d.id, data);
+        if (parsed) {
+          out.push({ ...parsed, published: true });
+        }
+      }
+      out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      onProducts(out);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, PUBLISHED_PRODUCTS_COLLECTION);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(error)));
+      }
+    }
+  );
 }
 
 async function fetchPublicCatalogSubcollectionProducts(
@@ -528,14 +657,15 @@ export function subscribeOwnerKadiPosCatalog(
 }
 
 /**
- * Fetch the publicly published storefront catalog from Firestore (`public_catalog/{catalogId}` + `/products` subcollection).
- * Works for any website visitor without requiring login.
+ * Fetch the publicly published storefront catalog from Firestore:
+ * Authoritative `/products` collection (`published == true`) combined with `/public_catalog/{catalogId}` header.
  */
 export async function fetchPublicStorefrontCatalog(
   requestedCatalogId?: string | null
 ): Promise<StorefrontCatalog | null> {
   const candidateId = normalizePublicCatalogId(requestedCatalogId);
   const targetPath = `${PUBLIC_CATALOG_COLLECTION}/${candidateId}`;
+  const topPublishedPromise = fetchPublishedProductsFromFirestore();
 
   try {
     const directSnap = await runWithTimeout(
@@ -546,8 +676,12 @@ export async function fetchPublicStorefrontCatalog(
     if (directSnap.exists()) {
       const rawData = directSnap.data() as Record<string, unknown>;
       if (rawData.isPublished !== false) {
-        const subProducts = await fetchPublicCatalogSubcollectionProducts(directSnap.id);
-        return parsePublicCatalogDoc(directSnap.id, rawData, subProducts);
+        const [topProducts, subProducts] = await Promise.all([
+          topPublishedPromise,
+          fetchPublicCatalogSubcollectionProducts(directSnap.id)
+        ]);
+        const mergedProducts = mergePublishedProductLists(topProducts, subProducts);
+        return parsePublicCatalogDoc(directSnap.id, rawData, mergedProducts);
       }
     }
   } catch (error) {
@@ -557,29 +691,58 @@ export async function fetchPublicStorefrontCatalog(
     }
   }
 
-  // Fallback: query latest published catalog (bounded, skipping legacy 'main' if another exists)
+  // Fallback: query latest published catalog header, still merging authoritative `/products` collection
   try {
     const q = query(
       collection(db, PUBLIC_CATALOG_COLLECTION),
       where('isPublished', '==', true),
       limit(5)
     );
-    const listSnap = await runWithTimeout(
-      getDocs(q),
-      10_000,
-      'انتهت مهلة البحث عن الكتالوج المنشور (10 ثوانٍ)'
-    );
+    const [topProducts, listSnap] = await Promise.all([
+      topPublishedPromise,
+      runWithTimeout(
+        getDocs(q),
+        10_000,
+        'انتهت مهلة البحث عن الكتالوج المنشور (10 ثوانٍ)'
+      )
+    ]);
     if (!listSnap.empty) {
       const preferred =
         listSnap.docs.find((d) => d.id !== LEGACY_PUBLIC_CATALOG_ID) || listSnap.docs[0];
       const subProducts = await fetchPublicCatalogSubcollectionProducts(preferred.id);
+      const mergedProducts = mergePublishedProductLists(topProducts, subProducts);
       return parsePublicCatalogDoc(
         preferred.id,
         preferred.data() as Record<string, unknown>,
-        subProducts
+        mergedProducts
       );
     }
+    if (topProducts.length > 0) {
+      return {
+        catalogId: candidateId,
+        storeName: 'Kadi POS',
+        currency: 'د.م',
+        categories: [],
+        products: topProducts,
+        sourceDocId: candidateId,
+        sourceLastUpdated: Date.now(),
+        isPublished: true
+      };
+    }
   } catch (error) {
+    const topProducts = await topPublishedPromise.catch(() => [] as StorefrontProduct[]);
+    if (topProducts.length > 0) {
+      return {
+        catalogId: candidateId,
+        storeName: 'Kadi POS',
+        currency: 'د.م',
+        categories: [],
+        products: topProducts,
+        sourceDocId: candidateId,
+        sourceLastUpdated: Date.now(),
+        isPublished: true
+      };
+    }
     handleFirestoreError(error, OperationType.LIST, PUBLIC_CATALOG_COLLECTION);
   }
 
@@ -587,13 +750,14 @@ export async function fetchPublicStorefrontCatalog(
 }
 
 /**
- * Fetch the live published storefront catalog from Firestore (`public_catalog`)
- * for Kadi POS Scan & Publish & PublishedScreen sync — including after app reinstall.
+ * Fetch the live published products from Firestore (`/products` where `published == true`, plus `/public_catalog` header)
+ * for Kadi POS Scan & Publish & PublishedScreen sync — zero localStorage dependency.
  */
 export async function fetchLivePublicCatalogForPos(
   ownerUid?: string | null
 ): Promise<StorefrontCatalog | null> {
   const cleanUid = typeof ownerUid === 'string' ? ownerUid.trim() : '';
+  const topProducts = await fetchPublishedProductsFromFirestore();
 
   try {
     const defaultSnap = await runWithTimeout(
@@ -605,7 +769,8 @@ export async function fetchLivePublicCatalogForPos(
       const rawData = defaultSnap.data() as Record<string, unknown>;
       if (rawData.isPublished !== false || (cleanUid && rawData.ownerUid === cleanUid)) {
         const subProducts = await fetchPublicCatalogSubcollectionProducts(defaultSnap.id);
-        return parsePublicCatalogDoc(defaultSnap.id, rawData, subProducts);
+        const merged = mergePublishedProductLists(topProducts, subProducts);
+        return parsePublicCatalogDoc(defaultSnap.id, rawData, merged);
       }
     }
   } catch (error) {
@@ -619,6 +784,20 @@ export async function fetchLivePublicCatalogForPos(
     }
   }
 
+  if (topProducts.length > 0) {
+    return {
+      catalogId: DEFAULT_PUBLIC_CATALOG_ID,
+      storeName: 'Kadi POS',
+      currency: 'د.م',
+      categories: [],
+      products: topProducts,
+      sourceDocId: cleanUid ? `store_${cleanUid}` : DEFAULT_PUBLIC_CATALOG_ID,
+      sourceLastUpdated: Date.now(),
+      isPublished: true,
+      ...(cleanUid ? { ownerUid: cleanUid } : {})
+    };
+  }
+
   if (cleanUid) {
     const scopedId = `store_${cleanUid}`;
     if (isValidFirestoreId(scopedId)) {
@@ -626,10 +805,11 @@ export async function fetchLivePublicCatalogForPos(
         const scopedSnap = await getDoc(doc(db, PUBLIC_CATALOG_COLLECTION, scopedId));
         if (scopedSnap.exists()) {
           const subProducts = await fetchPublicCatalogSubcollectionProducts(scopedSnap.id);
+          const merged = mergePublishedProductLists(topProducts, subProducts);
           return parsePublicCatalogDoc(
             scopedSnap.id,
             scopedSnap.data() as Record<string, unknown>,
-            subProducts
+            merged
           );
         }
       } catch (error) {
@@ -658,14 +838,29 @@ export function subscribePublicStorefrontCatalog(
 
   let latestHeaderData: Record<string, unknown> | null = null;
   let headerExists = false;
-  let latestSubProducts: StorefrontProduct[] | null = null;
+  let latestTopProducts: StorefrontProduct[] = [];
+  let latestSubProducts: StorefrontProduct[] = [];
 
   const emitCombined = () => {
-    if (!headerExists || !latestHeaderData) {
-      onData(null);
+    const mergedProducts = mergePublishedProductLists(latestTopProducts, latestSubProducts);
+    if (headerExists && latestHeaderData) {
+      onData(parsePublicCatalogDoc(cleanId, latestHeaderData, mergedProducts));
       return;
     }
-    onData(parsePublicCatalogDoc(cleanId, latestHeaderData, latestSubProducts || undefined));
+    if (mergedProducts.length > 0) {
+      onData({
+        catalogId: cleanId,
+        storeName: 'Kadi POS',
+        currency: 'د.م',
+        categories: [],
+        products: mergedProducts,
+        sourceDocId: cleanId,
+        sourceLastUpdated: Date.now(),
+        isPublished: true
+      });
+      return;
+    }
+    onData(null);
   };
 
   const unsubHeader = onSnapshot(
@@ -674,7 +869,7 @@ export function subscribePublicStorefrontCatalog(
       if (!snapshot.exists()) {
         headerExists = false;
         latestHeaderData = null;
-        onData(null);
+        emitCombined();
         return;
       }
       headerExists = true;
@@ -687,6 +882,16 @@ export function subscribePublicStorefrontCatalog(
       } catch (wrapped) {
         onError(wrapped instanceof Error ? wrapped : new Error(String(error)));
       }
+    }
+  );
+
+  const unsubTopProducts = subscribePublishedProductsFromFirestore(
+    (items) => {
+      latestTopProducts = items;
+      emitCombined();
+    },
+    (err) => {
+      onError(err);
     }
   );
 
@@ -706,9 +911,7 @@ export function subscribePublicStorefrontCatalog(
         if (parsed) out.push(parsed);
       }
       latestSubProducts = out;
-      if (headerExists) {
-        emitCombined();
-      }
+      emitCombined();
     },
     () => {
       // ignore transient subcollection listener errors
@@ -717,6 +920,7 @@ export function subscribePublicStorefrontCatalog(
 
   return () => {
     unsubHeader();
+    unsubTopProducts();
     unsubSub();
   };
 }
@@ -849,9 +1053,10 @@ export async function ensurePublicCatalogHeaderDoc(params: {
 }
 
 /**
- * Publish ONE product at a time to `/public_catalog/{catalogId}/products/{productId}`,
- * compressing any image to 400x400 JPEG in Firebase Storage (never storing base64 in Firestore)
- * and cleaning up any legacy `public_catalog/main` document.
+ * Publish ONE product permanently to top-level Firestore `/products/{productId}` collection
+ * with `published = true` (immutable unless deleted by owner) and `<300KB` `imageBase64`,
+ * then immediately read the same document back from Firestore (`getDocFromServer`) to confirm save.
+ * Also mirrors to `/public_catalog/{catalogId}/products/{productId}` for backwards compatibility.
  */
 export async function publishSingleProductToCatalog(params: {
   user: User;
@@ -861,25 +1066,17 @@ export async function publishSingleProductToCatalog(params: {
   catalogHeader?: Partial<StorefrontCatalog>;
   skipHeaderEnsure?: boolean;
   skipLegacyCleanup?: boolean;
-}): Promise<{ catalogId: string; product: StorefrontProduct }> {
+}): Promise<{ catalogId: string; product: StorefrontProduct; verified: boolean }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('unavailable: لا يوجد اتصال بالإنترنت — يتطلب النشر اتصالاً بـ Firestore');
+  }
+
   const targetId = normalizePublicCatalogId(params.catalogId);
   const safeProdId = normalizePublicProductId(params.product.id);
-  const targetPath = `${PUBLIC_CATALOG_COLLECTION}/${targetId}/products/${safeProdId}`;
+  const topProductPath = `${PUBLISHED_PRODUCTS_COLLECTION}/${safeProdId}`;
 
   if (isSyntheticOrDemoProduct(params.product)) {
     throw new Error('Cannot publish synthetic/demo product');
-  }
-
-  if (!params.skipLegacyCleanup) {
-    await deleteLegacyPublicCatalogMain();
-  }
-
-  if (!params.skipHeaderEnsure) {
-    await ensurePublicCatalogHeaderDoc({
-      user: params.user,
-      catalog: params.catalogHeader,
-      catalogId: targetId
-    });
   }
 
   // Compress product image directly to Base64 (< 300KB) for Firestore `imageBase64` (no Firebase Storage)
@@ -930,22 +1127,25 @@ export async function publishSingleProductToCatalog(params: {
         stock: Number.isFinite(Number(v.stock)) ? Number(v.stock) : 0
       }))
     : undefined;
+  const cleanStoreId = (params.storeId || `store_${params.user.uid}`).trim().slice(0, 128);
 
-  const prodRef = doc(db, PUBLIC_CATALOG_COLLECTION, targetId, 'products', safeProdId);
+  const topProdRef = doc(db, PUBLISHED_PRODUCTS_COLLECTION, safeProdId);
+
+  let verifiedProduct: StorefrontProduct;
 
   try {
-    let existingProductData: Record<string, unknown> | null = null;
+    let existingTopData: Record<string, unknown> | null = null;
     try {
       const existingSnap = await runWithTimeout(
-        getDoc(prodRef),
+        getDoc(topProdRef),
         8_000,
-        'انتهت مهلة قراءة بيانات المنتوج المنشور'
+        'انتهت مهلة قراءة بيانات المنتوج من Firestore'
       );
       if (existingSnap.exists()) {
-        existingProductData = existingSnap.data() as Record<string, unknown>;
+        existingTopData = existingSnap.data() as Record<string, unknown>;
       }
     } catch {
-      existingProductData = null;
+      existingTopData = null;
     }
 
     if (
@@ -954,110 +1154,204 @@ export async function publishSingleProductToCatalog(params: {
       params.product.imageBase64 === undefined &&
       params.product.image === undefined &&
       params.product.imageUrl === undefined &&
-      existingProductData
+      existingTopData
     ) {
-      imageBase64 = sanitizeImageBase64ForFirestore(existingProductData.imageBase64) || '';
+      imageBase64 = sanitizeImageBase64ForFirestore(existingTopData.imageBase64) || '';
       if (!imageBase64) {
         httpsImageUrl =
-          sanitizeHttpsUrlForFirestore(existingProductData.imageUrl || existingProductData.image) || '';
+          sanitizeHttpsUrlForFirestore(existingTopData.imageUrl || existingTopData.image) || '';
       }
     }
 
-    const docPayload: Record<string, unknown> = {
+    const topPayload: Record<string, unknown> = {
       id: safeProdId,
       name: cleanName,
       categoryId: cleanCategoryId,
       price: cleanPrice,
       stock: cleanStock,
       unitType: cleanUnitType,
+      published: true,
       isPublished: true,
+      ...(cleanStoreId ? { storeId: cleanStoreId } : {}),
       ownerUid: params.user.uid,
-      createdAt: isFirestoreTimestampLike(existingProductData?.createdAt)
-        ? existingProductData!.createdAt
+      createdAt: isFirestoreTimestampLike(existingTopData?.createdAt)
+        ? existingTopData!.createdAt
         : serverTimestamp(),
       updatedAt: serverTimestamp()
     };
 
-    if (cleanNameEn) docPayload.nameEn = cleanNameEn;
+    if (cleanNameEn) topPayload.nameEn = cleanNameEn;
     if (imageBase64) {
-      docPayload.imageBase64 = imageBase64;
-      if (existingProductData && 'imageUrl' in existingProductData) {
-        docPayload.imageUrl = deleteField();
+      topPayload.imageBase64 = imageBase64;
+      if (existingTopData && 'imageUrl' in existingTopData) {
+        topPayload.imageUrl = deleteField();
       }
-      if (existingProductData && 'image' in existingProductData) {
-        docPayload.image = deleteField();
+      if (existingTopData && 'image' in existingTopData) {
+        topPayload.image = deleteField();
       }
     } else if (httpsImageUrl) {
-      docPayload.imageUrl = httpsImageUrl;
-      docPayload.image = httpsImageUrl;
-      if (existingProductData && 'imageBase64' in existingProductData) {
-        docPayload.imageBase64 = deleteField();
+      topPayload.imageUrl = httpsImageUrl;
+      topPayload.image = httpsImageUrl;
+      if (existingTopData && 'imageBase64' in existingTopData) {
+        topPayload.imageBase64 = deleteField();
       }
-    } else if (existingProductData) {
+    } else if (existingTopData) {
       if (
-        'imageBase64' in existingProductData &&
-        !sanitizeImageBase64ForFirestore(existingProductData.imageBase64)
+        'imageBase64' in existingTopData &&
+        !sanitizeImageBase64ForFirestore(existingTopData.imageBase64)
       ) {
-        docPayload.imageBase64 = deleteField();
-      }
-      if (
-        'imageUrl' in existingProductData &&
-        !sanitizeHttpsUrlForFirestore(existingProductData.imageUrl)
-      ) {
-        docPayload.imageUrl = deleteField();
+        topPayload.imageBase64 = deleteField();
       }
       if (
-        'image' in existingProductData &&
-        !sanitizeHttpsUrlForFirestore(existingProductData.image)
+        'imageUrl' in existingTopData &&
+        !sanitizeHttpsUrlForFirestore(existingTopData.imageUrl)
       ) {
-        docPayload.image = deleteField();
+        topPayload.imageUrl = deleteField();
+      }
+      if (
+        'image' in existingTopData &&
+        !sanitizeHttpsUrlForFirestore(existingTopData.image)
+      ) {
+        topPayload.image = deleteField();
       }
     }
-    if (cleanColor) docPayload.color = cleanColor;
-    if (cleanVariants && cleanVariants.length > 0) docPayload.variants = cleanVariants;
+    if (cleanColor) topPayload.color = cleanColor;
+    if (cleanVariants && cleanVariants.length > 0) topPayload.variants = cleanVariants;
 
-    if (existingProductData) {
-      for (const existingKey of Object.keys(existingProductData)) {
-        if (!ALLOWED_PUBLIC_CATALOG_PRODUCT_KEYS.has(existingKey)) {
-          docPayload[existingKey] = deleteField();
+    if (existingTopData) {
+      for (const existingKey of Object.keys(existingTopData)) {
+        if (!ALLOWED_PUBLISHED_PRODUCT_KEYS.has(existingKey)) {
+          topPayload[existingKey] = deleteField();
         }
       }
     }
 
     await runWithTimeout(
-      setDoc(prodRef, docPayload, { merge: true }),
+      setDoc(topProdRef, topPayload, { merge: true }),
       10_000,
-      `انتهت مهلة نشر المنتوج (${cleanName}) في الموقع (10 ثوانٍ)`
+      `انتهت مهلة حفظ المنتوج (${cleanName}) في Firestore`
     );
 
-    const displayImg = imageBase64 || httpsImageUrl;
-    const publishedProduct: StorefrontProduct = {
-      id: safeProdId,
-      name: cleanName,
-      ...(cleanNameEn ? { nameEn: cleanNameEn } : {}),
-      categoryId: cleanCategoryId,
-      price: cleanPrice,
-      stock: cleanStock,
-      unitType: cleanUnitType,
-      ...(imageBase64 ? { imageBase64 } : {}),
-      ...(httpsImageUrl ? { imageUrl: httpsImageUrl } : {}),
-      ...(displayImg ? { image: displayImg } : {}),
-      ...(cleanColor ? { color: cleanColor } : {}),
-      ...(cleanVariants && cleanVariants.length > 0 ? { variants: cleanVariants } : {}),
-      updatedAt: Date.now()
-    };
-
-    return {
-      catalogId: targetId,
-      product: publishedProduct
+    // Mandatory Read-After-Write Verification directly from Firestore server
+    const verifiedSnap = await runWithTimeout(
+      getDocFromServer(topProdRef),
+      10_000,
+      `انتهت مهلة تأكيد قراءة المنتوج (${cleanName}) من Firestore`
+    );
+    if (!verifiedSnap.exists()) {
+      throw new Error(
+        `فشل تأكيد الحفظ: الوثيقة ${topProductPath} غير موجودة في Firestore بعد النشر`
+      );
+    }
+    const verifiedData = verifiedSnap.data() as Record<string, unknown>;
+    if (verifiedData.published !== true) {
+      throw new Error(
+        `فشل تأكيد الحفظ: الحقل published لا يساوي true في Firestore للوثيقة ${topProductPath}`
+      );
+    }
+    const parsedVerified = parseSingleRawProduct(verifiedSnap.id, verifiedData);
+    if (!parsedVerified) {
+      throw new Error(`فشل قراءة بيانات المنتوج المؤكدة من Firestore (${topProductPath})`);
+    }
+    verifiedProduct = {
+      ...parsedVerified,
+      published: true
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, targetPath);
+    handleFirestoreError(error, OperationType.WRITE, topProductPath);
   }
+
+  // Secondary mirror to public_catalog/{targetId}/products/{safeProdId} (best-effort header + product sync)
+  try {
+    if (!params.skipLegacyCleanup) {
+      await deleteLegacyPublicCatalogMain();
+    }
+    if (!params.skipHeaderEnsure) {
+      await ensurePublicCatalogHeaderDoc({
+        user: params.user,
+        catalog: params.catalogHeader,
+        catalogId: targetId
+      });
+    }
+
+    const mirrorRef = doc(db, PUBLIC_CATALOG_COLLECTION, targetId, 'products', safeProdId);
+    let existingMirrorData: Record<string, unknown> | null = null;
+    try {
+      const mirrorSnap = await runWithTimeout(
+        getDoc(mirrorRef),
+        6_000,
+        'انتهت مهلة قراءة نسخة الكتالوج'
+      );
+      if (mirrorSnap.exists()) {
+        existingMirrorData = mirrorSnap.data() as Record<string, unknown>;
+      }
+    } catch {
+      existingMirrorData = null;
+    }
+
+    const mirrorPayload: Record<string, unknown> = {
+      id: safeProdId,
+      name: verifiedProduct.name,
+      categoryId: verifiedProduct.categoryId,
+      price: verifiedProduct.price,
+      stock: verifiedProduct.stock,
+      unitType: verifiedProduct.unitType,
+      published: true,
+      isPublished: true,
+      ownerUid: params.user.uid,
+      createdAt: isFirestoreTimestampLike(existingMirrorData?.createdAt)
+        ? existingMirrorData!.createdAt
+        : serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (verifiedProduct.nameEn) mirrorPayload.nameEn = verifiedProduct.nameEn;
+    if (verifiedProduct.imageBase64) {
+      mirrorPayload.imageBase64 = verifiedProduct.imageBase64;
+      if (existingMirrorData && 'imageUrl' in existingMirrorData) {
+        mirrorPayload.imageUrl = deleteField();
+      }
+      if (existingMirrorData && 'image' in existingMirrorData) {
+        mirrorPayload.image = deleteField();
+      }
+    } else if (verifiedProduct.imageUrl) {
+      mirrorPayload.imageUrl = verifiedProduct.imageUrl;
+      mirrorPayload.image = verifiedProduct.imageUrl;
+      if (existingMirrorData && 'imageBase64' in existingMirrorData) {
+        mirrorPayload.imageBase64 = deleteField();
+      }
+    }
+    if (verifiedProduct.color) mirrorPayload.color = verifiedProduct.color;
+    if (verifiedProduct.variants && verifiedProduct.variants.length > 0) {
+      mirrorPayload.variants = verifiedProduct.variants;
+    }
+    if (existingMirrorData) {
+      for (const existingKey of Object.keys(existingMirrorData)) {
+        if (!ALLOWED_PUBLIC_CATALOG_PRODUCT_KEYS.has(existingKey)) {
+          mirrorPayload[existingKey] = deleteField();
+        }
+      }
+    }
+
+    await runWithTimeout(
+      setDoc(mirrorRef, mirrorPayload, { merge: true }),
+      8_000,
+      `انتهت مهلة مزامنة نسخة الكتالوج (${cleanName})`
+    );
+  } catch (mirrorErr) {
+    // Primary write & verification in `products/{safeProdId}` already succeeded and was confirmed from server.
+    console.warn('Secondary public_catalog mirror write warning:', mirrorErr);
+  }
+
+  return {
+    catalogId: targetId,
+    product: verifiedProduct,
+    verified: true
+  };
 }
 
 /**
- * Remove a single product document from `/public_catalog/{catalogId}/products/{productId}`.
+ * Explicitly delete a published product document from Firestore (`/products/{productId}` and mirror).
+ * Should ONLY be called when the user explicitly deletes the product themselves.
  */
 export async function unpublishSingleProductFromCatalog(
   catalogId: string | undefined,
@@ -1065,17 +1359,29 @@ export async function unpublishSingleProductFromCatalog(
 ): Promise<string> {
   const targetId = normalizePublicCatalogId(catalogId);
   const safeProdId = normalizePublicProductId(productId);
-  const targetPath = `${PUBLIC_CATALOG_COLLECTION}/${targetId}/products/${safeProdId}`;
+  const topProductPath = `${PUBLISHED_PRODUCTS_COLLECTION}/${safeProdId}`;
+  try {
+    await runWithTimeout(
+      deleteDoc(doc(db, PUBLISHED_PRODUCTS_COLLECTION, safeProdId)),
+      10_000,
+      'انتهت مهلة حذف المنتوج من Firestore (10 ثوانٍ)'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, topProductPath);
+  }
+
+  // Also clean up secondary mirror if present
   try {
     await runWithTimeout(
       deleteDoc(doc(db, PUBLIC_CATALOG_COLLECTION, targetId, 'products', safeProdId)),
-      10_000,
-      'انتهت مهلة حذف المنتوج من الموقع (10 ثوانٍ)'
+      6_000,
+      'انتهت مهلة حذف نسخة الكتالوج'
     );
-    return targetId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, targetPath);
+  } catch {
+    // ignore if mirror doc didn't exist
   }
+
+  return targetId;
 }
 
 /**

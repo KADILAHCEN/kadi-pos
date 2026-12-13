@@ -20,6 +20,7 @@ export interface StorefrontProduct {
   image?: string;
   color?: string;
   variants?: StorefrontVariant[];
+  published?: boolean;
   updatedAt?: number;
 }
 

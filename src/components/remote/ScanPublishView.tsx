@@ -530,11 +530,11 @@ export const ScanPublishView: React.FC = () => {
         productsOverride: nextProductsOverride
       });
 
-      if (isOnline && cloudSyncState.isSignedIn && (!syncRes.cloudSynced || !res.cloudSynced)) {
+      if (!syncRes.cloudSynced || !res.cloudSynced) {
         playSound('error');
         showToast(
           isAr
-            ? `فشل الحفظ السحابي: ${syncRes.error || res.error || 'خطأ في Firestore'}`
+            ? `فشل الحفظ السحابي في Firestore: ${syncRes.error || res.error || 'خطأ في Firestore'}`
             : `Cloud save failed: ${syncRes.error || res.error || 'Firestore error'}`,
           false
         );
@@ -543,13 +543,9 @@ export const ScanPublishView: React.FC = () => {
 
       playSound('beep');
       showToast(
-        res.cloudSynced
-          ? isAr
-            ? `تحفظات الصورة وتنشرات "${activeProduct.name}" في الموقع بنجاح!`
-            : `Saved & published "${activeProduct.name}" with photo!`
-          : isAr
-          ? `تحفظات الصورة فالتطبيق وتحدثات فالموقع لـ "${activeProduct.name}"`
-          : `Photo saved & updated for "${activeProduct.name}"`
+        isAr
+          ? `تم نشر "${activeProduct.name}" وتأكيد حفظه في Firestore بنجاح!`
+          : `Published & verified "${activeProduct.name}" in Firestore!`
       );
     } catch {
       showToast(isAr ? 'تعذر معالجة الصورة المختارة' : 'Failed to process selected image', false);
@@ -670,12 +666,12 @@ export const ScanPublishView: React.FC = () => {
         productsOverride: nextProductsOverride
       });
 
-      if (isOnline && cloudSyncState.isSignedIn && !res.cloudSynced) {
+      if (!res.cloudSynced) {
         playSound('error');
         showToast(
           isAr
-            ? `فشل النشر في الموقع: ${res.error || 'خطأ في Firestore'}`
-            : `Publish failed: ${res.error || 'Firestore error'}`,
+            ? `فشل النشر في Firestore: ${res.error || 'تعذر تأكيد الحفظ'}`
+            : `Publish failed: ${res.error || 'Firestore verification error'}`,
           false
         );
         return;
@@ -683,13 +679,9 @@ export const ScanPublishView: React.FC = () => {
 
       playSound('beep');
       showToast(
-        res.cloudSynced
-          ? isAr
-            ? `تنشرات "${activeProduct.name}" في الموقع دابا بـ ${cleanPrice.toFixed(2)} ${currencySymbol}!`
-            : `Published "${activeProduct.name}" live on the website!`
-          : isAr
-          ? `تنشرات "${activeProduct.name}" في الكتالوج المحلي (فعّل حساب Google للمزامنة السحابية)`
-          : `Published "${activeProduct.name}" to storefront`
+        isAr
+          ? `تم نشر "${activeProduct.name}" وتأكيد حفظه في Firestore بـ ${cleanPrice.toFixed(2)} ${currencySymbol}!`
+          : `Published & verified "${activeProduct.name}" in Firestore!`
       );
     } catch {
       showToast(isAr ? 'وقع خطأ أثناء النشر، عاود المحاولة' : 'Failed to publish product', false);
@@ -749,11 +741,11 @@ export const ScanPublishView: React.FC = () => {
         productsOverride: nextProductsOverride
       });
 
-      if (isOnline && cloudSyncState.isSignedIn && (!syncRes.cloudSynced || !res.cloudSynced)) {
+      if (!syncRes.cloudSynced || !res.cloudSynced) {
         playSound('error');
         showToast(
           isAr
-            ? `فشل الحفظ السحابي (البلاصة #${slotIndex + 1}): ${syncRes.error || res.error || 'خطأ في Firestore'}`
+            ? `فشل الحفظ في Firestore (البلاصة #${slotIndex + 1}): ${syncRes.error || res.error || 'خطأ في Firestore'}`
             : `Cloud save failed (Slot #${slotIndex + 1}): ${syncRes.error || res.error || 'Firestore error'}`,
           false
         );
@@ -762,13 +754,9 @@ export const ScanPublishView: React.FC = () => {
 
       playSound('beep');
       showToast(
-        res.cloudSynced
-          ? isAr
-            ? `تحفظات الصورة وتنشرات السلعة في الموقع (البلاصة #${slotIndex + 1})`
-            : `Photo saved & published live (Slot #${slotIndex + 1})`
-          : isAr
-          ? `تحفظات الصورة وتحدثات فالموقع (البلاصة #${slotIndex + 1})`
-          : `Saved photo to app & storefront (Slot #${slotIndex + 1})`
+        isAr
+          ? `تم تأكيد حفظ الصورة ونشر السلعة في Firestore (البلاصة #${slotIndex + 1})`
+          : `Photo saved & verified in Firestore (Slot #${slotIndex + 1})`
       );
     } catch {
       showToast(isAr ? 'تعذر معالجة الصورة' : 'Image compression failed', false);
@@ -832,15 +820,22 @@ export const ScanPublishView: React.FC = () => {
         productsOverride: nextProductsOverride
       });
 
+      if (!res.cloudSynced) {
+        playSound('error');
+        showToast(
+          isAr
+            ? `فشل النشر في Firestore: ${res.error || 'تعذر تأكيد الحفظ'}`
+            : `Batch publish failed: ${res.error || 'Firestore verification error'}`,
+          false
+        );
+        return;
+      }
+
       playSound('beep');
       showToast(
-        res.cloudSynced
-          ? isAr
-            ? `تنشروا ${batchIds.length} سلعة في الموقع دقة وحدة!`
-            : `Published ${batchIds.length} items live to the website!`
-          : isAr
-          ? `تحفظ ونشر ${batchIds.length} سلعة في الموقع بنجاح`
-          : `Published ${batchIds.length} items to storefront`
+        isAr
+          ? `تم نشر وتأكيد حفظ ${batchIds.length} سلعة في Firestore والموقع!`
+          : `Published & verified ${batchIds.length} items in Firestore!`
       );
     } catch {
       showToast(isAr ? 'تعذر النشر الجماعي، عاود المحاولة' : 'Batch publish failed', false);
@@ -913,15 +908,21 @@ export const ScanPublishView: React.FC = () => {
         settingsOverride: mergedSettings,
         profileOnly: true
       });
+      if (!res.cloudSynced) {
+        playSound('error');
+        showToast(
+          isAr
+            ? `فشل تحديث صورة الموقع في Firestore: ${res.error || 'خطأ غير معروف'}`
+            : `Failed to update website photo in Firestore: ${res.error || 'Unknown error'}`,
+          false
+        );
+        return;
+      }
       playSound('beep');
       showToast(
-        res.cloudSynced
-          ? isAr
-            ? 'تبدلات صورة الموقع مباشرة وتحفظات!'
-            : 'Website photo compressed, saved & updated live!'
-          : isAr
-          ? 'تبدلات صورة الموقع وتحفظات بنجاح!'
-          : 'Website photo updated & saved!'
+        isAr
+          ? 'تبدلات صورة الموقع مباشرة وتحفظات في Firestore!'
+          : 'Website photo compressed, saved & updated live!'
       );
     } catch {
       showToast(isAr ? 'تعذر معالجة الصورة المختارة' : 'Failed to process image', false);
@@ -966,16 +967,22 @@ export const ScanPublishView: React.FC = () => {
         settingsOverride: mergedSettings,
         profileOnly: true
       });
+      if (!res.cloudSynced) {
+        playSound('error');
+        showToast(
+          isAr
+            ? `فشل حفظ تعديلات الموقع في Firestore: ${res.error || 'خطأ غير معروف'}`
+            : `Failed to save website changes in Firestore: ${res.error || 'Unknown error'}`,
+          false
+        );
+        return;
+      }
       setIsWebsiteDraftDirty(false);
       playSound('beep');
       showToast(
-        res.cloudSynced
-          ? isAr
-            ? 'تم حفظ التعديلات وتبدلوا في الموقع مباشرة!'
-            : 'Saved & updated live on your website!'
-          : isAr
-          ? 'تم حفظ التعديلات وتحديث واجهة الموقع!'
-          : 'Website edits saved & updated!'
+        isAr
+          ? 'تم حفظ التعديلات وتأكيدها في Firestore والموقع مباشرة!'
+          : 'Saved & updated live on your website!'
       );
     } catch {
       showToast(
@@ -1003,22 +1010,18 @@ export const ScanPublishView: React.FC = () => {
   };
 
   const publishedProductsList = useMemo(() => {
-    if (liveWebsiteCatalogSynced) {
-      return liveWebsiteProducts.map((wp) => {
-        const localMatch = productsById.get(wp.id);
-        if (!localMatch) return wp;
-        return {
-          ...localMatch,
-          image: localMatch.image || wp.image,
-          price: Number.isFinite(Number(localMatch.price)) ? localMatch.price : wp.price,
-          name: localMatch.name || wp.name
-        };
-      });
-    }
-    return publishedWebProductIds
-      .map((id) => productsById.get(id))
-      .filter((p): p is Product => Boolean(p));
-  }, [liveWebsiteCatalogSynced, liveWebsiteProducts, publishedWebProductIds, productsById]);
+    return liveWebsiteProducts.map((wp) => {
+      const localMatch = productsById.get(wp.id);
+      if (!localMatch) return wp;
+      return {
+        ...localMatch,
+        image: localMatch.image || wp.image,
+        price: Number.isFinite(Number(localMatch.price)) ? localMatch.price : wp.price,
+        name: localMatch.name || wp.name,
+        published: true
+      };
+    });
+  }, [liveWebsiteProducts, productsById]);
 
   const slotPickerCandidates = useMemo(() => {
     const q = slotPickerQuery.trim().toLowerCase();

@@ -74,6 +74,7 @@ export interface Product {
   wholesaleMinQty?: number; // أقل كمية لسعر الجملة
   wholesalePrice?: number; // سعر الجملة
   needsPriceSetup?: boolean; // منتج أُضيف بسرعة أثناء البيع ويحتاج تحديد الثمن
+  published?: boolean; // محفوظ في مجموعة products في Firestore (published = true)
   updatedAt?: number; // Timestamp ms for Firestore conflict merge
 }
 

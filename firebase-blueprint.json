@@ -335,6 +335,10 @@
           "type": "boolean",
           "description": "Whether quick-created item still needs price confirmation."
         },
+        "published": {
+          "type": "boolean",
+          "description": "Whether this product is permanently published to the public products collection."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -755,6 +759,115 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PublishedProduct": {
+      "title": "PublishedProduct",
+      "description": "Authoritative published product document stored permanently in top-level /products/{productId} collection with published=true (never unset unless explicitly deleted by the merchant).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Product document identifier matching document ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Public product display name."
+        },
+        "nameEn": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional secondary product name."
+        },
+        "categoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Category identifier."
+        },
+        "price": {
+          "type": "number",
+          "description": "Public selling price (>= 0)."
+        },
+        "stock": {
+          "type": "number",
+          "description": "Available stock quantity (>= 0)."
+        },
+        "unitType": {
+          "type": "string",
+          "enum": ["piece", "kg", "gram", "liter", "box"],
+          "description": "Unit type."
+        },
+        "imageBase64": {
+          "type": "string",
+          "maxLength": 307200,
+          "description": "Compressed JPEG/WebP/PNG Base64 data URI (< 300KB) stored directly in Firestore."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional external HTTPS image URL."
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional external HTTPS image URL alias."
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional card color."
+        },
+        "variants": {
+          "type": "array",
+          "description": "Optional product variants (max 20)."
+        },
+        "published": {
+          "type": "boolean",
+          "description": "Always true for published products; never changed unless deleted by owner."
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Always true mirror for legacy query compatibility."
+        },
+        "storeId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional source POS store document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase UID of the publisher."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "categoryId",
+        "price",
+        "stock",
+        "unitType",
+        "published",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -788,6 +901,12 @@
       },
       "description": "Scanned purchase invoice metadata linking the returned Google Drive File ID with invoice number, vendor name, date, and the authenticated user's account."
     },
+    "/products/{productId}": {
+      "schema": {
+        "$ref": "#/entities/PublishedProduct"
+      },
+      "description": "Authoritative top-level Firestore collection of permanently published products (published=true) synced directly between Kadi POS and the public website."
+    },
     "/public_catalog/{catalogId}": {
       "schema": {
         "$ref": "#/entities/PublicCatalog"
@@ -798,7 +917,7 @@
       "schema": {
         "$ref": "#/entities/PublicCatalogProduct"
       },
-      "description": "Individual published product documents published one-by-one from Kadi POS with 400x400 Storage image URLs."
+      "description": "Secondary mirror of individual published product documents with compressed <300KB imageBase64."
     }
   }
 }

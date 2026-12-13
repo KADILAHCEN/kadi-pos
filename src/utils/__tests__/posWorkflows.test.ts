@@ -360,12 +360,12 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
     });
   });
 
-  it('deduplicates curated IDs, automatically excludes deleted products, and removes legacy demo items', () => {
+  it('deduplicates IDs without writing localStorage, excludes deleted products, and removes legacy demo items', () => {
     expect(hasCuratedWebCatalog()).toBe(false);
     const savedIds = savePublishedWebProductIds(['p-1', ' ', 'p-2', 'p-1', '1']);
     expect(savedIds).toEqual(['p-1', 'p-2', '1']);
-    expect(hasCuratedWebCatalog()).toBe(true);
-    expect(loadPublishedWebProductIds()).toEqual(['p-1', 'p-2', '1']);
+    expect(hasCuratedWebCatalog()).toBe(false);
+    expect(loadPublishedWebProductIds()).toEqual([]);
 
     // Simulate product p-2 was deleted from inventory; id '1' is an actual legacy default demo product
     const catalog = [
@@ -374,10 +374,10 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
       makeProduct({ id: 'p-3', name: 'غير منشور', price: 22 })
     ];
 
-    const resolved = resolvePublishedProductsList(catalog);
+    const resolved = resolvePublishedProductsList(catalog, savedIds);
     expect(resolved.map((p) => p.id)).toEqual(['p-1']);
     expect(resolved[0].price).toBe(95);
-    expect(window.localStorage.getItem(PUBLISHED_WEB_IDS_KEY)).toBe(JSON.stringify(['p-1', 'p-2', '1']));
+    expect(window.localStorage.getItem(PUBLISHED_WEB_IDS_KEY)).toBeNull();
   });
 
   it('preserves live website products via fallbackRemoteProducts after app reinstall when local inventory is empty or partial', () => {
@@ -387,7 +387,6 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
       makeProduct({ id: 'web-3', name: 'عطر الورد', price: 120, image: 'https://example.com/3.jpg' })
     ];
 
-    // Simulate freshly reinstalled app: local POS products is empty, localStorage has no curated IDs
     const resolvedAfterReinstall = resolvePublishedProductsList(
       [],
       remoteItems.map((p) => p.id),
@@ -395,7 +394,6 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
     );
     expect(resolvedAfterReinstall.map((p) => p.id)).toEqual(['web-1', 'web-2', 'web-3']);
 
-    // Local product override updates price/photo for one item without dropping the other two live items
     const localUpdated = makeProduct({ id: 'web-1', name: 'شيتة أسنان كولكاط', price: 70, image: 'https://example.com/new.jpg' });
     const resolvedAfterEdit = resolvePublishedProductsList(
       [localUpdated],
@@ -408,7 +406,7 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
     expect(resolvedAfterEdit.slice(1).map((p) => p.id)).toEqual(['web-2', 'web-3']);
   });
 
-  it('updates snapshot with new prices and falls back cleanly when localStorage quota overflows', () => {
+  it('builds share payload in memory without touching localStorage', () => {
     const p1 = makeProduct({
       id: 'p-oil',
       name: 'زيت أركان',
@@ -426,33 +424,10 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
 
     expect(payload.products).toHaveLength(1);
     expect(payload.products[0].price).toBe(120);
-    expect(JSON.parse(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)!).products[0].price).toBe(120);
-
-    // Simulate quota exceeded on first full snapshot write -> retries without inline data:image
-    const origSetItem = window.localStorage.setItem.bind(window.localStorage);
-    let callCount = 0;
-    window.localStorage.setItem = (k: string, v: string) => {
-      callCount++;
-      if (callCount === 1) {
-        throw new Error('QuotaExceededError');
-      }
-      origSetItem(k, v);
-    };
-
-    writeLocalPublicCatalogSnapshot({
-      publishedProducts: [{ ...p1, price: 135 }],
-      categories: [],
-      zones: DEFAULT_DELIVERY_ZONES,
-      settings: baseSettings,
-      currencySymbol: 'د.م'
-    });
-
-    const recovered = JSON.parse(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)!);
-    expect(recovered.products[0].price).toBe(135);
-    expect(recovered.products[0].image).toBeUndefined();
+    expect(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)).toBeNull();
   });
 
-  it('persists Edit Website profile fields (storeName, phone, address, storeDescription, websiteImage) into snapshot', () => {
+  it('builds Edit Website profile payload fields in memory without writing localStorage', () => {
     const editedSettings: StoreSettings = {
       ...baseSettings,
       storeName: 'محال الأمانة',
@@ -477,15 +452,10 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
     expect(payload.storeAddress).toBe('حي الحسني، الدار البيضاء');
     expect(payload.storeDescription).toBe('مواد غذائية طرية وتوصيل سريع يومياً');
     expect(payload.storeImage).toBe('data:image/jpeg;base64,ABC123WEBSITEPHOTO');
-
-    const stored = JSON.parse(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)!);
-    expect(stored.storeName).toBe('محال الأمانة');
-    expect(stored.storeAddress).toBe('حي الحسني، الدار البيضاء');
-    expect(stored.storeDescription).toBe('مواد غذائية طرية وتوصيل سريع يومياً');
-    expect(stored.storeImage).toBe('data:image/jpeg;base64,ABC123WEBSITEPHOTO');
+    expect(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)).toBeNull();
   });
 
-  it('targets https://kadi-pos-website-v2.vercel.app for storefront links', () => {
+  it('targets https://kadi-pos-website-v2.vercel.app for storefront links without localStorage snapshot', () => {
     const { url } = buildCatalogLink(
       [makeProduct({ id: 'p-tea', name: 'شاي أخضر', price: 15, stock: 10 })],
       DEFAULT_DELIVERY_ZONES,
@@ -493,6 +463,7 @@ describe('Scan & Publish Website Catalog Sync (webPublishSync)', () => {
       'د.م'
     );
     expect(url.startsWith(`${OFFICIAL_WEBSITE_URL}?`)).toBe(true);
+    expect(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)).toBeNull();
   });
 });
 
@@ -566,7 +537,7 @@ describe('imageUtils Android gallery & black-frame safeguards', () => {
     await expect(compressImageFile(nonImageFile)).rejects.toThrow();
   });
 
-  it('keeps Scan & Publish web product and website photo budgets lightweight and syncs added product photo immediately', async () => {
+  it('keeps Scan & Publish web product and website photo budgets lightweight without localStorage writes', async () => {
     expect(MAX_WEB_PRODUCT_IMAGE_DIM).toBeLessThanOrEqual(300);
     expect(MAX_WEB_PRODUCT_IMAGE_BYTES).toBeLessThanOrEqual(45 * 1024);
     expect(MAX_WEBSITE_IMAGE_DIM).toBeLessThanOrEqual(360);
@@ -585,8 +556,7 @@ describe('imageUtils Android gallery & black-frame safeguards', () => {
 
     expect(res.publishedProducts).toHaveLength(1);
     expect(res.publishedProducts[0].image).toBe(compactDataUrl);
-    const snap = JSON.parse(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)!);
-    expect(snap.storeImage).toBe(compactDataUrl);
-    expect(snap.products[0].image).toBe(compactDataUrl);
+    expect(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)).toBeNull();
+    expect(window.localStorage.getItem(PUBLISHED_WEB_IDS_KEY)).toBeNull();
   });
 });
