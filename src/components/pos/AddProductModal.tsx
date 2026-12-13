@@ -31,7 +31,7 @@ import { playSound } from '../../utils/audio';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import {
   compressImageFile,
-  MAX_PRODUCT_IMAGE_BYTES,
+  MAX_PRODUCT_IMAGE_BYTES,  uploadImageToCloudinary,
   MAX_PRODUCT_IMAGE_DIM,
   SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
