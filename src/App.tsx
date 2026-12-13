@@ -971,7 +971,6 @@ const PosMainContent: React.FC = () => {
 };
 
 export default function App() {
-  export default function App() {
   useEffect(()=>{getDoc(doc(db,'kadi_pos','store_info')).then(s=>{if(s.exists()&&JSON.stringify(s.data()).length>20000)updateDoc(doc(db,'kadi_pos','store_info'),{image:'',logo:'',photo:'',base64:deleteField()})})},[]);
   return (
     <AppErrorBoundary>
