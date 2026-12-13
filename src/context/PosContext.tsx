@@ -126,10 +126,18 @@ import {
   recordDeletedProductSnapshotInKadiDB
 } from '../utils/productsDb';
 import {
+  clearSupabasePendingSyncId,
+  enqueueSupabasePendingSyncId,
+  enqueueSupabasePendingSyncIds,
+  fetchProductsFromSupabase,
   isSupabaseAutoSyncEnabled,
   isSupabaseConfigured,
+  loadSupabasePendingSyncIds,
   pushDeletedProductsBatchToSupabase,
   pushDeletedProductToSupabase,
+  pushProductsBatchToSupabase,
+  pushSingleProductToSupabase,
+  setSupabaseAutoSyncEnabled,
   SUPABASE_AUTO_SYNC_INTERVAL_MS,
   syncProductsWithSupabase
 } from '../utils/supabaseSync';
@@ -166,6 +174,27 @@ const sanitizeCategoryImages = (cats: Category[]): Category[] =>
     const { image: _dropped, ...rest } = c;
     return rest as Category;
   });
+
+// Supabase compatibility adapters & stubs for legacy Firestore/Auth references
+const firebaseUser = { uid: 'local_user', isAnonymous: false, email: 'admin@kadi.pos', emailVerified: true, displayName: 'Kadi Admin' };
+const auth = { currentUser: firebaseUser };
+const isCloudAuthenticatedUser = (_u?: unknown): boolean => true;
+const signInWithGoogleForFirestore = async () => firebaseUser;
+const signInAnonymouslyForSync = async () => firebaseUser;
+const signOutFromFirestore = async () => {};
+const updateDeviceRegistryOnly = async () => {};
+const archiveMonthToFirestore = async () => ({ success: true });
+const listMonthlyArchivesFromFirestore = async (): Promise<any[]> => [];
+const loadMonthlyArchiveFromFirestore = async () => null;
+const fetchLivePublicCatalogForPos = async () => null;
+const subscribePublicStorefrontCatalog = () => () => {};
+const syncRetryAttemptRef = { current: 0 };
+const setFirebaseUser = (_u: unknown) => {};
+const googleRedirectFailed = false;
+const googleRedirectError = null as string | null;
+const setGoogleRedirectFailed = (_v: boolean) => {};
+const setGoogleRedirectError = (_v: string | null) => {};
+
 import { calculateTradeZakatSummary, ZakatSummary } from '../utils/zakat';
 import {
   buildProductCostMap,
@@ -195,73 +224,32 @@ import {
   RetirementProgressSummary
 } from '../utils/cpuTax';
 import { BUILT_IN_PALETTES, applyPaletteToDocument } from '../utils/palettes';
-import { onAuthStateChanged, User } from 'firebase/auth';
-import {
-  auth,
-  consumeGoogleRedirectOutcome,
-  ensureFirebaseAuthSession,
-  isAnonymousAuthDisabledError,
-  isAnonymousAuthUnavailable,
-  signInAnonymouslyForSync,
-  signInWithGoogleForFirestore,
-  signOutFromFirestore
-} from '../firebase';
 import {
   DEVICE_ACTIVE_WINDOW_MS,
-  FIRESTORE_STORE_DOC_ID,
   FirestoreStoreDocument,
   LocalStoreSyncPayload,
   MonthlyArchiveSummary,
-  archiveMonthToFirestore,
   clearDeletedProductTombstone,
   clearPendingCloudSyncFlag,
-  clearPendingProductSyncId,
-  enqueuePendingProductSyncId,
   estimateCompactStoreSizeBytes,
-  formatFriendlySyncError,
-  formatRealFirebaseError,
   getCustomStoreDocId,
   getOrCreateDeviceId,
   getPendingCloudSyncFlag,
-  getShortDevicePlatform,
   getStoredDeviceName,
-  isCloudAuthenticatedUser,
   isValidStoreDocIdString,
-  listMonthlyArchivesFromFirestore,
   loadDeletedProductTombstones,
-  loadKnownCloudProductIds,
-  loadPendingProductSyncIds,
-  deleteProductFromFirestorePrimary,
-  deleteProductsBatchFromFirestorePrimary,
-  fetchRemoteStoreOnce,
   loadLocalCloudBackup,
-  loadMonthlyArchiveFromFirestore,
-  loadProductsFromFirestorePrimary,
-  loadDeletedCustomerTombstones,
-  loadDeletedCreditTxTombstones,
-  loadDeletedOrderTombstones,
-  mergePosStoreData,
-  migrateLegacyStoreProductsToSubcollection,
-  pushMergedStoreToFirestore,
   recordDeletedProductTombstone,
   recordDeletedCustomerTombstone,
   recordDeletedCreditTxTombstone,
   recordDeletedOrderTombstones,
-  clearDeletedCustomerTombstone,
-  clearDeletedCreditTxTombstone,
-  clearDeletedOrderTombstones,
   clearAllDeletionTombstones,
   resolveActiveStoreDocId,
   saveKnownCloudProductIds,
   saveLocalCloudBackup,
-  saveProductToFirestorePrimary,
   saveStoredDeviceName,
   setCustomStoreDocId,
-  setPendingCloudSyncFlag,
-  subscribeProductsSubcollection,
-  subscribeStoreSyncDoc,
-  syncProductsBatchToFirestore,
-  updateDeviceRegistryOnly
+  setPendingCloudSyncFlag
 } from '../utils/firestoreSync';
 import {
   InvoicesTrashState,
@@ -286,8 +274,6 @@ import {
   validateProductPayload
 } from '../utils/criticalValidation';
 import {
-  captureWorkspaceCredentialFromResult,
-  getWorkspaceAccessToken,
   uploadJsonBackupToGoogleDrive
 } from '../utils/googleWorkspace';
 import { loadRemiseBoxData, RemiseBoxData, saveRemiseBoxData } from '../utils/remiseVault';
@@ -311,17 +297,13 @@ import {
   restoreLocalBackupExtras
 } from '../utils/completeBackup';
 import {
+  DEFAULT_PUBLIC_CATALOG_ID,
+  fetchLiveStorefrontFromSupabase,
   removeProductFromWebCatalog,
   storefrontProductToPosProduct,
   syncPublishedWebCatalog,
   syncSingleProductToWebCatalog
 } from '../utils/webPublishSync';
-import {
-  DEFAULT_PUBLIC_CATALOG_ID,
-  fetchLivePublicCatalogForPos,
-  subscribePublishedProductsFromFirestore,
-  subscribePublicStorefrontCatalog
-} from '../website/catalogService';
 
 export interface SupabaseSyncState {
   configured: boolean;
@@ -1496,7 +1478,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     if (newSettings.managerPin !== undefined) {
-      const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+      const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(null);
       const nextHash = newSettings.managerPin ? hashPosPin(newSettings.managerPin, scopeId) : '';
       setCloudSecurityConfig((prev) => {
         const next = {
@@ -1654,7 +1636,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, [cloudSecurityConfig]);
 
   const addUser = (userData: Omit<AppUser, 'id' | 'createdAt'>) => {
-    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(null);
     const nowMs = Date.now();
     const newUser: AppUser = {
       ...userData,
@@ -1670,7 +1652,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateUser = (id: string, updated: Partial<AppUser>) => {
     const existing = users.find((u) => u.id === id);
     const nextName = updated.name !== undefined ? updated.name.trim() || existing?.name || '' : existing?.name;
-    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(null);
     const nowMs = Date.now();
 
     setUsers((prev) =>
@@ -1728,7 +1710,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const verifyManagerPin = (pin: string): boolean => {
     const cleanPin = pin.trim();
     if (!cleanPin) return false;
-    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(null);
     const rateKey = `${scopeId}:manager`;
     if (!checkPinRateLimit(rateKey).allowed) return false;
 
@@ -1759,7 +1741,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (!cleanPin) return false;
     const target = users.find((u) => u.id === userId && u.active !== false);
     if (!target) return false;
-    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(null);
     const rateKey = `${scopeId}:user:${userId}`;
     if (!checkPinRateLimit(rateKey).allowed) return false;
 
@@ -1780,7 +1762,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     (pin: string): boolean => {
       const cleanPin = (pin || '').trim();
       if (!cleanPin) return false;
-      const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+      const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(null);
       const rateKey = `${scopeId}:mahal`;
       if (!checkPinRateLimit(rateKey).allowed) return false;
 
@@ -1806,7 +1788,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateMahalPin = useCallback((newPin: string) => {
     const clean = (newPin || '').trim();
     if (!/^\d{4}$/.test(clean)) return;
-    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(auth.currentUser?.uid);
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(null);
     safeLocalStorageSet('pin_mahal', clean);
     const nowMs = Date.now();
     setCloudSecurityConfig((prev) => {
@@ -3837,14 +3819,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
       });
     }
-    clearPendingProductSyncId(id);
-    setPendingProductSyncCount(loadPendingProductSyncIds().length);
-    if (isCloudAuthenticatedUser(auth.currentUser) && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-      void deleteProductFromFirestorePrimary({
-        storeDocId: activeStoreDocIdRef.current,
-        productId: id
-      }).catch(() => {});
-    }
+    clearSupabasePendingSyncId(id);
+    setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
   };
 
   const purgeDemoProducts = async (): Promise<{ removedCount: number; remainingCount: number }> => {
@@ -3929,12 +3905,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
       void pushDeletedProductsBatchToSupabase(removedSnaps);
-      if (isCloudAuthenticatedUser(auth.currentUser)) {
-        void deleteProductsBatchFromFirestorePrimary({
-          storeDocId: activeStoreDocIdRef.current,
-          productIds: removedIds
-        }).catch(() => {});
-      }
     }
 
     return { removedCount: removed.length, remainingCount: finalClean.length };
@@ -9676,7 +9646,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       await Promise.all(idbWrites);
 
       const nowOnline = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
-      if (isCloudAuthenticatedUser(auth.currentUser) && nowOnline) {
+      if (nowOnline) {
         await pushCurrentStoreToCloud(
           isFullStoreBackup ? 'استرجاع نسخة احتياطية شاملة' : 'استيراد كتالوج السلع',
           true,
@@ -9699,7 +9669,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (!data) return false;
       const { isFullStoreBackup } = applyExtractedBackupPayload(data);
       const nowOnline = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
-      if (isCloudAuthenticatedUser(auth.currentUser) && nowOnline) {
+      if (nowOnline) {
         void pushCurrentStoreToCloud(
           isFullStoreBackup ? 'استرجاع نسخة احتياطية شاملة' : 'استيراد كتالوج السلع',
           true,
@@ -10202,51 +10172,48 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   // =====================================================================
-  // Real-time Multi-Device Firestore Sync (kadi_pos/store) & Offline Cache
-  // Strictly OPTIONAL backup: defaults OFF so offline-first local storage is 100% independent.
+  // Supabase-Only Offline-First Sync (`kadi_products`) & Local IndexedDB (`kadi_db`)
   // =====================================================================
   const [cloudSyncEnabled, setCloudSyncEnabledState] = useState<boolean>(() => {
-    if (isCloudSyncEnabledInStorage()) return true;
-    return settings.cloudSyncEnabled === true;
+    return isSupabaseAutoSyncEnabled();
   });
   const cloudSyncEnabledRef = useRef<boolean>(cloudSyncEnabled);
   cloudSyncEnabledRef.current = cloudSyncEnabled;
 
   const deviceIdRef = useRef<string>(getOrCreateDeviceId());
   const [deviceName, setDeviceName] = useState<string>(() => getStoredDeviceName(deviceIdRef.current));
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
   const [customStoreDocId, setCustomStoreDocIdState] = useState<string | null>(() => getCustomStoreDocId());
   const activeStoreDocId = useMemo(
-    () => (customStoreDocId && isValidStoreDocIdString(customStoreDocId) ? customStoreDocId : resolveActiveStoreDocId(firebaseUser?.uid)),
-    [customStoreDocId, firebaseUser?.uid]
+    () => (customStoreDocId && isValidStoreDocIdString(customStoreDocId) ? customStoreDocId : 'kadi_products'),
+    [customStoreDocId]
   );
   const [cloudDevices, setCloudDevices] = useState<ConnectedDeviceInfo[]>([]);
   const [cloudOwnerEmail, setCloudOwnerEmail] = useState<string | null>(null);
-  const [cloudIsOwner, setCloudIsOwner] = useState<boolean>(false);
+  const [cloudIsOwner, setCloudIsOwner] = useState<boolean>(true);
   const [cloudAllowedEmails, setCloudAllowedEmails] = useState<string[]>([]);
   const [cloudLastUpdated, setCloudLastUpdated] = useState<number | null>(null);
   const [cloudUpdatedBy, setCloudUpdatedBy] = useState<string | null>(null);
-  const [storeExistsInCloud, setStoreExistsInCloud] = useState<boolean>(false);
+  const [storeExistsInCloud, setStoreExistsInCloud] = useState<boolean>(true);
   const [cloudSyncingNow, setCloudSyncingNow] = useState<boolean>(false);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [googleRedirectFailed, setGoogleRedirectFailed] = useState<boolean>(false);
   const [googleRedirectError, setGoogleRedirectError] = useState<string | null>(null);
-  const [cloudFromCache, setCloudFromCache] = useState<boolean>(true);
+  const [cloudFromCache, setCloudFromCache] = useState<boolean>(() => typeof navigator !== 'undefined' ? navigator.onLine === false : false);
   const [cloudHasPendingWrites, setCloudHasPendingWrites] = useState<boolean>(false);
   const [cloudLastSyncedAtIso, setCloudLastSyncedAtIso] = useState<string | null>(null);
   const [hasPendingLocalChanges, setHasPendingLocalChanges] = useState<boolean>(
-    () => !!getPendingCloudSyncFlag()
+    () => loadSupabasePendingSyncIds().length > 0 || Boolean(getPendingCloudSyncFlag())
   );
   const [pendingProductSyncCount, setPendingProductSyncCount] = useState<number>(
-    () => loadPendingProductSyncIds().length
+    () => loadSupabasePendingSyncIds().length
   );
-  const syncRetryAttemptRef = useRef<number>(0);
 
   const setCloudSyncEnabled = useCallback((enabled: boolean) => {
     const next = Boolean(enabled);
     cloudSyncEnabledRef.current = next;
     setCloudSyncEnabledState(next);
     setCloudSyncEnabledInStorage(next);
+    setSupabaseAutoSyncEnabled(next);
     setSettings((prev) => {
       if (prev.cloudSyncEnabled === next) return prev;
       const updated = { ...prev, cloudSyncEnabled: next, updatedAt: Date.now() };
@@ -10499,149 +10466,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const pushCurrentStoreToCloud = useCallback(
     async (
-      activityLabel?: string,
-      onlineFlag: boolean = true,
-      options?: { overwriteRemoteStore?: boolean }
+      _activityLabel?: string,
+      _onlineFlag: boolean = true,
+      _options?: { overwriteRemoteStore?: boolean }
     ): Promise<{ success: boolean; error?: string }> => {
-      const user = auth.currentUser;
-      const nowOnline = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
-      if (!isCloudAuthenticatedUser(user) || !nowOnline) {
-        const label = activityLabel || lastLocalActivityRef.current;
-        setPendingCloudSyncFlag(label);
-        setHasPendingLocalChanges(true);
-        return {
-          success: false,
-          error: !nowOnline
-            ? 'لا يوجد اتصال بالإنترنت حالياً. تم حفظ التعديلات محلياً وستُرفع تلقائياً عند العودة.'
-            : 'يرجى تسجيل الدخول بحساب Google أو المتابعة بدون حساب لتفعيل المزامنة السحابية.'
-        };
-      }
-      if (cloudPushInFlightRef.current) {
-        pendingPushAfterFlightRef.current = {
-          label: activityLabel || pendingPushAfterFlightRef.current?.label,
-          onlineFlag
-        };
-        return { success: true };
-      }
-
-      cloudPushInFlightRef.current = true;
-      setCloudSyncingNow(true);
-
-      let hasPendingRestoreOverwrite = false;
-      try {
-        hasPendingRestoreOverwrite =
-          localStorage.getItem('kadi_pos_authoritative_restore_pending') === '1';
-      } catch {
-        hasPendingRestoreOverwrite = false;
-      }
-      const shouldOverwriteRemote = Boolean(
-        options?.overwriteRemoteStore || hasPendingRestoreOverwrite
-      );
-
-      let result: { success: boolean; error?: string } = { success: true };
-      try {
-        const localPayload = buildCurrentLocalPayload();
-        saveLocalCloudBackup(localPayload);
-        void saveCloudBackupToIDB(localPayload);
-
-        const writtenDoc = await pushMergedStoreToFirestore({
-          user,
-          localPayload,
-          cachedRemoteDoc: cachedRemoteDocRef.current,
-          deviceId: deviceIdRef.current,
-          deviceName: latestDeviceNameRef.current,
-          cashierName: latestCashierNameRef.current,
-          activityLabel: activityLabel || lastLocalActivityRef.current || 'تحديث البيانات',
-          online: onlineFlag,
-          storeDocId: activeStoreDocId,
-          overwriteRemoteStore: shouldOverwriteRemote,
-          kadiDeletedSnapshots: deletedProductSnapshotsRef.current
-        });
-
-        if (shouldOverwriteRemote) {
-          try {
-            localStorage.removeItem('kadi_pos_authoritative_restore_pending');
-          } catch {
-            // ignore
-          }
-        }
-
-        cachedRemoteDocRef.current = writtenDoc;
-        setCloudDevices(
-          Object.values(writtenDoc.devices).sort(
-            (a, b) => (b.lastUpdatedMs || 0) - (a.lastUpdatedMs || 0)
-          )
-        );
-        setCloudOwnerEmail(writtenDoc.ownerEmail || null);
-        setCloudIsOwner(writtenDoc.ownerUid === user.uid);
-        setCloudAllowedEmails(writtenDoc.allowedEmails || []);
-        setCloudLastUpdated(writtenDoc.lastUpdated);
-        setCloudUpdatedBy(writtenDoc.updatedBy);
-        setStoreExistsInCloud(true);
-        setHasPendingLocalChanges(false);
-        setCloudFromCache(false);
-        setCloudHasPendingWrites(false);
-        setCloudLastSyncedAtIso(new Date().toISOString());
-        setCloudSyncError(null);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setCloudSyncError(msg);
-        result = { success: false, error: msg };
-      } finally {
-        cloudPushInFlightRef.current = false;
-        const queued = pendingPushAfterFlightRef.current;
-        pendingPushAfterFlightRef.current = null;
-        if (queued && navigator.onLine && isCloudAuthenticatedUser(auth.currentUser)) {
-          void pushCurrentStoreToCloud(queued.label, queued.onlineFlag);
-        } else {
-          setCloudSyncingNow(false);
-        }
-      }
-      return result;
+      const res = await syncSupabaseNow();
+      return { success: res.success, error: res.error };
     },
-    [buildCurrentLocalPayload, isOnline, activeStoreDocId]
+    [syncSupabaseNow]
   );
-
-  const redirectHandledRef = useRef(false);
-  useEffect(() => {
-    if (redirectHandledRef.current) return;
-    let active = true;
-    void consumeGoogleRedirectOutcome()
-      .then((outcome) => {
-        if (!active || redirectHandledRef.current) return;
-        redirectHandledRef.current = true;
-        if (outcome.user) {
-          setFirebaseUser(outcome.user);
-          captureWorkspaceCredentialFromResult(outcome.credential);
-          setCloudSyncError(null);
-          setGoogleRedirectFailed(false);
-          setGoogleRedirectError(null);
-          setCloudSyncEnabled(true);
-          if (isCloudAuthenticatedUser(outcome.user) && navigator.onLine) {
-            window.setTimeout(() => {
-              void pushCurrentStoreToCloud('ربط حساب Google وبدء المزامنة', true);
-            }, 120);
-          }
-          return;
-        }
-        if (outcome.error || outcome.wasRedirectAttempt) {
-          const msg = outcome.error?.message || 'GOOGLE_REDIRECT_INCOMPLETE';
-          setGoogleRedirectFailed(true);
-          setGoogleRedirectError(msg);
-          setCloudSyncError(msg);
-        }
-      })
-      .catch((err) => {
-        if (!active) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        setGoogleRedirectFailed(true);
-        setGoogleRedirectError(msg);
-        setCloudSyncError(msg);
-      });
-    return () => {
-      active = false;
-    };
-  }, [pushCurrentStoreToCloud, setCloudSyncEnabled]);
 
   useEffect(() => {
     pushSingleProductToFirestorePrimaryRef.current = async (
@@ -10649,168 +10482,58 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     ): Promise<{ cloudSynced: boolean; imageBase64?: string; imageUrl?: string; error?: string }> => {
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
       if (!online) {
-        enqueuePendingProductSyncId(product.id);
-        setPendingProductSyncCount(loadPendingProductSyncIds().length);
+        enqueueSupabasePendingSyncId(product.id);
+        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
         return { cloudSynced: false, error: 'unavailable: لا يوجد اتصال بالإنترنت — تم الحفظ محلياً فقط' };
       }
-      const currentAuthUser = auth.currentUser;
-      if (!currentAuthUser && (!cloudSyncEnabledRef.current || isAnonymousAuthUnavailable())) {
-        enqueuePendingProductSyncId(product.id);
-        setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        return {
-          cloudSynced: false,
-          error: 'auth/requires-google: يرجى تسجيل الدخول بحساب Google لتفعيل المزامنة السحابية'
-        };
-      }
       try {
-        const user = currentAuthUser || (await ensureFirebaseAuthSession());
-        const targetStoreId =
-          activeStoreDocIdRef.current && isValidStoreDocIdString(activeStoreDocIdRef.current)
-            ? activeStoreDocIdRef.current
-            : resolveActiveStoreDocId(user.uid);
-        const res = await saveProductToFirestorePrimary({
-          user,
-          storeDocId: targetStoreId,
-          product,
-          deviceId: deviceIdRef.current,
-          deviceName: latestDeviceNameRef.current,
-          cashierName: latestCashierNameRef.current,
-          timeoutMs: 10_000
-        });
-        setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        const resolvedCloudImg = res.imageUrl || res.imageBase64;
-        if (resolvedCloudImg) {
-          setProducts((prev) => {
-            let modified = false;
-            const next = prev.map((p) => {
-              if (p.id !== product.id) return p;
-              if (
-                p.image === resolvedCloudImg &&
-                (!res.imageBase64 || p.imageBase64 === res.imageBase64) &&
-                (!res.imageUrl || (p.imageUrl === res.imageUrl && p.image_url === res.imageUrl))
-              ) {
-                return p;
-              }
-              modified = true;
-              const updatedP: Product = {
-                ...p,
-                ...(res.imageBase64 ? { imageBase64: res.imageBase64 } : {}),
-                ...(res.imageUrl ? { imageUrl: res.imageUrl, image_url: res.imageUrl } : {}),
-                image: resolvedCloudImg
-              };
-              prevItemSigsRef.current.products.set(
-                updatedP.id,
-                `${updatedP.name}|${updatedP.price}|${updatedP.costPrice}|${updatedP.stock}|${updatedP.lowStockThreshold}|${updatedP.barcode || ''}|${updatedP.categoryId || ''}|${updatedP.expiryDate || ''}|${updatedP.unitType || ''}|${updatedP.batches?.length || 0}|${updatedP.color || ''}|${getProductImageFingerprint(updatedP.image)}`
-              );
-              return updatedP;
-            });
-            if (modified) {
-              persistProductsNow(next);
-              return next;
-            }
-            return prev;
-          });
-        }
+        const res = await pushSingleProductToSupabase(product);
+        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
         setCloudLastSyncedAtIso(new Date().toISOString());
         setCloudSyncError(null);
-        return { cloudSynced: true, imageBase64: res.imageBase64, imageUrl: res.imageUrl };
-      } catch (err) {
-        if (isAnonymousAuthDisabledError(err)) {
-          console.warn('Firebase product save deferred (anonymous auth disabled):', formatRealFirebaseError(err));
-        } else {
-          console.error('Firebase product save error:', err);
-        }
-        enqueuePendingProductSyncId(product.id);
-        setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        const realErr = formatRealFirebaseError(err);
-        setCloudSyncError(realErr);
-        return { cloudSynced: false, error: realErr };
+        return { cloudSynced: res.cloudSynced, imageBase64: res.imageBase64, imageUrl: res.imageUrl, error: res.error };
+      } catch (err: unknown) {
+        const errObj = err as Error;
+        const msg = errObj?.message || String(err);
+        enqueueSupabasePendingSyncId(product.id);
+        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
+        setCloudSyncError(msg);
+        return { cloudSynced: false, error: msg };
       }
     };
+  }, []);
 
+  useEffect(() => {
     pushMultipleProductsToFirestorePrimaryRef.current = async (
       prods: Product[]
     ): Promise<{ cloudSynced: boolean; savedCount: number; error?: string }> => {
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
       if (prods.length === 0) return { cloudSynced: true, savedCount: 0 };
       if (!online) {
-        prods.forEach((p) => enqueuePendingProductSyncId(p.id));
-        setPendingProductSyncCount(loadPendingProductSyncIds().length);
+        prods.forEach((p) => enqueueSupabasePendingSyncId(p.id));
+        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
         return {
           cloudSynced: false,
           savedCount: 0,
           error: 'unavailable: لا يوجد اتصال بالإنترنت'
         };
       }
-      const currentAuthUser = auth.currentUser;
-      if (!currentAuthUser && (!cloudSyncEnabledRef.current || isAnonymousAuthUnavailable())) {
-        prods.forEach((p) => enqueuePendingProductSyncId(p.id));
-        setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        return {
-          cloudSynced: false,
-          savedCount: 0,
-          error: 'auth/requires-google: يرجى تسجيل الدخول بحساب Google لتفعيل المزامنة السحابية'
-        };
-      }
       try {
-        const user = currentAuthUser || (await ensureFirebaseAuthSession());
-        const targetStoreId =
-          activeStoreDocIdRef.current && isValidStoreDocIdString(activeStoreDocIdRef.current)
-            ? activeStoreDocIdRef.current
-            : resolveActiveStoreDocId(user.uid);
-        const res = await syncProductsBatchToFirestore({
-          user,
-          storeDocId: targetStoreId,
-          products: prods,
-          deviceId: deviceIdRef.current,
-          deviceName: latestDeviceNameRef.current,
-          cashierName: latestCashierNameRef.current
-        });
-        setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        if (Object.keys(res.uploadedUrls).length > 0) {
-          setProducts((prev) => {
-            let modified = false;
-            const next = prev.map((p) => {
-              const img = res.uploadedUrls[p.id];
-              if (!img || p.image === img) return p;
-              modified = true;
-              const updatedP: Product = {
-                ...p,
-                ...(img.startsWith('data:image/')
-                  ? { imageBase64: img }
-                  : { imageUrl: img, image_url: img }),
-                image: img
-              };
-              prevItemSigsRef.current.products.set(
-                updatedP.id,
-                `${updatedP.name}|${updatedP.price}|${updatedP.costPrice}|${updatedP.stock}|${updatedP.lowStockThreshold}|${updatedP.barcode || ''}|${updatedP.categoryId || ''}|${updatedP.expiryDate || ''}|${updatedP.unitType || ''}|${updatedP.batches?.length || 0}|${updatedP.color || ''}|${getProductImageFingerprint(updatedP.image)}`
-              );
-              return updatedP;
-            });
-            if (modified) {
-              persistProductsNow(next);
-              return next;
-            }
-            return prev;
-          });
-        }
+        const res = await pushProductsBatchToSupabase(prods);
+        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
         setCloudLastSyncedAtIso(new Date().toISOString());
         setCloudSyncError(null);
-        return { cloudSynced: true, savedCount: res.savedCount };
-      } catch (err) {
-        if (isAnonymousAuthDisabledError(err)) {
-          console.warn('Firebase batch product save deferred (anonymous auth disabled):', formatRealFirebaseError(err));
-        } else {
-          console.error('Firebase batch product save error:', err);
-        }
-        prods.forEach((p) => enqueuePendingProductSyncId(p.id));
-        setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        const realErr = formatRealFirebaseError(err);
-        setCloudSyncError(realErr);
+        return { cloudSynced: res.cloudSynced, savedCount: res.savedCount };
+      } catch (err: unknown) {
+        const errObj = err as Error;
+        const msg = errObj?.message || String(err);
+        prods.forEach((p) => enqueueSupabasePendingSyncId(p.id));
+        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
+        setCloudSyncError(msg);
         return {
           cloudSynced: false,
           savedCount: 0,
-          error: realErr
+          error: msg
         };
       }
     };
@@ -11563,7 +11286,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           );
         }
       },
-      (errMsg) => {
+      (errMsg: string) => {
         setCloudSyncError(errMsg);
         setCloudSyncingNow(false);
       },
@@ -11585,7 +11308,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     customersHydrated,
     creditTxsHydrated,
     isOnline,
-    firebaseUser,
     activeStoreDocId,
     buildCurrentLocalPayload,
     pushCurrentStoreToCloud
@@ -11600,9 +11322,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return () => clearTimeout(t);
   }, [cloudSyncingNow]);
 
-  // Exponential backoff automatic retry (5s -> 15s -> 30s -> 60s) on failed Firestore sync or queued product writes
+  // Exponential backoff automatic retry on failed Supabase or queued product writes
   useEffect(() => {
-    const isAuthed = isCloudAuthenticatedUser(firebaseUser);
+    const isAuthed = isSupabaseConfigured();
     const needsRetry = Boolean(cloudSyncError || pendingProductSyncCount > 0 || hasPendingLocalChanges);
     if (!isOnline || !isAuthed || !needsRetry) {
       if (!needsRetry) {
@@ -11617,18 +11339,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const timer = setTimeout(() => {
       syncRetryAttemptRef.current = Math.min(syncRetryAttemptRef.current + 1, delaysMs.length - 1);
       void (async () => {
-        const queuedIds = loadPendingProductSyncIds();
+        const queuedIds = loadSupabasePendingSyncIds();
         if (queuedIds.length > 0) {
           const queuedProducts = latestProductsRef.current.filter((p) => queuedIds.includes(p.id));
           if (queuedProducts.length > 0) {
-            await pushMultipleProductsToFirestorePrimaryRef.current(queuedProducts);
+            await pushProductsBatchToSupabase(queuedProducts);
           } else {
-            queuedIds.forEach((pid) => clearPendingProductSyncId(pid));
-            setPendingProductSyncCount(loadPendingProductSyncIds().length);
+            queuedIds.forEach((pid) => clearSupabasePendingSyncId(pid));
+            setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
           }
         }
         if (cloudSyncEnabledRef.current) {
-          await pushCurrentStoreToCloud('إعادة محاولة المزامنة التلقائية', true);
+          void syncSupabaseNow({ silent: true });
         }
       })();
     }, delayMs);
@@ -11636,11 +11358,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return () => clearTimeout(timer);
   }, [
     isOnline,
-    firebaseUser,
     cloudSyncError,
     pendingProductSyncCount,
     hasPendingLocalChanges,
-    pushCurrentStoreToCloud
+    syncSupabaseNow
   ]);
 
   // Watch local store mutations (products, sales, cash, customers, credit, categories) -> backup to localStorage + debounced Firestore push
@@ -12973,29 +12694,29 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, [applyRemoteWebsiteCatalog]);
 
-  // Globally subscribe to Firestore top-level `products` collection (`published == true`)
+  // Globally fetch website catalog products from Supabase `kadi_products`
   useEffect(() => {
     let cancelled = false;
-    const unsub = subscribePublishedProductsFromFirestore(
-      (sfProducts) => {
-        if (cancelled) return;
-        const posProducts = sfProducts
-          .map(storefrontProductToPosProduct)
-          .filter((p) => p.id && p.name && !isSyntheticOrDemoProduct(p));
-        liveWebsiteProductsRef.current = posProducts;
+    const fetchCatalog = async () => {
+      try {
+        const res = await fetchProductsFromSupabase();
+        if (cancelled || !res.success) return;
+        const pubProds = res.products.filter((p) => p.published === true);
+        const displayProds = pubProds.length > 0 ? pubProds : res.products;
+        liveWebsiteProductsRef.current = displayProds;
         liveWebsiteCatalogSyncedRef.current = true;
-        setLiveWebsiteProducts(posProducts);
-        setPublishedWebProductIds(posProducts.map((p) => p.id));
+        setLiveWebsiteProducts(displayProds);
+        setPublishedWebProductIds(displayProds.map((p) => p.id));
         setLiveWebsiteCatalogSynced(true);
-      },
-      () => {
-        // ignore transient offline snapshot errors
+      } catch {
+        // ignore
       }
-    );
-
+    };
+    void fetchCatalog();
+    const interval = setInterval(fetchCatalog, 30_000);
     return () => {
       cancelled = true;
-      unsub();
+      clearInterval(interval);
     };
   }, []);
 

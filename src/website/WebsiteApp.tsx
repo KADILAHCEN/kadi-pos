@@ -1,11 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownUp,
   Check,
   Cloud,
-  LogIn,
-  LogOut,
   MapPin,
   Minus,
   Moon,
@@ -19,20 +16,15 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import {
-  auth,
-  consumeGoogleRedirectResult,
-  signInWithGoogleForFirestore,
-  signOutFromFirestore
-} from '../firebase';
 import heroDisplayImg from '../assets/images/hero_storefront_display_1796573053298.jpg';
 import {
   DEFAULT_PUBLIC_CATALOG_ID,
-  fetchPublicStorefrontCatalog,
-  formatUnitLabel,
-  subscribePublicStorefrontCatalog
-} from './catalogService';
-import { isCloudAuthenticatedUser } from '../utils/firestoreSync';
+  PUBLISHED_WEB_CATALOG_CHANGED_EVENT,
+  REMOTE_CATALOG_BROADCAST_CHANNEL,
+  fetchLiveStorefrontFromSupabase,
+  formatUnitLabel
+} from '../utils/webPublishSync';
+import { SUPABASE_AUTO_SYNC_INTERVAL_MS } from '../utils/supabaseSync';
 import { ProductImage } from './ProductImage';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
 
@@ -126,12 +118,9 @@ export const WebsiteApp: React.FC = () => {
     return params.get('store') || params.get('catalog') || null;
   }, []);
 
-  const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [catalog, setCatalog] = useState<StorefrontCatalog | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [publishNotice, setPublishNotice] = useState<string | null>(null);
 
@@ -152,117 +141,82 @@ export const WebsiteApp: React.FC = () => {
   const [customerAddress, setCustomerAddress] = useState('');
   const [orderCopied, setOrderCopied] = useState(false);
 
-  // Handle Google redirect sign-in completion if popup was blocked
+  // Always read directly from Supabase `kadi_products` + poll every 30s & on BroadcastChannel updates
   useEffect(() => {
-    void consumeGoogleRedirectResult();
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-    });
-    return () => unsub();
-  }, []);
-
-  // Always read and subscribe strictly to Firestore published products (`products` where `published == true`)
-  useEffect(() => {
-    if (!authReady) return;
     let active = true;
-    let unsubFirestore: (() => void) | null = null;
 
-    const loadCatalog = async () => {
-      setLoading(true);
+    const loadCatalog = async (showSpinner: boolean) => {
+      if (showSpinner) {
+        setLoading(true);
+      }
       setErrorMessage(null);
 
       try {
-        const publicData = await fetchPublicStorefrontCatalog(requestedStoreId);
+        const publicData = await fetchLiveStorefrontFromSupabase({
+          catalogId: requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID
+        });
         if (!active) return;
         setCatalog(publicData);
         setLoading(false);
-
-        const subId = publicData?.catalogId || requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID;
-        unsubFirestore = subscribePublicStorefrontCatalog(
-          subId,
-          (updated) => {
-            if (!active || !updated) return;
-            if (updated.isPublished !== false) {
-              setCatalog(updated);
-            }
-          },
-          () => {
-            // Keep already-loaded snapshot if realtime subscription fails
-          }
-        );
       } catch (err) {
         if (!active) return;
         setErrorMessage(
           err instanceof Error
             ? err.message
-            : 'تعذر قراءة المنتجات من Firestore. تأكد من الاتصال بالإنترنت.'
+            : 'تعذر قراءة المنتجات من Supabase. تأكد من الاتصال بالإنترنت.'
         );
         setLoading(false);
       }
     };
 
-    const loadingGuard = setTimeout(() => {
-      if (!active) return;
-      setLoading((prev) => {
-        if (prev) {
-          setErrorMessage((cur) => cur || 'انتهت مهلة تحميل الكتالوج من Firestore (10 ثوانٍ).');
-        }
-        return false;
-      });
-    }, 10_000);
+    void loadCatalog(true);
 
-    void loadCatalog().finally(() => {
-      clearTimeout(loadingGuard);
-    });
+    const intervalId = window.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void loadCatalog(false);
+    }, SUPABASE_AUTO_SYNC_INTERVAL_MS);
+
+    const handleCatalogChanged = () => {
+      void loadCatalog(false);
+    };
+    window.addEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, handleCatalogChanged);
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel(REMOTE_CATALOG_BROADCAST_CHANNEL);
+        bc.onmessage = () => void loadCatalog(false);
+      }
+    } catch {
+      // ignore BroadcastChannel errors
+    }
 
     return () => {
       active = false;
-      clearTimeout(loadingGuard);
-      if (unsubFirestore) unsubFirestore();
+      window.clearInterval(intervalId);
+      window.removeEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, handleCatalogChanged);
+      bc?.close();
     };
-  }, [authReady, firebaseUser, requestedStoreId]);
+  }, [requestedStoreId]);
 
   const handleRefreshCatalog = useCallback(async () => {
     setRefreshing(true);
     setErrorMessage(null);
     try {
-      const fresh = await fetchPublicStorefrontCatalog(requestedStoreId);
+      const fresh = await fetchLiveStorefrontFromSupabase({
+        catalogId: requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID
+      });
       setCatalog(fresh);
-      setPublishNotice('تم تحديث المنتجات المنشورة مباشرة من Firestore');
+      setPublishNotice('تم تحديث المنتجات المنشورة مباشرة من Supabase');
       window.setTimeout(() => setPublishNotice(null), 4000);
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : 'تعذر تحديث المنتجات من Firestore'
+        err instanceof Error ? err.message : 'تعذر تحديث المنتجات من Supabase'
       );
     } finally {
       setRefreshing(false);
     }
   }, [requestedStoreId]);
-
-  const handleGoogleSignIn = async () => {
-    setAuthBusy(true);
-    setErrorMessage(null);
-    try {
-      await signInWithGoogleForFirestore();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر Google';
-      if (msg !== 'auth/popup-closed-by-user') {
-        setErrorMessage(msg);
-      }
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    setAuthBusy(true);
-    try {
-      await signOutFromFirestore();
-    } finally {
-      setAuthBusy(false);
-    }
-  };
 
   const categoryNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -433,11 +387,7 @@ export const WebsiteApp: React.FC = () => {
     return `https://wa.me/${normalizedPhone}?text=${text}`;
   }, [catalog?.storePhone, cart, customerName, customerPhone, customerAddress, storeName, currency, cartTotal]);
 
-  const isOwnerSession = Boolean(
-    isCloudAuthenticatedUser(firebaseUser) &&
-      catalog?.ownerUid &&
-      catalog.ownerUid === firebaseUser.uid
-  );
+
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAF8] dark:bg-slate-950 text-stone-900 dark:text-slate-100 font-sans">
@@ -511,7 +461,7 @@ export const WebsiteApp: React.FC = () => {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
               <div className="lg:col-span-6 flex flex-col justify-center gap-5">
                 <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                  كتالوج المتجر المباشر · متزامن مع Firestore
+                  كتالوج المتجر المباشر · متزامن مع Supabase
                 </p>
                 <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-tight tracking-tight text-stone-900 dark:text-white [text-wrap:balance]">
                   جميع منتجات {storeName} بالصور والأثمنة
@@ -548,42 +498,17 @@ export const WebsiteApp: React.FC = () => {
                   >
                     تصفح المنتجات
                   </a>
-                  {!firebaseUser ? (
-                    <button
-                      type="button"
-                      onClick={handleGoogleSignIn}
-                      disabled={authBusy}
-                      className="inline-flex items-center gap-2 px-5 py-3 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-800 dark:text-slate-100 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-                    >
-                      <LogIn className="w-4 h-4 shrink-0" />
-                      <span>{authBusy ? 'جاري الدخول...' : 'ربط حساب المتجر'}</span>
-                    </button>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-2">
-                      {isOwnerSession && (
-                        <button
-                          type="button"
-                          onClick={() => void handleRefreshCatalog()}
-                          disabled={refreshing}
-                          className="inline-flex items-center gap-2 px-5 py-3 rounded-lg border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-                        >
-                          <RefreshCw
-                            className={`w-4 h-4 shrink-0 ${refreshing ? 'animate-spin' : ''}`}
-                          />
-                          <span>{refreshing ? 'جاري التحديث...' : 'تحديث المنتجات'}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleSignOut}
-                        disabled={authBusy}
-                        className="inline-flex items-center gap-2 px-4 py-3 rounded-lg border border-stone-300 dark:border-slate-700 text-stone-700 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-slate-800 text-sm font-medium transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <LogOut className="w-4 h-4 shrink-0" />
-                        <span>خروج</span>
-                      </button>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshCatalog()}
+                    disabled={refreshing}
+                    className="inline-flex items-center gap-2 px-5 py-3 rounded-lg border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-4 h-4 shrink-0 ${refreshing ? 'animate-spin' : ''}`}
+                    />
+                    <span>{refreshing ? 'جاري التحديث...' : 'تحديث المنتجات'}</span>
+                  </button>
                 </div>
 
                 {publishNotice && (
@@ -604,7 +529,7 @@ export const WebsiteApp: React.FC = () => {
                   <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent flex items-end p-6">
                     <div className="text-white">
                       <p className="text-xs text-stone-200 mb-1">
-                        {storeAddress || 'عرض مباشر من قاعدة بيانات Firestore'}
+                        {storeAddress || 'عرض مباشر من قاعدة بيانات Supabase'}
                       </p>
                       <p className="text-lg font-bold">
                         {storeStats.totalProducts > 0
@@ -735,7 +660,7 @@ export const WebsiteApp: React.FC = () => {
           {/* Error State */}
           {errorMessage && (
             <div className="mb-8 p-5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 text-sm">
-              <p className="font-bold mb-1">حدث مشكل أثناء قراءة البيانات من Firestore</p>
+              <p className="font-bold mb-1">حدث مشكل أثناء قراءة البيانات من Supabase</p>
               <p className="text-xs opacity-90 break-words">{errorMessage}</p>
             </div>
           )}
@@ -758,30 +683,26 @@ export const WebsiteApp: React.FC = () => {
               ))}
             </div>
           ) : !catalog || catalog.products.length === 0 ? (
-            /* Empty / Needs Owner Connection State */
+            /* Empty State */
             <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 sm:p-12 text-center max-w-2xl mx-auto">
               <div className="w-14 h-14 mx-auto mb-4 rounded-xl bg-stone-100 dark:bg-slate-800 flex items-center justify-center text-emerald-700 dark:text-emerald-400">
                 <Cloud className="w-7 h-7" />
               </div>
               <h3 className="text-xl font-bold text-stone-900 dark:text-white mb-2">
-                لا توجد منتجات منشورة في Firestore بعد
+                لا توجد منتجات منشورة في Supabase بعد
               </h3>
               <p className="text-sm text-stone-600 dark:text-slate-400 leading-relaxed mb-6">
-                {firebaseUser
-                  ? 'حسابك مسجل حالياً، لكن لم يتم العثور على منتجات في مخزون المتجر السحابي. تأكد من مزامنة المنتجات من تطبيق Kadi POS إلى السحابة أولاً.'
-                  : 'إذا كنت صاحب المتجر، سجل الدخول بحساب Google المرتبط بتطبيق Kadi POS لقراءة المنتجات وعرضها هنا مباشرة.'}
+                لم يتم العثور على منتجات في جدول kadi_products بعد. أضف منتجات في تطبيق Kadi POS أو اضغط تحديث المنتجات عند الاتصال بالإنترنت.
               </p>
-              {!firebaseUser && (
-                <button
-                  type="button"
-                  onClick={handleGoogleSignIn}
-                  disabled={authBusy}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold transition-colors whitespace-nowrap"
-                >
-                  <LogIn className="w-4 h-4" />
-                  <span>{authBusy ? 'جاري الاتصال...' : 'تسجيل الدخول بحساب المتجر'}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => void handleRefreshCatalog()}
+                disabled={refreshing}
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold transition-colors whitespace-nowrap"
+              >
+                <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+                <span>{refreshing ? 'جاري التحديث...' : 'تحديث المنتجات'}</span>
+              </button>
             </div>
           ) : filteredProducts.length === 0 ? (
             <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
@@ -928,7 +849,7 @@ export const WebsiteApp: React.FC = () => {
             <p className="font-bold text-stone-900 dark:text-white">{storeName}</p>
             {storeDescription && <p className="text-xs max-w-xl">{storeDescription}</p>}
             <p className="text-xs">
-              {storeAddress || 'متجر متصل بقاعدة بيانات Firestore'}
+              {storeAddress || 'متجر متصل بقاعدة بيانات Supabase'}
               {storePhone ? ` · ${storePhone}` : ''}
             </p>
           </div>

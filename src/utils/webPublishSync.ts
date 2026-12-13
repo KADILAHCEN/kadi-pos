@@ -1,31 +1,57 @@
-import { auth, ensureFirebaseAuthSession } from '../firebase';
-import { Category, DeliveryZone, Product, StoreSettings } from '../types';
+import { Category, DeliveryZone, Product, StoreSettings, UnitType } from '../types';
 import {
   compressImageToFirestoreBase64,
-  MAX_FIRESTORE_BASE64_LIMIT_BYTES
+  MAX_PRODUCT_IMAGE_BYTES
 } from './imageUtils';
 import {
   DEFAULT_DELIVERY_ZONES,
   SharedCatalogPayload
 } from './remoteCatalog';
-import {
-  DEFAULT_PUBLIC_CATALOG_ID,
-  deleteLegacyPublicCatalogMain,
-  ensurePublicCatalogHeaderDoc,
-  normalizePublicCatalogId,
-  normalizePublicProductId,
-  publishSingleProductToCatalog,
-  resolveCurrencyLabel,
-  unpublishSingleProductFromCatalog
-} from '../website/catalogService';
 import { StorefrontCatalog, StorefrontProduct } from '../website/types';
 import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
-import { formatFriendlySyncError, isCloudAuthenticatedUser } from './firestoreSync';
 import { loadCachedProductImageFromIDB } from './storage';
+import {
+  enqueueSupabasePendingSyncId,
+  enqueueSupabasePendingSyncIds,
+  fetchProductsFromSupabase,
+  formatSupabaseSyncError,
+  pushDeletedProductToSupabase,
+  pushProductsBatchToSupabase,
+  pushSingleProductToSupabase
+} from './supabaseSync';
 
+export const DEFAULT_PUBLIC_CATALOG_ID = 'storefront';
 export const PUBLISHED_WEB_IDS_KEY = 'kadi_pos_published_web_product_ids_v1';
 export const REMOTE_CATALOG_BROADCAST_CHANNEL = 'kadi_pos_remote_catalog';
 export const PUBLISHED_WEB_CATALOG_CHANGED_EVENT = 'kadi:published-web-catalog-changed';
+
+export function normalizePublicProductId(productId: string): string {
+  const safe = String(productId || '').trim().replace(/[\\/]/g, '_');
+  return safe || `prod_${Date.now()}`;
+}
+
+export function formatUnitLabel(unitType?: UnitType | string): string {
+  switch (unitType) {
+    case 'kg':
+      return 'كغ';
+    case 'gram':
+      return 'غ';
+    case 'liter':
+      return 'لتر';
+    case 'box':
+      return 'صندوق';
+    default:
+      return 'قطعة';
+  }
+}
+
+export function resolveCurrencyLabel(raw?: string): string {
+  const clean = (raw || '').trim();
+  if (!clean || clean === 'MAD' || clean === 'DH' || clean === 'dh') {
+    return 'د.م';
+  }
+  return clean;
+}
 
 export function hasCuratedWebCatalog(): boolean {
   return false;
@@ -95,6 +121,43 @@ export function storefrontProductToPosProduct(sp: StorefrontProduct): Product {
   };
 }
 
+export function posProductToStorefrontProduct(p: Product): StorefrontProduct {
+  const explicitHttpUrl = [p.image_url, p.imageUrl, p.image]
+    .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
+    ?.trim();
+  const base64Img = [p.imageBase64, p.image]
+    .find((u) => typeof u === 'string' && u.trim().startsWith('data:image/'))
+    ?.trim();
+  const displayImage = explicitHttpUrl || base64Img || (p.image || '').trim();
+
+  return {
+    id: normalizePublicProductId(p.id),
+    name: p.name,
+    ...(p.nameEn ? { nameEn: p.nameEn } : {}),
+    ...(p.barcode ? { barcode: p.barcode } : {}),
+    categoryId: p.categoryId || 'general',
+    price: Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
+    stock: Number.isFinite(Number(p.stock)) ? Math.max(0, Number(p.stock)) : 0,
+    unitType: p.unitType || 'piece',
+    published: true,
+    ...(base64Img ? { imageBase64: base64Img } : {}),
+    ...(explicitHttpUrl ? { imageUrl: explicitHttpUrl, image_url: explicitHttpUrl } : {}),
+    ...(displayImage ? { image: displayImage } : {}),
+    ...(p.color ? { color: p.color } : {}),
+    ...(p.variants
+      ? {
+          variants: p.variants.map((v) => ({
+            id: v.id,
+            name: v.name,
+            price: Number.isFinite(Number(v.price)) ? Number(v.price) : 0,
+            stock: Number.isFinite(Number(v.stock)) ? Number(v.stock) : 0
+          }))
+        }
+      : {}),
+    updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now()
+  };
+}
+
 export function resolvePublishedProductsList(
   allProducts: Product[],
   publishedIds: string[] = [],
@@ -125,23 +188,14 @@ export function resolvePublishedProductsList(
   return out;
 }
 
-async function prepareSingleWebStorefrontProduct(
-  p: Product,
-  _storeDocId: string,
-  _catalogId: string = DEFAULT_PUBLIC_CATALOG_ID
-): Promise<StorefrontProduct> {
-  const safeId = normalizePublicProductId(p.id);
-  let imageBase64 = '';
-  let httpsImageUrl = '';
+async function preparePublishedPosProduct(p: Product): Promise<Product> {
   const explicitHttpUrl = [p.image_url, p.imageUrl, p.image]
     .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()) && u.trim().length <= 2048)
     ?.trim();
 
-  if (explicitHttpUrl) {
-    httpsImageUrl = explicitHttpUrl;
-  } else {
+  let imageBase64 = '';
+  if (!explicitHttpUrl) {
     let rawCandidate = (p.imageBase64 || p.image || p.imageUrl || '').trim();
-
     if (!rawCandidate || (!/^https?:\/\//i.test(rawCandidate) && !rawCandidate.startsWith('data:'))) {
       try {
         const cachedOfflineImg = await loadCachedProductImageFromIDB(p.id, rawCandidate);
@@ -149,59 +203,30 @@ async function prepareSingleWebStorefrontProduct(
           rawCandidate = cachedOfflineImg.trim();
         }
       } catch {
-        // Ignore IndexedDB unavailability in non-browser/SSR contexts
+        // Ignore IndexedDB unavailability
       }
     }
 
-    if (rawCandidate) {
+    if (rawCandidate && rawCandidate.startsWith('data:image/')) {
       try {
-        const compressed = await compressImageToFirestoreBase64(rawCandidate);
-        if (compressed && compressed.length < MAX_FIRESTORE_BASE64_LIMIT_BYTES) {
+        const compressed = await compressImageToFirestoreBase64(rawCandidate, 300, MAX_PRODUCT_IMAGE_BYTES);
+        if (compressed && compressed.startsWith('data:image/')) {
           imageBase64 = compressed;
-        } else if (/^https?:\/\//i.test(rawCandidate) && rawCandidate.length <= 2048) {
-          httpsImageUrl = rawCandidate;
         }
       } catch {
-        if (/^https?:\/\//i.test(rawCandidate) && rawCandidate.length <= 2048) {
-          httpsImageUrl = rawCandidate;
-        } else if (
-          rawCandidate.startsWith('data:image/') &&
-          rawCandidate.length < MAX_FIRESTORE_BASE64_LIMIT_BYTES
-        ) {
-          imageBase64 = rawCandidate;
-        }
+        imageBase64 = rawCandidate;
       }
     }
   }
 
-  const displayImage = httpsImageUrl || imageBase64;
-  const cleanBarcode = typeof p.barcode === 'string' ? p.barcode.trim().slice(0, 80) : '';
-
+  const resolvedImg = explicitHttpUrl || imageBase64 || p.image;
   return {
-    id: safeId,
-    name: p.name.slice(0, 160),
-    ...(p.nameEn ? { nameEn: p.nameEn.slice(0, 160) } : {}),
-    ...(cleanBarcode ? { barcode: cleanBarcode } : {}),
-    categoryId: p.categoryId || 'general',
-    price: Number.isFinite(p.price) ? Number(Number(p.price).toFixed(2)) : 0,
-    stock: Number.isFinite(p.stock) ? Math.max(0, Number(Number(p.stock).toFixed(3))) : 0,
-    unitType: p.unitType || 'piece',
+    ...p,
     published: true,
-    ...(imageBase64 ? { imageBase64 } : {}),
-    ...(httpsImageUrl ? { imageUrl: httpsImageUrl, image_url: httpsImageUrl } : {}),
-    ...(displayImage ? { image: displayImage } : {}),
-    ...(p.color ? { color: p.color } : {}),
-    ...(p.variants && p.variants.length > 0
-      ? {
-          variants: p.variants.slice(0, 20).map((v) => ({
-            id: v.id,
-            name: v.name,
-            price: Number.isFinite(v.price) ? Number(v.price) : 0,
-            stock: Number.isFinite(v.stock) ? Number(v.stock) : 0
-          }))
-        }
-      : {}),
-    ...(typeof p.updatedAt === 'number' ? { updatedAt: p.updatedAt } : {})
+    updatedAt: Date.now(),
+    ...(resolvedImg ? { image: resolvedImg } : {}),
+    ...(explicitHttpUrl ? { imageUrl: explicitHttpUrl, image_url: explicitHttpUrl } : {}),
+    ...(imageBase64 ? { imageBase64 } : {})
   };
 }
 
@@ -250,7 +275,8 @@ export function writeLocalPublicCatalogSnapshot(params: {
       price: Number(p.price || 0),
       costPrice: Number(p.costPrice || 0),
       stock: Number(p.stock || 0),
-      image: p.imageBase64 || p.imageUrl || p.image,
+      image: p.image_url || p.imageUrl || p.image || p.imageBase64,
+      ...(p.image_url ? { image_url: p.image_url } : {}),
       ...(p.imageBase64 ? { imageBase64: p.imageBase64 } : {}),
       ...(p.imageUrl ? { imageUrl: p.imageUrl } : {}),
       unitType: p.unitType,
@@ -260,17 +286,26 @@ export function writeLocalPublicCatalogSnapshot(params: {
   };
 }
 
-async function buildStorefrontCatalogHeader(params: {
-  categories: Category[];
-  settings: StoreSettings;
-  currencySymbol: string;
-  storeDocId: string;
-  ownerUid: string;
-  catalogId: string;
+/**
+ * Fetch live storefront catalog directly from Supabase `kadi_products` (`published = true` or all active items if flag omitted).
+ * Works completely without Firestore or Firebase Auth.
+ */
+export async function fetchLiveStorefrontFromSupabase(options?: {
+  catalogId?: string | null;
+  categories?: Category[];
+  settings?: Partial<StoreSettings>;
+  currencySymbol?: string;
 }): Promise<StorefrontCatalog> {
-  const storefrontCategories = (params.categories || [])
+  const res = await fetchProductsFromSupabase();
+  if (!res.success) {
+    throw new Error(res.error || formatSupabaseSyncError('network', true));
+  }
+
+  const publishedOnly = res.products.filter((p) => p.published === true);
+  const displayProducts = publishedOnly.length > 0 ? publishedOnly : res.products;
+
+  const categories = (options?.categories || [])
     .filter((c) => c && c.id && c.id !== 'cat-all')
-    .slice(0, 200)
     .map((c) => ({
       id: c.id,
       name: c.name,
@@ -278,44 +313,31 @@ async function buildStorefrontCatalogHeader(params: {
       ...(c.color ? { color: c.color } : {})
     }));
 
-  let storeImageUrl = (params.settings.websiteImage || params.settings.storeLogo || '').trim();
-  if (storeImageUrl && (storeImageUrl.startsWith('data:') || storeImageUrl.startsWith('blob:'))) {
-    try {
-      storeImageUrl = await compressImageToFirestoreBase64(storeImageUrl, 360, 180 * 1024);
-    } catch {
-      storeImageUrl =
-        storeImageUrl.startsWith('data:image/') && storeImageUrl.length <= 180 * 1024
-          ? storeImageUrl
-          : '';
-    }
-  } else if (!/^https?:\/\//i.test(storeImageUrl) || storeImageUrl.length > 2048) {
-    storeImageUrl = '';
-  }
-
-  const cleanAddress = (params.settings.address || '').trim();
-  const cleanPhone = (params.settings.whatsappBusinessPhone || params.settings.phone || '').trim();
-  const cleanDescription = (params.settings.storeDescription || '').trim();
-
   return {
-    catalogId: params.catalogId,
-    storeName: (params.settings.storeName || 'Kadi POS').trim() || 'Kadi POS',
-    ...(cleanAddress ? { storeAddress: cleanAddress } : {}),
-    ...(cleanPhone ? { storePhone: cleanPhone } : {}),
-    ...(storeImageUrl ? { storeImage: storeImageUrl } : {}),
-    ...(cleanDescription ? { storeDescription: cleanDescription.slice(0, 500) } : {}),
-    currency: resolveCurrencyLabel(params.settings.currency || params.currencySymbol),
-    categories: storefrontCategories,
-    products: [],
-    sourceDocId: params.storeDocId,
+    catalogId: (options?.catalogId || DEFAULT_PUBLIC_CATALOG_ID).trim() || DEFAULT_PUBLIC_CATALOG_ID,
+    storeName: (options?.settings?.storeName || 'Kadi POS').trim() || 'Kadi POS',
+    ...(options?.settings?.address ? { storeAddress: options.settings.address } : {}),
+    ...(options?.settings?.whatsappBusinessPhone || options?.settings?.phone
+      ? { storePhone: options.settings.whatsappBusinessPhone || options.settings.phone }
+      : {}),
+    ...(options?.settings?.websiteImage || options?.settings?.storeLogo
+      ? { storeImage: options.settings.websiteImage || options.settings.storeLogo }
+      : {}),
+    ...(options?.settings?.storeDescription
+      ? { storeDescription: options.settings.storeDescription }
+      : {}),
+    currency: resolveCurrencyLabel(options?.settings?.currency || options?.currencySymbol),
+    categories,
+    products: displayProducts.map(posProductToStorefrontProduct),
+    sourceDocId: 'kadi_products',
     sourceLastUpdated: Date.now(),
-    isPublished: true,
-    ownerUid: params.ownerUid
+    isPublished: true
   };
 }
 
 /**
- * Publish ONE single product directly to Firestore `products/{productId}` with `published: true`
- * and verify the saved document by reading it back from Firestore server.
+ * Publish ONE single product offline-first and push to Supabase `kadi_products` with `published: true`.
+ * If offline or network is weak, queues the product ID for automatic push on reconnect without failing locally.
  */
 export async function syncSingleProductToWebCatalog(params: {
   product: Product;
@@ -333,90 +355,27 @@ export async function syncSingleProductToWebCatalog(params: {
   catalogId?: string;
   error?: string;
 }> {
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
-  if (!isOnline) {
-    return {
-      publishedProduct: params.product,
-      cloudSynced: false,
-      verified: false,
-      error: 'unavailable: لا يوجد اتصال بالإنترنت — يتطلب النشر اتصالاً بـ Firestore'
-    };
-  }
+  const prepared = await preparePublishedPosProduct(params.product);
+  enqueueSupabasePendingSyncId(prepared.id);
+  notifyCatalogBroadcast(params.allPublishedProducts.length || 1);
 
-  try {
-    const user = isCloudAuthenticatedUser(auth.currentUser)
-      ? auth.currentUser
-      : await ensureFirebaseAuthSession();
-    const targetCatalogId = normalizePublicCatalogId(params.catalogId);
-    const targetStoreId = params.storeDocId || `store_${user.uid}`;
-
-    const header = await buildStorefrontCatalogHeader({
-      categories: params.categories,
-      settings: params.settings,
-      currencySymbol: params.currencySymbol,
-      storeDocId: targetStoreId,
-      ownerUid: user.uid,
-      catalogId: targetCatalogId
-    });
-
-    const sfProduct = await prepareSingleWebStorefrontProduct(
-      params.product,
-      targetStoreId,
-      targetCatalogId
-    );
-    const {
-      catalogId,
-      product: verifiedSfProduct,
-      verified
-    } = await publishSingleProductToCatalog({
-      user,
-      product: sfProduct,
-      catalogId: targetCatalogId,
-      storeId: targetStoreId,
-      catalogHeader: header
-    });
-
-    if (!verified || verifiedSfProduct.published !== true) {
-      return {
-        publishedProduct: params.product,
-        cloudSynced: false,
-        verified: false,
-        error: 'فشل تأكيد الحفظ في Firestore بعد قراءة الوثيقة'
-      };
-    }
-
-    const syncedPosProduct: Product = {
-      ...params.product,
-      ...storefrontProductToPosProduct(verifiedSfProduct),
-      costPrice: params.product.costPrice,
-      lowStockThreshold: params.product.lowStockThreshold,
-      sku: params.product.sku,
-      barcode: params.product.barcode,
+  const pushRes = await pushSingleProductToSupabase(prepared);
+  return {
+    publishedProduct: {
+      ...prepared,
+      ...(pushRes.imageBase64 ? { imageBase64: pushRes.imageBase64 } : {}),
+      ...(pushRes.imageUrl ? { imageUrl: pushRes.imageUrl, image_url: pushRes.imageUrl } : {}),
       published: true
-    };
-
-    notifyCatalogBroadcast(params.allPublishedProducts.length || 1);
-
-    return {
-      publishedProduct: syncedPosProduct,
-      cloudSynced: true,
-      verified: true,
-      catalogId
-    };
-  } catch (err) {
-    const raw = err instanceof Error ? err.message : String(err);
-    return {
-      publishedProduct: params.product,
-      cloudSynced: false,
-      verified: false,
-      error: formatFriendlySyncError(raw, true) || raw
-    };
-  }
+    },
+    cloudSynced: pushRes.cloudSynced,
+    verified: pushRes.cloudSynced,
+    catalogId: params.catalogId || DEFAULT_PUBLIC_CATALOG_ID,
+    ...(pushRes.error ? { error: pushRes.error } : {})
+  };
 }
 
 /**
- * Explicitly delete ONE product from Firestore `products/{productId}` (and mirror).
- * Called ONLY when the user deletes the product themselves.
+ * Unpublish / remove ONE product from Supabase web catalog (`kadi_products`).
  */
 export async function removeProductFromWebCatalog(params: {
   productId: string;
@@ -432,39 +391,23 @@ export async function removeProductFromWebCatalog(params: {
   catalogId?: string;
   error?: string;
 }> {
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
-  if (!isOnline) {
-    return {
-      publishedProducts: params.remainingPublishedProducts,
-      cloudSynced: false,
-      error: 'unavailable: لا يوجد اتصال بالإنترنت — يتطلب الحذف اتصالاً بـ Firestore'
-    };
-  }
+  notifyCatalogBroadcast(params.remainingPublishedProducts.length);
+  const res = await pushDeletedProductToSupabase({
+    id: params.productId,
+    deletedAt: Date.now()
+  });
 
-  try {
-    if (!isCloudAuthenticatedUser(auth.currentUser)) {
-      await ensureFirebaseAuthSession();
-    }
-    const targetCatalogId = await unpublishSingleProductFromCatalog(
-      params.catalogId,
-      params.productId
-    );
-    notifyCatalogBroadcast(params.remainingPublishedProducts.length);
-    return {
-      publishedProducts: params.remainingPublishedProducts,
-      cloudSynced: true,
-      catalogId: targetCatalogId
-    };
-  } catch (err) {
-    const raw = err instanceof Error ? err.message : String(err);
-    return {
-      publishedProducts: params.remainingPublishedProducts,
-      cloudSynced: false,
-      error: formatFriendlySyncError(raw, true) || raw
-    };
-  }
+  return {
+    publishedProducts: params.remainingPublishedProducts,
+    cloudSynced: res.success,
+    catalogId: params.catalogId || DEFAULT_PUBLIC_CATALOG_ID,
+    ...(res.error ? { error: res.error } : {})
+  };
 }
 
+/**
+ * Publish batch / catalog changes offline-first and push to Supabase `kadi_products`.
+ */
 export async function syncPublishedWebCatalog(params: {
   allProducts: Product[];
   categories: Category[];
@@ -485,105 +428,58 @@ export async function syncPublishedWebCatalog(params: {
   error?: string;
 }> {
   const activeIds = params.publishedIds ?? [];
-  const publishedProducts = resolvePublishedProductsList(
+  const resolved = resolvePublishedProductsList(
     params.allProducts,
     activeIds,
     params.fallbackRemoteProducts
   );
 
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
-  if (!isOnline) {
-    return {
-      publishedProducts,
-      cloudSynced: false,
-      verified: false,
-      error: 'unavailable: لا يوجد اتصال بالإنترنت — يتطلب النشر اتصالاً بـ Firestore'
-    };
+  const targetIdSet =
+    params.targetProductIds !== undefined ? new Set(params.targetProductIds) : null;
+  const productsToPrepare = targetIdSet
+    ? resolved.filter((p) => targetIdSet.has(p.id))
+    : resolved;
+
+  const preparedToPush: Product[] = [];
+  for (const product of productsToPrepare) {
+    if (isSyntheticOrDemoProduct(product)) continue;
+    preparedToPush.push(await preparePublishedPosProduct(product));
   }
 
-  try {
-    const user = isCloudAuthenticatedUser(auth.currentUser)
-      ? auth.currentUser
-      : await ensureFirebaseAuthSession();
-    const targetCatalogId = normalizePublicCatalogId(params.catalogId);
-    const targetStoreId = params.storeDocId || `store_${user.uid}`;
-
-    await deleteLegacyPublicCatalogMain();
-
-    const header = await buildStorefrontCatalogHeader({
-      categories: params.categories,
-      settings: params.settings,
-      currencySymbol: params.currencySymbol,
-      storeDocId: targetStoreId,
-      ownerUid: user.uid,
-      catalogId: targetCatalogId
-    });
-
-    await ensurePublicCatalogHeaderDoc({
-      user,
-      catalog: header,
-      catalogId: targetCatalogId
-    });
-
-    const targetIdSet =
-      params.targetProductIds !== undefined ? new Set(params.targetProductIds) : null;
-    const productsToPush = targetIdSet
-      ? publishedProducts.filter((p) => targetIdSet.has(p.id))
-      : publishedProducts;
-
-    const syncedById = new Map<string, Product>();
-    for (const product of productsToPush) {
-      if (isSyntheticOrDemoProduct(product)) continue;
-      const sfProduct = await prepareSingleWebStorefrontProduct(
-        product,
-        targetStoreId,
-        targetCatalogId
-      );
-      const { product: verifiedSf, verified } = await publishSingleProductToCatalog({
-        user,
-        product: sfProduct,
-        catalogId: targetCatalogId,
-        storeId: targetStoreId,
-        catalogHeader: header,
-        skipHeaderEnsure: true,
-        skipLegacyCleanup: true
-      });
-      if (!verified || verifiedSf.published !== true) {
-        throw new Error(`فشل تأكيد حفظ المنتوج "${product.name}" في Firestore`);
-      }
-      syncedById.set(product.id, {
-        ...product,
-        ...storefrontProductToPosProduct(verifiedSf),
-        costPrice: product.costPrice,
-        lowStockThreshold: product.lowStockThreshold,
-        sku: product.sku,
-        barcode: product.barcode,
-        published: true
-      });
-    }
-
-    if (Array.isArray(params.unpublishProductIds)) {
-      for (const removeId of params.unpublishProductIds) {
-        await unpublishSingleProductFromCatalog(targetCatalogId, removeId).catch(() => {});
+  const unpublishUpdates: Product[] = [];
+  if (Array.isArray(params.unpublishProductIds) && params.unpublishProductIds.length > 0) {
+    const unpubSet = new Set(params.unpublishProductIds);
+    for (const p of params.allProducts) {
+      if (unpubSet.has(p.id) && !isSyntheticOrDemoProduct(p)) {
+        unpublishUpdates.push({
+          ...p,
+          published: false,
+          updatedAt: Date.now()
+        });
       }
     }
-
-    const updatedPublishedProducts = publishedProducts.map((p) => syncedById.get(p.id) || p);
-    notifyCatalogBroadcast(updatedPublishedProducts.length);
-
-    return {
-      publishedProducts: updatedPublishedProducts,
-      cloudSynced: true,
-      verified: true,
-      catalogId: targetCatalogId
-    };
-  } catch (err) {
-    const raw = err instanceof Error ? err.message : String(err);
-    return {
-      publishedProducts,
-      cloudSynced: false,
-      verified: false,
-      error: formatFriendlySyncError(raw, true) || raw
-    };
   }
+
+  const allUpdates = [...preparedToPush, ...unpublishUpdates];
+  if (allUpdates.length > 0) {
+    enqueueSupabasePendingSyncIds(allUpdates.map((p) => p.id));
+  }
+
+  const pushRes =
+    allUpdates.length > 0
+      ? await pushProductsBatchToSupabase(allUpdates)
+      : { cloudSynced: true, savedCount: 0 };
+
+  const preparedById = new Map(preparedToPush.map((p) => [p.id, p]));
+  const updatedPublishedProducts = resolved.map((p) => preparedById.get(p.id) || p);
+
+  notifyCatalogBroadcast(updatedPublishedProducts.length);
+
+  return {
+    publishedProducts: updatedPublishedProducts,
+    cloudSynced: pushRes.cloudSynced,
+    verified: pushRes.cloudSynced,
+    catalogId: params.catalogId || DEFAULT_PUBLIC_CATALOG_ID,
+    ...(pushRes.error ? { error: pushRes.error } : {})
+  };
 }

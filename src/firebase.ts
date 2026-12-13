@@ -413,31 +413,4 @@ export function handleFirestoreError(
   throw wrapped;
 }
 
-async function testConnection() {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return;
-  }
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        return;
-      }
-      try {
-        await getDocFromServer(doc(db, 'test', 'connection'));
-        return;
-      } catch (retryError) {
-        if (
-          retryError instanceof Error &&
-          retryError.message.includes('the client is offline')
-        ) {
-          console.error('Please check your Firebase configuration.');
-        }
-      }
-    }
-  }
-}
 
-void testConnection();

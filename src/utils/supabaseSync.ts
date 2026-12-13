@@ -1,9 +1,11 @@
 /**
- * Supabase Sync Engine for `kadi_products`
- * - Connects directly to Supabase with embedded project URL & publishable key (with optional Vite env override)
- * - Offline-first: all writes persist first to IndexedDB (`kadi_db`)
+ * Supabase-Only Offline-First Sync Engine for `kadi_products`
+ * - Connects directly to Supabase (`https://asockxmnysggfbkmoyr.supabase.co`) using the publishable key
+ * - Zero Firestore dependency: completely removes Firestore `deadline-exceeded` failures on weak internet
+ * - Offline-first: all writes persist immediately to IndexedDB (`kadi_db`) & pending queue (`localStorage`),
+ *   then push automatically to Supabase `kadi_products` when online
  * - Soft deletes (`deleted = true`) on `kadi_products` so deleted items never resurrect
- * - Compresses product images to <= 300x300 JPEG Base64 (< 100KB) before syncing
+ * - Compresses local Base64 images to <= 300x300 JPEG (< 100KB) while preserving HTTPS `image_url` (Cloudinary)
  * - Adapts automatically to snake_case or camelCase columns on `kadi_products`
  */
 
@@ -25,6 +27,11 @@ import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_AUTO_SYNC_INTERVAL_MS = 30_000;
 export const SUPABASE_AUTO_SYNC_OPT_IN_KEY = 'kadi_supabase_auto_sync_v1';
+export const SUPABASE_PENDING_SYNC_IDS_KEY = 'kadi_supabase_pending_sync_ids_v1';
+export const SUPABASE_REQUEST_TIMEOUT_MS = 12_000;
+
+export const DEFAULT_SUPABASE_URL = 'https://asockxmnysggfbkmoyr.supabase.co';
+export const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_OesKbNhB0xE3oPf_l6vmhQ_EjwK8YUl';
 
 export type DeletedProductInput = Record<string, DeletedProductSnapshot | number>;
 
@@ -56,71 +63,92 @@ const VALID_UNIT_TYPES: ReadonlySet<UnitType> = new Set([
 ]);
 
 let cachedClient: SupabaseClient | null = null;
+let cachedClientSignature = '';
 let cachedFlavor: SupabaseSchemaFlavor = {
   style: 'snake',
   updatedAtType: 'iso',
   disallowedCols: new Set<string>()
 };
 
-// No Supabase URLs or API keys are hardcoded in frontend code.
-// Sync routes through authenticated backend proxy (/api/supabase/*) reading server env vars.
-export const DEFAULT_SUPABASE_URL = '';
-export const DEFAULT_SUPABASE_ANON_KEY = '';
-
-function getSupabaseConfig(): { url: string; key: string } {
+export function getSupabaseConfig(): { url: string; key: string } {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
   const rawEnvUrl = String(env?.VITE_SUPABASE_URL || '').trim();
   const rawEnvKey = String(env?.VITE_SUPABASE_ANON_KEY || '').trim();
-  const url = rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) ? rawEnvUrl : '';
-  const key = rawEnvKey || '';
+  const url =
+    rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) ? rawEnvUrl : DEFAULT_SUPABASE_URL;
+  const key = rawEnvKey || DEFAULT_SUPABASE_ANON_KEY;
   return { url, key };
 }
 
 export function isSupabaseConfigured(): boolean {
   const { url, key } = getSupabaseConfig();
-  if (url && /^https?:\/\//i.test(url) && key) return true;
-  // Server-side Supabase proxy (/api/supabase/*) handles sync when running online with backend server
-  return typeof window !== 'undefined' || typeof fetch === 'function';
+  return Boolean(url && /^https?:\/\//i.test(url) && key);
 }
 
 export function isSupabaseAutoSyncEnabled(): boolean {
   if (!isSupabaseConfigured()) return false;
   try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem(SUPABASE_AUTO_SYNC_OPT_IN_KEY) === '1';
+    if (typeof localStorage === 'undefined') return true;
+    return localStorage.getItem(SUPABASE_AUTO_SYNC_OPT_IN_KEY) !== '0';
   } catch {
-    return false;
+    return true;
   }
 }
 
 export function setSupabaseAutoSyncEnabled(enabled: boolean): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    if (enabled) {
-      localStorage.setItem(SUPABASE_AUTO_SYNC_OPT_IN_KEY, '1');
-    } else {
-      localStorage.removeItem(SUPABASE_AUTO_SYNC_OPT_IN_KEY);
-    }
+    localStorage.setItem(SUPABASE_AUTO_SYNC_OPT_IN_KEY, enabled ? '1' : '0');
   } catch {
     // ignore
   }
 }
 
+function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(input, init);
+  }
+  const controller = new AbortController();
+  const externalSignal = init?.signal;
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, SUPABASE_REQUEST_TIMEOUT_MS);
+
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => {
+    clearTimeout(timer);
+  });
+}
+
 export function getSupabaseClient(): SupabaseClient | null {
   const { url, key } = getSupabaseConfig();
   if (!url || !/^https?:\/\//i.test(url) || !key) return null;
-  if (!cachedClient) {
+  const sig = `${url}|${key}`;
+  if (!cachedClient || cachedClientSignature !== sig) {
     cachedClient = createClient(url, key, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
         detectSessionInUrl: false
+      },
+      global: {
+        fetch: fetchWithTimeout
       }
     });
+    cachedClientSignature = sig;
   }
   return cachedClient;
 }
 
 export function resetSupabaseSyncStateForTests(): void {
+  cachedClient = null;
+  cachedClientSignature = '';
   cachedFlavor = {
     style: 'snake',
     updatedAtType: 'iso',
@@ -128,8 +156,72 @@ export function resetSupabaseSyncStateForTests(): void {
   };
 }
 
+// =========================================================================
+// Offline-First Pending Product Sync Queue (`localStorage`)
+// =========================================================================
+export function loadSupabasePendingSyncIds(): string[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(SUPABASE_PENDING_SYNC_IDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? Array.from(new Set(parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSupabasePendingSyncIds(ids: string[]): string[] {
+  const clean = Array.from(
+    new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+  );
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (clean.length === 0) {
+        localStorage.removeItem(SUPABASE_PENDING_SYNC_IDS_KEY);
+      } else {
+        localStorage.setItem(SUPABASE_PENDING_SYNC_IDS_KEY, JSON.stringify(clean));
+      }
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+  return clean;
+}
+
+export function enqueueSupabasePendingSyncId(productId: string): string[] {
+  const cleanId = String(productId || '').trim();
+  if (!cleanId) return loadSupabasePendingSyncIds();
+  const prev = loadSupabasePendingSyncIds();
+  if (prev.includes(cleanId)) return prev;
+  return saveSupabasePendingSyncIds([...prev, cleanId]);
+}
+
+export function enqueueSupabasePendingSyncIds(productIds: string[]): string[] {
+  const prev = loadSupabasePendingSyncIds();
+  return saveSupabasePendingSyncIds([...prev, ...productIds]);
+}
+
+export function clearSupabasePendingSyncId(productId: string): string[] {
+  const cleanId = String(productId || '').trim();
+  const prev = loadSupabasePendingSyncIds();
+  return saveSupabasePendingSyncIds(prev.filter((id) => id !== cleanId));
+}
+
+export function clearSupabasePendingSyncIds(productIds: string[]): string[] {
+  const dropSet = new Set(productIds.map((id) => String(id || '').trim()).filter(Boolean));
+  const prev = loadSupabasePendingSyncIds();
+  return saveSupabasePendingSyncIds(prev.filter((id) => !dropSet.has(id)));
+}
+
 function isInlineBase64Image(src?: string | null): boolean {
   return typeof src === 'string' && src.trim().startsWith('data:image/');
+}
+
+function isHttpImageUrl(src?: string | null): boolean {
+  return typeof src === 'string' && /^https?:\/\//i.test(src.trim());
 }
 
 function parseTimestampMs(raw: unknown): number {
@@ -192,20 +284,28 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
   const updatedAt =
     parseTimestampMs(row.updated_at ?? row.updatedAt ?? row.created_at ?? row.createdAt) || 0;
 
+  const explicitHttpUrl = [row.image_url, row.imageUrl, row.image]
+    .find((v) => typeof v === 'string' && /^https?:\/\//i.test(v.trim()))
+    ?.toString()
+    .trim();
+
   const rawImage = resolveProductImageUrl(
-    typeof row.image === 'string'
-      ? row.image
-      : typeof row.image_url === 'string'
-      ? row.image_url
-      : typeof row.photo === 'string'
-      ? row.photo
-      : undefined
+    explicitHttpUrl ||
+      (typeof row.image === 'string'
+        ? row.image
+        : typeof row.image_url === 'string'
+        ? row.image_url
+        : typeof row.photo === 'string'
+        ? row.photo
+        : undefined)
   );
 
   const name = String(row.name ?? '').trim();
   if (!name) {
     return { product: null, deleted, updatedAt };
   }
+
+  const isPublished = row.published === true || row.is_published === true || row.isPublished === true;
 
   const product: Product = {
     id,
@@ -226,6 +326,8 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
       : 5,
     unitType: normalizeUnitType(row.unit_type ?? row.unitType),
     ...(rawImage ? { image: rawImage } : {}),
+    ...(explicitHttpUrl ? { imageUrl: explicitHttpUrl, image_url: explicitHttpUrl } : {}),
+    ...(isInlineBase64Image(rawImage) ? { imageBase64: rawImage } : {}),
     ...(typeof row.color === 'string' && row.color ? { color: row.color } : {}),
     ...(typeof row.tax_exempt === 'boolean' || typeof row.taxExempt === 'boolean'
       ? { taxExempt: Boolean(row.tax_exempt ?? row.taxExempt) }
@@ -236,6 +338,7 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
     ...(typeof row.needs_price_setup === 'boolean' || typeof row.needsPriceSetup === 'boolean'
       ? { needsPriceSetup: Boolean(row.needs_price_setup ?? row.needsPriceSetup) }
       : {}),
+    ...(isPublished ? { published: true } : {}),
     updatedAt
   };
 
@@ -259,6 +362,15 @@ export function mapProductToSupabaseRow(
   const detectedCols = options?.flavor?.detectedCols ?? cachedFlavor.detectedCols;
 
   const updatedAtVal = updatedAtType === 'number' ? Math.round(tsMs) : new Date(tsMs).toISOString();
+  const resolvedImage =
+    product.image_url ||
+    product.imageUrl ||
+    product.image ||
+    product.imageBase64 ||
+    null;
+  const resolvedHttpUrl = [product.image_url, product.imageUrl, product.image].find((v) =>
+    isHttpImageUrl(v)
+  );
 
   const candidate: Record<string, unknown> =
     flavorStyle === 'camel'
@@ -276,7 +388,9 @@ export function mapProductToSupabaseRow(
             ? Number(product.lowStockThreshold)
             : 5,
           unitType: product.unitType ?? 'piece',
-          image: product.image ?? null,
+          image: resolvedImage,
+          ...(resolvedHttpUrl ? { image_url: resolvedHttpUrl } : {}),
+          ...(product.published !== undefined ? { published: Boolean(product.published) } : {}),
           color: product.color ?? null,
           deleted,
           updatedAt: updatedAtVal
@@ -295,7 +409,9 @@ export function mapProductToSupabaseRow(
             ? Number(product.lowStockThreshold)
             : 5,
           unit_type: product.unitType ?? 'piece',
-          image: product.image ?? null,
+          image: resolvedImage,
+          ...(resolvedHttpUrl ? { image_url: resolvedHttpUrl } : {}),
+          ...(product.published !== undefined ? { published: Boolean(product.published) } : {}),
           color: product.color ?? null,
           deleted,
           updated_at: updatedAtVal
@@ -472,20 +588,38 @@ export function mergeLocalAndSupabaseProducts(params: {
 
     if (localProd && remProd) {
       const winner = localProdTs >= remProdTs ? localProd : remProd;
+      const mergedPublished = Boolean(localProd.published || remProd.published);
       const mergedImg =
+        (isHttpImageUrl(winner.image_url || winner.imageUrl || winner.image)
+          ? winner.image_url || winner.imageUrl || winner.image
+          : undefined) ||
         (isInlineBase64Image(winner.image) ? winner.image : undefined) ||
+        (isHttpImageUrl(localProd.image_url || localProd.imageUrl || localProd.image)
+          ? localProd.image_url || localProd.imageUrl || localProd.image
+          : undefined) ||
         (isInlineBase64Image(localProd.image) ? localProd.image : undefined) ||
+        (isHttpImageUrl(remProd.image_url || remProd.imageUrl || remProd.image)
+          ? remProd.image_url || remProd.imageUrl || remProd.image
+          : undefined) ||
         (isInlineBase64Image(remProd.image) ? remProd.image : undefined) ||
         winner.image ||
         localProd.image ||
         remProd.image;
 
-      const mergedItem: Product = mergedImg ? { ...winner, image: mergedImg } : winner;
+      const mergedItem: Product = {
+        ...winner,
+        ...(mergedImg ? { image: mergedImg } : {}),
+        ...(isHttpImageUrl(mergedImg) ? { imageUrl: mergedImg, image_url: mergedImg } : {}),
+        ...(mergedPublished ? { published: true } : {})
+      };
       mergedProducts.push(mergedItem);
 
       const remoteNeedsImageUpgrade =
-        Boolean(mergedImg) && isInlineBase64Image(mergedImg) && remProd.image !== mergedImg;
-      if (localProdTs > remProdTs || remoteNeedsImageUpgrade) {
+        Boolean(mergedImg) &&
+        (isInlineBase64Image(mergedImg) || isHttpImageUrl(mergedImg)) &&
+        remProd.image !== mergedImg;
+      const remoteNeedsPublishFlag = mergedPublished && !remProd.published;
+      if (localProdTs > remProdTs || remoteNeedsImageUpgrade || remoteNeedsPublishFlag) {
         productsToPush.push(mergedItem);
       }
     }
@@ -501,7 +635,7 @@ export function mergeLocalAndSupabaseProducts(params: {
 }
 
 /**
- * Compresses product images to <= 300x300 JPEG Base64 (< 100KB) before storing or syncing.
+ * Compresses local product images to <= 300x300 JPEG Base64 (< 100KB) while keeping Cloudinary HTTPS URLs intact.
  */
 export async function ensureProductsHaveCompressedBase64Images(
   products: Product[]
@@ -518,6 +652,10 @@ export async function ensureProductsHaveCompressedBase64Images(
       continue;
     }
     const raw = prod.image.trim();
+    if (isHttpImageUrl(raw)) {
+      next.push(prod);
+      continue;
+    }
     if (
       raw.startsWith('data:image/jpeg') &&
       estimateDataUrlBytes(raw) <= MAX_PRODUCT_IMAGE_BYTES
@@ -530,7 +668,7 @@ export async function ensureProductsHaveCompressedBase64Images(
       let compressed: string | null | undefined = null;
       if (raw.startsWith('data:image/')) {
         compressed = await compressProductImageForDB(raw);
-      } else if (/^https?:\/\//i.test(raw) || raw.startsWith('/')) {
+      } else if (raw.startsWith('/')) {
         if (typeof navigator === 'undefined' || navigator.onLine !== false) {
           compressed = await fetchAndCompressImageToDataUrl(
             raw,
@@ -559,7 +697,7 @@ async function adaptiveUpsertChunk(
 ): Promise<{ ok: boolean; error?: string }> {
   if (records.length === 0) return { ok: true };
 
-  for (let attempt = 0; attempt < 10; attempt++) {
+  for (let attempt = 0; attempt < 12; attempt++) {
     const rows = records.map((rec) =>
       mapProductToSupabaseRow(rec.product, {
         deleted: rec.deleted,
@@ -567,41 +705,45 @@ async function adaptiveUpsertChunk(
       })
     );
 
-    const { error } = await client
-      .from(SUPABASE_PRODUCTS_TABLE)
-      .upsert(rows, { onConflict: 'id' });
+    try {
+      const { error } = await client
+        .from(SUPABASE_PRODUCTS_TABLE)
+        .upsert(rows, { onConflict: 'id' });
 
-    if (!error) {
-      return { ok: true };
-    }
+      if (!error) {
+        return { ok: true };
+      }
 
-    const msg = error.message || '';
-    const code = error.code || '';
+      const msg = error.message || '';
+      const code = error.code || '';
 
-    // Unknown column in kadi_products -> strip it from future upserts and retry
-    const colMatch =
-      msg.match(/Could not find the ['"]([^'"]+)['"] column/i) ||
-      msg.match(/column ['"]([^'"]+)['"] does not exist/i);
-    if ((code === 'PGRST204' || colMatch) && colMatch?.[1]) {
-      const badCol = colMatch[1];
-      if (!cachedFlavor.disallowedCols.has(badCol)) {
-        cachedFlavor.disallowedCols.add(badCol);
+      // Unknown column in kadi_products -> strip it from future upserts and retry
+      const colMatch =
+        msg.match(/Could not find the ['"]([^'"]+)['"] column/i) ||
+        msg.match(/column ['"]([^'"]+)['"] does not exist/i);
+      if ((code === 'PGRST204' || colMatch) && colMatch?.[1]) {
+        const badCol = colMatch[1];
+        if (!cachedFlavor.disallowedCols.has(badCol)) {
+          cachedFlavor.disallowedCols.add(badCol);
+          continue;
+        }
+      }
+
+      // `updated_at` column type mismatch (bigint vs timestamptz) -> switch format & retry
+      if (
+        code === '22P02' ||
+        code === '22007' ||
+        /invalid input syntax for type (bigint|integer|timestamp)/i.test(msg)
+      ) {
+        cachedFlavor.updatedAtType =
+          cachedFlavor.updatedAtType === 'iso' ? 'number' : 'iso';
         continue;
       }
-    }
 
-    // `updated_at` column type mismatch (bigint vs timestamptz) -> switch format & retry
-    if (
-      code === '22P02' ||
-      code === '22007' ||
-      /invalid input syntax for type (bigint|integer|timestamp)/i.test(msg)
-    ) {
-      cachedFlavor.updatedAtType =
-        cachedFlavor.updatedAtType === 'iso' ? 'number' : 'iso';
-      continue;
+      return { ok: false, error: formatSupabaseSyncError(msg || code, true) };
+    } catch (err) {
+      return { ok: false, error: formatSupabaseSyncError(err, true) };
     }
-
-    return { ok: false, error: formatSupabaseSyncError(msg || code, true) };
   }
 
   return { ok: false, error: 'تعذر مطابقة أعمدة الجدول kadi_products في Supabase' };
@@ -626,28 +768,137 @@ export function formatSupabaseSyncError(raw: unknown, isAr = true): string {
       ? 'صلاحيات RLS على الجدول kadi_products تمنع التعديل حالياً. يرجى تفعيل سياسة الوصول المناسبة في Supabase.'
       : 'Supabase RLS policy blocks access to kadi_products.';
   }
-  if (lower.includes('failed to fetch') || lower.includes('network') || lower.includes('offline')) {
+  if (
+    lower.includes('failed to fetch') ||
+    lower.includes('network') ||
+    lower.includes('offline') ||
+    lower.includes('abort') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout')
+  ) {
     return isAr
-      ? 'لا يوجد اتصال بالإنترنت — البيانات محفوظة بأمان في قاعدة kadi_db محلياً.'
-      : 'Offline — all products and photos are saved locally in kadi_db.';
+      ? 'الاتصال ضعيف أو منقطع — التغييرات محفوظة بأمان محلياً في kadi_db وستُرفع تلقائياً عند توفر الإنترنت.'
+      : 'Offline or weak network — all changes saved locally in kadi_db and queued for Supabase sync.';
   }
   return msg || (isAr ? 'خطأ غير متوقع أثناء المزامنة مع Supabase' : 'Supabase sync error');
 }
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json'
-  };
-  try {
-    const { auth } = await import('../firebase');
-    const token = auth.currentUser ? await auth.currentUser.getIdToken() : null;
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-  } catch {
-    // Offline or test env without Firebase token
+export async function pushSingleProductToSupabase(product: Product): Promise<{
+  cloudSynced: boolean;
+  imageBase64?: string;
+  imageUrl?: string;
+  error?: string;
+}> {
+  if (!product?.id || isSyntheticOrDemoProduct(product)) {
+    return { cloudSynced: false, error: 'Invalid product' };
   }
-  return headers;
+
+  const compressedRes = await ensureProductsHaveCompressedBase64Images([product]);
+  const prepared = compressedRes.products[0] || product;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueSupabasePendingSyncId(prepared.id);
+    return {
+      cloudSynced: false,
+      error: formatSupabaseSyncError('offline', true)
+    };
+  }
+
+  const client = getSupabaseClient();
+  if (!client) {
+    enqueueSupabasePendingSyncId(prepared.id);
+    return {
+      cloudSynced: false,
+      error: 'إعدادات Supabase غير مكتملة'
+    };
+  }
+
+  const res = await adaptiveUpsertChunk(client, [
+    {
+      product: prepared,
+      deleted: false,
+      updatedAtMs: Number(prepared.updatedAt) || Date.now()
+    }
+  ]);
+
+  if (!res.ok) {
+    enqueueSupabasePendingSyncId(prepared.id);
+    return {
+      cloudSynced: false,
+      error: res.error || formatSupabaseSyncError('network', true)
+    };
+  }
+
+  clearSupabasePendingSyncId(prepared.id);
+  const httpImg = isHttpImageUrl(prepared.image_url || prepared.imageUrl || prepared.image)
+    ? (prepared.image_url || prepared.imageUrl || prepared.image)
+    : undefined;
+  const b64Img = isInlineBase64Image(prepared.image) ? prepared.image : undefined;
+
+  return {
+    cloudSynced: true,
+    ...(b64Img ? { imageBase64: b64Img } : {}),
+    ...(httpImg ? { imageUrl: httpImg } : {})
+  };
+}
+
+export async function pushProductsBatchToSupabase(products: Product[]): Promise<{
+  cloudSynced: boolean;
+  savedCount: number;
+  error?: string;
+}> {
+  const validProducts = products.filter((p) => p && p.id && !isSyntheticOrDemoProduct(p));
+  if (validProducts.length === 0) {
+    return { cloudSynced: true, savedCount: 0 };
+  }
+
+  const compressedRes = await ensureProductsHaveCompressedBase64Images(validProducts);
+  const prepared = compressedRes.products;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueSupabasePendingSyncIds(prepared.map((p) => p.id));
+    return {
+      cloudSynced: false,
+      savedCount: 0,
+      error: formatSupabaseSyncError('offline', true)
+    };
+  }
+
+  const client = getSupabaseClient();
+  if (!client) {
+    enqueueSupabasePendingSyncIds(prepared.map((p) => p.id));
+    return {
+      cloudSynced: false,
+      savedCount: 0,
+      error: 'إعدادات Supabase غير مكتملة'
+    };
+  }
+
+  let savedCount = 0;
+  const CHUNK_SIZE = 40;
+  for (let i = 0; i < prepared.length; i += CHUNK_SIZE) {
+    const chunk = prepared.slice(i, i + CHUNK_SIZE);
+    const res = await adaptiveUpsertChunk(
+      client,
+      chunk.map((p) => ({
+        product: p,
+        deleted: false,
+        updatedAtMs: Number(p.updatedAt) || Date.now()
+      }))
+    );
+    if (!res.ok) {
+      enqueueSupabasePendingSyncIds(prepared.slice(i).map((p) => p.id));
+      return {
+        cloudSynced: false,
+        savedCount,
+        error: res.error
+      };
+    }
+    clearSupabasePendingSyncIds(chunk.map((p) => p.id));
+    savedCount += chunk.length;
+  }
+
+  return { cloudSynced: true, savedCount };
 }
 
 export async function pushDeletedProductToSupabase(
@@ -658,22 +909,7 @@ export async function pushDeletedProductToSupabase(
   }
   const client = getSupabaseClient();
   if (!client) {
-    try {
-      const headers = await getAuthHeaders();
-      const resp = await fetch('/api/supabase/products/delete', {
-        method: 'POST',
-        headers,
-        credentials: 'same-origin',
-        body: JSON.stringify({ snapshots: [snapshot] })
-      });
-      if (!resp.ok) {
-        const data = (await resp.json().catch(() => ({}))) as { error?: string };
-        return { success: false, error: data.error || `HTTP ${resp.status}` };
-      }
-      return { success: true };
-    } catch (err) {
-      return { success: false, error: formatSupabaseSyncError(err, true) };
-    }
+    return { success: false, error: 'إعدادات Supabase غير مكتملة' };
   }
   const res = await adaptiveUpsertChunk(client, [
     {
@@ -682,6 +918,9 @@ export async function pushDeletedProductToSupabase(
       updatedAtMs: snapshot.deletedAt || Date.now()
     }
   ]);
+  if (res.ok) {
+    clearSupabasePendingSyncId(snapshot.id);
+  }
   return { success: res.ok, error: res.error };
 }
 
@@ -696,22 +935,7 @@ export async function pushDeletedProductsBatchToSupabase(
   }
   const client = getSupabaseClient();
   if (!client) {
-    try {
-      const headers = await getAuthHeaders();
-      const resp = await fetch('/api/supabase/products/delete', {
-        method: 'POST',
-        headers,
-        credentials: 'same-origin',
-        body: JSON.stringify({ snapshots })
-      });
-      if (!resp.ok) {
-        const data = (await resp.json().catch(() => ({}))) as { error?: string };
-        return { success: false, pushed: 0, error: data.error || `HTTP ${resp.status}` };
-      }
-      return { success: true, pushed: snapshots.length };
-    } catch (err) {
-      return { success: false, pushed: 0, error: formatSupabaseSyncError(err, true) };
-    }
+    return { success: false, pushed: 0, error: 'إعدادات Supabase غير مكتملة' };
   }
   const CHUNK_SIZE = 40;
   let pushed = 0;
@@ -725,9 +949,50 @@ export async function pushDeletedProductsBatchToSupabase(
     if (!res.ok) {
       return { success: false, pushed, error: res.error };
     }
+    clearSupabasePendingSyncIds(chunk.map((c) => c.product.id));
     pushed += chunk.length;
   }
   return { success: true, pushed };
+}
+
+export async function fetchProductsFromSupabase(): Promise<{
+  success: boolean;
+  products: Product[];
+  error?: string;
+}> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { success: false, products: [], error: 'offline' };
+  }
+  const client = getSupabaseClient();
+  if (!client) {
+    return { success: false, products: [], error: 'إعدادات Supabase غير مكتملة' };
+  }
+  try {
+    const { data, error } = await client.from(SUPABASE_PRODUCTS_TABLE).select('*');
+    if (error) {
+      return {
+        success: false,
+        products: [],
+        error: formatSupabaseSyncError(error.message || error.code, true)
+      };
+    }
+    const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
+    detectSchemaFlavorFromRows(rows);
+    const out: Product[] = [];
+    for (const row of rows) {
+      const parsed = mapSupabaseRowToProduct(row);
+      if (parsed.product && !parsed.deleted && !isSyntheticOrDemoProduct(parsed.product)) {
+        out.push(parsed.product);
+      }
+    }
+    return { success: true, products: out };
+  } catch (err) {
+    return {
+      success: false,
+      products: [],
+      error: formatSupabaseSyncError(err, true)
+    };
+  }
 }
 
 export async function syncProductsWithSupabase(params: {
@@ -750,89 +1015,29 @@ export async function syncProductsWithSupabase(params: {
     };
   }
 
+  const client = getSupabaseClient();
+  if (!client) {
+    return {
+      success: false,
+      mergedProducts: params.localProducts,
+      newlyDeletedIds: [],
+      clearedLocalDeletedIds: [],
+      pushedCount: 0,
+      deletedPushedCount: 0,
+      pulledCount: 0,
+      syncedAt,
+      error: 'إعدادات Supabase غير مكتملة'
+    };
+  }
+
   // 1. Ensure local products have <= 300x300 compressed Base64 images before merge/push
   const compressedLocal = await ensureProductsHaveCompressedBase64Images(params.localProducts);
-  const client = getSupabaseClient();
 
-  if (!client) {
-    try {
-      const headers = await getAuthHeaders();
-      const pullResp = await fetch('/api/supabase/products/pull', {
-        method: 'POST',
-        headers,
-        credentials: 'same-origin'
-      });
-      if (!pullResp.ok) {
-        const errBody = (await pullResp.json().catch(() => ({}))) as { error?: string };
-        return {
-          success: false,
-          mergedProducts: compressedLocal.products,
-          newlyDeletedIds: [],
-          clearedLocalDeletedIds: [],
-          pushedCount: 0,
-          deletedPushedCount: 0,
-          pulledCount: 0,
-          syncedAt,
-          error: formatSupabaseSyncError(errBody.error || `HTTP ${pullResp.status}`, true)
-        };
-      }
-      const pullData = (await pullResp.json()) as { rows?: Record<string, unknown>[] };
-      const remoteRows = Array.isArray(pullData.rows) ? pullData.rows : [];
-      detectSchemaFlavorFromRows(remoteRows);
-
-      const merged = mergeLocalAndSupabaseProducts({
-        localProducts: compressedLocal.products,
-        remoteRows,
-        localDeletedMap: params.localDeletedMap
-      });
-
-      const recordsToPush = [
-        ...merged.productsToPush.map((p) => ({
-          product: p,
-          deleted: false,
-          updatedAtMs: Number(p.updatedAt) || Date.now()
-        })),
-        ...merged.deletedToPush.map((d) => ({
-          product: d,
-          deleted: true,
-          updatedAtMs: d.deletedAt || Date.now()
-        }))
-      ];
-
-      if (recordsToPush.length > 0) {
-        const pushResp = await fetch('/api/supabase/products/push', {
-          method: 'POST',
-          headers,
-          credentials: 'same-origin',
-          body: JSON.stringify({ records: recordsToPush })
-        });
-        if (!pushResp.ok) {
-          const errBody = (await pushResp.json().catch(() => ({}))) as { error?: string };
-          return {
-            success: false,
-            mergedProducts: merged.mergedProducts,
-            newlyDeletedIds: merged.newlyDeletedIds,
-            clearedLocalDeletedIds: merged.clearedLocalDeletedIds,
-            pushedCount: 0,
-            deletedPushedCount: 0,
-            pulledCount: remoteRows.length,
-            syncedAt,
-            error: formatSupabaseSyncError(errBody.error || `HTTP ${pushResp.status}`, true)
-          };
-        }
-      }
-
-      return {
-        success: true,
-        mergedProducts: merged.mergedProducts,
-        newlyDeletedIds: merged.newlyDeletedIds,
-        clearedLocalDeletedIds: merged.clearedLocalDeletedIds,
-        pushedCount: merged.productsToPush.length,
-        deletedPushedCount: merged.deletedToPush.length,
-        pulledCount: remoteRows.length,
-        syncedAt
-      };
-    } catch (err) {
+  // 2. Pull existing rows directly from Supabase `kadi_products`
+  let remoteData: unknown[] | null = null;
+  try {
+    const res = await client.from(SUPABASE_PRODUCTS_TABLE).select('*');
+    if (res.error) {
       return {
         success: false,
         mergedProducts: compressedLocal.products,
@@ -842,17 +1047,11 @@ export async function syncProductsWithSupabase(params: {
         deletedPushedCount: 0,
         pulledCount: 0,
         syncedAt,
-        error: formatSupabaseSyncError(err, true)
+        error: formatSupabaseSyncError(res.error.message || res.error.code, true)
       };
     }
-  }
-
-  // Fallback direct path only if caller explicitly provided client env config
-  const { data: remoteData, error: pullError } = await client
-    .from(SUPABASE_PRODUCTS_TABLE)
-    .select('*');
-
-  if (pullError) {
+    remoteData = res.data;
+  } catch (err) {
     return {
       success: false,
       mergedProducts: compressedLocal.products,
@@ -862,7 +1061,7 @@ export async function syncProductsWithSupabase(params: {
       deletedPushedCount: 0,
       pulledCount: 0,
       syncedAt,
-      error: formatSupabaseSyncError(pullError.message || pullError.code, true)
+      error: formatSupabaseSyncError(err, true)
     };
   }
 
@@ -871,18 +1070,27 @@ export async function syncProductsWithSupabase(params: {
     : [];
   detectSchemaFlavorFromRows(remoteRows);
 
+  // 3. Merge offline-first local state + deletion tombstones with remote rows
   const merged = mergeLocalAndSupabaseProducts({
     localProducts: compressedLocal.products,
     remoteRows,
     localDeletedMap: params.localDeletedMap
   });
 
+  // Also ensure any pending offline product IDs are pushed even if timestamps match
+  const pendingIds = new Set(loadSupabasePendingSyncIds());
+  const pushIdSet = new Set(merged.productsToPush.map((p) => p.id));
+  const extraPendingProducts = merged.mergedProducts.filter(
+    (p) => pendingIds.has(p.id) && !pushIdSet.has(p.id)
+  );
+  const allProductsToPush = [...merged.productsToPush, ...extraPendingProducts];
+
   const recordsToPush: Array<{
     product: Partial<Product> & { id: string };
     deleted: boolean;
     updatedAtMs: number;
   }> = [
-    ...merged.productsToPush.map((p) => ({
+    ...allProductsToPush.map((p) => ({
       product: p,
       deleted: false,
       updatedAtMs: Number(p.updatedAt) || Date.now()
@@ -894,11 +1102,15 @@ export async function syncProductsWithSupabase(params: {
     }))
   ];
 
+  // 4. Push merged & queued offline writes to Supabase `kadi_products`
   const CHUNK_SIZE = 40;
   for (let i = 0; i < recordsToPush.length; i += CHUNK_SIZE) {
     const chunk = recordsToPush.slice(i, i + CHUNK_SIZE);
     const pushRes = await adaptiveUpsertChunk(client, chunk);
     if (!pushRes.ok) {
+      enqueueSupabasePendingSyncIds(
+        recordsToPush.slice(i).filter((r) => !r.deleted).map((r) => r.product.id)
+      );
       return {
         success: false,
         mergedProducts: merged.mergedProducts,
@@ -913,12 +1125,15 @@ export async function syncProductsWithSupabase(params: {
     }
   }
 
+  // Clear pending IDs that succeeded
+  saveSupabasePendingSyncIds([]);
+
   return {
     success: true,
     mergedProducts: merged.mergedProducts,
     newlyDeletedIds: merged.newlyDeletedIds,
     clearedLocalDeletedIds: merged.clearedLocalDeletedIds,
-    pushedCount: merged.productsToPush.length,
+    pushedCount: allProductsToPush.length,
     deletedPushedCount: merged.deletedToPush.length,
     pulledCount: remoteRows.length,
     syncedAt

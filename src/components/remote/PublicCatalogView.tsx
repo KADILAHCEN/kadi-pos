@@ -13,13 +13,12 @@ import {
   openExternalLinkSafely
 } from '../../utils/remoteCatalog';
 import {
+  DEFAULT_PUBLIC_CATALOG_ID,
   PUBLISHED_WEB_CATALOG_CHANGED_EVENT,
-  REMOTE_CATALOG_BROADCAST_CHANNEL
+  REMOTE_CATALOG_BROADCAST_CHANNEL,
+  fetchLiveStorefrontFromSupabase
 } from '../../utils/webPublishSync';
-import {
-  fetchPublicStorefrontCatalog,
-  subscribePublicStorefrontCatalog
-} from '../../website/catalogService';
+import { SUPABASE_AUTO_SYNC_INTERVAL_MS } from '../../utils/supabaseSync';
 import { StorefrontCatalog } from '../../website/types';
 import { playSound } from '../../utils/audio';
 import {
@@ -78,7 +77,12 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     const refreshFromCloud = () => {
       const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
       const requestedStore = params?.get('storeId') || params?.get('store') || null;
-      void fetchPublicStorefrontCatalog(requestedStore)
+      void fetchLiveStorefrontFromSupabase({
+        catalogId: requestedStore || DEFAULT_PUBLIC_CATALOG_ID,
+        categories,
+        settings,
+        currencySymbol: ctxCurrency
+      })
         .then((cat) => {
           if (cat) setLiveCloudCatalog(cat);
         })
@@ -100,43 +104,40 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       window.removeEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, refreshFromCloud);
       bc?.close();
     };
-  }, []);
+  }, [categories, settings, ctxCurrency]);
 
-  // Subscribe strictly to Firestore published products (`products` where `published == true` + `public_catalog` header)
+  // Fetch and poll directly from Supabase `kadi_products` (offline-first fallback to PosContext/hash)
   useEffect(() => {
     let active = true;
-    let unsub: (() => void) | null = null;
     const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const requestedStore = params?.get('storeId') || params?.get('store') || null;
 
-    void fetchPublicStorefrontCatalog(requestedStore)
-      .then((cat) => {
-        if (!active || !cat) return;
-        setLiveCloudCatalog(cat);
-        if (cat.catalogId) {
-          unsub = subscribePublicStorefrontCatalog(
-            cat.catalogId,
-            (updated) => {
-              if (!active) return;
-              if (updated && updated.isPublished) {
-                setLiveCloudCatalog(updated);
-              }
-            },
-            () => {
-              // ignore live subscription error on public offline view
-            }
-          );
-        }
+    const loadRemote = () => {
+      void fetchLiveStorefrontFromSupabase({
+        catalogId: requestedStore || DEFAULT_PUBLIC_CATALOG_ID,
+        categories,
+        settings,
+        currencySymbol: ctxCurrency
       })
-      .catch(() => {
-        // fallback cleanly to hash payload if link contains #cat=
-      });
+        .then((cat) => {
+          if (active && cat) setLiveCloudCatalog(cat);
+        })
+        .catch(() => {
+          // fallback cleanly to PosContext or #cat= hash payload
+        });
+    };
+
+    loadRemote();
+    const intervalId = window.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      loadRemote();
+    }, SUPABASE_AUTO_SYNC_INTERVAL_MS);
 
     return () => {
       active = false;
-      unsub?.();
+      window.clearInterval(intervalId);
     };
-  }, []);
+  }, [categories, settings, ctxCurrency]);
 
   const externalPayload = hashCatalog;
 
