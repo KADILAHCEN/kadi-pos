@@ -227,17 +227,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
     try {
       setIsProcessingImage(true);
-      const dataUrl = await compressImageFile(
-        file,
-        MAX_PRODUCT_IMAGE_DIM,
-        MAX_PRODUCT_IMAGE_DIM,
-        0.65,
-        MAX_PRODUCT_IMAGE_BYTES
-      );
-      setCustomCapturedImage(dataUrl);
-      setSelectedImage(dataUrl);
-      setRepType('image');
-      playSound('beep');
+   const dataUrl = await uploadImageToCloudinary(file);
     } catch (err) {
       console.error('Error compressing mobile image:', err);
       setImageUploadError(
