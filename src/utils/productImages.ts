@@ -40,11 +40,12 @@ export function normalizeProductImageSrc(src?: string | null): string | undefine
   return resolved ? resolved : undefined;
 }
 
-export function isValidProductImageSrc(src?: string | null): boolean {
+export function isValidProductImageSrc(src?: string | null) {
   const resolved = resolveProductImageUrl(src);
   if (!resolved) return false;
+  // بلوكي base64 - هو اللي كيعمر Quota
+  if (resolved.startsWith('data:image/')) return false;
   return (
-    resolved.startsWith('data:image/') ||
     resolved.startsWith('https://') ||
     resolved.startsWith('http://') ||
     resolved.startsWith('blob:') ||
@@ -52,7 +53,6 @@ export function isValidProductImageSrc(src?: string | null): boolean {
     resolved.startsWith('assets/')
   );
 }
-
 export function getProductImageFingerprint(src?: string | null): string {
   const resolved = resolveProductImageUrl(src);
   if (!resolved) return '';
