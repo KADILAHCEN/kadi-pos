@@ -200,6 +200,8 @@ import {
   auth,
   consumeGoogleRedirectOutcome,
   ensureFirebaseAuthSession,
+  isAnonymousAuthDisabledError,
+  isAnonymousAuthUnavailable,
   signInAnonymouslyForSync,
   signInWithGoogleForFirestore,
   signOutFromFirestore
@@ -2418,7 +2420,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ? getMemoryCachedProductImage(undefined, rawNormalizedImage) || rawNormalizedImage
       : undefined;
     const initialRemoteUrl =
-      productData.imageUrl && /^https?:\/\//i.test(productData.imageUrl)
+      productData.image_url && /^https?:\/\//i.test(productData.image_url)
+        ? productData.image_url
+        : productData.imageUrl && /^https?:\/\//i.test(productData.imageUrl)
         ? productData.imageUrl
         : cachedImmediateImage && /^https?:\/\//i.test(cachedImmediateImage)
         ? cachedImmediateImage
@@ -2432,8 +2436,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       stock: validation.sanitized.stock,
       lowStockThreshold: validation.sanitized.lowStockThreshold,
       unitType: validation.sanitized.unitType,
-      image: cachedImmediateImage,
-      ...(initialRemoteUrl ? { imageUrl: initialRemoteUrl } : {}),
+      image: initialRemoteUrl || cachedImmediateImage,
+      ...(initialRemoteUrl ? { imageUrl: initialRemoteUrl, image_url: initialRemoteUrl } : {}),
       id: `prod-${nowTs}`,
       updatedAt: nowTs
     };
@@ -2501,14 +2505,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const latestProd =
       latestProductsRef.current.find((p) => p.id === localRes.product!.id) || localRes.product;
-    const syncedDisplayImg = pushRes.imageBase64 || pushRes.imageUrl;
+    const syncedDisplayImg = pushRes.imageUrl || pushRes.imageBase64;
     return {
       success: true,
       product: syncedDisplayImg
         ? {
             ...latestProd,
             ...(pushRes.imageBase64 ? { imageBase64: pushRes.imageBase64 } : {}),
-            ...(pushRes.imageUrl ? { imageUrl: pushRes.imageUrl } : {}),
+            ...(pushRes.imageUrl ? { imageUrl: pushRes.imageUrl, image_url: pushRes.imageUrl } : {}),
             image: syncedDisplayImg
           }
         : latestProd,
@@ -2568,8 +2572,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const nextImageUrlPatch = hasExplicitImageField
       ? normalizedUpdatedImage && /^https?:\/\//i.test(normalizedUpdatedImage)
-        ? { imageUrl: normalizedUpdatedImage }
-        : { imageUrl: undefined }
+        ? { imageUrl: normalizedUpdatedImage, image_url: normalizedUpdatedImage, imageBase64: undefined }
+        : { imageUrl: undefined, image_url: undefined }
       : {};
 
     let updatedProductForFirestore: Product | null = null;
@@ -2669,7 +2673,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     const latestProd = latestProductsRef.current.find((p) => p.id === id) || updatedProd;
-    const syncedDisplayImg = pushRes.imageBase64 || pushRes.imageUrl;
+    const syncedDisplayImg = pushRes.imageUrl || pushRes.imageBase64;
     return {
       success: true,
       cloudSynced: true,
@@ -2677,7 +2681,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ? {
             ...latestProd,
             ...(pushRes.imageBase64 ? { imageBase64: pushRes.imageBase64 } : {}),
-            ...(pushRes.imageUrl ? { imageUrl: pushRes.imageUrl } : {}),
+            ...(pushRes.imageUrl ? { imageUrl: pushRes.imageUrl, image_url: pushRes.imageUrl } : {}),
             image: syncedDisplayImg
           }
         : latestProd
@@ -10649,8 +10653,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setPendingProductSyncCount(loadPendingProductSyncIds().length);
         return { cloudSynced: false, error: 'unavailable: لا يوجد اتصال بالإنترنت — تم الحفظ محلياً فقط' };
       }
+      const currentAuthUser = auth.currentUser;
+      if (!currentAuthUser && (!cloudSyncEnabledRef.current || isAnonymousAuthUnavailable())) {
+        enqueuePendingProductSyncId(product.id);
+        setPendingProductSyncCount(loadPendingProductSyncIds().length);
+        return {
+          cloudSynced: false,
+          error: 'auth/requires-google: يرجى تسجيل الدخول بحساب Google لتفعيل المزامنة السحابية'
+        };
+      }
       try {
-        const user = auth.currentUser || (await ensureFirebaseAuthSession());
+        const user = currentAuthUser || (await ensureFirebaseAuthSession());
         const targetStoreId =
           activeStoreDocIdRef.current && isValidStoreDocIdString(activeStoreDocIdRef.current)
             ? activeStoreDocIdRef.current
@@ -10665,7 +10678,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           timeoutMs: 10_000
         });
         setPendingProductSyncCount(loadPendingProductSyncIds().length);
-        const resolvedCloudImg = res.imageBase64 || res.imageUrl;
+        const resolvedCloudImg = res.imageUrl || res.imageBase64;
         if (resolvedCloudImg) {
           setProducts((prev) => {
             let modified = false;
@@ -10674,7 +10687,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               if (
                 p.image === resolvedCloudImg &&
                 (!res.imageBase64 || p.imageBase64 === res.imageBase64) &&
-                (!res.imageUrl || p.imageUrl === res.imageUrl)
+                (!res.imageUrl || (p.imageUrl === res.imageUrl && p.image_url === res.imageUrl))
               ) {
                 return p;
               }
@@ -10682,7 +10695,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               const updatedP: Product = {
                 ...p,
                 ...(res.imageBase64 ? { imageBase64: res.imageBase64 } : {}),
-                ...(res.imageUrl ? { imageUrl: res.imageUrl } : {}),
+                ...(res.imageUrl ? { imageUrl: res.imageUrl, image_url: res.imageUrl } : {}),
                 image: resolvedCloudImg
               };
               prevItemSigsRef.current.products.set(
@@ -10702,7 +10715,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setCloudSyncError(null);
         return { cloudSynced: true, imageBase64: res.imageBase64, imageUrl: res.imageUrl };
       } catch (err) {
-        console.error('Firebase product save error:', err);
+        if (isAnonymousAuthDisabledError(err)) {
+          console.warn('Firebase product save deferred (anonymous auth disabled):', formatRealFirebaseError(err));
+        } else {
+          console.error('Firebase product save error:', err);
+        }
         enqueuePendingProductSyncId(product.id);
         setPendingProductSyncCount(loadPendingProductSyncIds().length);
         const realErr = formatRealFirebaseError(err);
@@ -10725,8 +10742,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           error: 'unavailable: لا يوجد اتصال بالإنترنت'
         };
       }
+      const currentAuthUser = auth.currentUser;
+      if (!currentAuthUser && (!cloudSyncEnabledRef.current || isAnonymousAuthUnavailable())) {
+        prods.forEach((p) => enqueuePendingProductSyncId(p.id));
+        setPendingProductSyncCount(loadPendingProductSyncIds().length);
+        return {
+          cloudSynced: false,
+          savedCount: 0,
+          error: 'auth/requires-google: يرجى تسجيل الدخول بحساب Google لتفعيل المزامنة السحابية'
+        };
+      }
       try {
-        const user = auth.currentUser || (await ensureFirebaseAuthSession());
+        const user = currentAuthUser || (await ensureFirebaseAuthSession());
         const targetStoreId =
           activeStoreDocIdRef.current && isValidStoreDocIdString(activeStoreDocIdRef.current)
             ? activeStoreDocIdRef.current
@@ -10749,7 +10776,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               modified = true;
               const updatedP: Product = {
                 ...p,
-                ...(img.startsWith('data:image/') ? { imageBase64: img } : { imageUrl: img }),
+                ...(img.startsWith('data:image/')
+                  ? { imageBase64: img }
+                  : { imageUrl: img, image_url: img }),
                 image: img
               };
               prevItemSigsRef.current.products.set(
@@ -10769,7 +10798,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setCloudSyncError(null);
         return { cloudSynced: true, savedCount: res.savedCount };
       } catch (err) {
-        console.error('Firebase batch product save error:', err);
+        if (isAnonymousAuthDisabledError(err)) {
+          console.warn('Firebase batch product save deferred (anonymous auth disabled):', formatRealFirebaseError(err));
+        } else {
+          console.error('Firebase batch product save error:', err);
+        }
         prods.forEach((p) => enqueuePendingProductSyncId(p.id));
         setPendingProductSyncCount(loadPendingProductSyncIds().length);
         const realErr = formatRealFirebaseError(err);
@@ -10825,10 +10858,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       // Update local image vault from Firestore product photos when newer/present
       const vaultEntries = combinedList
-        .filter((p) => Boolean(p && p.id && (p.imageBase64 || p.imageUrl || p.image)))
+        .filter((p) => Boolean(p && p.id && (p.image_url || p.imageUrl || p.imageBase64 || p.image)))
         .map((p) => ({
           productId: p.id,
-          image: p.imageBase64 || p.imageUrl || p.image,
+          image: p.image_url || p.imageUrl || p.imageBase64 || p.image,
           updatedAt: p.updatedAt || Date.now()
         }));
       if (vaultEntries.length > 0) {
@@ -10843,7 +10876,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
 
       const hydrated = hydrateProductsWithImageVault(combinedList, productImagesVaultRef.current).map(
-        (p) => ((p.imageBase64 || p.imageUrl) && !p.image ? { ...p, image: p.imageBase64 || p.imageUrl } : p)
+        (p) =>
+          (p.image_url || p.imageUrl || p.imageBase64) && !p.image
+            ? { ...p, image: p.image_url || p.imageUrl || p.imageBase64 }
+            : p
       );
       const nextSig = JSON.stringify(
         hydrated.map(

@@ -58,6 +58,7 @@ export interface Product {
   image?: string;
   imageBase64?: string;
   imageUrl?: string;
+  image_url?: string;
   color?: string;
   taxExempt?: boolean;
   hasVariants?: boolean;
@@ -541,6 +542,7 @@ export interface StoreSettings {
   simpleCashierMode?: boolean;
   // Optional Cloud Backup / Sync Mode (OFF by default — Offline-First 100%)
   cloudSyncEnabled?: boolean;
+  cloudinaryCloudName?: string;
   updatedAt?: number;
 }
 

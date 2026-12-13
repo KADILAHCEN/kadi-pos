@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createSecurityRouter } from './server/securityRouter.ts';
+import { createCloudinaryRouter } from './server/cloudinaryRouter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -178,6 +179,7 @@ async function startServer() {
   }
   const { router: securityRouter } = createSecurityRouter();
   app.use('/api', securityRouter);
+  app.use('/api', createCloudinaryRouter());
   app.use('/api/ai', aiOriginGuard, aiRateLimiter);
 
   app.post('/api/ai/analyze', async (req, res) => {

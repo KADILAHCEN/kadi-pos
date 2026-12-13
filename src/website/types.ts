@@ -11,12 +11,14 @@ export interface StorefrontProduct {
   id: string;
   name: string;
   nameEn?: string;
+  barcode?: string;
   categoryId: string;
   price: number;
   stock: number;
   unitType: StorefrontUnitType;
   imageBase64?: string;
   imageUrl?: string;
+  image_url?: string;
   image?: string;
   color?: string;
   variants?: StorefrontVariant[];

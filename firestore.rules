@@ -197,6 +197,7 @@ service cloud.firestore {
           'unitType',
           'imageBase64',
           'imageUrl',
+          'image_url',
           'image',
           'color',
           'taxExempt',
@@ -241,6 +242,7 @@ service cloud.firestore {
         && data.unitType in ['piece', 'kg', 'gram', 'liter', 'box']
         && (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() < 307200 && (data.imageBase64 == '' || data.imageBase64.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && !data.imageUrl.matches('^data:.*')))
+        && (!('image_url' in data) || (data.image_url is string && data.image_url.size() <= 2048 && !data.image_url.matches('^data:.*')))
         && (!('image' in data) || (data.image is string && data.image.size() <= 2048 && !data.image.matches('^data:.*')))
         && (!('color' in data) || (data.color is string && data.color.size() <= 32))
         && (!('taxExempt' in data) || data.taxExempt is bool)
@@ -282,12 +284,14 @@ service cloud.firestore {
           'id',
           'name',
           'nameEn',
+          'barcode',
           'categoryId',
           'price',
           'stock',
           'unitType',
           'imageBase64',
           'imageUrl',
+          'image_url',
           'image',
           'color',
           'variants',
@@ -303,6 +307,7 @@ service cloud.firestore {
         && data.name.size() > 0
         && data.name.size() <= 160
         && (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 160))
+        && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 80))
         && data.categoryId is string
         && data.categoryId.size() > 0
         && data.categoryId.size() <= 128
@@ -313,6 +318,7 @@ service cloud.firestore {
         && data.unitType in ['piece', 'kg', 'gram', 'liter', 'box']
         && (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() < 307200 && (data.imageBase64 == '' || data.imageBase64.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && !data.imageUrl.matches('^data:.*')))
+        && (!('image_url' in data) || (data.image_url is string && data.image_url.size() <= 2048 && !data.image_url.matches('^data:.*')))
         && (!('image' in data) || (data.image is string && data.image.size() <= 2048 && !data.image.matches('^data:.*')))
         && (!('color' in data) || (data.color is string && data.color.size() <= 32))
         && (!('variants' in data) || (data.variants is list && data.variants.size() <= 20 && (data.variants.size() == 0 || data.variants[0] is map)))
@@ -525,8 +531,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).addedKeys().hasOnly([
           'nameEn',
+          'barcode',
           'imageBase64',
           'imageUrl',
+          'image_url',
           'image',
           'color',
           'variants',
@@ -536,12 +544,14 @@ service cloud.firestore {
         && incoming().diff(existing()).changedKeys().hasOnly([
           'name',
           'nameEn',
+          'barcode',
           'categoryId',
           'price',
           'stock',
           'unitType',
           'imageBase64',
           'imageUrl',
+          'image_url',
           'image',
           'color',
           'variants',
@@ -731,6 +741,7 @@ service cloud.firestore {
             'unitType',
             'imageBase64',
             'imageUrl',
+            'image_url',
             'image',
             'color',
             'taxExempt',
@@ -867,12 +878,14 @@ service cloud.firestore {
           'id',
           'name',
           'nameEn',
+          'barcode',
           'categoryId',
           'price',
           'stock',
           'unitType',
           'imageBase64',
           'imageUrl',
+          'image_url',
           'image',
           'color',
           'variants',
@@ -887,6 +900,7 @@ service cloud.firestore {
         && data.name.size() > 0
         && data.name.size() <= 160
         && (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 160))
+        && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 80))
         && data.categoryId is string
         && data.categoryId.size() > 0
         && data.categoryId.size() <= 128
@@ -897,6 +911,7 @@ service cloud.firestore {
         && data.unitType in ['piece', 'kg', 'gram', 'liter', 'box']
         && (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() < 307200 && (data.imageBase64 == '' || data.imageBase64.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && !data.imageUrl.matches('^data:.*')))
+        && (!('image_url' in data) || (data.image_url is string && data.image_url.size() <= 2048 && !data.image_url.matches('^data:.*')))
         && (!('image' in data) || (data.image is string && data.image.size() <= 2048 && !data.image.matches('^data:.*')))
         && (!('color' in data) || (data.color is string && data.color.size() <= 32))
         && (!('variants' in data) || (data.variants is list && data.variants.size() <= 20 && (data.variants.size() == 0 || data.variants[0] is map)))
@@ -1019,7 +1034,7 @@ service cloud.firestore {
       allow delete: if canWritePublicStore(storeId)
         && isValidId(storeId);
 
-      // Single-product documents published one-by-one with compressed <300KB imageBase64 in Firestore
+      // Single-product documents published one-by-one with Cloudinary image_url or compressed <300KB imageBase64
       match /products/{productId} {
         allow get: if isValidId(storeId) && isValidId(productId);
 
@@ -1050,12 +1065,14 @@ service cloud.firestore {
             'id',
             'name',
             'nameEn',
+            'barcode',
             'categoryId',
             'price',
             'stock',
             'unitType',
             'imageBase64',
             'imageUrl',
+            'image_url',
             'image',
             'color',
             'variants',
@@ -1068,12 +1085,14 @@ service cloud.firestore {
           && incoming().diff(existing()).changedKeys().hasOnly([
             'name',
             'nameEn',
+            'barcode',
             'categoryId',
             'price',
             'stock',
             'unitType',
             'imageBase64',
             'imageUrl',
+            'image_url',
             'image',
             'color',
             'variants',

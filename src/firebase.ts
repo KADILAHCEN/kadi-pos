@@ -1,11 +1,16 @@
 import { getApps, initializeApp, FirebaseApp } from 'firebase/app';
 import {
+  Auth,
   browserLocalPersistence,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
-  setPersistence,
+  indexedDBLocalPersistence,
+  initializeAuth,
   signInAnonymously,
+  signInWithPopup,
   signInWithRedirect,
   signOut,
   User,
@@ -46,10 +51,26 @@ function createFirestoreClient(firebaseApp: FirebaseApp): Firestore {
   }
 }
 
+function createAuthClient(firebaseApp: FirebaseApp): Auth {
+  // Initialize Auth without global popupRedirectResolver so Firebase Auth does NOT
+  // proactively open https://<authDomain>/__/auth/iframe at startup (which triggers
+  // auth/network-request-failed in restricted iframes or offline sessions).
+  try {
+    return initializeAuth(firebaseApp, {
+      persistence: [
+        indexedDBLocalPersistence,
+        browserLocalPersistence,
+        browserSessionPersistence
+      ]
+    });
+  } catch {
+    return getAuth(firebaseApp);
+  }
+}
+
 export const app = getFirebaseApp();
 export const db = createFirestoreClient(app);
-export const auth = getAuth(app);
-void setPersistence(auth, browserLocalPersistence).catch(() => {});
+export const auth = createAuthClient(app);
 export const activeFirebaseConfig = firebaseConfig;
 
 export const REQUIRED_FIREBASE_AUTH_DOMAIN = 'kadi-pos.firebaseapp.com';
@@ -119,10 +140,17 @@ export function normalizeGoogleAuthError(err: unknown): Error {
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     return new Error('auth/popup-closed-by-user');
   }
+  if (code === 'auth/network-request-failed' || combined.includes('network-request-failed')) {
+    const friendly = new Error(
+      'auth/network-request-failed: تعذر الاتصال بخدمة مصادقة Google. تحقق من الاتصال بالإنترنت أو اسمح بالنوافذ المنبثقة لهذا الموقع.'
+    ) as Error & { code?: string };
+    friendly.code = 'auth/network-request-failed';
+    return friendly;
+  }
   return err instanceof Error ? err : new Error(msg);
 }
 
-function markGoogleRedirectPending(pending: boolean): void {
+export function markGoogleRedirectPending(pending: boolean): void {
   if (typeof window === 'undefined') return;
   try {
     if (pending) {
@@ -148,15 +176,47 @@ function consumeGoogleRedirectPendingFlag(): boolean {
   }
 }
 
-export async function signInWithGoogleForFirestore(): Promise<User | null> {
+function shouldFallbackToRedirect(err: unknown): boolean {
+  const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+  const msg = String(err instanceof Error ? err.message : err || '').toLowerCase();
+  return (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    msg.includes('popup-blocked') ||
+    msg.includes('operation-not-supported-in-this-environment')
+  );
+}
+
+export async function signInWithGoogleCredential(
+  provider: GoogleAuthProvider = syncGoogleProvider
+): Promise<{ user: User | null; credential: UserCredential | null; redirected: boolean }> {
+  // Prefer signInWithPopup on standard browsers/iframes because redirect domains in preview
+  // environments are not auto-registered and __/auth/iframe redirect probes can fail.
+  if (!isCapacitorNativeOrWebView()) {
+    try {
+      const credential = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
+      markGoogleRedirectPending(false);
+      return { user: credential.user, credential, redirected: false };
+    } catch (popupErr) {
+      if (!shouldFallbackToRedirect(popupErr)) {
+        throw normalizeGoogleAuthError(popupErr);
+      }
+    }
+  }
+
   try {
     markGoogleRedirectPending(true);
-    await signInWithRedirect(auth, syncGoogleProvider);
-    return null;
+    await signInWithRedirect(auth, provider, browserPopupRedirectResolver);
+    return { user: null, credential: null, redirected: true };
   } catch (err) {
     markGoogleRedirectPending(false);
     throw normalizeGoogleAuthError(err);
   }
+}
+
+export async function signInWithGoogleForFirestore(): Promise<User | null> {
+  const res = await signInWithGoogleCredential(syncGoogleProvider);
+  return res.user;
 }
 
 export interface GoogleRedirectOutcome {
@@ -171,36 +231,43 @@ let pendingRedirectOutcomePromise: Promise<GoogleRedirectOutcome> | null = null;
 export function consumeGoogleRedirectOutcome(): Promise<GoogleRedirectOutcome> {
   if (!pendingRedirectOutcomePromise) {
     const wasRedirectAttempt = consumeGoogleRedirectPendingFlag();
-    pendingRedirectOutcomePromise = getRedirectResult(auth)
-      .then((result) => {
-        const user = result?.user || (wasRedirectAttempt ? auth.currentUser : null);
-        if (wasRedirectAttempt && !user) {
-          return {
-            user: null,
-            credential: null,
-            wasRedirectAttempt: true,
-            error: new Error('GOOGLE_REDIRECT_INCOMPLETE')
-          };
-        }
-        return {
-          user: user || null,
-          credential: result ?? null,
-          wasRedirectAttempt,
-          error: null
-        };
-      })
-      .catch((err) => ({
-        user: null,
+    if (!wasRedirectAttempt) {
+      // Only query getRedirectResult when our app actually initiated a redirect;
+      // otherwise Firebase Auth opens a hidden __/auth/iframe that can fail with auth/network-request-failed.
+      pendingRedirectOutcomePromise = Promise.resolve({
+        user: auth.currentUser || null,
         credential: null,
-        wasRedirectAttempt,
-        error: normalizeGoogleAuthError(err)
-      }));
+        wasRedirectAttempt: false,
+        error: null
+      });
+    } else {
+      pendingRedirectOutcomePromise = getRedirectResult(auth, browserPopupRedirectResolver)
+        .then((result) => {
+          const user = result?.user || auth.currentUser || null;
+          if (!user) {
+            return {
+              user: null,
+              credential: null,
+              wasRedirectAttempt: true,
+              error: new Error('GOOGLE_REDIRECT_INCOMPLETE')
+            };
+          }
+          return {
+            user,
+            credential: result ?? null,
+            wasRedirectAttempt: true,
+            error: null
+          };
+        })
+        .catch((err) => ({
+          user: null,
+          credential: null,
+          wasRedirectAttempt: true,
+          error: normalizeGoogleAuthError(err)
+        }));
+    }
   }
   return pendingRedirectOutcomePromise;
-}
-
-if (typeof window !== 'undefined') {
-  void consumeGoogleRedirectOutcome();
 }
 
 export async function consumeGoogleRedirectCredential(): Promise<UserCredential | null> {
@@ -213,9 +280,50 @@ export async function consumeGoogleRedirectResult(): Promise<User | null> {
   return outcome.user;
 }
 
+let anonymousAuthDisabled = false;
+
+export function isAnonymousAuthDisabledError(err: unknown): boolean {
+  const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+  const msg = String(err instanceof Error ? err.message : err || '').toLowerCase();
+  return (
+    code === 'auth/admin-restricted-operation' ||
+    code === 'auth/operation-not-allowed' ||
+    msg.includes('admin-restricted-operation') ||
+    msg.includes('operation-not-allowed')
+  );
+}
+
+export function isAnonymousAuthUnavailable(): boolean {
+  return anonymousAuthDisabled;
+}
+
+export function normalizeAnonymousAuthError(err: unknown): Error {
+  if (isAnonymousAuthDisabledError(err)) {
+    anonymousAuthDisabled = true;
+    const friendly = new Error(
+      'تسجيل الدخول المجهول (Anonymous) غير مفعّل في Firebase Console (auth/admin-restricted-operation). يرجى تسجيل الدخول بحساب Google، أو تفعيل Anonymous من Authentication > Sign-in method.'
+    ) as Error & { code?: string };
+    friendly.code = 'auth/admin-restricted-operation';
+    return friendly;
+  }
+  const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+  const msg = String(err instanceof Error ? err.message : err || '').toLowerCase();
+  if (code === 'auth/network-request-failed' || msg.includes('network-request-failed')) {
+    const friendly = new Error(
+      'auth/network-request-failed: تعذر الاتصال بخدمة المصادقة في Firebase. يرجى التحقق من الاتصال بالإنترنت.'
+    ) as Error & { code?: string };
+    friendly.code = 'auth/network-request-failed';
+    return friendly;
+  }
+  return err instanceof Error ? err : new Error(String(err || 'Anonymous sign-in failed'));
+}
+
 export async function signInAnonymouslyForSync(): Promise<User> {
   if (auth.currentUser) {
     return auth.currentUser;
+  }
+  if (anonymousAuthDisabled) {
+    throw normalizeAnonymousAuthError({ code: 'auth/admin-restricted-operation' });
   }
   try {
     const cred = await runWithTimeout(
@@ -225,8 +333,13 @@ export async function signInAnonymouslyForSync(): Promise<User> {
     );
     return cred.user;
   } catch (err) {
-    console.error('Firebase signInAnonymously error:', err);
-    throw err;
+    const normalized = normalizeAnonymousAuthError(err);
+    if (isAnonymousAuthDisabledError(err)) {
+      console.warn('Firebase anonymous auth is disabled in console (auth/admin-restricted-operation); Google sign-in required.');
+    } else {
+      console.warn('Firebase signInAnonymously warning:', normalized.message);
+    }
+    throw normalized;
   }
 }
 

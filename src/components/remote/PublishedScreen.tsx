@@ -1,18 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Product } from '../../types';
+import { SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
 import {
-  compressImageFile,
-  MAX_WEB_PRODUCT_IMAGE_BYTES,
-  MAX_WEB_PRODUCT_IMAGE_DIM,
-  SAFE_RASTER_IMAGE_ACCEPT
-} from '../../utils/imageUtils';
+  CloudinaryPublicConfig,
+  fetchCloudinaryConfig,
+  getCloudinaryEnvStatus,
+  uploadProductImageToCloudinary
+} from '../../utils/cloudinaryUpload';
 import { playSound } from '../../utils/audio';
 import {
   OFFICIAL_WEBSITE_URL,
   openExternalLinkSafely
 } from '../../utils/remoteCatalog';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Camera,
@@ -21,7 +23,6 @@ import {
   Eye,
   Globe,
   Loader2,
-  Package,
   RefreshCw,
   Trash2,
   Upload
@@ -48,7 +49,7 @@ export function PublishedScreen({
 }: PublishedScreenProps) {
   const {
     products,
-    publishedWebProductIds,
+    settings,
     liveWebsiteProducts,
     liveWebsiteCatalogSynced,
     isSyncingPublishedFromWeb,
@@ -56,8 +57,6 @@ export function PublishedScreen({
     currencySymbol,
     language,
     updateProductAndSync,
-    cloudSyncState,
-    isOnline,
     publishProductsToWeb,
     unpublishProductFromWeb
   } = usePos();
@@ -67,9 +66,30 @@ export function PublishedScreen({
   const [compressingProductId, setCompressingProductId] = useState<string | null>(null);
   const [pendingUnpublishProduct, setPendingUnpublishProduct] = useState<Product | null>(null);
   const [isUnpublishingProduct, setIsUnpublishingProduct] = useState(false);
+  const [cloudinaryConfig, setCloudinaryConfig] = useState<CloudinaryPublicConfig | null>(null);
+  const [cloudinaryConfigLoaded, setCloudinaryConfigLoaded] = useState(false);
 
   const [localToast, setLocalToast] = useState<{ ok: boolean; text: string } | null>(null);
   const localToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchCloudinaryConfig()
+      .then((cfg) => {
+        if (active) setCloudinaryConfig(cfg);
+      })
+      .finally(() => {
+        if (active) setCloudinaryConfigLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const cloudinaryEnvStatus = getCloudinaryEnvStatus({
+    cloudNameOverride: settings.cloudinaryCloudName,
+    serverConfig: cloudinaryConfig
+  });
 
   const notify = useCallback(
     (text: string, ok = true) => {
@@ -132,22 +152,31 @@ export function PublishedScreen({
     if (!file) return;
     setCompressingProductId(productId);
     try {
-      const compressed = await compressImageFile(
-        file,
-        MAX_WEB_PRODUCT_IMAGE_DIM,
-        MAX_WEB_PRODUCT_IMAGE_DIM,
-        0.68,
-        MAX_WEB_PRODUCT_IMAGE_BYTES
-      );
+      const existingProd =
+        productsById.get(productId) ||
+        publishedProductsList.find((p) => p.id === productId);
+      const uploaded = await uploadProductImageToCloudinary({
+        fileOrDataUrl: file,
+        barcode: existingProd?.barcode,
+        productId,
+        previousImageUrl:
+          existingProd?.image_url || existingProd?.imageUrl || existingProd?.image,
+        cloudNameOverride: settings.cloudinaryCloudName
+      });
+      const cloudinaryUrl = uploaded.image_url;
 
       let cloudErr: string | undefined;
       let productSavedOk = true;
       if (productsById.has(productId)) {
-        const syncRes = await updateProductAndSync(productId, { image: compressed });
+        const syncRes = await updateProductAndSync(productId, {
+          image: cloudinaryUrl,
+          imageUrl: cloudinaryUrl,
+          image_url: cloudinaryUrl
+        });
         productSavedOk = syncRes.cloudSynced;
         cloudErr = syncRes.error;
       }
-      onProductPhotoUpdated?.(productId, compressed);
+      onProductPhotoUpdated?.(productId, cloudinaryUrl);
 
       const mergedById = new Map<string, Product>();
       for (const wp of liveWebsiteProducts) {
@@ -160,7 +189,9 @@ export function PublishedScreen({
         p.id === productId
           ? {
               ...p,
-              image: compressed,
+              image: cloudinaryUrl,
+              imageUrl: cloudinaryUrl,
+              image_url: cloudinaryUrl,
               updatedAt: Date.now()
             }
           : p
@@ -175,8 +206,8 @@ export function PublishedScreen({
         playSound('error');
         notify(
           isAr
-            ? `فشل الحفظ السحابي للصورة في Firestore: ${cloudErr || res.error || 'خطأ غير معروف'}`
-            : `Cloud image save failed: ${cloudErr || res.error || 'Unknown error'}`,
+            ? `❌ فشل النشر: ${cloudErr || res.error || 'خطأ في Firestore'}`
+            : `❌ Publish failed: ${cloudErr || res.error || 'Firestore error'}`,
           false
         );
         return;
@@ -185,11 +216,18 @@ export function PublishedScreen({
       playSound('beep');
       notify(
         isAr
-          ? 'تم رفع الصورة الجديدة وتأكيد حفظها في Firestore والموقع!'
-          : 'New photo uploaded & verified in Firestore!'
+          ? `✅ تم النشر: رُفعت الصورة الجديدة (${uploaded.fileName}) إلى Cloudinary وحُفظت في image_url`
+          : `✅ Published: uploaded ${uploaded.fileName} to Cloudinary!`
       );
-    } catch {
-      notify(isAr ? 'تعذر معالجة الصورة المختارة' : 'Image compression failed', false);
+    } catch (err) {
+      playSound('error');
+      const errMsg = err instanceof Error ? err.message : '';
+      notify(
+        isAr
+          ? `❌ فشل النشر: ${errMsg || 'تعذر رفع الصورة إلى Cloudinary'}`
+          : `❌ Upload failed: ${errMsg || 'Cloudinary error'}`,
+        false
+      );
     } finally {
       setCompressingProductId((prev) => (prev === productId ? null : prev));
       if (e.target) e.target.value = '';
@@ -306,6 +344,19 @@ export function PublishedScreen({
         </div>
       </div>
 
+      {/* Clear Missing Cloudinary Env Error */}
+      {cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady && (
+        <div
+          role="alert"
+          className="px-3.5 py-2.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-start gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+          <span>
+            {isAr ? cloudinaryEnvStatus.errorMessageAr : cloudinaryEnvStatus.errorMessageEn}
+          </span>
+        </div>
+      )}
+
       {/* Standalone Toast (only when parent did not pass onNotify) */}
       {localToast && (
         <div
@@ -343,17 +394,20 @@ export function PublishedScreen({
                   className="flex items-center gap-2.5 min-w-0 w-full text-start cursor-pointer"
                 >
                   <div className="relative w-14 h-14 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
-                    {prod.image ? (
-                      <img
-                        src={prod.image}
-                        alt={prod.name}
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <Package className="w-5 h-5 text-stone-400" />
-                    )}
+                    <img
+                      src={(prod.image_url || prod.imageUrl || prod.image || prod.imageBase64 || '').trim() || '/no-image.png'}
+                      alt={prod.name}
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        if (!target.dataset.fallbackApplied) {
+                          target.dataset.fallbackApplied = '1';
+                          target.src = '/no-image.png';
+                        }
+                      }}
+                      className="w-full h-full object-cover"
+                    />
                     {isUploadingPhoto && (
                       <div className="absolute inset-0 bg-slate-950/60 flex items-center justify-center">
                         <Loader2 className="w-4 h-4 animate-spin text-orange-400" />

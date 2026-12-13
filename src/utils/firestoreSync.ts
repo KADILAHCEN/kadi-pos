@@ -277,6 +277,11 @@ export function formatFriendlySyncError(rawError: string | null | undefined, isA
       ? `انتهت مهلة الاتصال بـ Firestore (10 ثوانٍ)${detailSuffix}: ${rawShort}`
       : `Firestore request timed out (10s)${detailSuffix}: ${rawShort}`;
   }
+  if (lower.includes('network-request-failed')) {
+    return isAr
+      ? `تعذر الاتصال بخدمة مصادقة Firebase (auth/network-request-failed). تحقق من اتصال الإنترنت أو اسمح بالنوافذ المنبثقة لهذا النطاق.`
+      : `Firebase Auth network error (auth/network-request-failed). Check your internet connection or allow popups for this site.`;
+  }
   if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network')) {
     return isAr
       ? `تعذر الوصول إلى خادم Firestore${detailSuffix}: ${rawShort}`
@@ -320,6 +325,20 @@ export function formatFriendlySyncError(rawError: string | null | undefined, isA
   }
   if (lower.includes('popup-closed-by-user') || lower.includes('cancelled-popup-request')) {
     return isAr ? 'تم إغلاق نافذة تسجيل الدخول بـ Google قبل إكمال الربط.' : 'Google sign-in popup was closed.';
+  }
+  if (
+    lower.includes('admin-restricted-operation') ||
+    lower.includes('operation-not-allowed') ||
+    lower.includes('anonymous')
+  ) {
+    return isAr
+      ? 'تسجيل الدخول بدون حساب غير مفعّل في مشروع Firebase (auth/admin-restricted-operation). يرجى تسجيل الدخول بحساب Google للمزامنة، أو تفعيل موفر Anonymous في Firebase Console > Authentication > Sign-in method.'
+      : 'Guest/anonymous sign-in is disabled in Firebase Console (auth/admin-restricted-operation). Please sign in with Google, or enable the Anonymous provider in Firebase Console > Authentication > Sign-in method.';
+  }
+  if (lower.includes('requires-google')) {
+    return isAr
+      ? 'يرجى تسجيل الدخول بحساب Google للمزامنة السحابية مع Firestore.'
+      : 'Please sign in with Google to sync with Firestore.';
   }
   const pathHint = path ? ` (${path})` : '';
   return `${rawShort}${detailSuffix}${pathHint}`;
@@ -2325,11 +2344,15 @@ export function buildProductPlainFields(
 
   const finalUrl = isRemoteHttpUrl(resolvedImageSource)
     ? resolvedImageSource.trim().slice(0, 2048)
+    : isRemoteHttpUrl(product.image_url)
+    ? product.image_url.trim().slice(0, 2048)
     : isRemoteHttpUrl(product.imageUrl)
     ? product.imageUrl.trim().slice(0, 2048)
     : isRemoteHttpUrl(product.image)
     ? product.image.trim().slice(0, 2048)
     : '';
+
+  const effectiveBase64 = finalUrl ? '' : finalBase64;
 
   const sanitizedVariants = Array.isArray(product.variants)
     ? product.variants.slice(0, 50).map((v, idx) => ({
@@ -2384,8 +2407,9 @@ export function buildProductPlainFields(
     stock: safeNum(product.stock, 0),
     lowStockThreshold: safeNum(product.lowStockThreshold, 5),
     unitType: safeUnitType,
-    imageBase64: finalBase64,
+    imageBase64: effectiveBase64,
     imageUrl: finalUrl,
+    image_url: finalUrl,
     image: finalUrl,
     color: safeStr(product.color, 32),
     taxExempt: Boolean(product.taxExempt),
@@ -2422,13 +2446,15 @@ function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): 
     : undefined;
 
   const remoteImageUrl =
-    isRemoteHttpUrl(raw.imageUrl as string)
+    isRemoteHttpUrl(raw.image_url as string)
+      ? (raw.image_url as string).trim()
+      : isRemoteHttpUrl(raw.imageUrl as string)
       ? (raw.imageUrl as string).trim()
       : isRemoteHttpUrl(raw.image as string)
       ? (raw.image as string).trim()
       : undefined;
 
-  const displayImg = imageBase64 || remoteImageUrl;
+  const displayImg = remoteImageUrl || imageBase64;
 
   const updatedMs = Math.max(
     parseTimestampMillis(raw.updatedAt, 0),
@@ -2449,7 +2475,7 @@ function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): 
     lowStockThreshold: Math.max(0, Number(raw.lowStockThreshold) || 5),
     unitType,
     ...(imageBase64 ? { imageBase64 } : {}),
-    ...(remoteImageUrl ? { imageUrl: remoteImageUrl } : {}),
+    ...(remoteImageUrl ? { imageUrl: remoteImageUrl, image_url: remoteImageUrl } : {}),
     ...(displayImg ? { image: displayImg } : {}),
     ...(typeof raw.color === 'string' && raw.color ? { color: raw.color } : {}),
     ...(typeof raw.taxExempt === 'boolean' ? { taxExempt: raw.taxExempt } : {}),

@@ -1,0 +1,461 @@
+import {
+  MAX_CLOUDINARY_IMAGE_BYTES,
+  MAX_CLOUDINARY_IMAGE_DIM,
+  prepareImageForCloudinary800x800
+} from './imageUtils';
+
+export const DEFAULT_CLOUDINARY_UPLOAD_PRESET = 'kadi-pos-upload';
+export const DEFAULT_CLOUDINARY_FOLDER = 'kadi-pos';
+
+export interface CloudinaryPublicConfig {
+  configured: boolean;
+  hasCloudName: boolean;
+  cloudName: string;
+  uploadPreset: string;
+  folder: string;
+}
+
+export interface CloudinaryEnvStatus {
+  isReady: boolean;
+  cloudName: string;
+  uploadPreset: string;
+  folder: string;
+  mode: 'server-signed' | 'unsigned-preset';
+  missingVars: string[];
+  errorMessageAr: string;
+  errorMessageEn: string;
+}
+
+export interface UploadProductToCloudinaryParams {
+  fileOrDataUrl: File | Blob | string;
+  barcode?: string;
+  productId: string;
+  previousImageUrl?: string;
+  cloudNameOverride?: string;
+  uploadPresetOverride?: string;
+  folderOverride?: string;
+}
+
+export interface UploadProductToCloudinaryResult {
+  ok: true;
+  image_url: string;
+  previewDataUrl: string;
+  public_id: string;
+  fileName: string;
+  folder: string;
+  width: number;
+  height: number;
+  byteLength: number;
+  mode: 'server-signed' | 'unsigned-preset';
+}
+
+export function sanitizeCloudinaryPublicId(barcode?: string, productId?: string): string {
+  const cleanBarcode = String(barcode || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  if (cleanBarcode.length > 0) {
+    return cleanBarcode.slice(0, 80);
+  }
+  const cleanId = String(productId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  return (cleanId || `product_${Date.now()}`).slice(0, 80);
+}
+
+export function resolveCloudinaryFilename(barcode?: string, productId?: string): string {
+  return `${sanitizeCloudinaryPublicId(barcode, productId)}.png`;
+}
+
+export function sanitizeCloudinaryFolder(folder?: string): string {
+  const cleaned = String(folder || DEFAULT_CLOUDINARY_FOLDER)
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/[^a-zA-Z0-9_/-]/g, '');
+  return cleaned || DEFAULT_CLOUDINARY_FOLDER;
+}
+
+export function extractCloudinaryPublicIdFromUrl(imageUrl?: string): string {
+  const raw = String(imageUrl || '').trim();
+  if (!/^https?:\/\/res\.cloudinary\.com\//i.test(raw)) {
+    return '';
+  }
+  try {
+    const url = new URL(raw);
+    const uploadIdx = url.pathname.indexOf('/upload/');
+    if (uploadIdx === -1) return '';
+    let remainder = url.pathname.slice(uploadIdx + '/upload/'.length);
+    const parts = remainder.split('/').filter(Boolean);
+    while (parts.length > 1 && (/^v\d+$/.test(parts[0]) || parts[0].includes(','))) {
+      parts.shift();
+    }
+    remainder = parts.join('/');
+    return remainder.replace(/\.[a-z0-9]{2,5}$/i, '');
+  } catch {
+    return '';
+  }
+}
+
+export function getEnvCloudinaryConfig(): {
+  cloudName: string;
+  uploadPreset: string;
+  folder: string;
+} {
+  const viteEnv =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? (import.meta.env as Record<string, string | undefined>)
+      : {};
+  const cloudName = String(viteEnv.VITE_CLOUDINARY_CLOUD_NAME || '').trim();
+  const uploadPreset =
+    String(viteEnv.VITE_CLOUDINARY_UPLOAD_PRESET || '').trim() ||
+    DEFAULT_CLOUDINARY_UPLOAD_PRESET;
+  const folder = sanitizeCloudinaryFolder(
+    viteEnv.VITE_CLOUDINARY_FOLDER || DEFAULT_CLOUDINARY_FOLDER
+  );
+  return { cloudName, uploadPreset, folder };
+}
+
+export function getCloudinaryEnvStatus(params?: {
+  cloudNameOverride?: string;
+  uploadPresetOverride?: string;
+  folderOverride?: string;
+  serverConfig?: CloudinaryPublicConfig | null;
+}): CloudinaryEnvStatus {
+  const envCfg = getEnvCloudinaryConfig();
+  const cloudName = String(
+    params?.cloudNameOverride || params?.serverConfig?.cloudName || envCfg.cloudName || ''
+  ).trim();
+  const uploadPreset = String(
+    params?.uploadPresetOverride ||
+      params?.serverConfig?.uploadPreset ||
+      envCfg.uploadPreset ||
+      ''
+  ).trim();
+  const folder = sanitizeCloudinaryFolder(
+    params?.folderOverride || params?.serverConfig?.folder || envCfg.folder || ''
+  );
+
+  const missingVars: string[] = [];
+  if (!cloudName) {
+    missingVars.push('VITE_CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_CLOUD_NAME');
+  }
+  if (!uploadPreset) {
+    missingVars.push('CLOUDINARY_UPLOAD_PRESET');
+  }
+  if (!folder) {
+    missingVars.push('CLOUDINARY_FOLDER');
+  }
+
+  const isReady = missingVars.length === 0;
+  const mode: 'server-signed' | 'unsigned-preset' = params?.serverConfig?.configured
+    ? 'server-signed'
+    : 'unsigned-preset';
+
+  const errorMessageAr = isReady
+    ? ''
+    : `إعدادات Cloudinary مفقودة في البيئة (.env): ${missingVars.join(' / ')}. يرجى ضبطها وتفعيل Unsigned Upload Preset باسم "${uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET}".`;
+  const errorMessageEn = isReady
+    ? ''
+    : `Missing Cloudinary environment configuration (${missingVars.join(', ')}). Configure them in .env and ensure Unsigned Upload Preset "${uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET}" exists in Cloudinary.`;
+
+  return {
+    isReady,
+    cloudName,
+    uploadPreset,
+    folder,
+    mode,
+    missingVars,
+    errorMessageAr,
+    errorMessageEn
+  };
+}
+
+let cachedServerConfig: CloudinaryPublicConfig | null = null;
+
+export function clearCloudinaryConfigCache(): void {
+  cachedServerConfig = null;
+}
+
+export async function fetchCloudinaryConfig(force = false): Promise<CloudinaryPublicConfig> {
+  if (cachedServerConfig && !force && cachedServerConfig.cloudName) {
+    return cachedServerConfig;
+  }
+  const envCfg = getEnvCloudinaryConfig();
+  const fallback: CloudinaryPublicConfig = {
+    configured: false,
+    hasCloudName: Boolean(envCfg.cloudName),
+    cloudName: envCfg.cloudName,
+    uploadPreset: envCfg.uploadPreset,
+    folder: envCfg.folder
+  };
+
+  if (typeof window === 'undefined') {
+    return fallback;
+  }
+
+  try {
+    const res = await fetch('/api/cloudinary/config', {
+      method: 'GET',
+      credentials: 'same-origin'
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return fallback;
+    }
+    const json = (await res.json()) as Partial<CloudinaryPublicConfig>;
+    cachedServerConfig = {
+      configured: Boolean(json.configured),
+      hasCloudName: Boolean(json.cloudName || envCfg.cloudName),
+      cloudName: String(json.cloudName || envCfg.cloudName || '').trim(),
+      uploadPreset: String(
+        json.uploadPreset || envCfg.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET
+      ).trim(),
+      folder: sanitizeCloudinaryFolder(json.folder || envCfg.folder)
+    };
+    return cachedServerConfig;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function deleteCloudinaryProductImage(params: {
+  barcode?: string;
+  productId: string;
+  previousImageUrl?: string;
+  cloudNameOverride?: string;
+  folderOverride?: string;
+}): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  const envCfg = getEnvCloudinaryConfig();
+  const folder = sanitizeCloudinaryFolder(params.folderOverride || envCfg.folder);
+  const publicId =
+    extractCloudinaryPublicIdFromUrl(params.previousImageUrl) ||
+    `${folder}/${sanitizeCloudinaryPublicId(params.barcode, params.productId)}`;
+
+  try {
+    const res = await fetch('/api/cloudinary/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        barcode: params.barcode,
+        productId: params.productId,
+        publicId,
+        cloudNameOverride: params.cloudNameOverride,
+        folderOverride: folder
+      })
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) return false;
+    const data = (await res.json()) as { ok?: boolean };
+    return Boolean(data.ok);
+  } catch {
+    return false;
+  }
+}
+
+function formatUnsignedCloudinaryError(
+  rawMessage: string,
+  status: number,
+  cloudName: string,
+  uploadPreset: string
+): string {
+  const clean = (rawMessage || '').trim();
+  if (/upload preset.*not found|invalid upload_preset|preset must be whitelisted|unsigned/i.test(clean)) {
+    return `إعداد Upload Preset "${uploadPreset}" غير موجود أو غير مفعّل كـ Unsigned في حساب Cloudinary (${cloudName}). أنشئ Unsigned Upload Preset باسم "${uploadPreset}" من Settings > Upload > Upload presets.`;
+  }
+  if (/cloud_name|unknown cloud|not found/i.test(clean) && status === 401) {
+    return `Cloud Name غير صحيح في Cloudinary (${cloudName}). تأكد من VITE_CLOUDINARY_CLOUD_NAME.`;
+  }
+  return clean || `فشل رفع الصورة إلى Cloudinary (${status})`;
+}
+
+async function uploadViaUnsignedPreset(params: {
+  cloudName: string;
+  uploadPreset: string;
+  folder: string;
+  publicId: string;
+  fileName: string;
+  blob: Blob;
+  includePublicId: boolean;
+}): Promise<{ secure_url: string; public_id: string }> {
+  const form = new FormData();
+  form.append('file', params.blob, params.fileName);
+  form.append('upload_preset', params.uploadPreset);
+  form.append('folder', params.folder);
+  if (params.includePublicId) {
+    form.append('public_id', params.publicId);
+  }
+  const res = await fetch(
+    `https://api.cloudinary.com/v1_1/${encodeURIComponent(params.cloudName)}/image/upload`,
+    {
+      method: 'POST',
+      body: form
+    }
+  );
+  const json = (await res.json().catch(() => ({}))) as {
+    secure_url?: string;
+    public_id?: string;
+    error?: { message?: string };
+  };
+  if (!res.ok || !json.secure_url) {
+    throw new Error(
+      formatUnsignedCloudinaryError(
+        json?.error?.message || '',
+        res.status,
+        params.cloudName,
+        params.uploadPreset
+      )
+    );
+  }
+  return {
+    secure_url: json.secure_url,
+    public_id: json.public_id || `${params.folder}/${params.publicId}`
+  };
+}
+
+/**
+ * Validates Cloudinary env configuration, resizes image to max 800x800 (<= 2MB),
+ * uses server-signed delete+upload when server API keys are present or direct
+ * Unsigned Upload Preset (`kadi-pos-upload`) when running unsigned, and returns `image_url`.
+ */
+export async function uploadProductImageToCloudinary(
+  params: UploadProductToCloudinaryParams
+): Promise<UploadProductToCloudinaryResult> {
+  if (params.fileOrDataUrl instanceof File && params.fileOrDataUrl.size > 25 * 1024 * 1024) {
+    throw new Error('حجم ملف الصورة كبير جداً');
+  }
+
+  const serverConfig = await fetchCloudinaryConfig();
+  const envStatus = getCloudinaryEnvStatus({
+    cloudNameOverride: params.cloudNameOverride,
+    uploadPresetOverride: params.uploadPresetOverride,
+    folderOverride: params.folderOverride,
+    serverConfig
+  });
+
+  if (!envStatus.isReady) {
+    throw new Error(envStatus.errorMessageAr);
+  }
+
+  const prepared = await prepareImageForCloudinary800x800(
+    params.fileOrDataUrl,
+    MAX_CLOUDINARY_IMAGE_DIM,
+    MAX_CLOUDINARY_IMAGE_BYTES
+  );
+
+  const folder = envStatus.folder;
+  const uploadPreset = envStatus.uploadPreset;
+  const effectiveCloudName = envStatus.cloudName;
+  const publicId = sanitizeCloudinaryPublicId(params.barcode, params.productId);
+  const fileName = `${publicId}.png`;
+  const previousPublicId = extractCloudinaryPublicIdFromUrl(params.previousImageUrl);
+
+  // 1. If server API Key & Secret are configured, use signed `/api/cloudinary/upload` (destroy-old + overwrite)
+  let serverErrorMessage = '';
+  let serverExplicitlyRejected = false;
+  if (typeof window !== 'undefined' && serverConfig.configured) {
+    try {
+      const serverRes = await fetch('/api/cloudinary/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          imageDataUrl: prepared.dataUrl,
+          barcode: params.barcode,
+          productId: params.productId,
+          previousPublicId,
+          cloudNameOverride: effectiveCloudName,
+          folderOverride: folder
+        })
+      });
+
+      const contentType = serverRes.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const json = (await serverRes.json()) as {
+          ok?: boolean;
+          image_url?: string;
+          public_id?: string;
+          fileName?: string;
+          folder?: string;
+          code?: string;
+          error?: string;
+        };
+        if (serverRes.ok && json.ok && json.image_url) {
+          return {
+            ok: true,
+            image_url: json.image_url,
+            previewDataUrl: prepared.dataUrl,
+            public_id: json.public_id || `${folder}/${publicId}`,
+            fileName: json.fileName || fileName,
+            folder: json.folder || folder,
+            width: prepared.width,
+            height: prepared.height,
+            byteLength: prepared.byteLength,
+            mode: 'server-signed'
+          };
+        }
+        if (json.code !== 'MISSING_CLOUDINARY_CREDENTIALS') {
+          serverErrorMessage = json.error || '';
+          serverExplicitlyRejected = Boolean(serverErrorMessage);
+        }
+      }
+    } catch {
+      // If /api is unreachable (e.g. Capacitor standalone APK), fall back to unsigned preset upload
+    }
+
+    if (serverExplicitlyRejected && serverErrorMessage) {
+      throw new Error(serverErrorMessage);
+    }
+  }
+
+  // 2. Upload via Cloudinary Unsigned Upload Preset (`kadi-pos-upload`, folder `kadi-pos`)
+  try {
+    const unsignedRes = await uploadViaUnsignedPreset({
+      cloudName: effectiveCloudName,
+      uploadPreset,
+      folder,
+      publicId,
+      fileName,
+      blob: prepared.blob,
+      includePublicId: true
+    });
+    return {
+      ok: true,
+      image_url: unsignedRes.secure_url,
+      previewDataUrl: prepared.dataUrl,
+      public_id: unsignedRes.public_id,
+      fileName,
+      folder,
+      width: prepared.width,
+      height: prepared.height,
+      byteLength: prepared.byteLength,
+      mode: 'unsigned-preset'
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/public_id|overwrite|display_name|external/i.test(msg)) {
+      const retryRes = await uploadViaUnsignedPreset({
+        cloudName: effectiveCloudName,
+        uploadPreset,
+        folder,
+        publicId,
+        fileName,
+        blob: prepared.blob,
+        includePublicId: false
+      });
+      return {
+        ok: true,
+        image_url: retryRes.secure_url,
+        previewDataUrl: prepared.dataUrl,
+        public_id: retryRes.public_id,
+        fileName,
+        folder,
+        width: prepared.width,
+        height: prepared.height,
+        byteLength: prepared.byteLength,
+        mode: 'unsigned-preset'
+      };
+    }
+    throw err;
+  }
+}

@@ -143,16 +143,23 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
   const catalogProducts = useMemo(() => {
     // 1. Live Firestore `products` collection (published == true)
     if (liveCloudCatalog && liveCloudCatalog.products.length > 0) {
-      return liveCloudCatalog.products.map((p) => ({
-        id: p.id,
-        name: p.name,
-        price: p.price,
-        costPrice: 0,
-        stock: p.stock,
-        image: p.imageBase64 || p.imageUrl || p.image,
-        unitType: p.unitType,
-        categoryId: p.categoryId
-      }));
+      return liveCloudCatalog.products.map((p) => {
+        const resolvedImg = p.image_url || p.imageUrl || p.image || p.imageBase64;
+        return {
+          id: p.id,
+          name: p.name,
+          price: p.price,
+          costPrice: 0,
+          stock: p.stock,
+          image: resolvedImg,
+          image_url: p.image_url,
+          imageUrl: p.imageUrl,
+          imageBase64: p.imageBase64,
+          barcode: p.barcode,
+          unitType: p.unitType,
+          categoryId: p.categoryId
+        };
+      });
     }
     if (liveWebsiteCatalogSynced && liveWebsiteProducts.length > 0) {
       return liveWebsiteProducts;
@@ -607,16 +614,27 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                   >
                     {/* Product Image */}
                     <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800 relative overflow-hidden flex items-center justify-center">
-                      {prod.image ? (
-                        <img
-                          src={prod.image}
-                          alt={prod.name}
-                          className="w-full h-full object-cover"
-                          loading="lazy"
-                        />
-                      ) : (
-                        <Package className="w-10 h-10 text-slate-300 dark:text-slate-600" />
-                      )}
+                      <img
+                        src={
+                          String(
+                            ('image_url' in prod ? prod.image_url : '') ||
+                              ('imageUrl' in prod ? prod.imageUrl : '') ||
+                              prod.image ||
+                              ('imageBase64' in prod ? prod.imageBase64 : '') ||
+                              ''
+                          ).trim() || '/no-image.png'
+                        }
+                        alt={prod.name}
+                        className="w-full h-full object-cover"
+                        loading="lazy"
+                        onError={(e) => {
+                          const target = e.currentTarget;
+                          if (!target.dataset.fallbackApplied) {
+                            target.dataset.fallbackApplied = '1';
+                            target.src = '/no-image.png';
+                          }
+                        }}
+                      />
                       {qty > 0 && (
                         <span className="absolute top-2 end-2 px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-xs font-black font-mono tabular-nums shadow">
                           ×{qty}

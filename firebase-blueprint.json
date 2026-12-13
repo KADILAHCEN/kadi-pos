@@ -262,6 +262,11 @@
           "maxLength": 2048,
           "description": "Optional external HTTPS image URL."
         },
+        "image_url": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional Cloudinary HTTPS image URL saved on auto-upload."
+        },
         "image": {
           "type": "string",
           "maxLength": 2048,
@@ -683,6 +688,11 @@
           "maxLength": 160,
           "description": "Optional English product name."
         },
+        "barcode": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional product barcode."
+        },
         "categoryId": {
           "type": "string",
           "minLength": 1,
@@ -711,6 +721,11 @@
           "type": "string",
           "maxLength": 2048,
           "description": "Optional external HTTPS URL of product image."
+        },
+        "image_url": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional Cloudinary HTTPS URL of product image."
         },
         "image": {
           "type": "string",
@@ -783,6 +798,11 @@
           "maxLength": 160,
           "description": "Optional secondary product name."
         },
+        "barcode": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional product barcode."
+        },
         "categoryId": {
           "type": "string",
           "minLength": 1,
@@ -811,6 +831,11 @@
           "type": "string",
           "maxLength": 2048,
           "description": "Optional external HTTPS image URL."
+        },
+        "image_url": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional Cloudinary HTTPS image URL."
         },
         "image": {
           "type": "string",

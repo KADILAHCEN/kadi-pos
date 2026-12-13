@@ -108,6 +108,9 @@ jobs:
           VITE_APK_DOWNLOAD_URL: ${{ steps.version.outputs.apk_url }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME || vars.VITE_CLOUDINARY_CLOUD_NAME || 'jrrehjj6' }}
+          VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET || vars.VITE_CLOUDINARY_UPLOAD_PRESET || 'kadi-pos-upload' }}
+          VITE_CLOUDINARY_FOLDER: ${{ secrets.VITE_CLOUDINARY_FOLDER || vars.VITE_CLOUDINARY_FOLDER || 'kadi-pos' }}
         run: npm run build
       - name: Sync Capacitor Android
         run: |

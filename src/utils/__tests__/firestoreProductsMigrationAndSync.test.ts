@@ -1013,4 +1013,33 @@ describe('Kadi POS Subcollection, Inline <300KB Base64 Images, Copy Publish & Ro
     expect(localStorage.getItem(PUBLISHED_WEB_IDS_KEY)).toBeNull();
     expect(localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)).toBeNull();
   });
+
+  it('10. Formats auth/admin-restricted-operation and auth/requires-google with clear actionable Google/Anonymous guidance', () => {
+    const rawFirebaseErr = 'FirebaseError: Firebase: Error (auth/admin-restricted-operation).';
+    const arMsg = formatFriendlySyncError(rawFirebaseErr, true);
+    const enMsg = formatFriendlySyncError(rawFirebaseErr, false);
+
+    expect(arMsg).toContain('auth/admin-restricted-operation');
+    expect(arMsg).toContain('Google');
+    expect(arMsg).toContain('Anonymous');
+    expect(enMsg).toContain('auth/admin-restricted-operation');
+    expect(enMsg).toContain('Google');
+    expect(enMsg).toContain('Firebase Console > Authentication > Sign-in method');
+
+    const requiresGoogleAr = formatFriendlySyncError('auth/requires-google', true);
+    const requiresGoogleEn = formatFriendlySyncError('auth/requires-google', false);
+    expect(requiresGoogleAr).toContain('Google');
+    expect(requiresGoogleEn).toContain('Google');
+
+    const netErrAr = formatFriendlySyncError(
+      'FirebaseError: Firebase: Error (auth/network-request-failed).',
+      true
+    );
+    const netErrEn = formatFriendlySyncError(
+      'FirebaseError: Firebase: Error (auth/network-request-failed).',
+      false
+    );
+    expect(netErrAr).toContain('auth/network-request-failed');
+    expect(netErrEn).toContain('auth/network-request-failed');
+  });
 });

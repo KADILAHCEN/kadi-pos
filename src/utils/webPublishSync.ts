@@ -20,7 +20,7 @@ import {
 } from '../website/catalogService';
 import { StorefrontCatalog, StorefrontProduct } from '../website/types';
 import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
-import { isCloudAuthenticatedUser } from './firestoreSync';
+import { formatFriendlySyncError, isCloudAuthenticatedUser } from './firestoreSync';
 import { loadCachedProductImageFromIDB } from './storage';
 
 export const PUBLISHED_WEB_IDS_KEY = 'kadi_pos_published_web_product_ids_v1';
@@ -65,17 +65,17 @@ export function storefrontProductToPosProduct(sp: StorefrontProduct): Product {
     stock: Number.isFinite(Number(sp.stock)) ? Number(sp.stock) : 0,
     lowStockThreshold: 0,
     sku: '',
-    barcode: '',
+    barcode: sp.barcode || '',
     unitType: sp.unitType || 'piece',
     published: true,
     ...(() => {
-      const img = (sp.imageBase64 || sp.imageUrl || sp.image || '').trim();
+      const img = (sp.image_url || sp.imageUrl || sp.imageBase64 || sp.image || '').trim();
       if (!img) return {};
       if (img.startsWith('data:image/')) {
         return { imageBase64: img, image: img };
       }
       if (/^https?:\/\//i.test(img)) {
-        return { imageUrl: img, image: img };
+        return { image_url: img, imageUrl: img, image: img };
       }
       return { image: img };
     })(),
@@ -133,52 +133,62 @@ async function prepareSingleWebStorefrontProduct(
   const safeId = normalizePublicProductId(p.id);
   let imageBase64 = '';
   let httpsImageUrl = '';
-  let rawCandidate = (p.imageBase64 || p.image || p.imageUrl || '').trim();
+  const explicitHttpUrl = [p.image_url, p.imageUrl, p.image]
+    .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()) && u.trim().length <= 2048)
+    ?.trim();
 
-  if (!rawCandidate || (!/^https?:\/\//i.test(rawCandidate) && !rawCandidate.startsWith('data:'))) {
-    try {
-      const cachedOfflineImg = await loadCachedProductImageFromIDB(p.id, rawCandidate);
-      if (cachedOfflineImg) {
-        rawCandidate = cachedOfflineImg.trim();
+  if (explicitHttpUrl) {
+    httpsImageUrl = explicitHttpUrl;
+  } else {
+    let rawCandidate = (p.imageBase64 || p.image || p.imageUrl || '').trim();
+
+    if (!rawCandidate || (!/^https?:\/\//i.test(rawCandidate) && !rawCandidate.startsWith('data:'))) {
+      try {
+        const cachedOfflineImg = await loadCachedProductImageFromIDB(p.id, rawCandidate);
+        if (cachedOfflineImg) {
+          rawCandidate = cachedOfflineImg.trim();
+        }
+      } catch {
+        // Ignore IndexedDB unavailability in non-browser/SSR contexts
       }
-    } catch {
-      // Ignore IndexedDB unavailability in non-browser/SSR contexts
+    }
+
+    if (rawCandidate) {
+      try {
+        const compressed = await compressImageToFirestoreBase64(rawCandidate);
+        if (compressed && compressed.length < MAX_FIRESTORE_BASE64_LIMIT_BYTES) {
+          imageBase64 = compressed;
+        } else if (/^https?:\/\//i.test(rawCandidate) && rawCandidate.length <= 2048) {
+          httpsImageUrl = rawCandidate;
+        }
+      } catch {
+        if (/^https?:\/\//i.test(rawCandidate) && rawCandidate.length <= 2048) {
+          httpsImageUrl = rawCandidate;
+        } else if (
+          rawCandidate.startsWith('data:image/') &&
+          rawCandidate.length < MAX_FIRESTORE_BASE64_LIMIT_BYTES
+        ) {
+          imageBase64 = rawCandidate;
+        }
+      }
     }
   }
 
-  if (rawCandidate) {
-    try {
-      const compressed = await compressImageToFirestoreBase64(rawCandidate);
-      if (compressed && compressed.length < MAX_FIRESTORE_BASE64_LIMIT_BYTES) {
-        imageBase64 = compressed;
-      } else if (/^https?:\/\//i.test(rawCandidate) && rawCandidate.length <= 2048) {
-        httpsImageUrl = rawCandidate;
-      }
-    } catch {
-      if (/^https?:\/\//i.test(rawCandidate) && rawCandidate.length <= 2048) {
-        httpsImageUrl = rawCandidate;
-      } else if (
-        rawCandidate.startsWith('data:image/') &&
-        rawCandidate.length < MAX_FIRESTORE_BASE64_LIMIT_BYTES
-      ) {
-        imageBase64 = rawCandidate;
-      }
-    }
-  }
-
-  const displayImage = imageBase64 || httpsImageUrl;
+  const displayImage = httpsImageUrl || imageBase64;
+  const cleanBarcode = typeof p.barcode === 'string' ? p.barcode.trim().slice(0, 80) : '';
 
   return {
     id: safeId,
     name: p.name.slice(0, 160),
     ...(p.nameEn ? { nameEn: p.nameEn.slice(0, 160) } : {}),
+    ...(cleanBarcode ? { barcode: cleanBarcode } : {}),
     categoryId: p.categoryId || 'general',
     price: Number.isFinite(p.price) ? Number(Number(p.price).toFixed(2)) : 0,
     stock: Number.isFinite(p.stock) ? Math.max(0, Number(Number(p.stock).toFixed(3))) : 0,
     unitType: p.unitType || 'piece',
     published: true,
     ...(imageBase64 ? { imageBase64 } : {}),
-    ...(httpsImageUrl ? { imageUrl: httpsImageUrl } : {}),
+    ...(httpsImageUrl ? { imageUrl: httpsImageUrl, image_url: httpsImageUrl } : {}),
     ...(displayImage ? { image: displayImage } : {}),
     ...(p.color ? { color: p.color } : {}),
     ...(p.variants && p.variants.length > 0
@@ -394,11 +404,12 @@ export async function syncSingleProductToWebCatalog(params: {
       catalogId
     };
   } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
     return {
       publishedProduct: params.product,
       cloudSynced: false,
       verified: false,
-      error: err instanceof Error ? err.message : String(err)
+      error: formatFriendlySyncError(raw, true) || raw
     };
   }
 }
@@ -445,10 +456,11 @@ export async function removeProductFromWebCatalog(params: {
       catalogId: targetCatalogId
     };
   } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
     return {
       publishedProducts: params.remainingPublishedProducts,
       cloudSynced: false,
-      error: err instanceof Error ? err.message : String(err)
+      error: formatFriendlySyncError(raw, true) || raw
     };
   }
 }
@@ -566,11 +578,12 @@ export async function syncPublishedWebCatalog(params: {
       catalogId: targetCatalogId
     };
   } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
     return {
       publishedProducts,
       cloudSynced: false,
       verified: false,
-      error: err instanceof Error ? err.message : String(err)
+      error: formatFriendlySyncError(raw, true) || raw
     };
   }
 }

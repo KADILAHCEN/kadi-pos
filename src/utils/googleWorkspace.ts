@@ -1,14 +1,13 @@
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithRedirect,
   User,
   UserCredential
 } from 'firebase/auth';
 import {
   auth,
   consumeGoogleRedirectCredential,
-  normalizeGoogleAuthError
+  signInWithGoogleCredential
 } from '../firebase';
 
 export const WORKSPACE_SCOPES = [
@@ -105,10 +104,12 @@ export const signInWithGoogleWorkspace = async (): Promise<{
 }> => {
   isSigningIn = true;
   try {
-    await signInWithRedirect(auth, provider);
-    return { user: null, accessToken: null, redirected: true };
-  } catch (err) {
-    throw normalizeGoogleAuthError(err);
+    const { user, credential, redirected } = await signInWithGoogleCredential(provider);
+    if (redirected) {
+      return { user: null, accessToken: null, redirected: true };
+    }
+    const token = captureWorkspaceCredentialFromResult(credential);
+    return { user, accessToken: token, redirected: false };
   } finally {
     isSigningIn = false;
   }

@@ -1076,4 +1076,165 @@ export async function compressImageToFirestoreBase64(
   return dataUrl;
 }
 
+export const MAX_CLOUDINARY_IMAGE_DIM = 800;
+export const MAX_CLOUDINARY_IMAGE_BYTES = 2 * 1024 * 1024; // Max 2MB
+
+export function computeResizedDimensions800x800(
+  srcWidth: number,
+  srcHeight: number,
+  maxDim = MAX_CLOUDINARY_IMAGE_DIM
+): { width: number; height: number } {
+  const safeW = Math.max(1, Math.round(Number(srcWidth) || 1));
+  const safeH = Math.max(1, Math.round(Number(srcHeight) || 1));
+  const largest = Math.max(safeW, safeH);
+  if (largest <= maxDim) {
+    return { width: safeW, height: safeH };
+  }
+  const scale = maxDim / largest;
+  return {
+    width: Math.max(1, Math.round(safeW * scale)),
+    height: Math.max(1, Math.round(safeH * scale))
+  };
+}
+
+function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return withTimeout(
+    new Promise<Blob>((resolve) => {
+      if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob(
+          (b) => {
+            if (b) {
+              resolve(b);
+            } else {
+              resolve(dataUrlToBlob(canvas.toDataURL('image/png'), 'image/png'));
+            }
+          },
+          'image/png'
+        );
+      } else {
+        resolve(dataUrlToBlob(canvas.toDataURL('image/png'), 'image/png'));
+      }
+    }),
+    6000,
+    'انتهت مهلة تجهيز ملف الصورة'
+  ).catch(() => dataUrlToBlob(canvas.toDataURL('image/png'), 'image/png'));
+}
+
+export interface PreparedCloudinaryImage {
+  dataUrl: string;
+  blob: Blob;
+  byteLength: number;
+  mimeType: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * Validates and resizes any product photo to max 800x800px and <= 2MB
+ * ready for automatic upload to Cloudinary (`<barcode>.png`).
+ */
+export async function prepareImageForCloudinary800x800(
+  input: Blob | File | string,
+  maxDim = MAX_CLOUDINARY_IMAGE_DIM,
+  maxBytes = MAX_CLOUDINARY_IMAGE_BYTES
+): Promise<PreparedCloudinaryImage> {
+  await settleMobileWebViewFrame();
+  if (input instanceof File) {
+    await assertValidRasterImageFile(input);
+  }
+  const sourceBlob = await inputToBlob(input);
+  if (!sourceBlob || sourceBlob.size === 0) {
+    throw new Error('ملف الصورة المختار فارغ');
+  }
+  if (sourceBlob.size > MAX_UPLOAD_IMAGE_BYTES) {
+    throw new Error('حجم الصورة الأصلي كبير جداً');
+  }
+
+  let source: CanvasImageSource | null = null;
+  let srcW = 1;
+  let srcH = 1;
+  let cleanup: (() => void) | null = null;
+
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const objectUrl = URL.createObjectURL(sourceBlob);
+    try {
+      const img = await decodeImageElementFromSrc(objectUrl);
+      source = img;
+      srcW = Math.max(1, img.naturalWidth || img.width || 1);
+      srcH = Math.max(1, img.naturalHeight || img.height || 1);
+      cleanup = () => URL.revokeObjectURL(objectUrl);
+    } catch {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  if (!source && typeof createImageBitmap === 'function') {
+    const bitmap = await withTimeout(
+      createImageBitmap(sourceBlob, { imageOrientation: 'from-image' }),
+      8000,
+      'انتهت مهلة فك تشفير الصورة'
+    );
+    source = bitmap;
+    srcW = Math.max(1, bitmap.width);
+    srcH = Math.max(1, bitmap.height);
+    cleanup = () => bitmap.close();
+  }
+
+  if (!source) {
+    throw new Error('تعذر معالجة الصورة المختارة');
+  }
+
+  try {
+    const { width: outW, height: outH } = computeResizedDimensions800x800(srcW, srcH, maxDim);
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.clearRect(0, 0, outW, outH);
+      ctx.drawImage(source, 0, 0, outW, outH);
+
+      // Prefer crisp PNG first; fall back to JPEG if PNG exceeds 2MB
+      const pngBlob = await canvasToPngBlob(canvas);
+      let chosenBlob = pngBlob;
+      if (!chosenBlob || chosenBlob.size === 0 || chosenBlob.size > maxBytes) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, outW, outH);
+        ctx.drawImage(source, 0, 0, outW, outH);
+        let bestJpeg: Blob | null = null;
+        for (const q of [0.9, 0.82, 0.72, 0.6]) {
+          const candidate = await canvasToJpegBlob(canvas, q);
+          bestJpeg = candidate;
+          if (candidate.size <= maxBytes) {
+            chosenBlob = candidate;
+            break;
+          }
+        }
+        if ((!chosenBlob || chosenBlob.size > maxBytes) && bestJpeg) {
+          chosenBlob = bestJpeg;
+        }
+      }
+
+      if (!chosenBlob || chosenBlob.size === 0 || chosenBlob.size > maxBytes) {
+        throw new Error('حجم الصورة يتجاوز الحد الأقصى المسموح به (2MB)');
+      }
+
+      const dataUrl = await blobToDataUrl(chosenBlob);
+      return {
+        dataUrl,
+        blob: chosenBlob,
+        byteLength: chosenBlob.size,
+        mimeType: chosenBlob.type || 'image/png',
+        width: outW,
+        height: outH
+      };
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  } finally {
+    cleanup?.();
+  }
+}
 

@@ -20,11 +20,13 @@ import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
 import { PublicCatalogView } from './PublicCatalogView';
 import PublishedScreen from './PublishedScreen';
 import {
+  AlertTriangle,
   Camera,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Copy,
   ExternalLink,
   Eye,
@@ -46,6 +48,16 @@ import {
   Upload,
   X
 } from 'lucide-react';
+import {
+  CloudinaryPublicConfig,
+  DEFAULT_CLOUDINARY_FOLDER,
+  DEFAULT_CLOUDINARY_UPLOAD_PRESET,
+  fetchCloudinaryConfig,
+  getCloudinaryEnvStatus,
+  getEnvCloudinaryConfig,
+  resolveCloudinaryFilename,
+  uploadProductImageToCloudinary
+} from '../../utils/cloudinaryUpload';
 
 const DEFAULT_BATCH_SLOT_COUNT = 30;
 const BATCH_SLOTS_STORAGE_KEY = 'kadi_pos_scan_publish_slots_v1';
@@ -198,6 +210,49 @@ export const ScanPublishView: React.FC = () => {
   const [compressingSlotProductId, setCompressingSlotProductId] = useState<string | null>(null);
   const [isPublishingSingle, setIsPublishingSingle] = useState(false);
   const [isSavingPhoto, setIsSavingPhoto] = useState(false);
+  const [publishResultStatus, setPublishResultStatus] = useState<{
+    ok: boolean;
+    message: string;
+    imageUrl?: string;
+  } | null>(null);
+
+  // Cloudinary Auto-Publish Config
+  const [cloudinaryConfig, setCloudinaryConfig] = useState<CloudinaryPublicConfig | null>(null);
+  const [cloudinaryConfigLoaded, setCloudinaryConfigLoaded] = useState(false);
+  const [cloudinaryCloudNameDraft, setCloudinaryCloudNameDraft] = useState<string>(
+    () => settings.cloudinaryCloudName || getEnvCloudinaryConfig().cloudName || ''
+  );
+  const [showCloudinaryPanel, setShowCloudinaryPanel] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetchCloudinaryConfig()
+      .then((cfg) => {
+        if (!active) return;
+        setCloudinaryConfig(cfg);
+        if (!settings.cloudinaryCloudName && cfg.cloudName) {
+          setCloudinaryCloudNameDraft(cfg.cloudName);
+        }
+      })
+      .finally(() => {
+        if (active) setCloudinaryConfigLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [settings.cloudinaryCloudName]);
+
+  useEffect(() => {
+    if (settings.cloudinaryCloudName) {
+      setCloudinaryCloudNameDraft(settings.cloudinaryCloudName);
+    }
+  }, [settings.cloudinaryCloudName]);
+
+  const cloudinaryEnvStatus = getCloudinaryEnvStatus({
+    cloudNameOverride: settings.cloudinaryCloudName || cloudinaryCloudNameDraft,
+    serverConfig: cloudinaryConfig
+  });
+  const effectiveCloudinaryCloudName = cloudinaryEnvStatus.cloudName;
 
   // Batch Publishing Grid (30 slots default + "زيد بلاصة")
   const [slots, setSlots] = useState<BatchSlotItem[]>(() => loadInitialSlots());
@@ -263,9 +318,12 @@ export const ScanPublishView: React.FC = () => {
 
   // Keep draft price & photo synced when selecting a new product
   useEffect(() => {
+    setPublishResultStatus(null);
     if (activeProduct) {
       setDraftPrice(String(activeProduct.price ?? ''));
-      setPendingPhoto(activeProduct.image || '');
+      setPendingPhoto(
+        activeProduct.image_url || activeProduct.imageUrl || activeProduct.image || ''
+      );
     } else {
       setDraftPrice('');
       setPendingPhoto('');
@@ -353,8 +411,9 @@ export const ScanPublishView: React.FC = () => {
   const selectSpotlightProduct = useCallback(
     (product: Product, options?: { alsoAddToBatch?: boolean; slotIndex?: number }) => {
       setSelectedProductId(product.id);
+      setPublishResultStatus(null);
       setDraftPrice(String(product.price ?? ''));
-      setPendingPhoto(product.image || '');
+      setPendingPhoto(product.image_url || product.imageUrl || product.image || '');
       setShowSearchDropdown(false);
       if (options?.slotIndex !== undefined) {
         assignProductToSlot(product, options.slotIndex);
@@ -481,26 +540,45 @@ export const ScanPublishView: React.FC = () => {
     [products]
   );
 
-  // Spotlight photo upload from mobile gallery or camera:
-  // compresses tightly, shows thumbnail inline, saves to product, and publishes live to website
+  // Spotlight photo upload ("اختيار صورة" / "كاميرا"):
+  // auto-resizes to 800x800 (<= 2MB), deletes old Cloudinary asset if replacing,
+  // uploads to kadi-pos/<barcode>.png, stores `image_url`, and updates live preview.
   const handleSpotlightFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !activeProduct) return;
     setIsCompressingPhoto(true);
+    setPublishResultStatus(null);
+
+    const objectPreviewUrl =
+      typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL(file)
+        : '';
+    if (objectPreviewUrl) {
+      setPendingPhoto(objectPreviewUrl);
+    }
+
     try {
-      const compressed = await compressImageFile(
-        file,
-        MAX_WEB_PRODUCT_IMAGE_DIM,
-        MAX_WEB_PRODUCT_IMAGE_DIM,
-        0.68,
-        MAX_WEB_PRODUCT_IMAGE_BYTES
-      );
-      setPendingPhoto(compressed);
+      const uploaded = await uploadProductImageToCloudinary({
+        fileOrDataUrl: file,
+        barcode: activeProduct.barcode,
+        productId: activeProduct.id,
+        previousImageUrl:
+          activeProduct.image_url || activeProduct.imageUrl || activeProduct.image,
+        cloudNameOverride: effectiveCloudinaryCloudName,
+        uploadPresetOverride:
+          cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
+        folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
+      });
+
+      const cloudinaryUrl = uploaded.image_url;
+      setPendingPhoto(cloudinaryUrl);
 
       const cleanPrice = parsePriceNumber(draftPrice);
       const shouldUpdatePrice = cleanPrice > 0 && Number(cleanPrice) !== Number(activeProduct.price);
       const updates: Partial<Product> = {
-        image: compressed,
+        image: cloudinaryUrl,
+        imageUrl: cloudinaryUrl,
+        image_url: cloudinaryUrl,
         ...(shouldUpdatePrice ? { price: cleanPrice } : {})
       };
       const syncRes = await updateProductAndSync(activeProduct.id, updates);
@@ -517,8 +595,9 @@ export const ScanPublishView: React.FC = () => {
         p.id === activeProduct.id
           ? {
               ...p,
-              image: syncRes.product?.imageUrl || compressed,
-              ...(syncRes.product?.imageUrl ? { imageUrl: syncRes.product.imageUrl } : {}),
+              image: cloudinaryUrl,
+              imageUrl: cloudinaryUrl,
+              image_url: cloudinaryUrl,
               ...(shouldUpdatePrice ? { price: cleanPrice } : {}),
               updatedAt: Date.now()
             }
@@ -532,24 +611,32 @@ export const ScanPublishView: React.FC = () => {
 
       if (!syncRes.cloudSynced || !res.cloudSynced) {
         playSound('error');
-        showToast(
-          isAr
-            ? `فشل الحفظ السحابي في Firestore: ${syncRes.error || res.error || 'خطأ في Firestore'}`
-            : `Cloud save failed: ${syncRes.error || res.error || 'Firestore error'}`,
-          false
-        );
+        const errText = isAr
+          ? `❌ فشل النشر: تم رفع الصورة إلى Cloudinary (${uploaded.fileName}) لكن تعذر الحفظ في Firestore: ${syncRes.error || res.error || 'خطأ'}`
+          : `❌ Publish failed: uploaded to Cloudinary but Firestore save failed`;
+        setPublishResultStatus({ ok: false, message: errText, imageUrl: cloudinaryUrl });
+        showToast(errText, false);
         return;
       }
 
       playSound('beep');
-      showToast(
-        isAr
-          ? `تم نشر "${activeProduct.name}" وتأكيد حفظه في Firestore بنجاح!`
-          : `Published & verified "${activeProduct.name}" in Firestore!`
-      );
-    } catch {
-      showToast(isAr ? 'تعذر معالجة الصورة المختارة' : 'Failed to process selected image', false);
+      const okText = isAr
+        ? `✅ تم النشر: رُفعت الصورة (${uploaded.fileName}) وحُفظت في image_url على الموقع`
+        : `✅ Published: uploaded ${uploaded.fileName} & saved image_url`;
+      setPublishResultStatus({ ok: true, message: okText, imageUrl: cloudinaryUrl });
+      showToast(okText, true);
+    } catch (err) {
+      playSound('error');
+      const errMsg = err instanceof Error ? err.message : '';
+      const failText = isAr
+        ? `❌ فشل النشر / الرفع إلى Cloudinary: ${errMsg || 'تأكد من إعداد Cloud Name ومفاتيح Cloudinary'}`
+        : `❌ Cloudinary upload failed: ${errMsg || 'Check Cloudinary Cloud Name & keys'}`;
+      setPublishResultStatus({ ok: false, message: failText });
+      showToast(failText, false);
     } finally {
+      if (objectPreviewUrl && typeof URL !== 'undefined') {
+        setTimeout(() => URL.revokeObjectURL(objectPreviewUrl), 3000);
+      }
       setIsCompressingPhoto(false);
       if (e.target) e.target.value = '';
     }
@@ -615,28 +702,48 @@ export const ScanPublishView: React.FC = () => {
     );
   };
 
-  // Single focal CTA: "نشر" — saves pending photo + updated price to app & publishes live to website immediately!
+  // Single focal CTA: "نشر في الموقع" — sends Name + Price + Barcode + image_url to Firestore & Website!
   const handlePublishSpotlightNow = async () => {
     if (!activeProduct) return;
     const cleanPrice = parsePriceNumber(draftPrice);
     if (cleanPrice <= 0) {
-      showToast(isAr ? 'المرجو كتابة الثمن قبل النشر' : 'Please enter a valid price before publishing', false);
+      const msg = isAr ? '❌ فشل النشر: المرجو كتابة الثمن قبل النشر' : '❌ Enter a valid price';
+      setPublishResultStatus({ ok: false, message: msg });
+      showToast(msg, false);
       return;
     }
 
     setIsPublishingSingle(true);
+    setPublishResultStatus(null);
     try {
+      const resolvedImageUrl =
+        (pendingPhoto && /^https?:\/\//i.test(pendingPhoto) ? pendingPhoto : '') ||
+        activeProduct.image_url ||
+        activeProduct.imageUrl ||
+        '';
+      const resolvedDisplayImg =
+        resolvedImageUrl || pendingPhoto || activeProduct.image || '';
+
       const updates: Partial<Product> = {};
       const nextProductsOverride = products.map((p) => {
         if (p.id !== activeProduct.id) return p;
         const priceChanged = Number(cleanPrice) !== Number(p.price);
-        const photoChanged = Boolean(pendingPhoto && pendingPhoto !== (p.image || ''));
+        const photoChanged = Boolean(
+          resolvedDisplayImg && resolvedDisplayImg !== (p.image_url || p.imageUrl || p.image || '')
+        );
         if (priceChanged) updates.price = cleanPrice;
-        if (photoChanged) updates.image = pendingPhoto;
+        if (photoChanged) {
+          updates.image = resolvedDisplayImg;
+          if (resolvedImageUrl) {
+            updates.imageUrl = resolvedImageUrl;
+            updates.image_url = resolvedImageUrl;
+          }
+        }
         return {
           ...p,
           ...(priceChanged ? { price: cleanPrice } : {}),
-          ...(photoChanged ? { image: pendingPhoto } : {}),
+          ...(photoChanged ? { image: resolvedDisplayImg } : {}),
+          ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl, image_url: resolvedImageUrl } : {}),
           updatedAt: Date.now()
         };
       });
@@ -645,12 +752,11 @@ export const ScanPublishView: React.FC = () => {
         const syncRes = await updateProductAndSync(activeProduct.id, updates);
         if (isOnline && cloudSyncState.isSignedIn && !syncRes.cloudSynced) {
           playSound('error');
-          showToast(
-            isAr
-              ? `حفظ محلياً فقط — فشل الحفظ في Firestore: ${syncRes.error || 'خطأ غير معروف'}`
-              : `Kept locally — Firestore save failed: ${syncRes.error || 'Unknown error'}`,
-            false
-          );
+          const failMsg = isAr
+            ? `❌ فشل النشر: تعذر الحفظ في Firestore (${syncRes.error || 'خطأ غير معروف'})`
+            : `❌ Publish failed: Firestore error (${syncRes.error || 'Unknown error'})`;
+          setPublishResultStatus({ ok: false, message: failMsg });
+          showToast(failMsg, false);
           return;
         }
       }
@@ -668,30 +774,35 @@ export const ScanPublishView: React.FC = () => {
 
       if (!res.cloudSynced) {
         playSound('error');
-        showToast(
-          isAr
-            ? `فشل النشر في Firestore: ${res.error || 'تعذر تأكيد الحفظ'}`
-            : `Publish failed: ${res.error || 'Firestore verification error'}`,
-          false
-        );
+        const failMsg = isAr
+          ? `❌ فشل النشر: ${res.error || 'تعذر تأكيد الحفظ في الموقع'}`
+          : `❌ Publish failed: ${res.error || 'Firestore verification error'}`;
+        setPublishResultStatus({ ok: false, message: failMsg });
+        showToast(failMsg, false);
         return;
       }
 
       playSound('beep');
-      showToast(
-        isAr
-          ? `تم نشر "${activeProduct.name}" وتأكيد حفظه في Firestore بـ ${cleanPrice.toFixed(2)} ${currencySymbol}!`
-          : `Published & verified "${activeProduct.name}" in Firestore!`
-      );
+      const okMsg = isAr
+        ? `✅ تم النشر: "${activeProduct.name}" (${cleanPrice.toFixed(2)} ${currencySymbol})`
+        : `✅ Published "${activeProduct.name}"`;
+      setPublishResultStatus({
+        ok: true,
+        message: okMsg,
+        imageUrl: resolvedImageUrl || undefined
+      });
+      showToast(okMsg, true);
     } catch {
-      showToast(isAr ? 'وقع خطأ أثناء النشر، عاود المحاولة' : 'Failed to publish product', false);
+      const failMsg = isAr ? '❌ فشل النشر: وقع خطأ غير متوقع' : '❌ Publish failed';
+      setPublishResultStatus({ ok: false, message: failMsg });
+      showToast(failMsg, false);
     } finally {
       setIsPublishingSingle(false);
     }
   };
 
   // Batch slot photo upload right inside any of the 30+ cards:
-  // compresses tightly, saves with product, and pushes live to website immediately
+  // auto-resizes to 800x800 (<= 2MB), deletes old image & uploads to Cloudinary, saves `image_url`, pushes live
   const handleSlotFileUpload = async (
     slotIndex: number,
     productId: string,
@@ -701,15 +812,21 @@ export const ScanPublishView: React.FC = () => {
     if (!file) return;
     setCompressingSlotProductId(productId);
     try {
-      const compressed = await compressImageFile(
-        file,
-        MAX_WEB_PRODUCT_IMAGE_DIM,
-        MAX_WEB_PRODUCT_IMAGE_DIM,
-        0.68,
-        MAX_WEB_PRODUCT_IMAGE_BYTES
-      );
       const slotEntry = slots[slotIndex];
       const existingProd = productsById.get(productId);
+      const uploaded = await uploadProductImageToCloudinary({
+        fileOrDataUrl: file,
+        barcode: existingProd?.barcode,
+        productId,
+        previousImageUrl:
+          existingProd?.image_url || existingProd?.imageUrl || existingProd?.image,
+        cloudNameOverride: effectiveCloudinaryCloudName,
+        uploadPresetOverride:
+          cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
+        folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
+      });
+      const cloudinaryUrl = uploaded.image_url;
+
       const parsedDraft = slotEntry ? parsePriceNumber(slotEntry.priceDraft) : 0;
       const shouldUpdatePrice =
         Boolean(existingProd) &&
@@ -717,19 +834,22 @@ export const ScanPublishView: React.FC = () => {
         Number(parsedDraft) !== Number(existingProd?.price);
 
       const syncRes = await updateProductAndSync(productId, {
-        image: compressed,
+        image: cloudinaryUrl,
+        imageUrl: cloudinaryUrl,
+        image_url: cloudinaryUrl,
         ...(shouldUpdatePrice ? { price: parsedDraft } : {})
       });
       if (selectedProductId === productId) {
-        setPendingPhoto(syncRes.product?.imageUrl || compressed);
+        setPendingPhoto(cloudinaryUrl);
       }
 
       const nextProductsOverride = products.map((p) =>
         p.id === productId
           ? {
               ...p,
-              image: syncRes.product?.imageUrl || compressed,
-              ...(syncRes.product?.imageUrl ? { imageUrl: syncRes.product.imageUrl } : {}),
+              image: cloudinaryUrl,
+              imageUrl: cloudinaryUrl,
+              image_url: cloudinaryUrl,
               ...(shouldUpdatePrice ? { price: parsedDraft } : {}),
               updatedAt: Date.now()
             }
@@ -745,8 +865,8 @@ export const ScanPublishView: React.FC = () => {
         playSound('error');
         showToast(
           isAr
-            ? `فشل الحفظ في Firestore (البلاصة #${slotIndex + 1}): ${syncRes.error || res.error || 'خطأ في Firestore'}`
-            : `Cloud save failed (Slot #${slotIndex + 1}): ${syncRes.error || res.error || 'Firestore error'}`,
+            ? `❌ فشل النشر (البلاصة #${slotIndex + 1}): ${syncRes.error || res.error || 'خطأ في Firestore'}`
+            : `❌ Cloud save failed (Slot #${slotIndex + 1}): ${syncRes.error || res.error || 'Firestore error'}`,
           false
         );
         return;
@@ -755,11 +875,18 @@ export const ScanPublishView: React.FC = () => {
       playSound('beep');
       showToast(
         isAr
-          ? `تم تأكيد حفظ الصورة ونشر السلعة في Firestore (البلاصة #${slotIndex + 1})`
-          : `Photo saved & verified in Firestore (Slot #${slotIndex + 1})`
+          ? `✅ تم النشر: رُفعت ${uploaded.fileName} وحُفظت في image_url (البلاصة #${slotIndex + 1})`
+          : `✅ Published ${uploaded.fileName} (Slot #${slotIndex + 1})`
       );
-    } catch {
-      showToast(isAr ? 'تعذر معالجة الصورة' : 'Image compression failed', false);
+    } catch (err) {
+      playSound('error');
+      const errMsg = err instanceof Error ? err.message : '';
+      showToast(
+        isAr
+          ? `❌ فشل النشر: ${errMsg || 'تعذر رفع الصورة إلى Cloudinary'}`
+          : `❌ Upload failed: ${errMsg || 'Cloudinary error'}`,
+        false
+      );
     } finally {
       setCompressingSlotProductId((prev) => (prev === productId ? null : prev));
       if (e.target) e.target.value = '';
@@ -1037,15 +1164,22 @@ export const ScanPublishView: React.FC = () => {
       .slice(0, 40);
   }, [products, slotPickerQuery]);
 
-  const activePhotoToShow = activeProduct ? pendingPhoto || activeProduct.image || '' : '';
+  const activePhotoToShow = activeProduct
+    ? pendingPhoto || activeProduct.image_url || activeProduct.imageUrl || activeProduct.image || ''
+    : '';
   const hasUnsavedPhoto = Boolean(
-    activeProduct && pendingPhoto && pendingPhoto !== (activeProduct.image || '')
+    activeProduct &&
+      pendingPhoto &&
+      pendingPhoto !== (activeProduct.image_url || activeProduct.imageUrl || activeProduct.image || '')
   );
   const parsedDraftPrice = parsePriceNumber(draftPrice);
   const hasUnsavedPrice = Boolean(
     activeProduct && parsedDraftPrice > 0 && parsedDraftPrice !== Number(activeProduct.price)
   );
   const isActiveAlreadyPublished = Boolean(activeProduct && publishedIdSet.has(activeProduct.id));
+  const activeCloudinaryFilename = activeProduct
+    ? resolveCloudinaryFilename(activeProduct.barcode, activeProduct.id)
+    : '';
 
   if (showPublishedPage) {
     return (
@@ -1199,6 +1333,131 @@ export const ScanPublishView: React.FC = () => {
             </button>
           </div>
         )}
+
+        {/* Cloudinary Auto-Publish Cloud Bar */}
+        <section
+          className={`bg-white dark:bg-slate-900 border rounded-2xl overflow-hidden shadow-2xs ${
+            cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
+              ? 'border-rose-300 dark:border-rose-800'
+              : 'border-stone-200 dark:border-slate-800'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setShowCloudinaryPanel((v) => !v)}
+            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-stone-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Cloud
+                className={`w-4 h-4 shrink-0 ${
+                  cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-sky-600 dark:text-sky-400'
+                }`}
+              />
+              <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white truncate">
+                {isAr ? 'النشر التلقائي في Cloud (Cloudinary)' : 'Auto-Publish to Cloud (Cloudinary)'}
+              </span>
+              <span
+                className={`text-[11px] font-mono truncate ${
+                  cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
+                    ? 'text-rose-600 dark:text-rose-400 font-bold'
+                    : 'text-stone-500 dark:text-slate-400'
+                }`}
+              >
+                {effectiveCloudinaryCloudName
+                  ? `${effectiveCloudinaryCloudName} · ${cloudinaryEnvStatus.uploadPreset} · ${cloudinaryEnvStatus.folder}`
+                  : isAr
+                  ? '⚠️ إعدادات البيئة (.env) ناقصة'
+                  : '⚠️ Missing env config'}
+              </span>
+            </div>
+            {showCloudinaryPanel ? (
+              <ChevronUp className="w-4 h-4 text-stone-500 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-stone-500 shrink-0" />
+            )}
+          </button>
+
+          {cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady && (
+            <div
+              role="alert"
+              className="mx-4 mb-3 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 min-w-0 flex-1">
+                <div>{isAr ? cloudinaryEnvStatus.errorMessageAr : cloudinaryEnvStatus.errorMessageEn}</div>
+                <div className="text-[11px] font-mono opacity-85" dir="ltr">
+                  Required env: VITE_CLOUDINARY_CLOUD_NAME, CLOUDINARY_CLOUD_NAME, CLOUDINARY_UPLOAD_PRESET=kadi-pos-upload, CLOUDINARY_FOLDER=kadi-pos
+                </div>
+              </div>
+            </div>
+          )}
+
+          {showCloudinaryPanel && (
+            <div className="px-4 pb-4 pt-2 border-t border-stone-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-5 space-y-1">
+                <label
+                  htmlFor="cloudinary-cloud-name-input"
+                  className="text-[11px] font-extrabold text-slate-700 dark:text-slate-300"
+                >
+                  Cloudinary Cloud Name
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="cloudinary-cloud-name-input"
+                    type="text"
+                    dir="ltr"
+                    placeholder="e.g. jrrehjj6"
+                    value={cloudinaryCloudNameDraft}
+                    onChange={(e) => setCloudinaryCloudNameDraft(e.target.value)}
+                    className="flex-1 px-3 py-2 rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-hidden focus:border-sky-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = cloudinaryCloudNameDraft.trim();
+                      updateSettings({ cloudinaryCloudName: clean });
+                      showToast(
+                        isAr
+                          ? clean
+                            ? `تم حفظ Cloud Name: ${clean}`
+                            : 'تم مسح Cloud Name'
+                          : 'Saved Cloud Name'
+                      );
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold shrink-0 cursor-pointer"
+                  >
+                    {isAr ? 'حفظ' : 'Save'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="md:col-span-4 text-[11px] text-stone-600 dark:text-slate-400 space-y-0.5 font-mono" dir="ltr">
+                <div>
+                  Upload Preset: {cloudinaryEnvStatus.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET} (Unsigned)
+                </div>
+                <div>
+                  Folder: {cloudinaryEnvStatus.folder || DEFAULT_CLOUDINARY_FOLDER} · Max: 2MB (800×800)
+                </div>
+              </div>
+
+              <div className="md:col-span-3 text-[11px] text-stone-600 dark:text-slate-300">
+                {!cloudinaryEnvStatus.isReady
+                  ? isAr
+                    ? '❌ أضف المتغيرات في .env أو أدخل Cloud Name أعلاه'
+                    : '❌ Add env variables in .env or enter Cloud Name'
+                  : cloudinaryConfig?.configured
+                  ? isAr
+                    ? '✅ مفاتيح API السرية مفعّلة في الخادم (حذف القديم + رفع تلقائي)'
+                    : '✅ Server API Key & Secret active'
+                  : isAr
+                  ? `✅ وضع Unsigned Preset جاهز (${cloudinaryEnvStatus.uploadPreset})`
+                  : `✅ Unsigned Upload Preset ready (${cloudinaryEnvStatus.uploadPreset})`}
+              </div>
+            </div>
+          )}
+        </section>
 
         {/* Top New Section: "تعديل الموقع" (Edit Website Store Info & Photo) */}
         <section className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
@@ -1659,53 +1918,56 @@ export const ScanPublishView: React.FC = () => {
             </div>
           ) : (
             <div className="p-4 sm:p-6 grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
-              {/* Compact Product Thumbnail + Inline Gallery/Camera Controls (5 cols, no modal or black overlay) */}
+              {/* Compact Product Thumbnail + Preview + "اختيار صورة" / "كاميرا" Controls */}
               <div className="md:col-span-5 space-y-3">
                 <div className="p-3.5 rounded-2xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-800/40 flex items-center gap-3.5">
-                  <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
-                    {activePhotoToShow ? (
-                      <img
-                        src={activePhotoToShow}
-                        alt={activeProduct.name}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex flex-col items-center justify-center gap-1 text-center p-2 text-stone-400 dark:text-slate-500">
-                        <ImagePlus className="w-7 h-7 text-emerald-600/75" />
-                        <span className="text-[10px] font-bold">
-                          {isAr ? 'بلا صورة' : 'No photo'}
-                        </span>
-                      </div>
-                    )}
+                  <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
+                    <img
+                      key={`${activeProduct.id}:${activePhotoToShow || 'none'}`}
+                      src={activePhotoToShow || '/no-image.png'}
+                      alt={activeProduct.name}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        if (!target.dataset.fallbackApplied) {
+                          target.dataset.fallbackApplied = '1';
+                          target.src = '/no-image.png';
+                        }
+                      }}
+                      className="w-full h-full object-cover"
+                    />
                   </div>
 
                   <div className="flex-1 min-w-0 space-y-2">
                     <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
                       {isCompressingPhoto
                         ? isAr
-                          ? 'جاري تصغير الصورة وحفظها...'
-                          : 'Compressing & saving...'
+                          ? 'جاري تصغير الصورة (800×800) والرفع التلقائي لـ Cloudinary...'
+                          : 'Resizing (800×800) & uploading to Cloudinary...'
                         : activePhotoToShow
                         ? isAr
-                          ? 'صورة السلعة جاهزة ومعروضة فالموقع'
-                          : 'Product photo ready & synced'
+                          ? 'Preview الصورة جاهز للرفع والنشر في الموقع'
+                          : 'Image preview ready to publish'
                         : isAr
-                        ? 'هاد السلعة ما عندهاش صورة — زيدها دابا:'
-                        : 'No photo yet — add one right here:'}
+                        ? 'ما كايناش صورة — اختر صورة للرفع التلقائي إلى Cloud:'
+                        : 'No photo yet — select an image to auto-upload:'}
                     </div>
 
-                    {/* Two direct inline buttons: "صورة من الهاتف" + "كاميرا" */}
+                    <div className="text-[11px] font-mono text-stone-500 dark:text-slate-400 truncate" dir="ltr">
+                      {DEFAULT_CLOUDINARY_FOLDER}/{activeCloudinaryFilename}
+                    </div>
+
+                    {/* Two direct inline buttons: "اختيار صورة" + "كاميرا" */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 xl:grid-cols-2 gap-2">
                       <div
                         className="relative overflow-hidden py-2.5 px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                       >
                         <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>{isAr ? 'صورة من الهاتف' : 'Phone Gallery'}</span>
+                        <span>{isAr ? 'اختيار صورة' : 'Choose Image'}</span>
                         <input
                           id="scan-publish-spotlight-gallery"
                           type="file"
-                          aria-label={isAr ? 'صورة من الهاتف' : 'Phone Gallery'}
+                          aria-label={isAr ? 'اختيار صورة' : 'Choose Image'}
                           accept={SAFE_RASTER_IMAGE_ACCEPT}
                           onClick={(e) => {
                             e.currentTarget.value = '';
@@ -1738,7 +2000,7 @@ export const ScanPublishView: React.FC = () => {
                     {isCompressingPhoto && (
                       <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
                         <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                        <span>{isAr ? 'جاري التصغير والنشر فالموقع...' : 'Optimizing & syncing...'}</span>
+                        <span>{isAr ? 'جاري الرفع إلى Cloudinary (800×800)...' : 'Uploading to Cloudinary...'}</span>
                       </div>
                     )}
                   </div>
@@ -1838,7 +2100,7 @@ export const ScanPublishView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Big Primary "نشر" Button + Add to 30-Slot Batch Button */}
+                {/* Big Primary "نشر في الموقع" Button + Status + Add to 30-Slot Batch Button */}
                 <div className="space-y-2.5">
                   <button
                     type="button"
@@ -1854,13 +2116,31 @@ export const ScanPublishView: React.FC = () => {
                     <span>
                       {isActiveAlreadyPublished
                         ? isAr
-                          ? 'تحديث ونشر في الموقع دابا'
-                          : 'Update & Publish Now'
+                          ? 'نشر في الموقع (تحديث)'
+                          : 'Publish to Website (Update)'
                         : isAr
-                        ? 'نشر'
-                        : 'Publish Now'}
+                        ? 'نشر في الموقع'
+                        : 'Publish to Website'}
                     </span>
                   </button>
+
+                  {publishResultStatus && (
+                    <div
+                      role="status"
+                      className={`px-3.5 py-2.5 rounded-xl border text-xs font-extrabold flex flex-col gap-1 ${
+                        publishResultStatus.ok
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                          : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                      }`}
+                    >
+                      <span>{publishResultStatus.message}</span>
+                      {publishResultStatus.imageUrl && (
+                        <span className="font-mono text-[10px] opacity-80 truncate" dir="ltr">
+                          image_url: {publishResultStatus.imageUrl}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
