@@ -8,7 +8,13 @@
 
 export const MAX_PRODUCT_IMAGE_DIM = 300;
 export const MAX_PRODUCT_IMAGE_BYTES = 95 * 1024; // Strictly under 100KB
-export const MAX_WEB_PRODUCT_IMAGE_DIM = 300;
+export const MAX_WEB_PRODUCT_IMAGE_DIM = 300;export async function uploadImageToCloudinary(file: File): Promise<string> {
+  const formData = new FormData();
+  formData.append('image', file);
+  const res = await fetch('/api/cloudinary/upload', { method: 'POST', body: formData });
+  if (!res.ok) throw new Error('فشل رفع الصورة');
+  const data = await res.json();
+  return data.secure_url || data.url;
 export const MAX_WEB_PRODUCT_IMAGE_BYTES = 40 * 1024; // Light ~10-40KB thumbnails for fast storefront
 export const MAX_WEBSITE_IMAGE_DIM = 360;
 export const MAX_WEBSITE_IMAGE_BYTES = 45 * 1024; // Light website store header thumbnail
