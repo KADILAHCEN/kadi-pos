@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';import { doc, getDoc, updateDoc, deleteField } from 'firebase/firestore';
+import { db } from './firebase';
 import { PosProvider, usePos } from './context/PosContext';
 import { Navbar } from './components/Navbar';
 import { ProductGrid } from './components/pos/ProductGrid';
