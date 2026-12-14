@@ -191,10 +191,18 @@ export const WebsiteApp: React.FC = () => {
       // ignore BroadcastChannel errors
     }
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void loadCatalog(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
       active = false;
       window.clearInterval(intervalId);
       window.removeEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, handleCatalogChanged);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       bc?.close();
     };
   }, [requestedStoreId]);

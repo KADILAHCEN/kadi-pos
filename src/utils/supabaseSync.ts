@@ -307,6 +307,31 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
 
   const isPublished = row.published === true || row.is_published === true || row.isPublished === true;
 
+  if (id === '__store_metadata__') {
+    const product: Product = {
+      id,
+      name: String(row.store_name ?? row.name ?? 'Kadi POS'),
+      nameEn: String(row.store_name ?? row.name ?? 'Kadi POS'),
+      sku: 'STORE-META',
+      barcode: '',
+      categoryId: 'meta',
+      price: 0,
+      costPrice: 0,
+      stock: 9999,
+      lowStockThreshold: 0,
+      unitType: 'piece',
+      published: true,
+      image: String(row.store_image ?? row.image ?? '').trim(),
+      updatedAt
+    };
+    (product as any).storePhone = String(row.store_phone ?? '').trim();
+    (product as any).storeAddress = String(row.store_address ?? '').trim();
+    (product as any).storeImage = String(row.store_image ?? row.image ?? '').trim();
+    (product as any).storeDescription = String(row.store_description ?? '').trim();
+    (product as any).currency = String(row.currency ?? 'د.م').trim();
+    return { product, deleted, updatedAt };
+  }
+
   const product: Product = {
     id,
     name,
@@ -371,6 +396,22 @@ export function mapProductToSupabaseRow(
   const resolvedHttpUrl = [product.image_url, product.imageUrl, product.image].find((v) =>
     isHttpImageUrl(v)
   );
+
+  if (product.id === '__store_metadata__') {
+    return {
+      id: '__store_metadata__',
+      name: product.name || 'Kadi POS',
+      store_name: product.name || 'Kadi POS',
+      store_phone: (product as any).storePhone || '',
+      store_address: (product as any).storeAddress || '',
+      store_image: resolvedImage || '',
+      store_description: (product as any).storeDescription || '',
+      currency: (product as any).currency || 'د.م',
+      published: true,
+      deleted,
+      updated_at: updatedAtVal
+    };
+  }
 
   const candidate: Record<string, unknown> =
     flavorStyle === 'camel'

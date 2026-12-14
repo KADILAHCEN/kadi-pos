@@ -296,13 +296,27 @@ export async function fetchLiveStorefrontFromSupabase(options?: {
   settings?: Partial<StoreSettings>;
   currencySymbol?: string;
 }): Promise<StorefrontCatalog> {
+  if (typeof window !== 'undefined' && 'caches' in window) {
+    caches.keys().then((names) => {
+      names.forEach((name) => caches.delete(name));
+    }).catch(() => {});
+  }
+
   const res = await fetchProductsFromSupabase();
   if (!res.success) {
     throw new Error(res.error || formatSupabaseSyncError('network', true));
   }
 
-  const publishedOnly = res.products.filter((p) => p.published === true);
-  const displayProducts = publishedOnly.length > 0 ? publishedOnly : res.products;
+  const metaRow = res.products.find((p) => p.id === '__store_metadata__');
+  const publishedOnly = res.products.filter((p) => p.published === true && p.id !== '__store_metadata__');
+  const displayProducts = publishedOnly.length > 0 ? publishedOnly : res.products.filter((p) => p.id !== '__store_metadata__');
+
+  const storeName = (metaRow?.name || (metaRow as any)?.storeName || options?.settings?.storeName || 'Kadi POS').trim() || 'Kadi POS';
+  const storePhone = ((metaRow as any)?.storePhone || options?.settings?.whatsappBusinessPhone || options?.settings?.phone || '').trim();
+  const storeAddress = ((metaRow as any)?.storeAddress || options?.settings?.address || '').trim();
+  const storeImage = ((metaRow as any)?.storeImage || metaRow?.image || options?.settings?.websiteImage || options?.settings?.storeLogo || '').trim();
+  const storeDescription = ((metaRow as any)?.storeDescription || options?.settings?.storeDescription || '').trim();
+  const currency = resolveCurrencyLabel((metaRow as any)?.currency || options?.settings?.currency || options?.currencySymbol);
 
   const categories = (options?.categories || [])
     .filter((c) => c && c.id && c.id !== 'cat-all')
@@ -315,24 +329,43 @@ export async function fetchLiveStorefrontFromSupabase(options?: {
 
   return {
     catalogId: (options?.catalogId || DEFAULT_PUBLIC_CATALOG_ID).trim() || DEFAULT_PUBLIC_CATALOG_ID,
-    storeName: (options?.settings?.storeName || 'Kadi POS').trim() || 'Kadi POS',
-    ...(options?.settings?.address ? { storeAddress: options.settings.address } : {}),
-    ...(options?.settings?.whatsappBusinessPhone || options?.settings?.phone
-      ? { storePhone: options.settings.whatsappBusinessPhone || options.settings.phone }
-      : {}),
-    ...(options?.settings?.websiteImage || options?.settings?.storeLogo
-      ? { storeImage: options.settings.websiteImage || options.settings.storeLogo }
-      : {}),
-    ...(options?.settings?.storeDescription
-      ? { storeDescription: options.settings.storeDescription }
-      : {}),
-    currency: resolveCurrencyLabel(options?.settings?.currency || options?.currencySymbol),
+    storeName,
+    ...(storeAddress ? { storeAddress } : {}),
+    ...(storePhone ? { storePhone } : {}),
+    ...(storeImage ? { storeImage } : {}),
+    ...(storeDescription ? { storeDescription } : {}),
+    currency,
     categories,
     products: displayProducts.map(posProductToStorefrontProduct),
     sourceDocId: 'kadi_products',
     sourceLastUpdated: Date.now(),
     isPublished: true
   };
+}
+
+function buildStoreMetadataProduct(settings: StoreSettings, currencySymbol?: string): Product {
+  const storeMetaProduct: Product = {
+    id: '__store_metadata__',
+    name: settings.storeName || 'Kadi POS',
+    nameEn: settings.storeNameEn || settings.storeName || 'Kadi POS',
+    sku: 'STORE-META',
+    barcode: '',
+    categoryId: 'meta',
+    price: 0,
+    costPrice: 0,
+    stock: 9999,
+    lowStockThreshold: 0,
+    unitType: 'piece',
+    published: true,
+    image: settings.websiteImage || settings.storeLogo || '',
+    updatedAt: Date.now()
+  };
+  (storeMetaProduct as any).storePhone = settings.whatsappBusinessPhone || settings.phone || '';
+  (storeMetaProduct as any).storeAddress = settings.address || '';
+  (storeMetaProduct as any).storeImage = settings.websiteImage || settings.storeLogo || '';
+  (storeMetaProduct as any).storeDescription = settings.storeDescription || '';
+  (storeMetaProduct as any).currency = settings.currency || currencySymbol || 'د.م';
+  return storeMetaProduct;
 }
 
 /**
@@ -356,9 +389,11 @@ export async function syncSingleProductToWebCatalog(params: {
   error?: string;
 }> {
   const prepared = await preparePublishedPosProduct(params.product);
-  enqueueSupabasePendingSyncId(prepared.id);
+  const storeMeta = buildStoreMetadataProduct(params.settings, params.currencySymbol);
+  enqueueSupabasePendingSyncIds([prepared.id, storeMeta.id]);
   notifyCatalogBroadcast(params.allPublishedProducts.length || 1);
 
+  await pushProductsBatchToSupabase([storeMeta]);
   const pushRes = await pushSingleProductToSupabase(prepared);
   return {
     publishedProduct: {
@@ -460,7 +495,8 @@ export async function syncPublishedWebCatalog(params: {
     }
   }
 
-  const allUpdates = [...preparedToPush, ...unpublishUpdates];
+  const storeMeta = buildStoreMetadataProduct(params.settings, params.currencySymbol);
+  const allUpdates = [storeMeta, ...preparedToPush, ...unpublishUpdates];
   if (allUpdates.length > 0) {
     enqueueSupabasePendingSyncIds(allUpdates.map((p) => p.id));
   }
