@@ -165,36 +165,6 @@ import {
   splitOutAllDemoAndSyntheticProducts
 } from '../utils/defaultProductsCleanup';
 
-const sanitizeCategoryImages = (cats: Category[]): Category[] =>
-  cats.map((c) => {
-    if (!c.image) return c;
-    const cleanImg = normalizeProductImageSrc(c.image);
-    if (cleanImg === c.image) return c;
-    if (cleanImg) return { ...c, image: cleanImg };
-    const { image: _dropped, ...rest } = c;
-    return rest as Category;
-  });
-
-// Supabase compatibility adapters & stubs for legacy Firestore/Auth references
-const firebaseUser = { uid: 'local_user', isAnonymous: false, email: 'admin@kadi.pos', emailVerified: true, displayName: 'Kadi Admin' };
-const auth = { currentUser: firebaseUser };
-const isCloudAuthenticatedUser = (_u?: unknown): boolean => true;
-const signInWithGoogleForFirestore = async () => firebaseUser;
-const signInAnonymouslyForSync = async () => firebaseUser;
-const signOutFromFirestore = async () => {};
-const updateDeviceRegistryOnly = async () => {};
-const archiveMonthToFirestore = async () => ({ success: true });
-const listMonthlyArchivesFromFirestore = async (): Promise<any[]> => [];
-const loadMonthlyArchiveFromFirestore = async () => null;
-const fetchLivePublicCatalogForPos = async () => null;
-const subscribePublicStorefrontCatalog = () => () => {};
-const syncRetryAttemptRef = { current: 0 };
-const setFirebaseUser = (_u: unknown) => {};
-const googleRedirectFailed = false;
-const googleRedirectError = null as string | null;
-const setGoogleRedirectFailed = (_v: boolean) => {};
-const setGoogleRedirectError = (_v: string | null) => {};
-
 import { calculateTradeZakatSummary, ZakatSummary } from '../utils/zakat';
 import {
   buildProductCostMap,
@@ -230,6 +200,9 @@ import {
   LocalStoreSyncPayload,
   MonthlyArchiveSummary,
   clearDeletedProductTombstone,
+  clearDeletedCustomerTombstone,
+  clearDeletedCreditTxTombstone,
+  clearDeletedOrderTombstones,
   clearPendingCloudSyncFlag,
   estimateCompactStoreSizeBytes,
   getCustomStoreDocId,
@@ -274,6 +247,7 @@ import {
   validateProductPayload
 } from '../utils/criticalValidation';
 import {
+  getWorkspaceAccessToken,
   uploadJsonBackupToGoogleDrive
 } from '../utils/googleWorkspace';
 import { loadRemiseBoxData, RemiseBoxData, saveRemiseBoxData } from '../utils/remiseVault';
@@ -304,6 +278,67 @@ import {
   syncPublishedWebCatalog,
   syncSingleProductToWebCatalog
 } from '../utils/webPublishSync';
+
+const sanitizeCategoryImages = (cats: Category[]): Category[] =>
+  cats.map((c) => {
+    if (!c.image) return c;
+    const cleanImg = normalizeProductImageSrc(c.image);
+    if (cleanImg === c.image) return c;
+    if (cleanImg) return { ...c, image: cleanImg };
+    const { image: _dropped, ...rest } = c;
+    return rest as Category;
+  });
+
+// Supabase compatibility adapters & stubs for legacy Firestore/Auth references
+const firebaseUser = { uid: 'local_user', isAnonymous: false, email: 'admin@kadi.pos', emailVerified: true, displayName: 'Kadi Admin' };
+const auth = { currentUser: firebaseUser };
+const isCloudAuthenticatedUser = (_u?: unknown): boolean => true;
+const onAuthStateChanged = (_a: unknown, cb: (u: typeof firebaseUser) => void) => {
+  cb(firebaseUser);
+  return () => {};
+};
+const signInWithGoogleForFirestore = async () => firebaseUser;
+const signInAnonymouslyForSync = async () => firebaseUser;
+const signOutFromFirestore = async () => {};
+const updateDeviceRegistryOnly = async (params?: {
+  user?: unknown;
+  cachedRemoteDoc?: FirestoreStoreDocument | null;
+  transformDevices?: (latestDevices: Record<string, ConnectedDeviceInfo>) => Record<string, ConnectedDeviceInfo>;
+  deviceId?: string;
+  cashierName?: string;
+  activityLabel?: string;
+  storeDocId?: string;
+  nextAllowedEmails?: string[];
+}): Promise<FirestoreStoreDocument> => {
+  const base = params?.cachedRemoteDoc;
+  return {
+    products: base?.products || [],
+    sales: base?.sales || [],
+    cash: base?.cash || {
+      currentShift: initialShift,
+      shiftsHistory: [],
+      emergencySessions: []
+    },
+    ownerUid: base?.ownerUid || 'local_user',
+    ownerEmail: base?.ownerEmail || 'admin@kadi.pos',
+    devices: params?.transformDevices ? params.transformDevices(base?.devices || {}) : (base?.devices || {}),
+    allowedEmails: params?.nextAllowedEmails ?? base?.allowedEmails ?? [],
+    lastUpdated: Date.now(),
+    updatedBy: params?.cashierName || 'Kadi Admin'
+  };
+};
+const getShortDevicePlatform = (): string => 'Browser';
+const archiveMonthToFirestore = async (_params?: unknown): Promise<any> => ({ success: true });
+const listMonthlyArchivesFromFirestore = async (_params?: unknown): Promise<any[]> => [];
+const loadMonthlyArchiveFromFirestore = async (_params?: unknown): Promise<any> => null;
+const fetchLivePublicCatalogForPos = async (_ownerUid?: string | null): Promise<any> => null;
+const subscribePublicStorefrontCatalog = (_id?: unknown, _onData?: unknown, _onError?: unknown) => () => {};
+const syncRetryAttemptRef = { current: 0 };
+const setFirebaseUser = (_u: unknown) => {};
+const googleRedirectFailed = false;
+const googleRedirectError = null as string | null;
+const setGoogleRedirectFailed = (_v: boolean) => {};
+const setGoogleRedirectError = (_v: string | null) => {};
 
 export interface SupabaseSyncState {
   configured: boolean;
@@ -10464,6 +10499,186 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return () => unsub();
   }, [setCloudSyncEnabled]);
 
+  const [supabaseSyncState, setSupabaseSyncState] = useState<SupabaseSyncState>(() => ({
+    configured: isSupabaseConfigured(),
+    isSyncing: false,
+    lastSyncedAt: null,
+    lastError: null,
+    lastSummary: null,
+    pushedCount: 0,
+    pulledCount: 0
+  }));
+  const supabaseSyncInFlightRef = useRef<Promise<{
+    success: boolean;
+    message: string;
+    error?: string;
+  }> | null>(null);
+  const skipNextSupabaseAutoPushRef = useRef(false);
+
+  const syncSupabaseNow = useCallback(
+    async (options?: {
+      silent?: boolean;
+    }): Promise<{ success: boolean; message: string; error?: string }> => {
+      if (supabaseSyncInFlightRef.current) {
+        return supabaseSyncInFlightRef.current;
+      }
+
+      const task = (async (): Promise<{
+        success: boolean;
+        message: string;
+        error?: string;
+      }> => {
+        const configured = isSupabaseConfigured();
+        if (!configured) {
+          const msg = 'إعدادات Supabase غير مكتملة في البيئة';
+          setSupabaseSyncState((prev) => ({
+            ...prev,
+            configured: false,
+            isSyncing: false,
+            lastError: msg
+          }));
+          return { success: false, message: msg, error: msg };
+        }
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          const msg = 'لا يوجد اتصال بالإنترنت — تم الحفظ محلياً في قاعدة kadi_db';
+          if (!options?.silent) {
+            setSupabaseSyncState((prev) => ({
+              ...prev,
+              isSyncing: false,
+              lastError: msg
+            }));
+          }
+          return { success: false, message: msg, error: msg };
+        }
+
+        setSupabaseSyncState((prev) => ({
+          ...prev,
+          configured: true,
+          isSyncing: true,
+          ...(options?.silent ? {} : { lastError: null })
+        }));
+
+        try {
+          const [kadiSnapshots, lsTombstones] = await Promise.all([
+            loadDeletedProductSnapshotsFromKadiDB(),
+            Promise.resolve(loadDeletedProductTombstones())
+          ]);
+
+          const combinedDeletedMap: Record<
+            string,
+            number | { id: string; deletedAt: number; name?: string; price?: number }
+          > = { ...lsTombstones.byId };
+          for (const [id, snap] of Object.entries({
+            ...kadiSnapshots,
+            ...deletedProductSnapshotsRef.current
+          })) {
+            const existingTs =
+              typeof combinedDeletedMap[id] === 'number'
+                ? (combinedDeletedMap[id] as number)
+                : 0;
+            if (snap.deletedAt >= existingTs) {
+              combinedDeletedMap[id] = snap;
+            }
+          }
+
+          const res = await syncProductsWithSupabase({
+            localProducts: latestProductsRef.current.filter(
+              (p) => !isSyntheticOrDemoProduct(p)
+            ),
+            localDeletedMap: combinedDeletedMap
+          });
+
+          // Honor remote soft deletes (`deleted = true`) locally
+          for (const deletedId of res.newlyDeletedIds) {
+            const oldProd = latestProductsRef.current.find((p) => p.id === deletedId);
+            const snap: DeletedProductSnapshot = oldProd
+              ? { ...oldProd, id: deletedId, deletedAt: Date.now() }
+              : { id: deletedId, deletedAt: Date.now() };
+            deletedProductSnapshotsRef.current[deletedId] = snap;
+            recordDeletedProductTombstone(deletedId, oldProd?.barcode);
+            void recordDeletedProductSnapshotInKadiDB(snap, snap.deletedAt);
+          }
+
+          for (const restoredId of res.clearedLocalDeletedIds) {
+            delete deletedProductSnapshotsRef.current[restoredId];
+            clearDeletedProductTombstone(restoredId);
+            void clearDeletedProductSnapshotFromKadiDB(restoredId);
+          }
+
+          // Hydrate & save merged catalog into `kadi_db` + React state when changed
+          const cleanMergedFromSupabase = res.mergedProducts.filter(
+            (p) => !isSyntheticOrDemoProduct(p)
+          );
+          const nextHydrated = hydrateProductsWithImageVault(
+            cleanMergedFromSupabase,
+            productImagesVaultRef.current
+          );
+          const currentProds = latestProductsRef.current;
+          const catalogChanged =
+            nextHydrated.length !== currentProds.length ||
+            nextHydrated.some((p, idx) => {
+              const cur = currentProds[idx];
+              return (
+                !cur ||
+                cur.id !== p.id ||
+                (Number(cur.updatedAt) || 0) !== (Number(p.updatedAt) || 0) ||
+                cur.price !== p.price ||
+                cur.stock !== p.stock ||
+                cur.name !== p.name ||
+                cur.image !== p.image
+              );
+            });
+
+          if (catalogChanged || res.newlyDeletedIds.length > 0) {
+            skipNextSupabaseAutoPushRef.current = true;
+            syncProductsIntoVault(nextHydrated);
+            persistProductsNow(nextHydrated);
+            setProducts(nextHydrated);
+          }
+
+          if (res.success) {
+            const summary = `تمت المزامنة: ↑ ${res.pushedCount} منتج · 🗑 ${res.deletedPushedCount} حذف · ↓ ${res.pulledCount} من Supabase`;
+            setSupabaseSyncState({
+              configured: true,
+              isSyncing: false,
+              lastSyncedAt: res.syncedAt,
+              lastError: null,
+              lastSummary: summary,
+              pushedCount: res.pushedCount,
+              pulledCount: res.pulledCount
+            });
+            return { success: true, message: summary };
+          } else {
+            const errMsg = res.error || 'تعذرت المزامنة مع Supabase';
+            setSupabaseSyncState((prev) => ({
+              ...prev,
+              configured: true,
+              isSyncing: false,
+              lastError: errMsg
+            }));
+            return { success: false, message: errMsg, error: errMsg };
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err || 'Sync failed');
+          setSupabaseSyncState((prev) => ({
+            ...prev,
+            configured: true,
+            isSyncing: false,
+            lastError: errMsg
+          }));
+          return { success: false, message: errMsg, error: errMsg };
+        } finally {
+          supabaseSyncInFlightRef.current = null;
+        }
+      })();
+
+      supabaseSyncInFlightRef.current = task;
+      return task;
+    },
+    []
+  );
+
   const pushCurrentStoreToCloud = useCallback(
     async (
       _activityLabel?: string,
@@ -10539,779 +10754,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, []);
 
-  // Primary Firestore Product Source (/kadi_pos/<storeDocId>/products):
-  // On app open/sign-in, migrate legacy parent products array -> subcollection & delete parent array,
-  // upload images to Storage, load products from subcollection, and keep live real-time onSnapshot listener.
+  // Primary Firestore product listener removed in favor of Supabase kadi_products sync
   useEffect(() => {
-    if (!firebaseUser || !isOnline || !productsHydrated) {
-      firestorePrimaryProductsReadyRef.current = false;
-      return;
-    }
+    firestorePrimaryProductsReadyRef.current = false;
+  }, []);
 
-    let cancelled = false;
-    let unsubSubcollection: (() => void) | null = null;
-    const targetStoreDocId = activeStoreDocId;
-
-    const applyAuthoritativeFirestoreProducts = (remoteProds: Product[]) => {
-      const tombstones = mergeProductTombstones(
-        loadDeletedProductTombstones(),
-        deletedProductSnapshotsRef.current
-      );
-      const filtered = remoteProds.filter(
-        (p) => !isSyntheticOrDemoProduct(p) && !isProductDeletedByTombstones(p, tombstones)
-      );
-
-      // Keep any locally queued unsynced products so failed cloud writes are never lost locally
-      const pendingIds = new Set(loadPendingProductSyncIds());
-      const mergedById = new Map<string, Product>();
-      filtered.forEach((p) => mergedById.set(p.id, p));
-      if (pendingIds.size > 0) {
-        latestProductsRef.current.forEach((lp) => {
-          if (pendingIds.has(lp.id)) {
-            const remoteMatch = mergedById.get(lp.id);
-            if (!remoteMatch || (lp.updatedAt || 0) >= (remoteMatch.updatedAt || 0)) {
-              mergedById.set(lp.id, lp);
-            }
-          }
-        });
-      }
-      const combinedList = Array.from(mergedById.values()).sort(
-        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
-      );
-
-      // Update local image vault from Firestore product photos when newer/present
-      const vaultEntries = combinedList
-        .filter((p) => Boolean(p && p.id && (p.image_url || p.imageUrl || p.imageBase64 || p.image)))
-        .map((p) => ({
-          productId: p.id,
-          image: p.image_url || p.imageUrl || p.imageBase64 || p.image,
-          updatedAt: p.updatedAt || Date.now()
-        }));
-      if (vaultEntries.length > 0) {
-        const { nextVault, changed } = applyVaultUpsertInMemory(
-          productImagesVaultRef.current,
-          vaultEntries
-        );
-        if (changed) {
-          productImagesVaultRef.current = nextVault;
-          void saveProductImagesVault(nextVault);
-        }
-      }
-
-      const hydrated = hydrateProductsWithImageVault(combinedList, productImagesVaultRef.current).map(
-        (p) =>
-          (p.image_url || p.imageUrl || p.imageBase64) && !p.image
-            ? { ...p, image: p.image_url || p.imageUrl || p.imageBase64 }
-            : p
-      );
-      const nextSig = JSON.stringify(
-        hydrated.map(
-          (p) =>
-            `${p.id}:${p.price}:${p.costPrice}:${p.stock}:${p.name}:${p.categoryId}:${p.barcode || ''}:${p.expiryDate || ''}:${getProductImageFingerprint(p.imageBase64 || p.imageUrl || p.image)}:${p.updatedAt || 0}`
-        )
-      );
-      const curSig = JSON.stringify(
-        latestProductsRef.current.map(
-          (p) =>
-            `${p.id}:${p.price}:${p.costPrice}:${p.stock}:${p.name}:${p.categoryId}:${p.barcode || ''}:${p.expiryDate || ''}:${getProductImageFingerprint(p.imageBase64 || p.imageUrl || p.image)}:${p.updatedAt || 0}`
-        )
-      );
-
-      if (nextSig !== curSig) {
-        isApplyingRemoteRef.current = true;
-        setProducts(hydrated);
-        void saveProductsToIndexedDB(hydrated);
-        saveKnownCloudProductIds(hydrated.map((p) => p.id));
-        window.setTimeout(() => {
-          isApplyingRemoteRef.current = false;
-        }, 50);
-      }
-    };
-
-    const bootFirestoreProductsFirst = async () => {
-      try {
-        const bootTombstones = mergeProductTombstones(
-          loadDeletedProductTombstones(),
-          deletedProductSnapshotsRef.current
-        );
-
-        let ownerUidForQuery = cachedRemoteDocRef.current?.ownerUid || firebaseUser.uid;
-
-        // 1. Migrate legacy parent document `products` array into subcollection + delete parent array
-        try {
-          const migRes = await migrateLegacyStoreProductsToSubcollection({
-            user: firebaseUser,
-            storeDocId: targetStoreDocId,
-            deviceId: deviceIdRef.current,
-            deviceName: latestDeviceNameRef.current,
-            cashierName: latestCashierNameRef.current,
-            tombstones: bootTombstones,
-            localProducts: latestProductsRef.current
-          });
-          if (cancelled) return;
-          if (migRes.removedParentArray) {
-            safeLocalStorageSet(`kadi_firestore_products_migrated_v1_${targetStoreDocId}`, '1');
-          }
-        } catch (migErr) {
-          // Record error visibility without blocking subcollection reads
-          if (!cancelled) {
-            setCloudSyncError(migErr instanceof Error ? migErr.message : String(migErr));
-          }
-        }
-
-        // 2. Load products from Firestore /kadi_pos/<storeDocId>/products
-        const firestoreProducts = await loadProductsFromFirestorePrimary({
-          storeDocId: targetStoreDocId,
-          ownerUid: ownerUidForQuery
-        });
-        if (cancelled) return;
-
-        firestorePrimaryProductsReadyRef.current = true;
-
-        if (firestoreProducts.length > 0) {
-          safeLocalStorageSet(`kadi_firestore_products_migrated_v1_${targetStoreDocId}`, '1');
-          applyAuthoritativeFirestoreProducts(firestoreProducts);
-          setCloudLastSyncedAtIso(new Date().toISOString());
-          setCloudSyncError(null);
-        } else {
-          // One-time seed from local catalog if subcollection is empty
-          const seedList = hydrateProductsWithImageVault(
-            latestProductsRef.current.filter(
-              (p) => !isSyntheticOrDemoProduct(p) && !isProductDeletedByTombstones(p, bootTombstones)
-            ),
-            productImagesVaultRef.current
-          );
-          if (seedList.length > 0) {
-            await syncProductsBatchToFirestore({
-              user: firebaseUser,
-              storeDocId: targetStoreDocId,
-              products: seedList,
-              deviceId: deviceIdRef.current,
-              deviceName: latestDeviceNameRef.current,
-              cashierName: latestCashierNameRef.current
-            });
-            if (cancelled) return;
-            setCloudLastSyncedAtIso(new Date().toISOString());
-          }
-        }
-
-        // Flush any locally queued unsynced product writes
-        const pendingIds = loadPendingProductSyncIds();
-        if (pendingIds.length > 0) {
-          const pendingProds = latestProductsRef.current.filter((p) => pendingIds.includes(p.id));
-          if (pendingProds.length > 0) {
-            await pushMultipleProductsToFirestorePrimaryRef.current(pendingProds);
-            if (cancelled) return;
-          } else {
-            pendingIds.forEach((pid) => clearPendingProductSyncId(pid));
-            setPendingProductSyncCount(loadPendingProductSyncIds().length);
-          }
-        }
-
-        // 3. Attach real-time subcollection listener with 10s timeout guard
-        unsubSubcollection = subscribeProductsSubcollection({
-          storeDocId: targetStoreDocId,
-          ownerUid: ownerUidForQuery,
-          onProducts: (liveProducts, meta) => {
-            if (cancelled || meta.hasPendingWrites) return;
-            if (liveProducts.length === 0 && meta.fromCache) return;
-            applyAuthoritativeFirestoreProducts(liveProducts);
-            if (!meta.fromCache) {
-              setCloudLastSyncedAtIso(new Date().toISOString());
-              setCloudSyncError(null);
-            }
-          },
-          onError: (errMsg) => {
-            if (!cancelled) {
-              setCloudSyncError(errMsg);
-            }
-          },
-          onTimeout: () => {
-            if (!cancelled) {
-              setCloudSyncingNow(false);
-            }
-          }
-        });
-      } catch (err) {
-        if (!cancelled) {
-          setCloudSyncError(err instanceof Error ? err.message : String(err));
-          setCloudSyncingNow(false);
-        }
-      }
-    };
-
-    void bootFirestoreProductsFirst();
-
-    return () => {
-      cancelled = true;
-      firestorePrimaryProductsReadyRef.current = false;
-      if (unsubSubcollection) unsubSubcollection();
-    };
-  }, [firebaseUser, isOnline, productsHydrated, activeStoreDocId]);
-
-  // Real-time onSnapshot listener across all devices (ONLY when optional cloudSyncEnabled is ON)
+  // Legacy Firestore store listener removed in favor of Supabase kadi_products sync
   useEffect(() => {
-    const isCoreHydrated =
-      productsHydrated && ordersHydrated && customersHydrated && creditTxsHydrated;
-    if (
-      !isCloudAuthenticatedUser(firebaseUser) ||
-      !shouldRunCloudSync({
-        cloudSyncEnabled,
-        isOnline,
-        isAuthenticated: true,
-        isCoreHydrated
-      })
-    ) {
-      return;
-    }
+    // Zero runtime Firestore dependency
+  }, []);
 
-    const currentUid = firebaseUser.uid;
-    setCloudSyncingNow(true);
-
-    const unsubscribe = subscribeStoreSyncDoc(
-      (remoteDoc, meta) => {
-        setCloudFromCache(meta.fromCache);
-        setCloudHasPendingWrites(meta.hasPendingWrites);
-        if (!meta.fromCache && !meta.hasPendingWrites) {
-          setCloudLastSyncedAtIso(new Date().toISOString());
-        }
-
-        if (!remoteDoc) {
-          setStoreExistsInCloud(false);
-          if (!meta.fromCache) {
-            setCloudSyncingNow(false);
-            // Initialize Firestore document from local store on first setup
-            void pushCurrentStoreToCloud('تهيئة المتجر والمزامنة السحابية الأولى', true);
-          }
-          return;
-        }
-
-        const prevKnownIds = loadKnownCloudProductIds();
-
-        cachedRemoteDocRef.current = remoteDoc;
-        setStoreExistsInCloud(true);
-        setCloudOwnerEmail(remoteDoc.ownerEmail || null);
-        setCloudIsOwner(remoteDoc.ownerUid === currentUid);
-        setCloudAllowedEmails(remoteDoc.allowedEmails || []);
-        setCloudLastUpdated(remoteDoc.lastUpdated);
-        setCloudUpdatedBy(remoteDoc.updatedBy);
-        setCloudSyncError(null);
-
-        const devicesList = Object.values(remoteDoc.devices).sort(
-          (a, b) => (b.lastUpdatedMs || 0) - (a.lastUpdatedMs || 0)
-        );
-        setCloudDevices(devicesList);
-
-        let hasPendingRestoreOverwrite = false;
-        try {
-          hasPendingRestoreOverwrite =
-            localStorage.getItem('kadi_pos_authoritative_restore_pending') === '1';
-        } catch {
-          hasPendingRestoreOverwrite = false;
-        }
-        if (hasPendingRestoreOverwrite) {
-          if (!meta.fromCache) {
-            void pushCurrentStoreToCloud('استرجاع نسخة احتياطية شاملة', true, {
-              overwriteRemoteStore: true
-            });
-          }
-          return;
-        }
-
-        // Merge remote + local data using concurrent conflict resolution & deletion tombstones
-        const localPayload = buildCurrentLocalPayload();
-        const merged = mergePosStoreData(localPayload, remoteDoc, {
-          previouslySyncedProductIds: prevKnownIds,
-          locallyDeleted: loadDeletedProductTombstones(),
-          kadiDeletedSnapshots: deletedProductSnapshotsRef.current,
-          locallyDeletedCustomers: loadDeletedCustomerTombstones(),
-          locallyDeletedCreditTxs: loadDeletedCreditTxTombstones(),
-          locallyDeletedOrders: loadDeletedOrderTombstones()
-        });
-
-        const hydratedMergedProducts = hydrateProductsWithImageVault(
-          merged.products,
-          productImagesVaultRef.current
-        );
-        syncProductsIntoVault(hydratedMergedProducts);
-        const mergedWithVault =
-          hydratedMergedProducts !== merged.products
-            ? { ...merged, products: hydratedMergedProducts }
-            : merged;
-
-        saveLocalCloudBackup(mergedWithVault);
-        void saveCloudBackupToIDB(mergedWithVault);
-        if (!meta.fromCache) {
-          saveKnownCloudProductIds(merged.products.map((p) => p.id));
-        }
-
-        // Compare if merged data introduces updates not yet reflected in local React state
-        const prodChanged =
-          hydratedMergedProducts.length !== latestProductsRef.current.length ||
-          JSON.stringify(
-            hydratedMergedProducts.map(
-              (p) =>
-                `${p.id}:${p.stock}:${p.price}:${p.costPrice}:${p.name}:${p.barcode || ''}:${p.categoryId || ''}:${p.lowStockThreshold}:${p.expiryDate || ''}:${p.unitType || ''}:${p.color || ''}:${getProductImageFingerprint(p.image)}:${p.updatedAt || 0}`
-            )
-          ) !==
-            JSON.stringify(
-              latestProductsRef.current.map(
-                (p) =>
-                  `${p.id}:${p.stock}:${p.price}:${p.costPrice}:${p.name}:${p.barcode || ''}:${p.categoryId || ''}:${p.lowStockThreshold}:${p.expiryDate || ''}:${p.unitType || ''}:${p.color || ''}:${getProductImageFingerprint(p.image)}:${p.updatedAt || 0}`
-              )
-            );
-
-        const salesChanged =
-          merged.sales.length !== latestOrdersRef.current.length ||
-          JSON.stringify(merged.sales.slice(0, 80).map((o) => `${o.id}:${o.status}:${o.grandTotal}:${o.refundedAmount || 0}:${o.updatedAt || 0}`)) !==
-            JSON.stringify(latestOrdersRef.current.slice(0, 80).map((o) => `${o.id}:${o.status}:${o.grandTotal}:${o.refundedAmount || 0}:${o.updatedAt || 0}`));
-
-        const cashChanged =
-          merged.cash.currentShift.id !== latestCurrentShiftRef.current.id ||
-          merged.cash.currentShift.status !== latestCurrentShiftRef.current.status ||
-          (merged.cash.currentShift.cashTransactions?.length || 0) !==
-            (latestCurrentShiftRef.current.cashTransactions?.length || 0) ||
-          merged.cash.shiftsHistory.length !== latestShiftsHistoryRef.current.length ||
-          merged.cash.emergencySessions.length !== latestEmergencySessionsRef.current.length ||
-          JSON.stringify(merged.cash.dailyVisitorsByDate || {}) !==
-            JSON.stringify(latestDailyVisitorsRef.current || {});
-
-        const custChanged =
-          Array.isArray(merged.customers) &&
-          (merged.customers.length !== latestCustomersRef.current.length ||
-            JSON.stringify(
-              merged.customers.map(
-                (c) => `${c.id}:${c.name}:${c.phone}:${c.balance}:${c.points || 0}:${c.updatedAt || 0}`
-              )
-            ) !==
-              JSON.stringify(
-                latestCustomersRef.current.map(
-                  (c) => `${c.id}:${c.name}:${c.phone}:${c.balance}:${c.points || 0}:${c.updatedAt || 0}`
-                )
-              ));
-
-        const creditChanged =
-          Array.isArray(merged.creditTransactions) &&
-          (merged.creditTransactions.length !== latestCreditTxRef.current.length ||
-            JSON.stringify(
-              merged.creditTransactions
-                .slice(0, 80)
-                .map(
-                  (tx) =>
-                    `${tx.id}:${tx.customerId}:${tx.type}:${tx.amount}:${tx.date}:${tx.notes || ''}:${tx.newBalance}:${tx.updatedAt || 0}`
-                )
-            ) !==
-              JSON.stringify(
-                latestCreditTxRef.current
-                  .slice(0, 80)
-                  .map(
-                    (tx) =>
-                      `${tx.id}:${tx.customerId}:${tx.type}:${tx.amount}:${tx.date}:${tx.notes || ''}:${tx.newBalance}:${tx.updatedAt || 0}`
-                  )
-              ));
-
-        const catChanged =
-          Array.isArray(merged.categories) &&
-          (merged.categories.length !== latestCategoriesRef.current.length ||
-            JSON.stringify(merged.categories.map((cat) => `${cat.id}:${cat.name}`)) !==
-              JSON.stringify(latestCategoriesRef.current.map((cat) => `${cat.id}:${cat.name}`)));
-
-        const expChanged =
-          Array.isArray(merged.expenses) &&
-          (merged.expenses.length !== latestExpensesRef.current.length ||
-            JSON.stringify(merged.expenses.slice(0, 80).map((e) => `${e.id}:${e.amount}:${e.updatedAt || 0}`)) !==
-              JSON.stringify(latestExpensesRef.current.slice(0, 80).map((e) => `${e.id}:${e.amount}:${e.updatedAt || 0}`)));
-
-        const supInvChanged =
-          Array.isArray(merged.supplierInvoices) &&
-          (merged.supplierInvoices.length !== latestSupplierInvoicesRef.current.length ||
-            JSON.stringify(
-              merged.supplierInvoices
-                .slice(0, 80)
-                .map((inv) => `${inv.id}:${inv.paidAmount}:${inv.status}:${inv.updatedAt || 0}`)
-            ) !==
-              JSON.stringify(
-                latestSupplierInvoicesRef.current
-                  .slice(0, 80)
-                  .map((inv) => `${inv.id}:${inv.paidAmount}:${inv.status}:${inv.updatedAt || 0}`)
-              ));
-
-        const suppliersChanged =
-          Array.isArray(merged.suppliers) &&
-          (merged.suppliers.length !== latestSuppliersRef.current.length ||
-            JSON.stringify(merged.suppliers.map((s) => `${s.id}:${s.name}:${s.updatedAt || ''}`)) !==
-              JSON.stringify(latestSuppliersRef.current.map((s) => `${s.id}:${s.name}:${s.updatedAt || ''}`)));
-
-        const currentLocalRemise = loadRemiseBoxData();
-        const getRemiseSig = (rb?: RemiseBoxData) =>
-          rb
-            ? `${Object.keys(rb.wallets || {}).length}:${rb.history?.length || 0}:${Object.values(
-                rb.wallets || {}
-              )
-                .map((w) => `${w.company}:${w.collected}:${w.used}:${w.offersProfit}:${w.updatedAt}`)
-                .sort()
-                .join('|')}`
-            : '';
-        const mergedRemiseSig = getRemiseSig(merged.remiseBox);
-        const remiseChanged =
-          !!merged.remiseBox && mergedRemiseSig !== getRemiseSig(currentLocalRemise);
-
-        const shopEarChanged =
-          Array.isArray(merged.shopEarRequests) &&
-          (merged.shopEarRequests.length !== latestShopEarRef.current.length ||
-            JSON.stringify(
-              merged.shopEarRequests.map((r) => `${r.id}:${r.status}:${r.updatedAt || 0}`)
-            ) !==
-              JSON.stringify(
-                latestShopEarRef.current.map((r) => `${r.id}:${r.status}:${r.updatedAt || 0}`)
-              ));
-
-        const stockMovementsChanged =
-          Array.isArray(merged.stockMovements) &&
-          merged.stockMovements.length > 0 &&
-          JSON.stringify(merged.stockMovements.slice(0, 60).map((m) => m.id)) !==
-            JSON.stringify(latestStockMovementsRef.current.slice(0, 60).map((m) => m.id));
-
-        const heldTicketsChanged =
-          Array.isArray(merged.heldTickets) &&
-          JSON.stringify(merged.heldTickets.map((h) => `${h.id}:${h.items.length}:${h.updatedAt || 0}`)) !==
-            JSON.stringify(latestHeldTicketsRef.current.map((h) => `${h.id}:${h.items.length}:${h.updatedAt || 0}`));
-
-        const staffUsersChanged =
-          Array.isArray(merged.staffUsers) &&
-          JSON.stringify(
-            merged.staffUsers.map((u) => `${u.id}:${u.name}:${u.role}:${u.pinHash}:${u.active}`)
-          ) !==
-            JSON.stringify(
-              latestUsersRef.current.map((u) => {
-                const su = toCloudSyncedStaffUser(u, activeStoreDocId);
-                return `${su.id}:${su.name}:${su.role}:${su.pinHash}:${su.active}`;
-              })
-            );
-
-        const getSettingsSig = (st?: Partial<StoreSettings>) =>
-          st
-            ? `${st.storeName || ''}|${st.currency || ''}|${st.taxRate ?? 0}|${st.updatedAt || 0}|${st.protectInventoryWithPin ? 1 : 0}|${st.protectSettingsWithPin ? 1 : 0}|${st.autoDriveBackupOnShiftClose !== false ? 1 : 0}`
-            : '';
-        const mergedSettingsSig = getSettingsSig(merged.settings);
-        const settingsChanged =
-          !!merged.settings && mergedSettingsSig !== getSettingsSig(latestSettingsRef.current);
-
-        const getSecSig = (sc?: { mahalPinHash?: string; managerPinHash?: string; updatedAt?: number }) =>
-          sc ? `${sc.mahalPinHash || ''}|${sc.managerPinHash || ''}|${sc.updatedAt || 0}` : '';
-        const mergedSecSig = getSecSig(merged.securityConfig);
-        const securityConfigChanged =
-          !!merged.securityConfig &&
-          mergedSecSig !== getSecSig(latestSecurityConfigRef.current);
-
-        if (
-          prodChanged ||
-          salesChanged ||
-          cashChanged ||
-          custChanged ||
-          creditChanged ||
-          catChanged ||
-          expChanged ||
-          supInvChanged ||
-          suppliersChanged ||
-          remiseChanged ||
-          shopEarChanged ||
-          stockMovementsChanged ||
-          heldTicketsChanged ||
-          staffUsersChanged ||
-          settingsChanged ||
-          securityConfigChanged
-        ) {
-          isApplyingRemoteRef.current = true;
-          skipNextLocalPushRef.current = true;
-
-          // Update signature cache before React renders so local mutation detector stays clean
-          const nextProdSigs = new Map<string, string>();
-          hydratedMergedProducts.forEach((p) => {
-            nextProdSigs.set(
-              p.id,
-              `${p.name}|${p.price}|${p.costPrice}|${p.stock}|${p.lowStockThreshold}|${p.barcode || ''}|${p.categoryId || ''}|${p.expiryDate || ''}|${p.unitType || ''}|${p.batches?.length || 0}|${p.color || ''}|${getProductImageFingerprint(p.image)}`
-            );
-            if (p.updatedAt) prevItemSigsRef.current.productUpdatedAt.set(p.id, p.updatedAt);
-          });
-          prevItemSigsRef.current.products = nextProdSigs;
-
-          const nextOrderSigs = new Map<string, string>();
-          merged.sales.forEach((o) => {
-            nextOrderSigs.set(o.id, `${o.status}|${o.grandTotal}|${o.refundedAmount || 0}`);
-            if (o.updatedAt) prevItemSigsRef.current.orderUpdatedAt.set(o.id, o.updatedAt);
-          });
-          prevItemSigsRef.current.orders = nextOrderSigs;
-
-          const nextShiftSigs = new Map<string, string>();
-          [merged.cash.currentShift, ...merged.cash.shiftsHistory].forEach((s) => {
-            nextShiftSigs.set(s.id, `${s.status}|${s.cashTransactions?.length || 0}|${s.actualCashCounted || 0}`);
-            if (s.updatedAt) prevItemSigsRef.current.shiftUpdatedAt.set(s.id, s.updatedAt);
-          });
-          prevItemSigsRef.current.shifts = nextShiftSigs;
-
-          if (merged.customers) {
-            const nextCustSigs = new Map<string, string>();
-            merged.customers.forEach((c) => {
-              nextCustSigs.set(c.id, `${c.name}|${c.phone}|${c.balance}|${c.points || 0}`);
-              if (c.updatedAt) prevItemSigsRef.current.customerUpdatedAt.set(c.id, c.updatedAt);
-            });
-            prevItemSigsRef.current.customers = nextCustSigs;
-          }
-
-          if (merged.creditTransactions) {
-            const nextCreditSigs = new Map<string, string>();
-            merged.creditTransactions.forEach((tx) => {
-              nextCreditSigs.set(
-                tx.id,
-                `${tx.customerId}|${tx.type}|${tx.amount}|${tx.date}|${tx.notes || ''}|${tx.newBalance}`
-              );
-              if (tx.updatedAt) prevItemSigsRef.current.creditTxUpdatedAt.set(tx.id, tx.updatedAt);
-            });
-            prevItemSigsRef.current.creditTx = nextCreditSigs;
-          }
-
-          if (merged.categories) {
-            const nextCatSigs = new Map<string, string>();
-            merged.categories.forEach((cat) => {
-              nextCatSigs.set(cat.id, `${cat.name}|${cat.iconName || ''}`);
-            });
-            prevItemSigsRef.current.categories = nextCatSigs;
-          }
-
-          if (merged.expenses) {
-            const nextExpSigs = new Map<string, string>();
-            merged.expenses.forEach((e) => {
-              nextExpSigs.set(e.id, `${e.name}|${e.amount}|${e.date}`);
-            });
-            prevItemSigsRef.current.expenses = nextExpSigs;
-          }
-
-          if (merged.supplierInvoices) {
-            const nextSupInvSigs = new Map<string, string>();
-            merged.supplierInvoices.forEach((inv) => {
-              nextSupInvSigs.set(inv.id, `${inv.invoiceNumber}|${inv.totalAmount}|${inv.paidAmount}|${inv.status}`);
-            });
-            prevItemSigsRef.current.supplierInvoices = nextSupInvSigs;
-          }
-
-          if (merged.suppliers) {
-            const nextSuppliersSigs = new Map<string, string>();
-            merged.suppliers.forEach((sup) => {
-              nextSuppliersSigs.set(sup.id, `${sup.name}|${sup.phone || ''}|${sup.ice || ''}`);
-            });
-            prevItemSigsRef.current.suppliers = nextSuppliersSigs;
-          }
-
-          if (merged.shopEarRequests) {
-            const nextEarSigs = new Map<string, string>();
-            merged.shopEarRequests.forEach((r) => {
-              nextEarSigs.set(r.id, `${r.itemName}|${r.status}|${r.updatedAt || 0}`);
-            });
-            prevItemSigsRef.current.shopEar = nextEarSigs;
-          }
-
-          if (merged.heldTickets) {
-            const nextHeldSigs = new Map<string, string>();
-            merged.heldTickets.forEach((h) => {
-              nextHeldSigs.set(h.id, `${h.title}|${h.items.length}|${h.updatedAt || 0}`);
-            });
-            prevItemSigsRef.current.heldTickets = nextHeldSigs;
-          }
-
-          if (merged.stockMovements) {
-            prevItemSigsRef.current.stockMovementsSig = JSON.stringify(
-              merged.stockMovements.slice(0, 60).map((m) => m.id)
-            );
-          }
-
-          if (prodChanged && !firestorePrimaryProductsReadyRef.current) {
-            const mergedIdsSet = new Set(hydratedMergedProducts.map((p) => p.id));
-            const deletedViaCloud = latestProductsRef.current.filter((p) => !mergedIdsSet.has(p.id));
-            if (deletedViaCloud.length > 0) {
-              const delTs = Date.now();
-              for (const removedProd of deletedViaCloud) {
-                const snap: DeletedProductSnapshot = {
-                  id: removedProd.id,
-                  deletedAt: delTs,
-                  name: removedProd.name,
-                  barcode: removedProd.barcode
-                };
-                deletedProductSnapshotsRef.current[removedProd.id] = snap;
-                recordDeletedProductTombstone(removedProd.id, removedProd.barcode);
-                void recordDeletedProductSnapshotInKadiDB(snap, delTs);
-              }
-            }
-            setProducts(hydratedMergedProducts);
-            void saveProductsToIndexedDB(hydratedMergedProducts);
-          }
-          if (salesChanged) {
-            const normOrders = normalizeOrdersList(merged.sales, hydratedMergedProducts || products);
-            setOrders(normOrders);
-            void saveOrdersToIndexedDB(normOrders);
-          }
-          if (cashChanged) {
-            setCurrentShift(merged.cash.currentShift);
-            setShiftsHistory(merged.cash.shiftsHistory);
-            setEmergencySessions(merged.cash.emergencySessions);
-            if (merged.cash.dailyVisitorsByDate) {
-              setDailyVisitorsByDate(merged.cash.dailyVisitorsByDate);
-            }
-          }
-          if (custChanged && merged.customers) {
-            setCustomers(merged.customers);
-            void saveCustomersToIndexedDB(merged.customers);
-          }
-          if (creditChanged && merged.creditTransactions) {
-            setCreditTransactions(merged.creditTransactions);
-            void saveCreditTransactionsToIndexedDB(merged.creditTransactions);
-          }
-          if (catChanged && merged.categories) {
-            const cleanCats = sanitizeCategoryImages(merged.categories);
-            setCategories(cleanCats);
-            void saveCategoriesToIndexedDB(cleanCats);
-          }
-          if (expChanged && merged.expenses) {
-            setExpenses(merged.expenses);
-            void saveExpensesToIndexedDB(merged.expenses);
-          }
-          if (supInvChanged && merged.supplierInvoices) {
-            setSupplierInvoices(merged.supplierInvoices);
-            void saveSupplierInvoicesToIndexedDB(merged.supplierInvoices);
-          }
-          if (suppliersChanged && merged.suppliers) {
-            setSuppliers(merged.suppliers);
-            void saveSuppliersToIndexedDB(merged.suppliers);
-          }
-          if (remiseChanged && merged.remiseBox) {
-            prevItemSigsRef.current.remiseBoxSig = mergedRemiseSig;
-            saveRemiseBoxData(merged.remiseBox);
-            window.dispatchEvent(new CustomEvent('kadi:remise-box-updated'));
-          }
-          if (shopEarChanged && merged.shopEarRequests) {
-            setShopEarRequests(merged.shopEarRequests);
-          }
-          if (stockMovementsChanged && merged.stockMovements) {
-            setStockMovements(merged.stockMovements);
-          }
-          if (heldTicketsChanged && merged.heldTickets) {
-            setHeldTickets(merged.heldTickets);
-          }
-          if (staffUsersChanged && merged.staffUsers) {
-            const localById = new Map(latestUsersRef.current.map((u) => [u.id, u]));
-            const hydratedUsers: AppUser[] = merged.staffUsers.map((su) => {
-              const existingLocal = localById.get(su.id);
-              const pinMatchesExisting =
-                existingLocal &&
-                existingLocal.pin &&
-                hashPosPin(existingLocal.pin, activeStoreDocId) === su.pinHash;
-              return {
-                id: su.id,
-                name: su.name,
-                role: su.role,
-                pin: pinMatchesExisting ? existingLocal.pin : '',
-                pinHash: su.pinHash,
-                avatar: su.avatar ?? existingLocal?.avatar,
-                active: su.active !== false,
-                createdAt: su.createdAt,
-                updatedAt: su.updatedAt
-              };
-            });
-            prevItemSigsRef.current.staffUsersSig = JSON.stringify(
-              merged.staffUsers.map((u) => `${u.id}:${u.name}:${u.role}:${u.pinHash}:${u.active}`)
-            );
-            setUsers(hydratedUsers);
-          }
-          if (settingsChanged && merged.settings) {
-            prevItemSigsRef.current.settingsSig = mergedSettingsSig;
-            setSettings((prev) => {
-              const nextNormalized = normalizeStoreSettings({
-                ...prev,
-                ...merged.settings,
-                storeLogo: merged.settings?.storeLogo || prev.storeLogo,
-                websiteImage: merged.settings?.websiteImage || prev.websiteImage,
-                managerPin: prev.managerPin
-              });
-              safeLocalStorageSet('kadi_pos_settings_v3', JSON.stringify(nextNormalized));
-              return nextNormalized;
-            });
-          }
-          if (securityConfigChanged && merged.securityConfig) {
-            prevItemSigsRef.current.securityConfigSig = mergedSecSig;
-            setCloudSecurityConfig(merged.securityConfig);
-          }
-
-          window.setTimeout(() => {
-            isApplyingRemoteRef.current = false;
-          }, 80);
-        }
-
-        const myDevice = remoteDoc.devices[deviceIdRef.current];
-        const pendingOfflineActivity = getPendingCloudSyncFlag();
-
-        if (!meta.fromCache) {
-          setCloudSyncingNow(false);
-        }
-
-        const mergedCustIds = new Set((merged.customers || []).map((c) => c.id));
-        const mergedCreditIds = new Set((merged.creditTransactions || []).map((tx) => tx.id));
-        const localDeletionNeedsPush =
-          (remoteDoc.customers || []).some((rc) => !mergedCustIds.has(rc.id)) ||
-          (remoteDoc.creditTransactions || []).some((rtx) => !mergedCreditIds.has(rtx.id));
-        const myHeartbeatStale = !myDevice || Date.now() - (myDevice.lastUpdatedMs || 0) > 45_000;
-
-        // If this device isn't registered yet, marked offline, heartbeat is stale, has offline mutations, or has new merged non-product records -> push store metadata/sales
-        if (
-          !meta.fromCache &&
-          (!myDevice ||
-            myDevice.online === false ||
-            myHeartbeatStale ||
-            pendingOfflineActivity ||
-            localDeletionNeedsPush ||
-            merged.sales.length > remoteDoc.sales.length ||
-            (merged.customers?.length || 0) > (remoteDoc.customers?.length || 0) ||
-            (merged.creditTransactions?.length || 0) > (remoteDoc.creditTransactions?.length || 0) ||
-            (merged.expenses?.length || 0) > (remoteDoc.expenses?.length || 0) ||
-            (merged.supplierInvoices?.length || 0) > (remoteDoc.supplierInvoices?.length || 0) ||
-            (merged.suppliers?.length || 0) > (remoteDoc.suppliers?.length || 0) ||
-            (merged.shopEarRequests?.length || 0) > (remoteDoc.shopEarRequests?.length || 0) ||
-            (merged.heldTickets?.length || 0) > (remoteDoc.heldTickets?.length || 0) ||
-            (merged.remiseBox?.history?.length || 0) > (remoteDoc.remiseBox?.history?.length || 0) ||
-            Object.keys(merged.remiseBox?.wallets || {}).length >
-              Object.keys(remoteDoc.remiseBox?.wallets || {}).length)
-        ) {
-          void pushCurrentStoreToCloud(
-            pendingOfflineActivity || (localDeletionNeedsPush ? 'مزامنة حذف سجل محلي' : 'انضمام ومزامنة تلقائية للجهاز'),
-            true
-          );
-        }
-      },
-      (errMsg: string) => {
-        setCloudSyncError(errMsg);
-        setCloudSyncingNow(false);
-      },
-      activeStoreDocId
-    );
-
-    const syncingGuardTimer = setTimeout(() => {
-      setCloudSyncingNow(false);
-    }, 10_000);
-
-    return () => {
-      clearTimeout(syncingGuardTimer);
-      unsubscribe();
-    };
-  }, [
-    cloudSyncEnabled,
-    productsHydrated,
-    ordersHydrated,
-    customersHydrated,
-    creditTxsHydrated,
-    isOnline,
-    activeStoreDocId,
-    buildCurrentLocalPayload,
-    pushCurrentStoreToCloud
-  ]);
 
   // 10s safety timeout preventing cloudSyncingNow from ever staying stuck true
   useEffect(() => {
@@ -11732,7 +11184,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       void updateDeviceRegistryOnly({
         user,
         cachedRemoteDoc: cached,
-        transformDevices: (latestDevices) => ({
+        transformDevices: (latestDevices: any) => ({
           ...latestDevices,
           [deviceIdRef.current]: {
             ...(latestDevices[deviceIdRef.current] || {
@@ -11897,7 +11349,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         await updateDeviceRegistryOnly({
           user,
           cachedRemoteDoc: cached,
-          transformDevices: (latestDevices) => {
+          transformDevices: (latestDevices: any) => {
             const myExisting = latestDevices[deviceIdRef.current];
             return {
               ...latestDevices,
@@ -11932,186 +11384,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return await pushCurrentStoreToCloud(activityLabel || 'مزامنة يدوية فورية', true);
     },
     [pushCurrentStoreToCloud]
-  );
-
-  const [supabaseSyncState, setSupabaseSyncState] = useState<SupabaseSyncState>(() => ({
-    configured: isSupabaseConfigured(),
-    isSyncing: false,
-    lastSyncedAt: null,
-    lastError: null,
-    lastSummary: null,
-    pushedCount: 0,
-    pulledCount: 0
-  }));
-  const supabaseSyncInFlightRef = useRef<Promise<{
-    success: boolean;
-    message: string;
-    error?: string;
-  }> | null>(null);
-  const skipNextSupabaseAutoPushRef = useRef(false);
-
-  const syncSupabaseNow = useCallback(
-    async (options?: {
-      silent?: boolean;
-    }): Promise<{ success: boolean; message: string; error?: string }> => {
-      if (supabaseSyncInFlightRef.current) {
-        return supabaseSyncInFlightRef.current;
-      }
-
-      const task = (async (): Promise<{
-        success: boolean;
-        message: string;
-        error?: string;
-      }> => {
-        const configured = isSupabaseConfigured();
-        if (!configured) {
-          const msg = 'إعدادات Supabase غير مكتملة في البيئة';
-          setSupabaseSyncState((prev) => ({
-            ...prev,
-            configured: false,
-            isSyncing: false,
-            lastError: msg
-          }));
-          return { success: false, message: msg, error: msg };
-        }
-
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          const msg = 'لا يوجد اتصال بالإنترنت — تم الحفظ محلياً في قاعدة kadi_db';
-          if (!options?.silent) {
-            setSupabaseSyncState((prev) => ({
-              ...prev,
-              isSyncing: false,
-              lastError: msg
-            }));
-          }
-          return { success: false, message: msg, error: msg };
-        }
-
-        setSupabaseSyncState((prev) => ({
-          ...prev,
-          configured: true,
-          isSyncing: true,
-          ...(options?.silent ? {} : { lastError: null })
-        }));
-
-        try {
-          const [kadiSnapshots, lsTombstones] = await Promise.all([
-            loadDeletedProductSnapshotsFromKadiDB(),
-            Promise.resolve(loadDeletedProductTombstones())
-          ]);
-
-          const combinedDeletedMap: Record<
-            string,
-            number | { id: string; deletedAt: number; name?: string; price?: number }
-          > = { ...lsTombstones.byId };
-          for (const [id, snap] of Object.entries({
-            ...kadiSnapshots,
-            ...deletedProductSnapshotsRef.current
-          })) {
-            const existingTs =
-              typeof combinedDeletedMap[id] === 'number'
-                ? (combinedDeletedMap[id] as number)
-                : 0;
-            if (snap.deletedAt >= existingTs) {
-              combinedDeletedMap[id] = snap;
-            }
-          }
-
-          const res = await syncProductsWithSupabase({
-            localProducts: latestProductsRef.current.filter(
-              (p) => !isSyntheticOrDemoProduct(p)
-            ),
-            localDeletedMap: combinedDeletedMap
-          });
-
-          // Honor remote soft deletes (`deleted = true`) locally
-          for (const deletedId of res.newlyDeletedIds) {
-            const oldProd = latestProductsRef.current.find((p) => p.id === deletedId);
-            const snap: DeletedProductSnapshot = oldProd
-              ? { ...oldProd, id: deletedId, deletedAt: Date.now() }
-              : { id: deletedId, deletedAt: Date.now() };
-            deletedProductSnapshotsRef.current[deletedId] = snap;
-            recordDeletedProductTombstone(deletedId, oldProd?.barcode);
-            void recordDeletedProductSnapshotInKadiDB(snap, snap.deletedAt);
-          }
-
-          for (const restoredId of res.clearedLocalDeletedIds) {
-            delete deletedProductSnapshotsRef.current[restoredId];
-            clearDeletedProductTombstone(restoredId);
-            void clearDeletedProductSnapshotFromKadiDB(restoredId);
-          }
-
-          // Hydrate & save merged catalog into `kadi_db` + React state when changed
-          const cleanMergedFromSupabase = res.mergedProducts.filter(
-            (p) => !isSyntheticOrDemoProduct(p)
-          );
-          const nextHydrated = hydrateProductsWithImageVault(
-            cleanMergedFromSupabase,
-            productImagesVaultRef.current
-          );
-          const currentProds = latestProductsRef.current;
-          const catalogChanged =
-            nextHydrated.length !== currentProds.length ||
-            nextHydrated.some((p, idx) => {
-              const cur = currentProds[idx];
-              return (
-                !cur ||
-                cur.id !== p.id ||
-                (Number(cur.updatedAt) || 0) !== (Number(p.updatedAt) || 0) ||
-                cur.price !== p.price ||
-                cur.stock !== p.stock ||
-                cur.name !== p.name ||
-                cur.image !== p.image
-              );
-            });
-
-          if (catalogChanged || res.newlyDeletedIds.length > 0) {
-            skipNextSupabaseAutoPushRef.current = true;
-            syncProductsIntoVault(nextHydrated);
-            persistProductsNow(nextHydrated);
-            setProducts(nextHydrated);
-          }
-
-          if (res.success) {
-            const summary = `تمت المزامنة: ↑ ${res.pushedCount} منتج · 🗑 ${res.deletedPushedCount} حذف · ↓ ${res.pulledCount} من Supabase`;
-            setSupabaseSyncState({
-              configured: true,
-              isSyncing: false,
-              lastSyncedAt: res.syncedAt,
-              lastError: null,
-              lastSummary: summary,
-              pushedCount: res.pushedCount,
-              pulledCount: res.pulledCount
-            });
-            return { success: true, message: summary };
-          } else {
-            const errMsg = res.error || 'تعذرت المزامنة مع Supabase';
-            setSupabaseSyncState((prev) => ({
-              ...prev,
-              configured: true,
-              isSyncing: false,
-              lastError: errMsg
-            }));
-            return { success: false, message: errMsg, error: errMsg };
-          }
-        } catch (err) {
-          const errMsg = err instanceof Error ? err.message : String(err || 'Sync failed');
-          setSupabaseSyncState((prev) => ({
-            ...prev,
-            configured: true,
-            isSyncing: false,
-            lastError: errMsg
-          }));
-          return { success: false, message: errMsg, error: errMsg };
-        } finally {
-          supabaseSyncInFlightRef.current = null;
-        }
-      })();
-
-      supabaseSyncInFlightRef.current = task;
-      return task;
-    },
-    []
   );
 
   // Automatic Supabase sync: runs ONLY when explicitly enabled via custom env or merchant opt-in
@@ -12468,7 +11740,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           const archiveCostMap = buildProductCostMap(products);
           setOrders((prev) => {
             const map = new Map(prev.map((o) => [o.id, o]));
-            archive.sales.forEach((o) => {
+            archive.sales.forEach((o: any) => {
               if (!map.has(o.id)) {
                 map.set(o.id, normalizeOrderFinancials(o, archiveCostMap));
                 addedOrders++;
@@ -12483,7 +11755,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         if (Array.isArray(archive.expenses) && archive.expenses.length > 0) {
           setExpenses((prev) => {
             const map = new Map(prev.map((e) => [e.id, e]));
-            archive.expenses.forEach((e) => {
+            archive.expenses.forEach((e: any) => {
               if (!map.has(e.id)) {
                 map.set(e.id, e);
                 addedExpenses++;
@@ -12498,7 +11770,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         if (Array.isArray(archive.supplierInvoices) && archive.supplierInvoices.length > 0) {
           setSupplierInvoices((prev) => {
             const map = new Map(prev.map((i) => [i.id, i]));
-            archive.supplierInvoices.forEach((i) => {
+            archive.supplierInvoices.forEach((i: any) => {
               if (!map.has(i.id)) map.set(i.id, i);
             });
             return Array.from(map.values()).sort(
@@ -12510,7 +11782,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         if (Array.isArray(archive.shifts) && archive.shifts.length > 0) {
           setShiftsHistory((prev) => {
             const map = new Map(prev.map((s) => [s.id, s]));
-            archive.shifts.forEach((s) => {
+            archive.shifts.forEach((s: any) => {
               if (!map.has(s.id)) map.set(s.id, s);
             });
             return Array.from(map.values()).sort(
@@ -12645,12 +11917,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const applyRemoteWebsiteCatalog = useCallback(
-    (catalog: Awaited<ReturnType<typeof fetchLivePublicCatalogForPos>>) => {
+    (catalog: any) => {
       if (!catalog) return [] as Product[];
       const remoteProducts = (catalog.products || [])
         .map(storefrontProductToPosProduct)
-        .filter((p) => p.id && p.name && !isSyntheticOrDemoProduct(p));
-      const remoteIds = remoteProducts.map((p) => p.id);
+        .filter((p: any) => p && p.id && p.name && !isSyntheticOrDemoProduct(p));
+      const remoteIds = remoteProducts.map((p: any) => p.id);
       setPublishedWebProductIds(remoteIds);
       liveWebsiteProductsRef.current = remoteProducts;
       liveWebsiteCatalogSyncedRef.current = true;
@@ -12732,7 +12004,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const targetCatalogId = res.catalogId || DEFAULT_PUBLIC_CATALOG_ID;
       unsub = subscribePublicStorefrontCatalog(
         targetCatalogId,
-        (updated) => {
+        (updated: any) => {
           if (cancelled || !updated) return;
           applyRemoteWebsiteCatalog(updated);
         },

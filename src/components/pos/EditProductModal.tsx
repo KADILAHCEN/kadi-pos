@@ -51,6 +51,10 @@ import {
   loadCachedProductImageFromIDB
 } from '../../utils/storage';
 import { validateProductWithBackend } from '../../utils/backendSecurityClient';
+import {
+  getCloudinaryEnvStatus,
+  uploadProductImageToCloudinary
+} from '../../utils/cloudinaryUpload';
 
 interface EditProductModalProps {
   product: Product | null;
@@ -113,6 +117,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     imageUrl?: string;
   } | null>(null);
   const lastInitKeyRef = useRef<string | null>(null);
+  const pendingImageFileRef = useRef<File | null>(null);
 
   useEffect(() => {
     if (!isOpen || !product) {
@@ -151,6 +156,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setWholesalePrice(product.wholesalePrice ? String(product.wholesalePrice) : '');
     setIsProcessingImage(false);
     setImageUploadError(null);
+    pendingImageFileRef.current = null;
     setIsLookingUpBarcode(false);
     setBarcodeLookupNote(null);
 
@@ -282,6 +288,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
     try {
       setIsProcessingImage(true);
+      pendingImageFileRef.current = file;
       const dataUrl = await compressImageFile(
         file,
         MAX_PRODUCT_IMAGE_DIM,
@@ -293,6 +300,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       setRepType('image');
       playSound('beep');
     } catch {
+      pendingImageFileRef.current = null;
       setImageUploadError(
         isAr
           ? 'تعذر قراءة الصورة من الهاتف، جرّب صورة أخرى (JPG أو PNG).'
@@ -369,7 +377,39 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
     setIsSaving(true);
     try {
-      const serverValidation = await validateProductWithBackend(updatedPayload);
+      let resolvedCloudImageUrl: string | undefined;
+      const targetProductId = duplicateOtherProduct ? duplicateOtherProduct.id : product.id;
+      const hasNewLocalImage =
+        repType === 'image' &&
+        Boolean(
+          pendingImageFileRef.current ||
+            (resolvedImg && resolvedImg.startsWith('data:image/') && resolvedImg !== product.image)
+        );
+
+      if (hasNewLocalImage && isOnline && getCloudinaryEnvStatus().isReady) {
+        try {
+          const uploadRes = await uploadProductImageToCloudinary({
+            fileOrDataUrl: pendingImageFileRef.current || resolvedImg,
+            barcode: updatedPayload.barcode || undefined,
+            productId: targetProductId,
+            previousImageUrl: product.image_url || product.imageUrl || product.image
+          });
+          resolvedCloudImageUrl = uploadRes.image_url;
+        } catch (cloudErr) {
+          console.warn('Cloudinary upload fallback to offline compressed image:', cloudErr);
+        }
+      }
+
+      const finalPayload = resolvedCloudImageUrl
+        ? {
+            ...updatedPayload,
+            image: resolvedCloudImageUrl,
+            imageUrl: resolvedCloudImageUrl,
+            image_url: resolvedCloudImageUrl
+          }
+        : updatedPayload;
+
+      const serverValidation = await validateProductWithBackend(finalPayload);
       if (!serverValidation.ok) {
         console.error('Product edit validation error:', serverValidation.error);
         setEditFormError(serverValidation.error || 'بيانات المنتج غير صالحة');
@@ -377,14 +417,15 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
         return;
       }
 
-      const targetProductId = duplicateOtherProduct ? duplicateOtherProduct.id : product.id;
-      const res = await updateProductAndSync(targetProductId, updatedPayload);
+      const res = await updateProductAndSync(targetProductId, finalPayload);
       if (!res.success) {
         console.error('Product edit save error:', res);
         setEditFormError(res.error || 'تعذر حفظ التعديلات');
         playSound('error');
         return;
       }
+
+      pendingImageFileRef.current = null;
 
       if (nextCost > 0 && nextPrice <= nextCost) {
         recordPriceAlert({
@@ -396,18 +437,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
         });
       } else if (nextPrice > nextCost) {
         markPriceAlertFixed(targetProductId);
-      }
-
-      if (isOnline && !res.cloudSynced) {
-        const realFirebaseErr = res.error || 'Unknown Firebase error';
-        console.error('Firebase product update failed:', realFirebaseErr);
-        setEditFormError(
-          isAr
-            ? `تم الحفظ محلياً فقط — فشل الحفظ في Firebase: ${realFirebaseErr}`
-            : `Kept locally only — Firebase save failed: ${realFirebaseErr}`
-        );
-        playSound('error');
-        return;
       }
 
       playSound('success');
@@ -558,6 +587,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                           const localReady =
                             getMemoryCachedProductImage(product.id, targetUrl) || targetUrl;
                           setImage(localReady);
+                          pendingImageFileRef.current = null;
                           setRepType('image');
                           if (!localReady.startsWith('data:image/')) {
                             void ensureProductImageCachedOffline({
@@ -1125,7 +1155,10 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                     {image && (
                       <button
                         type="button"
-                        onClick={() => setImage('')}
+                        onClick={() => {
+                          setImage('');
+                          pendingImageFileRef.current = null;
+                        }}
                         title={isAr ? 'حذف الصورة' : 'Remove photo'}
                         className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700"
                       >

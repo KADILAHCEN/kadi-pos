@@ -250,18 +250,6 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
         });
       }
 
-      if (isOnline && !result.cloudSynced) {
-        const realFirebaseErr = result.error || 'Unknown Firebase error';
-        console.error('Firebase quick barcode product save failed:', realFirebaseErr);
-        playSound('error');
-        setErrorMsg(
-          isAr
-            ? `تم الحفظ محلياً فقط — فشل الحفظ في Firebase: ${realFirebaseErr}`
-            : `Kept locally only — Firebase save failed: ${realFirebaseErr}`
-        );
-        return;
-      }
-
       if (settings.bluetoothSoundFeedback !== false) {
         playSound('beep');
       }

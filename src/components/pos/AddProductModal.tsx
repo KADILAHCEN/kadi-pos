@@ -31,7 +31,7 @@ import { playSound } from '../../utils/audio';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import {
   compressImageFile,
-  MAX_PRODUCT_IMAGE_BYTES,  uploadImageToCloudinary,
+  MAX_PRODUCT_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_DIM,
   SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
@@ -46,6 +46,10 @@ import {
   getMemoryCachedProductImage
 } from '../../utils/storage';
 import { validateProductWithBackend } from '../../utils/backendSecurityClient';
+import {
+  getCloudinaryEnvStatus,
+  uploadProductImageToCloudinary
+} from '../../utils/cloudinaryUpload';
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -83,6 +87,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   } = usePos();
   const [isSaving, setIsSaving] = useState(false);
   const localDraftProductIdRef = useRef<string | null>(null);
+  const pendingImageFileRef = useRef<File | null>(null);
   const t = getT(language);
   const isAr = language === 'ar';
   const isFr = language === 'fr';
@@ -183,6 +188,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       setBarcodeLookupNote(null);
       setCustomCapturedImage(null);
       setSelectedImage('');
+      pendingImageFileRef.current = null;
       setRepType('image');
     }
   }, [isOpen, defaultCategoryId]);
@@ -227,8 +233,20 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
     try {
       setIsProcessingImage(true);
-   const dataUrl = await uploadImageToCloudinary(file);
+      pendingImageFileRef.current = file;
+      const dataUrl = await compressImageFile(
+        file,
+        MAX_PRODUCT_IMAGE_DIM,
+        MAX_PRODUCT_IMAGE_DIM,
+        0.65,
+        MAX_PRODUCT_IMAGE_BYTES
+      );
+      setCustomCapturedImage(dataUrl);
+      setSelectedImage(dataUrl);
+      setRepType('image');
+      playSound('beep');
     } catch (err) {
+      pendingImageFileRef.current = null;
       console.error('Error compressing mobile image:', err);
       setImageUploadError(
         isAr
@@ -519,7 +537,34 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
     setIsSaving(true);
     try {
-      const serverValidation = await validateProductWithBackend(newProductData);
+      let resolvedCloudImageUrl: string | undefined;
+      const hasLocalImageToUpload =
+        repType === 'image' &&
+        Boolean(pendingImageFileRef.current || (finalImage && finalImage.startsWith('data:image/')));
+
+      if (hasLocalImageToUpload && isOnline && getCloudinaryEnvStatus().isReady) {
+        try {
+          const uploadRes = await uploadProductImageToCloudinary({
+            fileOrDataUrl: pendingImageFileRef.current || finalImage,
+            barcode: finalBarcode,
+            productId: localDraftProductIdRef.current || matchedDuplicate?.id || `prod-${Date.now()}`
+          });
+          resolvedCloudImageUrl = uploadRes.image_url;
+        } catch (cloudErr) {
+          console.warn('Cloudinary upload fallback to offline compressed image:', cloudErr);
+        }
+      }
+
+      const payloadToSave: Omit<Product, 'id'> = resolvedCloudImageUrl
+        ? {
+            ...newProductData,
+            image: resolvedCloudImageUrl,
+            imageUrl: resolvedCloudImageUrl,
+            image_url: resolvedCloudImageUrl
+          }
+        : newProductData;
+
+      const serverValidation = await validateProductWithBackend(payloadToSave);
       if (!serverValidation.ok) {
         console.error('Product validation error:', serverValidation.error);
         playSound('error');
@@ -529,8 +574,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       }
 
       const res = localDraftProductIdRef.current
-        ? await updateProductAndSync(localDraftProductIdRef.current, newProductData)
-        : await addProductAndSync(newProductData);
+        ? await updateProductAndSync(localDraftProductIdRef.current, payloadToSave)
+        : await addProductAndSync(payloadToSave);
 
       if (!res.success) {
         console.error('Product save error:', res);
@@ -542,24 +587,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       }
 
       const createdItem: Product = res.product || {
-        ...newProductData,
+        ...payloadToSave,
         id: localDraftProductIdRef.current || matchedDuplicate?.id || `prod-${Date.now()}`
       };
       localDraftProductIdRef.current = createdItem.id;
-
-      // Always verify cloud persistence when online (signInAnonymously handles auth automatically)
-      if (isOnline && !res.cloudSynced) {
-        const realFirebaseErr = res.error || 'Unknown Firebase error';
-        console.error('Firebase product save failed:', realFirebaseErr);
-        playSound('error');
-        setBarcodeErrorAlert(
-          isAr
-            ? `تعذر الحفظ في Firebase (تم الاحتفاظ بالسلعة محلياً): ${realFirebaseErr}`
-            : `Firebase save failed (kept locally): ${realFirebaseErr}`
-        );
-        formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-        return;
-      }
+      pendingImageFileRef.current = null;
 
       if (settings.enableSoundEffects) playSound('success');
 
@@ -784,6 +816,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                             getMemoryCachedProductImage(undefined, targetUrl) || targetUrl;
                           setCustomCapturedImage(localReady);
                           setSelectedImage(localReady);
+                          pendingImageFileRef.current = null;
                           setRepType('image');
                           if (!localReady.startsWith('data:image/')) {
                             void ensureProductImageCachedOffline({ src: targetUrl }).then(
@@ -1439,6 +1472,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                           onClick={() => {
                             setCustomCapturedImage(null);
                             setSelectedImage('');
+                            pendingImageFileRef.current = null;
                           }}
                           title={isAr ? 'حذف الصورة' : 'Remove photo'}
                           className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700"

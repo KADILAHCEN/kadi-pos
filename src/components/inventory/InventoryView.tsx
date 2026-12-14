@@ -3260,8 +3260,8 @@ export const InventoryView: React.FC = () => {
           if (syncMeta && syncMeta.cloudSynced === false && syncMeta.error) {
             setProductToast(
               isAr
-                ? `⚠️ حُفظ "${newProd.name}" محلياً فقط — فشل الحفظ في Firebase: ${syncMeta.error}`
-                : `⚠️ "${newProd.name}" kept locally — Firebase error: ${syncMeta.error}`
+                ? `✅ تزادت "${newProd.name}" محلياً (kadi_db) — ستُرفع تلقائياً إلى Supabase عند توفر الإنترنت`
+                : `✅ "${newProd.name}" saved locally (kadi_db) — queued for Supabase sync`
             );
           } else if (syncMeta?.updatedExisting) {
             setProductToast(
@@ -3270,7 +3270,7 @@ export const InventoryView: React.FC = () => {
                 : `Barcode already exists — updated "${newProd.name}" successfully`
             );
           } else {
-            setProductToast(isAr ? `✅ تمت إضافة سلعة "${newProd.name}" إلى المخزون بنجاح!` : `✅ Added "${newProd.name}" successfully!`);
+            setProductToast(isAr ? `✅ تزادت سلعة "${newProd.name}" بنجاح!` : `✅ Added "${newProd.name}" successfully!`);
           }
           setTimeout(() => setProductToast(null), 4000);
         }}

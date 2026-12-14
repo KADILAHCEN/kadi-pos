@@ -1207,8 +1207,14 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
                 ? `${syncMeta.duplicateBarcodeMessage || 'هذا الباركود موجود بالفعل'} — تم تحديث "${newProd.name}"`
                 : `Barcode already exists — updated "${newProd.name}"`
             );
+          } else if (syncMeta && syncMeta.cloudSynced === false) {
+            setBarcodeToast(
+              isAr
+                ? `✅ تزادت "${newProd.name}" محلياً (kadi_db) وستُرفع إلى Supabase تلقائياً`
+                : `✅ "${newProd.name}" saved locally & queued for Supabase!`
+            );
           } else {
-            setBarcodeToast(isAr ? `✅ تمت إضافة سلعة "${newProd.name}" بنجاح!` : `Item "${newProd.name}" added successfully!`);
+            setBarcodeToast(isAr ? `✅ تزادت سلعة "${newProd.name}" بنجاح!` : `Item "${newProd.name}" added successfully!`);
           }
           setTimeout(() => setBarcodeToast(null), 3500);
         }}
