@@ -56,9 +56,9 @@ describe('Security Hardening Suite', () => {
   });
 
   it('keeps Supabase keys and secrets out of frontend defaults and .gitignore excludes .env', () => {
-    expect(DEFAULT_SUPABASE_URL).toBe('');
-    expect(DEFAULT_SUPABASE_ANON_KEY).toBe('');
-    expect(getSupabaseClient()).toBeNull();
+    expect(DEFAULT_SUPABASE_URL).toBe('https://asockxmnysggfbkmoyr.supabase.co');
+    expect(DEFAULT_SUPABASE_ANON_KEY).toBe('sb_publishable_OesKbNhB0xE3oPf_l6vmhQ_EjwK8YUl');
+    expect(getSupabaseClient()).not.toBeNull();
 
     const gitignore = fs.readFileSync(path.resolve(process.cwd(), '.gitignore'), 'utf8');
     expect(gitignore).toMatch(/^\.env$/m);

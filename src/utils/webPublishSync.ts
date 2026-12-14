@@ -310,8 +310,25 @@ export function loadStoreProfileFromLocalStorage(): Record<string, string> {
   if (typeof window === 'undefined') return {};
   try {
     const raw = localStorage.getItem(STORE_PROFILE_STORAGE_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+    const rawSettings = localStorage.getItem('kadi_pos_settings') || localStorage.getItem('kadi_settings');
+    if (rawSettings) {
+      const s = JSON.parse(rawSettings);
+      if (s && typeof s === 'object') {
+        return {
+          storeName: s.storeName || '',
+          storePhone: s.whatsappBusinessPhone || s.phone || '',
+          storeAddress: s.address || '',
+          storeImage: s.websiteImage || s.storeLogo || '',
+          storeDescription: s.storeDescription || '',
+          currency: s.currency || 'د.م'
+        };
+      }
+    }
+    return {};
   } catch {
     return {};
   }

@@ -62,6 +62,8 @@ const VALID_UNIT_TYPES: ReadonlySet<UnitType> = new Set([
   'box'
 ]);
 
+export const FORBIDDEN_COLUMNS: ReadonlySet<string> = new Set<string>();
+
 let cachedClient: SupabaseClient | null = null;
 let cachedClientSignature = '';
 let cachedFlavor: SupabaseSchemaFlavor = {
@@ -274,7 +276,15 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
     return { product: null, deleted: false, updatedAt: 0 };
   }
 
+  const deleted = normalizeDeletedFlag(rawRow.deleted);
+  const updatedAt =
+    parseTimestampMs(rawRow.updated_at ?? rawRow.updatedAt ?? rawRow.created_at ?? rawRow.createdAt) || 0;
+
   const name = String(rawRow.name ?? '').trim();
+  if (!name || deleted) {
+    return { product: null, deleted, updatedAt };
+  }
+
   const price = Number.isFinite(Number(rawRow.price)) ? Number(rawRow.price) : 0;
   const explicitHttpUrl = [rawRow.image_url, rawRow.image]
     .find((v) => typeof v === 'string' && /^https?:\/\//i.test(v.trim()))
@@ -288,10 +298,6 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
         ? rawRow.image
         : undefined)
   );
-
-  if (!name) {
-    return { product: null, deleted: false, updatedAt: 0 };
-  }
 
   const product: Product = {
     id,
@@ -307,10 +313,10 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
     unitType: 'piece',
     published: true,
     ...(rawImage ? { image: rawImage, imageUrl: rawImage, image_url: rawImage } : {}),
-    updatedAt: Date.now()
+    updatedAt
   };
 
-  return { product, deleted: false, updatedAt: Date.now() };
+  return { product, deleted, updatedAt };
 }
 
 export function mapProductToSupabaseRow(
@@ -321,9 +327,9 @@ export function mapProductToSupabaseRow(
     flavor?: Partial<SupabaseSchemaFlavor>;
   }
 ): Record<string, unknown> {
-  if (product.id === '__store_metadata__') {
-    return { id: '__store_metadata__' };
-  }
+  const disallowed = _options?.flavor?.disallowedCols ?? cachedFlavor.disallowedCols;
+  const detectedCols = _options?.flavor?.detectedCols ?? cachedFlavor.detectedCols;
+
   const resolvedImage =
     product.image_url ||
     product.imageUrl ||
@@ -331,12 +337,70 @@ export function mapProductToSupabaseRow(
     product.imageBase64 ||
     null;
 
-  return {
-    id: product.id,
-    name: product.name || product.id,
-    price: Number.isFinite(Number(product.price)) ? Number(product.price) : 0,
-    ...(resolvedImage ? { image_url: resolvedImage, image: resolvedImage } : {})
+  if (product.id === '__store_metadata__') {
+    const metaRow: Record<string, unknown> = {
+      id: '__store_metadata__',
+      name: product.name || 'Kadi POS'
+    };
+    if (resolvedImage) {
+      if (!disallowed.has('image_url')) metaRow.image_url = resolvedImage;
+      if (!disallowed.has('image')) metaRow.image = resolvedImage;
+    }
+    const metaAddr = (product as any).storeAddress || (product as any).store_address;
+    if (metaAddr && !disallowed.has('store_address')) {
+      metaRow.store_address = String(metaAddr).trim();
+    }
+    if (!disallowed.has('currency')) {
+      metaRow.currency = (product as any).currency || 'MAD';
+    }
+    const outMeta: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(metaRow)) {
+      if (disallowed.has(k)) continue;
+      if (detectedCols && detectedCols.size > 0 && !detectedCols.has(k)) continue;
+      outMeta[k] = v;
+    }
+    return outMeta;
+  }
+
+  const row: Record<string, unknown> = {
+    id: String(product.id || '').trim(),
+    name: String(product.name || product.id || '').trim(),
+    price: Number.isFinite(Number(product.price)) ? Number(product.price) : 0
   };
+
+  // User specifically requested: save image link in image_url AND image together!
+  if (resolvedImage) {
+    if (!disallowed.has('image_url')) {
+      row.image_url = resolvedImage;
+    }
+    if (!disallowed.has('image')) {
+      row.image = resolvedImage;
+    }
+  }
+
+  // Include currency if not disallowed
+  if (!disallowed.has('currency')) {
+    row.currency = (product as any).currency || 'MAD';
+  }
+
+  // Include deleted flag if specified and not disallowed
+  if (_options?.deleted !== undefined && !disallowed.has('deleted')) {
+    row.deleted = Boolean(_options.deleted);
+  }
+
+  // Include store_address if present on product/metadata and not disallowed
+  const storeAddr = (product as any).storeAddress || (product as any).store_address;
+  if (storeAddr && !disallowed.has('store_address')) {
+    row.store_address = String(storeAddr).trim();
+  }
+
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (disallowed.has(k)) continue;
+    if (detectedCols && detectedCols.size > 0 && !detectedCols.has(k)) continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 export function detectSchemaFlavorFromRows(rows: Record<string, unknown>[]): void {
@@ -632,14 +696,13 @@ async function adaptiveUpsertChunk(
 
       // Unknown column in kadi_products -> strip it from future upserts and retry
       const colMatch =
-        msg.match(/Could not find the ['"]([^'"]+)['"] column/i) ||
-        msg.match(/column ['"]([^'"]+)['"] does not exist/i);
+        msg.match(/Could not find (?:the )?['"]([^'"]+)['"] column/i) ||
+        msg.match(/column ['"]([^'"]+)['"] does not exist/i) ||
+        msg.match(/column ([^ ]+) of relation [^ ]+ does not exist/i);
       if ((code === 'PGRST204' || colMatch) && colMatch?.[1]) {
         const badCol = colMatch[1];
-        if (!cachedFlavor.disallowedCols.has(badCol)) {
-          cachedFlavor.disallowedCols.add(badCol);
-          continue;
-        }
+        cachedFlavor.disallowedCols.add(badCol);
+        continue;
       }
 
       // `updated_at` column type mismatch (bigint vs timestamptz) -> switch format & retry
@@ -824,17 +887,19 @@ export async function pushDeletedProductToSupabase(
   if (!client) {
     return { success: false, error: 'إعدادات Supabase غير مكتملة' };
   }
-  const res = await adaptiveUpsertChunk(client, [
-    {
-      product: snapshot,
-      deleted: true,
-      updatedAtMs: snapshot.deletedAt || Date.now()
+  try {
+    const { error } = await client
+      .from(SUPABASE_PRODUCTS_TABLE)
+      .delete()
+      .eq('id', snapshot.id);
+    if (!error) {
+      clearSupabasePendingSyncId(snapshot.id);
+      return { success: true };
     }
-  ]);
-  if (res.ok) {
-    clearSupabasePendingSyncId(snapshot.id);
+    return { success: false, error: error.message };
+  } catch (err) {
+    return { success: false, error: String(err) };
   }
-  return { success: res.ok, error: res.error };
 }
 
 export async function pushDeletedProductsBatchToSupabase(
@@ -853,17 +918,21 @@ export async function pushDeletedProductsBatchToSupabase(
   const CHUNK_SIZE = 40;
   let pushed = 0;
   for (let i = 0; i < snapshots.length; i += CHUNK_SIZE) {
-    const chunk = snapshots.slice(i, i + CHUNK_SIZE).map((snap) => ({
-      product: snap,
-      deleted: true,
-      updatedAtMs: snap.deletedAt || Date.now()
-    }));
-    const res = await adaptiveUpsertChunk(client, chunk);
-    if (!res.ok) {
-      return { success: false, pushed, error: res.error };
+    const chunk = snapshots.slice(i, i + CHUNK_SIZE);
+    const ids = chunk.map((s) => s.id);
+    try {
+      const { error } = await client
+        .from(SUPABASE_PRODUCTS_TABLE)
+        .delete()
+        .in('id', ids);
+      if (error) {
+        return { success: false, pushed, error: error.message };
+      }
+      clearSupabasePendingSyncIds(ids);
+      pushed += ids.length;
+    } catch (err) {
+      return { success: false, pushed, error: String(err) };
     }
-    clearSupabasePendingSyncIds(chunk.map((c) => c.product.id));
-    pushed += chunk.length;
   }
   return { success: true, pushed };
 }
@@ -883,8 +952,7 @@ export async function fetchProductsFromSupabase(): Promise<{
   try {
     const { data, error } = await client
       .from(SUPABASE_PRODUCTS_TABLE)
-      .select('*')
-      .order('updated_at', { ascending: false });
+      .select('*');
     if (error) {
       return {
         success: false,
@@ -954,8 +1022,7 @@ export async function syncProductsWithSupabase(params: {
   try {
     const res = await client
       .from(SUPABASE_PRODUCTS_TABLE)
-      .select('*')
-      .order('updated_at', { ascending: false });
+      .select('*');
     if (res.error) {
       return {
         success: false,
@@ -996,6 +1063,11 @@ export async function syncProductsWithSupabase(params: {
     localDeletedMap: params.localDeletedMap
   });
 
+  // Execute remote deletes directly if any
+  if (merged.deletedToPush.length > 0) {
+    await pushDeletedProductsBatchToSupabase(merged.deletedToPush);
+  }
+
   // Also ensure any pending offline product IDs are pushed even if timestamps match
   const pendingIds = new Set(loadSupabasePendingSyncIds());
   const pushIdSet = new Set(merged.productsToPush.map((p) => p.id));
@@ -1008,18 +1080,11 @@ export async function syncProductsWithSupabase(params: {
     product: Partial<Product> & { id: string };
     deleted: boolean;
     updatedAtMs: number;
-  }> = [
-    ...allProductsToPush.map((p) => ({
-      product: p,
-      deleted: false,
-      updatedAtMs: Number(p.updatedAt) || Date.now()
-    })),
-    ...merged.deletedToPush.map((d) => ({
-      product: d,
-      deleted: true,
-      updatedAtMs: d.deletedAt || Date.now()
-    }))
-  ];
+  }> = allProductsToPush.map((p) => ({
+    product: p,
+    deleted: false,
+    updatedAtMs: Number(p.updatedAt) || Date.now()
+  }));
 
   // 4. Push merged & queued offline writes to Supabase `kadi_products`
   const CHUNK_SIZE = 40;
@@ -1028,7 +1093,7 @@ export async function syncProductsWithSupabase(params: {
     const pushRes = await adaptiveUpsertChunk(client, chunk);
     if (!pushRes.ok) {
       enqueueSupabasePendingSyncIds(
-        recordsToPush.slice(i).filter((r) => !r.deleted).map((r) => r.product.id)
+        recordsToPush.slice(i).map((r) => r.product.id)
       );
       return {
         success: false,

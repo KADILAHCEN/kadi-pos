@@ -612,8 +612,8 @@ export const ScanPublishView: React.FC = () => {
       if (!syncRes.cloudSynced || !res.cloudSynced) {
         playSound('error');
         const errText = isAr
-          ? `❌ فشل النشر: تم رفع الصورة إلى Cloudinary (${uploaded.fileName}) لكن تعذر الحفظ في Firestore: ${syncRes.error || res.error || 'خطأ'}`
-          : `❌ Publish failed: uploaded to Cloudinary but Firestore save failed`;
+          ? `❌ فشل النشر: تم رفع الصورة إلى Cloudinary (${uploaded.fileName}) لكن تعذر الحفظ: ${syncRes.error || res.error || 'خطأ'}`
+          : `❌ Publish failed: uploaded to Cloudinary but save failed`;
         setPublishResultStatus({ ok: false, message: errText, imageUrl: cloudinaryUrl });
         showToast(errText, false);
         return;
@@ -951,8 +951,8 @@ export const ScanPublishView: React.FC = () => {
         playSound('error');
         showToast(
           isAr
-            ? `فشل النشر في Firestore: ${res.error || 'تعذر تأكيد الحفظ'}`
-            : `Batch publish failed: ${res.error || 'Firestore verification error'}`,
+            ? `فشل النشر: ${res.error || 'تعذر تأكيد الحفظ'}`
+            : `Batch publish failed: ${res.error || 'Verification error'}`,
           false
         );
         return;
@@ -961,8 +961,8 @@ export const ScanPublishView: React.FC = () => {
       playSound('beep');
       showToast(
         isAr
-          ? `تم نشر وتأكيد حفظ ${batchIds.length} سلعة في Firestore والموقع!`
-          : `Published & verified ${batchIds.length} items in Firestore!`
+          ? `تم نشر وتأكيد حفظ ${batchIds.length} سلعة في الموقع!`
+          : `Published & verified ${batchIds.length} items live on website!`
       );
     } catch {
       showToast(isAr ? 'تعذر النشر الجماعي، عاود المحاولة' : 'Batch publish failed', false);
@@ -1039,8 +1039,8 @@ export const ScanPublishView: React.FC = () => {
         playSound('error');
         showToast(
           isAr
-            ? `فشل تحديث صورة الموقع في Firestore: ${res.error || 'خطأ غير معروف'}`
-            : `Failed to update website photo in Firestore: ${res.error || 'Unknown error'}`,
+            ? `فشل تحديث صورة الموقع: ${res.error || 'خطأ غير معروف'}`
+            : `Failed to update website photo: ${res.error || 'Unknown error'}`,
           false
         );
         return;
@@ -1048,7 +1048,7 @@ export const ScanPublishView: React.FC = () => {
       playSound('beep');
       showToast(
         isAr
-          ? 'تبدلات صورة الموقع مباشرة وتحفظات في Firestore!'
+          ? 'تبدلات صورة الموقع مباشرة وتحفظات بنجاح!'
           : 'Website photo compressed, saved & updated live!'
       );
     } catch {
@@ -1098,8 +1098,8 @@ export const ScanPublishView: React.FC = () => {
         playSound('error');
         showToast(
           isAr
-            ? `فشل حفظ تعديلات الموقع في Firestore: ${res.error || 'خطأ غير معروف'}`
-            : `Failed to save website changes in Firestore: ${res.error || 'Unknown error'}`,
+            ? `فشل حفظ تعديلات الموقع: ${res.error || 'خطأ غير معروف'}`
+            : `Failed to save website changes: ${res.error || 'Unknown error'}`,
           false
         );
         return;
@@ -1108,7 +1108,7 @@ export const ScanPublishView: React.FC = () => {
       playSound('beep');
       showToast(
         isAr
-          ? 'تم حفظ التعديلات وتأكيدها في Firestore والموقع مباشرة!'
+          ? 'تم حفظ التعديلات وتأكيدها في الموقع مباشرة!'
           : 'Saved & updated live on your website!'
       );
     } catch {
