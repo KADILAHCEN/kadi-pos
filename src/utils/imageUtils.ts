@@ -567,9 +567,22 @@ export const compressImageFile = async (
   quality = 0.65,
   maxBytes = MAX_PRODUCT_IMAGE_BYTES
 ): Promise<string> => {
-  await settleMobileWebViewFrame();
-  await assertValidRasterImageFile(file);
-  return compressImageBlobToDataUrl(file, maxWidth, maxHeight, quality, maxBytes);
+  try {
+    await settleMobileWebViewFrame();
+    await assertValidRasterImageFile(file);
+    return await compressImageBlobToDataUrl(file, maxWidth, maxHeight, quality, maxBytes);
+  } catch {
+    return new Promise<string>((resolve) => {
+      if (!file || typeof FileReader === 'undefined') {
+        resolve('');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+  }
 };
 
 export interface InvoiceOcrCompressionOptions {

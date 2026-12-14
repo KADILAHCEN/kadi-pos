@@ -269,202 +269,74 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
     return { product: null, deleted: false, updatedAt: 0 };
   }
 
-  const nestedData =
-    rawRow.data && typeof rawRow.data === 'object' && !Array.isArray(rawRow.data)
-      ? (rawRow.data as Record<string, unknown>)
-      : {};
-  const row: Record<string, unknown> = { ...nestedData, ...rawRow };
-
-  const id = String(row.id ?? '').trim();
-  if (!id) {
+  const id = String(rawRow.id ?? '').trim();
+  if (!id || id === '__store_metadata__') {
     return { product: null, deleted: false, updatedAt: 0 };
   }
 
-  const deleted = normalizeDeletedFlag(row.deleted);
-  const updatedAt =
-    parseTimestampMs(row.updated_at ?? row.updatedAt ?? row.created_at ?? row.createdAt) || 0;
-
-  const explicitHttpUrl = [row.image_url, row.imageUrl, row.image]
+  const name = String(rawRow.name ?? '').trim();
+  const price = Number.isFinite(Number(rawRow.price)) ? Number(rawRow.price) : 0;
+  const explicitHttpUrl = [rawRow.image_url, rawRow.image]
     .find((v) => typeof v === 'string' && /^https?:\/\//i.test(v.trim()))
     ?.toString()
     .trim();
-
   const rawImage = resolveProductImageUrl(
     explicitHttpUrl ||
-      (typeof row.image === 'string'
-        ? row.image
-        : typeof row.image_url === 'string'
-        ? row.image_url
-        : typeof row.photo === 'string'
-        ? row.photo
+      (typeof rawRow.image_url === 'string'
+        ? rawRow.image_url
+        : typeof rawRow.image === 'string'
+        ? rawRow.image
         : undefined)
   );
 
-  const name = String(row.name ?? '').trim();
   if (!name) {
-    return { product: null, deleted, updatedAt };
-  }
-
-  const isPublished = row.published === true || row.is_published === true || row.isPublished === true;
-
-  if (id === '__store_metadata__') {
-    const product: Product = {
-      id,
-      name: String(row.store_name ?? row.name ?? 'Kadi POS'),
-      nameEn: String(row.store_name ?? row.name ?? 'Kadi POS'),
-      sku: 'STORE-META',
-      barcode: '',
-      categoryId: 'meta',
-      price: 0,
-      costPrice: 0,
-      stock: 9999,
-      lowStockThreshold: 0,
-      unitType: 'piece',
-      published: true,
-      image: String(row.store_image ?? row.image ?? '').trim(),
-      updatedAt
-    };
-    (product as any).storePhone = String(row.store_phone ?? '').trim();
-    (product as any).storeAddress = String(row.store_address ?? '').trim();
-    (product as any).storeImage = String(row.store_image ?? row.image ?? '').trim();
-    (product as any).storeDescription = String(row.store_description ?? '').trim();
-    (product as any).currency = String(row.currency ?? 'د.م').trim();
-    return { product, deleted, updatedAt };
+    return { product: null, deleted: false, updatedAt: 0 };
   }
 
   const product: Product = {
     id,
     name,
-    nameEn: String(row.name_en ?? row.nameEn ?? name),
-    sku: String(row.sku ?? ''),
-    barcode: String(row.barcode ?? ''),
-    categoryId: String(row.category_id ?? row.categoryId ?? row.category ?? 'cat-1'),
-    price: Number.isFinite(Number(row.price)) ? Number(row.price) : 0,
-    costPrice: Number.isFinite(Number(row.cost_price ?? row.costPrice))
-      ? Number(row.cost_price ?? row.costPrice)
-      : 0,
-    stock: Number.isFinite(Number(row.stock)) ? Number(row.stock) : 0,
-    lowStockThreshold: Number.isFinite(
-      Number(row.low_stock_threshold ?? row.lowStockThreshold)
-    )
-      ? Number(row.low_stock_threshold ?? row.lowStockThreshold)
-      : 5,
-    unitType: normalizeUnitType(row.unit_type ?? row.unitType),
-    ...(rawImage ? { image: rawImage } : {}),
-    ...(explicitHttpUrl ? { imageUrl: explicitHttpUrl, image_url: explicitHttpUrl } : {}),
-    ...(isInlineBase64Image(rawImage) ? { imageBase64: rawImage } : {}),
-    ...(typeof row.color === 'string' && row.color ? { color: row.color } : {}),
-    ...(typeof row.tax_exempt === 'boolean' || typeof row.taxExempt === 'boolean'
-      ? { taxExempt: Boolean(row.tax_exempt ?? row.taxExempt) }
-      : {}),
-    ...(typeof row.expiry_date === 'string' || typeof row.expiryDate === 'string'
-      ? { expiryDate: String(row.expiry_date ?? row.expiryDate) }
-      : {}),
-    ...(typeof row.needs_price_setup === 'boolean' || typeof row.needsPriceSetup === 'boolean'
-      ? { needsPriceSetup: Boolean(row.needs_price_setup ?? row.needsPriceSetup) }
-      : {}),
-    ...(isPublished ? { published: true } : {}),
-    updatedAt
+    nameEn: name,
+    sku: '',
+    barcode: '',
+    categoryId: 'general',
+    price,
+    costPrice: 0,
+    stock: 99,
+    lowStockThreshold: 5,
+    unitType: 'piece',
+    published: true,
+    ...(rawImage ? { image: rawImage, imageUrl: rawImage, image_url: rawImage } : {}),
+    updatedAt: Date.now()
   };
 
-  return { product, deleted, updatedAt };
+  return { product, deleted: false, updatedAt: Date.now() };
 }
 
 export function mapProductToSupabaseRow(
   product: Partial<Product> & { id: string },
-  options?: {
+  _options?: {
     deleted?: boolean;
     updatedAtMs?: number;
     flavor?: Partial<SupabaseSchemaFlavor>;
   }
 ): Record<string, unknown> {
-  const deleted = Boolean(options?.deleted);
-  const tsMs =
-    Number(options?.updatedAtMs) || Number(product.updatedAt) || Date.now();
-  const flavorStyle = options?.flavor?.style ?? cachedFlavor.style;
-  const updatedAtType = options?.flavor?.updatedAtType ?? cachedFlavor.updatedAtType;
-  const disallowed = options?.flavor?.disallowedCols ?? cachedFlavor.disallowedCols;
-  const detectedCols = options?.flavor?.detectedCols ?? cachedFlavor.detectedCols;
-
-  const updatedAtVal = updatedAtType === 'number' ? Math.round(tsMs) : new Date(tsMs).toISOString();
+  if (product.id === '__store_metadata__') {
+    return { id: '__store_metadata__' };
+  }
   const resolvedImage =
     product.image_url ||
     product.imageUrl ||
     product.image ||
     product.imageBase64 ||
     null;
-  const resolvedHttpUrl = [product.image_url, product.imageUrl, product.image].find((v) =>
-    isHttpImageUrl(v)
-  );
 
-  if (product.id === '__store_metadata__') {
-    return {
-      id: '__store_metadata__',
-      name: product.name || 'Kadi POS',
-      store_name: product.name || 'Kadi POS',
-      store_phone: (product as any).storePhone || '',
-      store_address: (product as any).storeAddress || '',
-      store_image: resolvedImage || '',
-      store_description: (product as any).storeDescription || '',
-      currency: (product as any).currency || 'د.م',
-      published: true,
-      deleted,
-      updated_at: updatedAtVal
-    };
-  }
-
-  const candidate: Record<string, unknown> =
-    flavorStyle === 'camel'
-      ? {
-          id: product.id,
-          name: product.name || product.id,
-          nameEn: product.nameEn ?? product.name ?? '',
-          sku: product.sku ?? '',
-          barcode: product.barcode ?? '',
-          categoryId: product.categoryId ?? 'cat-1',
-          price: Number.isFinite(Number(product.price)) ? Number(product.price) : 0,
-          costPrice: Number.isFinite(Number(product.costPrice)) ? Number(product.costPrice) : 0,
-          stock: Number.isFinite(Number(product.stock)) ? Number(product.stock) : 0,
-          lowStockThreshold: Number.isFinite(Number(product.lowStockThreshold))
-            ? Number(product.lowStockThreshold)
-            : 5,
-          unitType: product.unitType ?? 'piece',
-          image: resolvedImage,
-          ...(resolvedHttpUrl ? { image_url: resolvedHttpUrl } : {}),
-          ...(product.published !== undefined ? { published: Boolean(product.published) } : {}),
-          color: product.color ?? null,
-          deleted,
-          updatedAt: updatedAtVal
-        }
-      : {
-          id: product.id,
-          name: product.name || product.id,
-          name_en: product.nameEn ?? product.name ?? '',
-          sku: product.sku ?? '',
-          barcode: product.barcode ?? '',
-          category_id: product.categoryId ?? 'cat-1',
-          price: Number.isFinite(Number(product.price)) ? Number(product.price) : 0,
-          cost_price: Number.isFinite(Number(product.costPrice)) ? Number(product.costPrice) : 0,
-          stock: Number.isFinite(Number(product.stock)) ? Number(product.stock) : 0,
-          low_stock_threshold: Number.isFinite(Number(product.lowStockThreshold))
-            ? Number(product.lowStockThreshold)
-            : 5,
-          unit_type: product.unitType ?? 'piece',
-          image: resolvedImage,
-          ...(resolvedHttpUrl ? { image_url: resolvedHttpUrl } : {}),
-          ...(product.published !== undefined ? { published: Boolean(product.published) } : {}),
-          color: product.color ?? null,
-          deleted,
-          updated_at: updatedAtVal
-        };
-
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(candidate)) {
-    if (disallowed.has(k)) continue;
-    if (detectedCols && detectedCols.size > 0 && !detectedCols.has(k)) continue;
-    out[k] = v;
-  }
-  return out;
+  return {
+    id: product.id,
+    name: product.name || product.id,
+    price: Number.isFinite(Number(product.price)) ? Number(product.price) : 0,
+    ...(resolvedImage ? { image_url: resolvedImage, image: resolvedImage } : {})
+  };
 }
 
 export function detectSchemaFlavorFromRows(rows: Record<string, unknown>[]): void {
@@ -1009,7 +881,10 @@ export async function fetchProductsFromSupabase(): Promise<{
     return { success: false, products: [], error: 'إعدادات Supabase غير مكتملة' };
   }
   try {
-    const { data, error } = await client.from(SUPABASE_PRODUCTS_TABLE).select('*');
+    const { data, error } = await client
+      .from(SUPABASE_PRODUCTS_TABLE)
+      .select('*')
+      .order('updated_at', { ascending: false });
     if (error) {
       return {
         success: false,
@@ -1077,7 +952,10 @@ export async function syncProductsWithSupabase(params: {
   // 2. Pull existing rows directly from Supabase `kadi_products`
   let remoteData: unknown[] | null = null;
   try {
-    const res = await client.from(SUPABASE_PRODUCTS_TABLE).select('*');
+    const res = await client
+      .from(SUPABASE_PRODUCTS_TABLE)
+      .select('*')
+      .order('updated_at', { ascending: false });
     if (res.error) {
       return {
         success: false,

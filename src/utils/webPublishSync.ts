@@ -286,9 +286,40 @@ export function writeLocalPublicCatalogSnapshot(params: {
   };
 }
 
+export const STORE_PROFILE_STORAGE_KEY = 'kadi_store_profile_v1';
+
+export function saveStoreProfileToLocalStorage(settings: StoreSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const profile = {
+      storeName: settings.storeName || 'Kadi POS',
+      storePhone: settings.whatsappBusinessPhone || settings.phone || '',
+      storeAddress: settings.address || '',
+      storeImage: settings.websiteImage || settings.storeLogo || '',
+      storeDescription: settings.storeDescription || '',
+      currency: settings.currency || 'د.م',
+      updatedAt: Date.now()
+    };
+    localStorage.setItem(STORE_PROFILE_STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadStoreProfileFromLocalStorage(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(STORE_PROFILE_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
 /**
- * Fetch live storefront catalog directly from Supabase `kadi_products` (`published = true` or all active items if flag omitted).
- * Works completely without Firestore or Firebase Auth.
+ * Fetch live storefront catalog directly from Supabase `kadi_products` (pure products only).
+ * Store profile info is loaded from local settings / localStorage.
  */
 export async function fetchLiveStorefrontFromSupabase(options?: {
   catalogId?: string | null;
@@ -307,16 +338,15 @@ export async function fetchLiveStorefrontFromSupabase(options?: {
     throw new Error(res.error || formatSupabaseSyncError('network', true));
   }
 
-  const metaRow = res.products.find((p) => p.id === '__store_metadata__');
-  const publishedOnly = res.products.filter((p) => p.published === true && p.id !== '__store_metadata__');
-  const displayProducts = publishedOnly.length > 0 ? publishedOnly : res.products.filter((p) => p.id !== '__store_metadata__');
+  const localProfile = loadStoreProfileFromLocalStorage();
+  const displayProducts = res.products.filter((p) => p.id !== '__store_metadata__');
 
-  const storeName = (metaRow?.name || (metaRow as any)?.storeName || options?.settings?.storeName || 'Kadi POS').trim() || 'Kadi POS';
-  const storePhone = ((metaRow as any)?.storePhone || options?.settings?.whatsappBusinessPhone || options?.settings?.phone || '').trim();
-  const storeAddress = ((metaRow as any)?.storeAddress || options?.settings?.address || '').trim();
-  const storeImage = ((metaRow as any)?.storeImage || metaRow?.image || options?.settings?.websiteImage || options?.settings?.storeLogo || '').trim();
-  const storeDescription = ((metaRow as any)?.storeDescription || options?.settings?.storeDescription || '').trim();
-  const currency = resolveCurrencyLabel((metaRow as any)?.currency || options?.settings?.currency || options?.currencySymbol);
+  const storeName = (localProfile.storeName || options?.settings?.storeName || 'Kadi POS').trim() || 'Kadi POS';
+  const storePhone = (localProfile.storePhone || options?.settings?.whatsappBusinessPhone || options?.settings?.phone || '').trim();
+  const storeAddress = (localProfile.storeAddress || options?.settings?.address || '').trim();
+  const storeImage = (localProfile.storeImage || options?.settings?.websiteImage || options?.settings?.storeLogo || '').trim();
+  const storeDescription = (localProfile.storeDescription || options?.settings?.storeDescription || '').trim();
+  const currency = resolveCurrencyLabel(localProfile.currency || options?.settings?.currency || options?.currencySymbol);
 
   const categories = (options?.categories || [])
     .filter((c) => c && c.id && c.id !== 'cat-all')
@@ -343,34 +373,8 @@ export async function fetchLiveStorefrontFromSupabase(options?: {
   };
 }
 
-function buildStoreMetadataProduct(settings: StoreSettings, currencySymbol?: string): Product {
-  const storeMetaProduct: Product = {
-    id: '__store_metadata__',
-    name: settings.storeName || 'Kadi POS',
-    nameEn: settings.storeNameEn || settings.storeName || 'Kadi POS',
-    sku: 'STORE-META',
-    barcode: '',
-    categoryId: 'meta',
-    price: 0,
-    costPrice: 0,
-    stock: 9999,
-    lowStockThreshold: 0,
-    unitType: 'piece',
-    published: true,
-    image: settings.websiteImage || settings.storeLogo || '',
-    updatedAt: Date.now()
-  };
-  (storeMetaProduct as any).storePhone = settings.whatsappBusinessPhone || settings.phone || '';
-  (storeMetaProduct as any).storeAddress = settings.address || '';
-  (storeMetaProduct as any).storeImage = settings.websiteImage || settings.storeLogo || '';
-  (storeMetaProduct as any).storeDescription = settings.storeDescription || '';
-  (storeMetaProduct as any).currency = settings.currency || currencySymbol || 'د.م';
-  return storeMetaProduct;
-}
-
 /**
  * Publish ONE single product offline-first and push to Supabase `kadi_products` with `published: true`.
- * If offline or network is weak, queues the product ID for automatic push on reconnect without failing locally.
  */
 export async function syncSingleProductToWebCatalog(params: {
   product: Product;
@@ -388,12 +392,11 @@ export async function syncSingleProductToWebCatalog(params: {
   catalogId?: string;
   error?: string;
 }> {
+  saveStoreProfileToLocalStorage(params.settings);
   const prepared = await preparePublishedPosProduct(params.product);
-  const storeMeta = buildStoreMetadataProduct(params.settings, params.currencySymbol);
-  enqueueSupabasePendingSyncIds([prepared.id, storeMeta.id]);
+  enqueueSupabasePendingSyncId(prepared.id);
   notifyCatalogBroadcast(params.allPublishedProducts.length || 1);
 
-  await pushProductsBatchToSupabase([storeMeta]);
   const pushRes = await pushSingleProductToSupabase(prepared);
   return {
     publishedProduct: {
@@ -462,6 +465,7 @@ export async function syncPublishedWebCatalog(params: {
   catalogId?: string;
   error?: string;
 }> {
+  saveStoreProfileToLocalStorage(params.settings);
   const activeIds = params.publishedIds ?? [];
   const resolved = resolvePublishedProductsList(
     params.allProducts,
@@ -495,8 +499,7 @@ export async function syncPublishedWebCatalog(params: {
     }
   }
 
-  const storeMeta = buildStoreMetadataProduct(params.settings, params.currencySymbol);
-  const allUpdates = [storeMeta, ...preparedToPush, ...unpublishUpdates];
+  const allUpdates = [...preparedToPush, ...unpublishUpdates];
   if (allUpdates.length > 0) {
     enqueueSupabasePendingSyncIds(allUpdates.map((p) => p.id));
   }

@@ -2455,6 +2455,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unitType: validation.sanitized.unitType,
       image: initialRemoteUrl || cachedImmediateImage,
       ...(initialRemoteUrl ? { imageUrl: initialRemoteUrl, image_url: initialRemoteUrl } : {}),
+      published: true,
       id: `prod-${nowTs}`,
       updatedAt: nowTs
     };
