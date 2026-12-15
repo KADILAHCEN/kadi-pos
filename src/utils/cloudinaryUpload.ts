@@ -4,6 +4,7 @@ import {
   prepareImageForCloudinary800x800
 } from './imageUtils';
 
+export const DEFAULT_CLOUDINARY_CLOUD_NAME = 'jrrehjj6';
 export const DEFAULT_CLOUDINARY_UPLOAD_PRESET = 'kadi-pos-upload';
 export const DEFAULT_CLOUDINARY_FOLDER = 'kadi-pos';
 
@@ -104,7 +105,9 @@ export function getEnvCloudinaryConfig(): {
     typeof import.meta !== 'undefined' && import.meta.env
       ? (import.meta.env as Record<string, string | undefined>)
       : {};
-  const cloudName = String(viteEnv.VITE_CLOUDINARY_CLOUD_NAME || '').trim();
+  const cloudName =
+    String(viteEnv.VITE_CLOUDINARY_CLOUD_NAME || '').trim() ||
+    DEFAULT_CLOUDINARY_CLOUD_NAME;
   const uploadPreset =
     String(viteEnv.VITE_CLOUDINARY_UPLOAD_PRESET || '').trim() ||
     DEFAULT_CLOUDINARY_UPLOAD_PRESET;
@@ -122,16 +125,22 @@ export function getCloudinaryEnvStatus(params?: {
 }): CloudinaryEnvStatus {
   const envCfg = getEnvCloudinaryConfig();
   const cloudName = String(
-    params?.cloudNameOverride || params?.serverConfig?.cloudName || envCfg.cloudName || ''
+    params?.cloudNameOverride ||
+      params?.serverConfig?.cloudName ||
+      envCfg.cloudName ||
+      DEFAULT_CLOUDINARY_CLOUD_NAME
   ).trim();
   const uploadPreset = String(
     params?.uploadPresetOverride ||
       params?.serverConfig?.uploadPreset ||
       envCfg.uploadPreset ||
-      ''
+      DEFAULT_CLOUDINARY_UPLOAD_PRESET
   ).trim();
   const folder = sanitizeCloudinaryFolder(
-    params?.folderOverride || params?.serverConfig?.folder || envCfg.folder || ''
+    params?.folderOverride ||
+      params?.serverConfig?.folder ||
+      envCfg.folder ||
+      DEFAULT_CLOUDINARY_FOLDER
   );
 
   const missingVars: string[] = [];

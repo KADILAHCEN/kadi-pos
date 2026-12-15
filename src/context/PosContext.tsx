@@ -278,6 +278,7 @@ import {
   syncPublishedWebCatalog,
   syncSingleProductToWebCatalog
 } from '../utils/webPublishSync';
+import { fetchPublicStorefrontCatalog } from '../website/catalogService';
 
 const sanitizeCategoryImages = (cats: Category[]): Category[] =>
   cats.map((c) => {
@@ -3827,9 +3828,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
     deletedProductSnapshotsRef.current[id] = tombstoneSnapshot;
     void recordDeletedProductSnapshotInKadiDB(tombstoneSnapshot, deletedAt);
-    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-      void pushDeletedProductToSupabase(tombstoneSnapshot);
-    }
     if (id in productImagesVaultRef.current) {
       const nextVault = { ...productImagesVaultRef.current };
       delete nextVault[id];
@@ -10696,64 +10694,62 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     pushSingleProductToFirestorePrimaryRef.current = async (
       product: Product
     ): Promise<{ cloudSynced: boolean; imageBase64?: string; imageUrl?: string; error?: string }> => {
-      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-      if (!online) {
-        enqueueSupabasePendingSyncId(product.id);
-        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
-        return { cloudSynced: false, error: 'unavailable: لا يوجد اتصال بالإنترنت — تم الحفظ محلياً فقط' };
+      const isPublished = product.published || liveWebsiteProductsRef.current.some((p) => p.id === product.id);
+      if (isPublished) {
+        try {
+          const res = await syncSingleProductToWebCatalog({
+            product,
+            allPublishedProducts: liveWebsiteProductsRef.current,
+            categories,
+            zones: deliveryZones,
+            settings,
+            currencySymbol: settings.currencySymbol
+          });
+          return {
+            cloudSynced: res.cloudSynced,
+            imageUrl: res.publishedProduct?.imageUrl,
+            error: res.error
+          };
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          return { cloudSynced: false, error: msg };
+        }
       }
-      try {
-        const res = await pushSingleProductToSupabase(product);
-        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
-        setCloudLastSyncedAtIso(new Date().toISOString());
-        setCloudSyncError(null);
-        return { cloudSynced: res.cloudSynced, imageBase64: res.imageBase64, imageUrl: res.imageUrl, error: res.error };
-      } catch (err: unknown) {
-        const errObj = err as Error;
-        const msg = errObj?.message || String(err);
-        enqueueSupabasePendingSyncId(product.id);
-        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
-        setCloudSyncError(msg);
-        return { cloudSynced: false, error: msg };
-      }
+      return { cloudSynced: true };
     };
-  }, []);
+  }, [categories, deliveryZones, settings]);
 
   useEffect(() => {
     pushMultipleProductsToFirestorePrimaryRef.current = async (
       prods: Product[]
     ): Promise<{ cloudSynced: boolean; savedCount: number; error?: string }> => {
-      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-      if (prods.length === 0) return { cloudSynced: true, savedCount: 0 };
-      if (!online) {
-        prods.forEach((p) => enqueueSupabasePendingSyncId(p.id));
-        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
-        return {
-          cloudSynced: false,
-          savedCount: 0,
-          error: 'unavailable: لا يوجد اتصال بالإنترنت'
-        };
+      const published = prods.filter(
+        (p) => p.published || liveWebsiteProductsRef.current.some((lp) => lp.id === p.id)
+      );
+      if (published.length > 0) {
+        try {
+          const res = await syncPublishedWebCatalog({
+            allProducts: prods,
+            categories,
+            zones: deliveryZones,
+            settings,
+            currencySymbol: settings.currencySymbol,
+            publishedIds: liveWebsiteProductsRef.current.map((p) => p.id),
+            targetProductIds: published.map((p) => p.id)
+          });
+          return {
+            cloudSynced: res.cloudSynced,
+            savedCount: published.length,
+            error: res.error
+          };
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          return { cloudSynced: false, savedCount: 0, error: msg };
+        }
       }
-      try {
-        const res = await pushProductsBatchToSupabase(prods);
-        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
-        setCloudLastSyncedAtIso(new Date().toISOString());
-        setCloudSyncError(null);
-        return { cloudSynced: res.cloudSynced, savedCount: res.savedCount };
-      } catch (err: unknown) {
-        const errObj = err as Error;
-        const msg = errObj?.message || String(err);
-        prods.forEach((p) => enqueueSupabasePendingSyncId(p.id));
-        setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
-        setCloudSyncError(msg);
-        return {
-          cloudSynced: false,
-          savedCount: 0,
-          error: msg
-        };
-      }
+      return { cloudSynced: true, savedCount: prods.length };
     };
-  }, []);
+  }, [categories, deliveryZones, settings]);
 
   // Primary Firestore product listener removed in favor of Supabase kadi_products sync
   useEffect(() => {
@@ -11967,15 +11963,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, [applyRemoteWebsiteCatalog]);
 
-  // Globally fetch website catalog products from Supabase `kadi_products`
+  // Globally fetch website catalog products directly from Firestore `public_catalog > storefront > products`
   useEffect(() => {
     let cancelled = false;
     const fetchCatalog = async () => {
       try {
-        const res = await fetchProductsFromSupabase();
-        if (cancelled || !res.success) return;
-        const pubProds = res.products.filter((p) => p.published === true);
-        const displayProds = pubProds.length > 0 ? pubProds : res.products;
+        const catalog = await fetchPublicStorefrontCatalog();
+        if (cancelled || !catalog) return;
+        const displayProds = (catalog.products || []).map(storefrontProductToPosProduct);
         liveWebsiteProductsRef.current = displayProds;
         liveWebsiteCatalogSyncedRef.current = true;
         setLiveWebsiteProducts(displayProds);

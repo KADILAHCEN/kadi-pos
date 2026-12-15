@@ -21,10 +21,12 @@ import {
   DEFAULT_PUBLIC_CATALOG_ID,
   PUBLISHED_WEB_CATALOG_CHANGED_EVENT,
   REMOTE_CATALOG_BROADCAST_CHANNEL,
-  fetchLiveStorefrontFromSupabase,
   formatUnitLabel
 } from '../utils/webPublishSync';
-import { SUPABASE_AUTO_SYNC_INTERVAL_MS } from '../utils/supabaseSync';
+import {
+  fetchPublicStorefrontCatalog,
+  subscribePublicStorefrontCatalog
+} from './catalogService';
 import { ProductImage } from './ProductImage';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
 
@@ -141,9 +143,10 @@ export const WebsiteApp: React.FC = () => {
   const [customerAddress, setCustomerAddress] = useState('');
   const [orderCopied, setOrderCopied] = useState(false);
 
-  // Always read directly from Supabase `kadi_products` + poll every 30s & on BroadcastChannel updates
+  // Always read directly from Firestore `public_catalog > storefront > products` with real-time updates
   useEffect(() => {
     let active = true;
+    const catalogId = requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID;
 
     const loadCatalog = async (showSpinner: boolean) => {
       if (showSpinner) {
@@ -152,9 +155,7 @@ export const WebsiteApp: React.FC = () => {
       setErrorMessage(null);
 
       try {
-        const publicData = await fetchLiveStorefrontFromSupabase({
-          catalogId: requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID
-        });
+        const publicData = await fetchPublicStorefrontCatalog(catalogId);
         if (!active) return;
         setCatalog(publicData);
         setLoading(false);
@@ -163,7 +164,7 @@ export const WebsiteApp: React.FC = () => {
         setErrorMessage(
           err instanceof Error
             ? err.message
-            : 'تعذر قراءة المنتجات من Supabase. تأكد من الاتصال بالإنترنت.'
+            : 'تعذر قراءة المنتجات من المتجر الإلكتروني. تأكد من الاتصال بالإنترنت.'
         );
         setLoading(false);
       }
@@ -171,10 +172,12 @@ export const WebsiteApp: React.FC = () => {
 
     void loadCatalog(true);
 
-    const intervalId = window.setInterval(() => {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      void loadCatalog(false);
-    }, SUPABASE_AUTO_SYNC_INTERVAL_MS);
+    const unsubFirestore = subscribePublicStorefrontCatalog(catalogId, (publicData) => {
+      if (active && publicData) {
+        setCatalog(publicData);
+        setLoading(false);
+      }
+    });
 
     const handleCatalogChanged = () => {
       void loadCatalog(false);
@@ -200,7 +203,7 @@ export const WebsiteApp: React.FC = () => {
 
     return () => {
       active = false;
-      window.clearInterval(intervalId);
+      unsubFirestore();
       window.removeEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, handleCatalogChanged);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       bc?.close();
@@ -211,15 +214,15 @@ export const WebsiteApp: React.FC = () => {
     setRefreshing(true);
     setErrorMessage(null);
     try {
-      const fresh = await fetchLiveStorefrontFromSupabase({
-        catalogId: requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID
-      });
+      const fresh = await fetchPublicStorefrontCatalog(
+        requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID
+      );
       setCatalog(fresh);
-      setPublishNotice('تم تحديث المنتجات المنشورة مباشرة من Supabase');
+      setPublishNotice('تم تحديث المنتجات المنشورة مباشرة');
       window.setTimeout(() => setPublishNotice(null), 4000);
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : 'تعذر تحديث المنتجات من Supabase'
+        err instanceof Error ? err.message : 'تعذر تحديث المنتجات من المتجر الإلكتروني'
       );
     } finally {
       setRefreshing(false);

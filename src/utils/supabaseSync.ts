@@ -23,6 +23,12 @@ import {
 } from './imageUtils';
 import { resolveProductImageUrl } from './productImages';
 import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
+import {
+  fetchPublishedProductsFromFirestore,
+  publishSingleProductToCatalog,
+  removeProductFromCatalog
+} from '../website/catalogService';
+import { storefrontProductToPosProduct } from './webPublishSync';
 
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_AUTO_SYNC_INTERVAL_MS = 30_000;
@@ -768,54 +774,16 @@ export async function pushSingleProductToSupabase(product: Product): Promise<{
   if (!product?.id || isSyntheticOrDemoProduct(product)) {
     return { cloudSynced: false, error: 'Invalid product' };
   }
-
-  const compressedRes = await ensureProductsHaveCompressedBase64Images([product]);
-  const prepared = compressedRes.products[0] || product;
-
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    enqueueSupabasePendingSyncId(prepared.id);
+  try {
+    const res = await publishSingleProductToCatalog({ product });
+    clearSupabasePendingSyncId(product.id);
     return {
-      cloudSynced: false,
-      error: formatSupabaseSyncError('offline', true)
+      cloudSynced: true,
+      imageUrl: res.product.imageUrl || res.product.image_url || res.product.image
     };
+  } catch (err) {
+    return { cloudSynced: false, error: String(err) };
   }
-
-  const client = getSupabaseClient();
-  if (!client) {
-    enqueueSupabasePendingSyncId(prepared.id);
-    return {
-      cloudSynced: false,
-      error: 'إعدادات Supabase غير مكتملة'
-    };
-  }
-
-  const res = await adaptiveUpsertChunk(client, [
-    {
-      product: prepared,
-      deleted: false,
-      updatedAtMs: Number(prepared.updatedAt) || Date.now()
-    }
-  ]);
-
-  if (!res.ok) {
-    enqueueSupabasePendingSyncId(prepared.id);
-    return {
-      cloudSynced: false,
-      error: res.error || formatSupabaseSyncError('network', true)
-    };
-  }
-
-  clearSupabasePendingSyncId(prepared.id);
-  const httpImg = isHttpImageUrl(prepared.image_url || prepared.imageUrl || prepared.image)
-    ? (prepared.image_url || prepared.imageUrl || prepared.image)
-    : undefined;
-  const b64Img = isInlineBase64Image(prepared.image) ? prepared.image : undefined;
-
-  return {
-    cloudSynced: true,
-    ...(b64Img ? { imageBase64: b64Img } : {}),
-    ...(httpImg ? { imageUrl: httpImg } : {})
-  };
 }
 
 export async function pushProductsBatchToSupabase(products: Product[]): Promise<{
@@ -827,76 +795,26 @@ export async function pushProductsBatchToSupabase(products: Product[]): Promise<
   if (validProducts.length === 0) {
     return { cloudSynced: true, savedCount: 0 };
   }
-
-  const compressedRes = await ensureProductsHaveCompressedBase64Images(validProducts);
-  const prepared = compressedRes.products;
-
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    enqueueSupabasePendingSyncIds(prepared.map((p) => p.id));
-    return {
-      cloudSynced: false,
-      savedCount: 0,
-      error: formatSupabaseSyncError('offline', true)
-    };
-  }
-
-  const client = getSupabaseClient();
-  if (!client) {
-    enqueueSupabasePendingSyncIds(prepared.map((p) => p.id));
-    return {
-      cloudSynced: false,
-      savedCount: 0,
-      error: 'إعدادات Supabase غير مكتملة'
-    };
-  }
-
   let savedCount = 0;
-  const CHUNK_SIZE = 40;
-  for (let i = 0; i < prepared.length; i += CHUNK_SIZE) {
-    const chunk = prepared.slice(i, i + CHUNK_SIZE);
-    const res = await adaptiveUpsertChunk(
-      client,
-      chunk.map((p) => ({
-        product: p,
-        deleted: false,
-        updatedAtMs: Number(p.updatedAt) || Date.now()
-      }))
-    );
-    if (!res.ok) {
-      enqueueSupabasePendingSyncIds(prepared.slice(i).map((p) => p.id));
-      return {
-        cloudSynced: false,
-        savedCount,
-        error: res.error
-      };
+  try {
+    for (const p of validProducts) {
+      await publishSingleProductToCatalog({ product: p });
+      clearSupabasePendingSyncId(p.id);
+      savedCount++;
     }
-    clearSupabasePendingSyncIds(chunk.map((p) => p.id));
-    savedCount += chunk.length;
+    return { cloudSynced: true, savedCount };
+  } catch (err) {
+    return { cloudSynced: false, savedCount, error: String(err) };
   }
-
-  return { cloudSynced: true, savedCount };
 }
 
 export async function pushDeletedProductToSupabase(
   snapshot: DeletedProductSnapshot
 ): Promise<{ success: boolean; error?: string }> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { success: false, error: 'offline' };
-  }
-  const client = getSupabaseClient();
-  if (!client) {
-    return { success: false, error: 'إعدادات Supabase غير مكتملة' };
-  }
   try {
-    const { error } = await client
-      .from(SUPABASE_PRODUCTS_TABLE)
-      .delete()
-      .eq('id', snapshot.id);
-    if (!error) {
-      clearSupabasePendingSyncId(snapshot.id);
-      return { success: true };
-    }
-    return { success: false, error: error.message };
+    await removeProductFromCatalog(snapshot.id);
+    clearSupabasePendingSyncId(snapshot.id);
+    return { success: true };
   } catch (err) {
     return { success: false, error: String(err) };
   }
@@ -908,33 +826,17 @@ export async function pushDeletedProductsBatchToSupabase(
   if (!snapshots || snapshots.length === 0) {
     return { success: true, pushed: 0 };
   }
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { success: false, pushed: 0, error: 'offline' };
-  }
-  const client = getSupabaseClient();
-  if (!client) {
-    return { success: false, pushed: 0, error: 'إعدادات Supabase غير مكتملة' };
-  }
-  const CHUNK_SIZE = 40;
   let pushed = 0;
-  for (let i = 0; i < snapshots.length; i += CHUNK_SIZE) {
-    const chunk = snapshots.slice(i, i + CHUNK_SIZE);
-    const ids = chunk.map((s) => s.id);
-    try {
-      const { error } = await client
-        .from(SUPABASE_PRODUCTS_TABLE)
-        .delete()
-        .in('id', ids);
-      if (error) {
-        return { success: false, pushed, error: error.message };
-      }
-      clearSupabasePendingSyncIds(ids);
-      pushed += ids.length;
-    } catch (err) {
-      return { success: false, pushed, error: String(err) };
+  try {
+    for (const snap of snapshots) {
+      await removeProductFromCatalog(snap.id);
+      clearSupabasePendingSyncId(snap.id);
+      pushed++;
     }
+    return { success: true, pushed };
+  } catch (err) {
+    return { success: false, pushed, error: String(err) };
   }
-  return { success: true, pushed };
 }
 
 export async function fetchProductsFromSupabase(): Promise<{
@@ -942,40 +844,12 @@ export async function fetchProductsFromSupabase(): Promise<{
   products: Product[];
   error?: string;
 }> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { success: false, products: [], error: 'offline' };
-  }
-  const client = getSupabaseClient();
-  if (!client) {
-    return { success: false, products: [], error: 'إعدادات Supabase غير مكتملة' };
-  }
   try {
-    const { data, error } = await client
-      .from(SUPABASE_PRODUCTS_TABLE)
-      .select('*');
-    if (error) {
-      return {
-        success: false,
-        products: [],
-        error: formatSupabaseSyncError(error.message || error.code, true)
-      };
-    }
-    const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
-    detectSchemaFlavorFromRows(rows);
-    const out: Product[] = [];
-    for (const row of rows) {
-      const parsed = mapSupabaseRowToProduct(row);
-      if (parsed.product && !parsed.deleted && !isSyntheticOrDemoProduct(parsed.product)) {
-        out.push(parsed.product);
-      }
-    }
-    return { success: true, products: out };
+    const prods = await fetchPublishedProductsFromFirestore();
+    const posProds = prods.map(storefrontProductToPosProduct);
+    return { success: true, products: posProds };
   } catch (err) {
-    return {
-      success: false,
-      products: [],
-      error: formatSupabaseSyncError(err, true)
-    };
+    return { success: false, products: [], error: String(err) };
   }
 }
 
