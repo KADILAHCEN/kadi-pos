@@ -10,7 +10,7 @@
  */
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Product, UnitType } from '../types';
+import type { Product, StoreSettings, UnitType } from '../types';
 import {
   compressProductImageForDB,
   type DeletedProductSnapshot
@@ -29,6 +29,16 @@ import {
 } from './cloudinaryUpload';
 
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
+export const SUPABASE_STORE_SETTINGS_TABLE = 'store_settings';
+
+export interface SupabaseStoreSettings {
+  store_name?: string;
+  phone?: string;
+  address?: string;
+  cover_image_url?: string;
+  logo_url?: string;
+  updated_at?: string | number;
+}
 export const SUPABASE_AUTO_SYNC_INTERVAL_MS = 30_000;
 export const SUPABASE_AUTO_SYNC_OPT_IN_KEY = 'kadi_supabase_auto_sync_v1';
 export const SUPABASE_PENDING_SYNC_IDS_KEY = 'kadi_supabase_pending_sync_ids_v1';
@@ -1074,11 +1084,45 @@ export async function pushDeletedProductsBatchToSupabase(
   }
 }
 
-export async function fetchProductsFromSupabase(): Promise<{
+export async function fetchProductsFromSupabase(options?: {
+  noCache?: boolean;
+}): Promise<{
   success: boolean;
   products: Product[];
   error?: string;
 }> {
+  const { url, key } = getSupabaseConfig();
+  if (options?.noCache && url && key) {
+    try {
+      const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_PRODUCTS_TABLE}?select=*&_t=${Date.now()}`;
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache'
+        },
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
+        detectSchemaFlavorFromRows(rows);
+        const parsedProducts: Product[] = [];
+        for (const row of rows) {
+          const mapped = mapSupabaseRowToProduct(row);
+          if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
+            parsedProducts.push(mapped.product);
+          }
+        }
+        return { success: true, products: parsedProducts };
+      }
+    } catch {
+      // Fall through to standard client fetch
+    }
+  }
+
   const client = getSupabaseClient();
   if (!client) {
     return { success: false, products: [], error: 'إعدادات Supabase غير مكتملة' };
@@ -1112,6 +1156,219 @@ export async function fetchProductsFromSupabase(): Promise<{
   } catch (err) {
     return { success: false, products: [], error: formatSupabaseSyncError(err, true) };
   }
+}
+
+/**
+ * Reads single-row store settings from Supabase table `store_settings`
+ * (store_name, phone, address, cover_image_url, logo_url) without cache.
+ */
+export async function fetchStoreSettingsFromSupabase(_options?: {
+  noCache?: boolean;
+}): Promise<{
+  success: boolean;
+  settings?: SupabaseStoreSettings;
+  error?: string;
+}> {
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) {
+    return { success: false, error: 'إعدادات Supabase غير مكتملة' };
+  }
+
+  try {
+    const timestamp = Date.now();
+    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}?select=*&limit=1&_t=${timestamp}`;
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache'
+      },
+      cache: 'no-store'
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { success: false, error: `Supabase store_settings query error: ${res.status} ${errText}` };
+    }
+
+    const data = await res.json().catch(() => null);
+    const row = Array.isArray(data) && data.length > 0 ? (data[0] as Record<string, unknown>) : null;
+    if (!row) {
+      return { success: true, settings: undefined };
+    }
+
+    const parsed: SupabaseStoreSettings = {
+      store_name: String(row.store_name ?? row.storeName ?? row.name ?? '').trim(),
+      phone: String(row.phone ?? row.storePhone ?? row.whatsappBusinessPhone ?? '').trim(),
+      address: String(row.address ?? row.storeAddress ?? '').trim(),
+      cover_image_url: String(row.cover_image_url ?? row.coverImageUrl ?? row.website_image ?? row.websiteImage ?? '').trim(),
+      logo_url: String(row.logo_url ?? row.logoUrl ?? row.store_logo ?? row.storeLogo ?? '').trim(),
+      updated_at: (row.updated_at ?? row.updatedAt) as string | number | undefined
+    };
+
+    return { success: true, settings: parsed };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function resolveCloudinaryStorePhoto(
+  src?: string,
+  kind: 'cover' | 'logo' = 'cover'
+): Promise<string> {
+  const clean = (src || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (!clean.startsWith('data:image/')) return '';
+
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (isOnline && getCloudinaryEnvStatus().isReady) {
+    try {
+      const uploaded = await uploadProductImageToCloudinary({
+        fileOrDataUrl: clean,
+        barcode: `store_${kind}`,
+        productId: `store_${kind}_photo`
+      });
+      if (uploaded?.image_url) {
+        return uploaded.image_url;
+      }
+    } catch (err) {
+      console.warn(`Failed to upload store ${kind} photo to Cloudinary:`, err);
+    }
+  }
+  return '';
+}
+
+/**
+ * Saves or updates single-row store settings directly in Supabase table `store_settings`:
+ * (store_name, phone, address, cover_image_url, logo_url).
+ * Base64 photos are automatically converted & uploaded to Cloudinary first so URLs are durable.
+ */
+export async function pushStoreSettingsToSupabase(
+  settingsInput: Partial<StoreSettings>
+): Promise<{ success: boolean; error?: string; settings?: SupabaseStoreSettings }> {
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) {
+    return { success: false, error: 'إعدادات Supabase غير مكتملة' };
+  }
+
+  const rawCover = settingsInput.cover_image_url || settingsInput.websiteImage || '';
+  const rawLogo = settingsInput.logo_url || settingsInput.storeLogo || '';
+
+  const [coverUrl, logoUrl] = await Promise.all([
+    resolveCloudinaryStorePhoto(rawCover, 'cover'),
+    resolveCloudinaryStorePhoto(rawLogo, 'logo')
+  ]);
+
+  const storeName = String(settingsInput.storeName || '').trim();
+  const phone = String(settingsInput.phone || settingsInput.whatsappBusinessPhone || '').trim();
+  const address = String(settingsInput.address || '').trim();
+
+  const baseRow: Record<string, string> = {
+    store_name: storeName,
+    phone,
+    address,
+    cover_image_url: coverUrl || (rawCover.startsWith('https://') ? rawCover : ''),
+    logo_url: logoUrl || (rawLogo.startsWith('https://') ? rawLogo : '')
+  };
+
+  const disallowedCols = new Set<string>();
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const payloadRow: Record<string, string> = {};
+    for (const [k, v] of Object.entries(baseRow)) {
+      if (!disallowedCols.has(k)) {
+        payloadRow[k] = v;
+      }
+    }
+
+    try {
+      const getRes = await fetch(
+        `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}?select=*&limit=1&_t=${Date.now()}`,
+        {
+          method: 'GET',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            'Cache-Control': 'no-cache, no-store'
+          },
+          cache: 'no-store'
+        }
+      );
+
+      let existingRow: Record<string, any> | null = null;
+      if (getRes.ok) {
+        const existingData = await getRes.json().catch(() => null);
+        if (Array.isArray(existingData) && existingData.length > 0) {
+          existingRow = existingData[0];
+        }
+      }
+
+      let saveRes: Response;
+      if (existingRow && existingRow.id !== undefined) {
+        saveRes = await fetch(
+          `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}?id=eq.${encodeURIComponent(existingRow.id)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              apikey: key,
+              Authorization: `Bearer ${key}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=representation'
+            },
+            body: JSON.stringify(payloadRow)
+          }
+        );
+      } else {
+        saveRes = await fetch(
+          `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}`,
+          {
+            method: 'POST',
+            headers: {
+              apikey: key,
+              Authorization: `Bearer ${key}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=representation'
+            },
+            body: JSON.stringify(payloadRow)
+          }
+        );
+      }
+
+      if (saveRes.ok) {
+        return {
+          success: true,
+          settings: {
+            store_name: payloadRow.store_name,
+            phone: payloadRow.phone,
+            address: payloadRow.address,
+            cover_image_url: payloadRow.cover_image_url,
+            logo_url: payloadRow.logo_url
+          }
+        };
+      }
+
+      const errText = await saveRes.text().catch(() => '');
+      if (errText.includes('PGRST204') || errText.includes('Could not find the') || errText.includes('column')) {
+        const match = errText.match(/Could not find the '([^']+)' column/i);
+        if (match && match[1]) {
+          disallowedCols.add(match[1]);
+          continue;
+        }
+      }
+
+      return {
+        success: false,
+        error: `Supabase store_settings error (${saveRes.status}): ${errText}`
+      };
+    } catch (netErr) {
+      return { success: false, error: netErr instanceof Error ? netErr.message : String(netErr) };
+    }
+  }
+
+  return { success: false, error: 'تعذر مطابقة أعمدة store_settings في Supabase' };
 }
 
 export async function syncProductsWithSupabase(params: {

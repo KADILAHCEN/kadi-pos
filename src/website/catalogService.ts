@@ -13,6 +13,7 @@ import { db, auth, ensureFirebaseAuthSession } from '../firebase';
 import { StorefrontCatalog, StorefrontProduct } from './types';
 import { Product } from '../types';
 import { uploadProductImageToCloudinary } from '../utils/cloudinaryUpload';
+import { fetchStoreSettingsFromSupabase } from '../utils/supabaseSync';
 
 export const PUBLIC_CATALOG_STORE_ID = 'storefront';
 export const DEFAULT_PUBLIC_CATALOG_ID = 'storefront';
@@ -167,30 +168,30 @@ export async function fetchPublicStorefrontCatalog(
   catalogId = DEFAULT_PUBLIC_CATALOG_ID
 ): Promise<StorefrontCatalog | null> {
   try {
-    const storeDocRef = doc(db, 'public_catalog', catalogId);
-    const [headerSnap, products] = await Promise.all([
-      getDoc(storeDocRef).catch(() => null),
+    const [settingsRes, products] = await Promise.all([
+      fetchStoreSettingsFromSupabase({ noCache: true }),
       fetchPublishedProductsFromFirestore(catalogId)
     ]);
 
-    const headerData = headerSnap && headerSnap.exists() ? (headerSnap.data() as Record<string, any>) : null;
+    const st = settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
 
     return {
       catalogId,
-      storeName: headerData?.storeName || 'متجر Kadi POS',
-      ...(headerData?.storeAddress ? { storeAddress: headerData.storeAddress } : {}),
-      ...(headerData?.storePhone ? { storePhone: headerData.storePhone } : {}),
-      ...(headerData?.storeImage ? { storeImage: headerData.storeImage } : {}),
-      ...(headerData?.storeDescription ? { storeDescription: headerData.storeDescription } : {}),
-      currency: resolveCurrencyLabel(headerData?.currency),
-      categories: Array.isArray(headerData?.categories) ? headerData.categories : [],
+      storeName: st?.store_name || 'متجر Kadi POS',
+      storeAddress: st?.address || '',
+      storePhone: st?.phone || '',
+      cover_image_url: st?.cover_image_url || '',
+      logo_url: st?.logo_url || '',
+      storeImage: st?.cover_image_url || st?.logo_url || '',
+      currency: 'د.م',
+      categories: [],
       products,
-      sourceDocId: `public_catalog/${catalogId}`,
-      sourceLastUpdated: headerData?.updatedAt?.toMillis?.() || Date.now(),
+      sourceDocId: `supabase:store_settings`,
+      sourceLastUpdated: Date.now(),
       isPublished: true
     };
   } catch (err) {
-    console.error('Error fetching storefront catalog from Firestore:', err);
+    console.error('Error fetching storefront catalog from Supabase store_settings:', err);
     return null;
   }
 }
@@ -206,66 +207,43 @@ export function subscribePublicStorefrontCatalog(
   catalogId = DEFAULT_PUBLIC_CATALOG_ID,
   onData: (catalog: StorefrontCatalog | null) => void
 ): () => void {
-  const storeDocRef = doc(db, 'public_catalog', catalogId);
-  const productsColRef = collection(db, 'public_catalog', catalogId, 'products');
-
-  let currentHeader: Record<string, any> | null = null;
-  let currentProducts: StorefrontProduct[] = [];
-
-  const emit = () => {
-    onData({
-      catalogId,
-      storeName: currentHeader?.storeName || 'متجر Kadi POS',
-      ...(currentHeader?.storeAddress ? { storeAddress: currentHeader.storeAddress } : {}),
-      ...(currentHeader?.storePhone ? { storePhone: currentHeader.storePhone } : {}),
-      ...(currentHeader?.storeImage ? { storeImage: currentHeader.storeImage } : {}),
-      ...(currentHeader?.storeDescription ? { storeDescription: currentHeader.storeDescription } : {}),
-      currency: resolveCurrencyLabel(currentHeader?.currency),
-      categories: Array.isArray(currentHeader?.categories) ? currentHeader.categories : [],
-      products: currentProducts,
-      sourceDocId: `public_catalog/${catalogId}`,
-      sourceLastUpdated: currentHeader?.updatedAt?.toMillis?.() || Date.now(),
-      isPublished: true
-    });
+  let active = true;
+  const poll = async () => {
+    if (!active) return;
+    const cat = await fetchPublicStorefrontCatalog(catalogId);
+    if (active && cat) onData(cat);
   };
+  void poll();
+  const interval = setInterval(poll, 6000);
 
-  try {
-    const unsubHeader = onSnapshot(storeDocRef, (snap) => {
-      if (snap.exists()) {
-        currentHeader = snap.data();
-      }
-      emit();
-    });
-
-    const unsubProducts = onSnapshot(productsColRef, (snap) => {
-      currentProducts = snap.docs
-        .filter((d) => {
-          const raw = d.data();
-          return raw && raw.price != null;
-        })
-        .map((d) => docToStorefrontProduct(d.id, d.data()))
-        .filter((p) => p && p.price != null);
-      emit();
-    });
-
-    return () => {
-      unsubHeader();
-      unsubProducts();
-    };
-  } catch {
-    let active = true;
-    const poll = async () => {
+  const productsUnsub = subscribePublishedProductsFromFirestore((products) => {
+    if (!active) return;
+    void fetchStoreSettingsFromSupabase({ noCache: true }).then((settingsRes) => {
       if (!active) return;
-      const cat = await fetchPublicStorefrontCatalog(catalogId);
-      if (active) onData(cat);
-    };
-    void poll();
-    const interval = setInterval(poll, 15000);
-    return () => {
-      active = false;
-      clearInterval(interval);
-    };
-  }
+      const st = settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
+      onData({
+        catalogId,
+        storeName: st?.store_name || 'متجر Kadi POS',
+        storeAddress: st?.address || '',
+        storePhone: st?.phone || '',
+        cover_image_url: st?.cover_image_url || '',
+        logo_url: st?.logo_url || '',
+        storeImage: st?.cover_image_url || st?.logo_url || '',
+        currency: 'د.م',
+        categories: [],
+        products,
+        sourceDocId: `supabase:store_settings`,
+        sourceLastUpdated: Date.now(),
+        isPublished: true
+      });
+    });
+  }, catalogId);
+
+  return () => {
+    active = false;
+    clearInterval(interval);
+    productsUnsub();
+  };
 }
 
 export async function resolveOwnerKadiPosDocId(): Promise<string | null> {

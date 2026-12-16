@@ -61,6 +61,7 @@ import {
   resolveCloudinaryFilename,
   uploadProductImageToCloudinary
 } from '../../utils/cloudinaryUpload';
+import { pushStoreSettingsToSupabase } from '../../utils/supabaseSync';
 
 const DEFAULT_BATCH_SLOT_COUNT = 30;
 const BATCH_SLOTS_STORAGE_KEY = 'kadi_pos_scan_publish_slots_v1';
@@ -1087,10 +1088,21 @@ export const ScanPublishView: React.FC = () => {
         MAX_WEBSITE_IMAGE_BYTES
       );
       setDraftWebsiteImage(compressed);
-      updateSettings({ websiteImage: compressed });
+      updateSettings({ websiteImage: compressed, cover_image_url: compressed });
+
+      const storePushRes = await pushStoreSettingsToSupabase({
+        storeName: draftStoreName || settings.storeName || 'Kadi POS',
+        phone: draftStorePhone || settings.whatsappBusinessPhone || settings.phone || '',
+        address: draftStoreAddress || settings.address || '',
+        cover_image_url: compressed
+      });
+
+      const savedCoverUrl = storePushRes.settings?.cover_image_url || compressed;
+
       const mergedSettings = {
         ...settings,
-        websiteImage: compressed,
+        websiteImage: savedCoverUrl,
+        cover_image_url: savedCoverUrl,
         updatedAt: Date.now()
       };
       const res = await publishProductsToWeb(publishedWebProductIds, {
@@ -1098,21 +1110,23 @@ export const ScanPublishView: React.FC = () => {
         settingsOverride: mergedSettings,
         profileOnly: true
       });
-      if (!res.cloudSynced) {
+
+      if (!storePushRes.success || !res.cloudSynced) {
         playSound('error');
         showToast(
           isAr
-            ? `فشل تحديث صورة الموقع: ${res.error || 'خطأ غير معروف'}`
-            : `Failed to update website photo: ${res.error || 'Unknown error'}`,
+            ? `فشل حفظ صورة الغلاف في Supabase store_settings: ${storePushRes.error || res.error || 'خطأ'}`
+            : `Failed to save cover image to store_settings: ${storePushRes.error || res.error || 'Error'}`,
           false
         );
         return;
       }
+
       playSound('beep');
       showToast(
         isAr
-          ? 'تبدلات صورة الموقع مباشرة وتحفظات بنجاح!'
-          : 'Website photo compressed, saved & updated live!'
+          ? `✅ تم الحفظ في store_settings بنجاح!\n• cover_image_url: ${savedCoverUrl.slice(0, 55)}...\n• store_name: ${draftStoreName || settings.storeName || 'Kadi POS'}`
+          : `✅ Saved to store_settings!\ncover_image_url: ${savedCoverUrl}`
       );
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : '';
@@ -1150,12 +1164,22 @@ export const ScanPublishView: React.FC = () => {
         whatsappBusinessPhone: cleanPhone,
         address: cleanAddress,
         storeDescription: cleanDescription,
-        websiteImage: draftWebsiteImage
+        websiteImage: draftWebsiteImage,
+        cover_image_url: draftWebsiteImage
       };
       updateSettings(patch);
+
+      const storePushRes = await pushStoreSettingsToSupabase({
+        storeName: cleanName,
+        phone: cleanPhone,
+        address: cleanAddress,
+        cover_image_url: draftWebsiteImage
+      });
+
       const mergedSettings = {
         ...settings,
         ...patch,
+        cover_image_url: storePushRes.settings?.cover_image_url || draftWebsiteImage,
         updatedAt: Date.now()
       };
       const res = await publishProductsToWeb(publishedWebProductIds, {
@@ -1163,26 +1187,34 @@ export const ScanPublishView: React.FC = () => {
         settingsOverride: mergedSettings,
         profileOnly: true
       });
-      if (!res.cloudSynced) {
+
+      if (!storePushRes.success || !res.cloudSynced) {
         playSound('error');
         showToast(
           isAr
-            ? `فشل حفظ تعديلات الموقع: ${res.error || 'خطأ غير معروف'}`
-            : `Failed to save website changes: ${res.error || 'Unknown error'}`,
+            ? `فشل حفظ التعديلات في جدول store_settings: ${storePushRes.error || res.error || 'خطأ'}`
+            : `Failed to save edits to store_settings: ${storePushRes.error || res.error || 'Error'}`,
           false
         );
         return;
       }
+
       setIsWebsiteDraftDirty(false);
       playSound('beep');
+      const savedVals = storePushRes.settings || {
+        store_name: cleanName,
+        phone: cleanPhone,
+        address: cleanAddress,
+        cover_image_url: draftWebsiteImage
+      };
       showToast(
         isAr
-          ? 'تم حفظ التعديلات وتأكيدها في الموقع مباشرة!'
-          : 'Saved & updated live on your website!'
+          ? `✅ تم الحفظ في store_settings بنجاح:\n• store_name: ${savedVals.store_name}\n• phone: ${savedVals.phone || 'غير مسجل'}\n• address: ${savedVals.address || 'غير مسجل'}\n• cover_image_url: ${(savedVals.cover_image_url || '').slice(0, 45)}...`
+          : `✅ Saved to store_settings:\nname: ${savedVals.store_name}, phone: ${savedVals.phone}, address: ${savedVals.address}`
       );
     } catch {
       showToast(
-        isAr ? 'تعذر حفظ تعديلات الموقع، عاود المحاولة' : 'Failed to save website changes',
+        isAr ? 'تعذر حفظ تعديلات الموقع في Supabase، عاود المحاولة' : 'Failed to save store_settings',
         false
       );
     } finally {

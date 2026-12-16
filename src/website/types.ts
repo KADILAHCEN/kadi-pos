@@ -39,6 +39,8 @@ export interface StorefrontCatalog {
   storeAddress?: string;
   storePhone?: string;
   storeImage?: string;
+  cover_image_url?: string;
+  logo_url?: string;
   storeDescription?: string;
   currency: string;
   categories: StorefrontCategory[];

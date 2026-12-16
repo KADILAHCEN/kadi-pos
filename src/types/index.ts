@@ -510,8 +510,10 @@ export interface StoreSettings {
   loyaltyPointValue?: number;
   // Store Branding Logo (base64 Data URL)
   storeLogo?: string;
+  logo_url?: string;
   // Website Storefront Custom Profile (Edit Website section)
   websiteImage?: string;
+  cover_image_url?: string;
   storeDescription?: string;
   // Google Workspace Drive & Scheduled Gmail Reports
   scheduledReportEnabled?: boolean;
