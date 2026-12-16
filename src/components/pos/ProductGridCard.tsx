@@ -51,8 +51,10 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
     onDelete,
     onBuy
   }) => {
-    const profit = prod.price - prod.costPrice;
-    const profitMargin = prod.price > 0 ? ((profit / prod.price) * 100).toFixed(0) : '0';
+    const safePrice = prod?.price ?? 0;
+    const safeCost = prod?.costPrice ?? 0;
+    const profit = safePrice - safeCost;
+    const profitMargin = safePrice > 0 ? ((profit / safePrice) * 100).toFixed(0) : '0';
     const isLowStock = remainingStock > 0 && remainingStock <= prod.lowStockThreshold;
     const isOutOfStock = remainingStock <= 0;
     const isWeighted =
@@ -211,7 +213,7 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
         <div className="flex-1 flex flex-col justify-between w-full">
           <div>
             <h4 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white line-clamp-2 leading-tight mb-1">
-              {isAr ? prod.name : prod.nameEn}
+              {isAr ? (prod?.name ?? '') : (prod?.nameEn || prod?.name || '')}
             </h4>
             <div className="text-[10px] text-slate-400 font-mono tracking-tight mb-1">
               {prod.barcode || prod.sku}
@@ -257,7 +259,7 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-end justify-between gap-1">
             <div>
               <div className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tabular-nums">
-                {prod.price.toFixed(2)}{' '}
+                {(prod?.price ?? 0).toFixed(2)}{' '}
                 <span className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
                   {currencySymbol}
                 </span>

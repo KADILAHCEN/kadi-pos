@@ -67,25 +67,26 @@ export function normalizePublicProductId(productId: string): string {
   return cleaned || `prod_${Date.now()}`;
 }
 
-export function docToStorefrontProduct(id: string, data: Record<string, any>): StorefrontProduct {
-  const imgUrl = [data.imageUrl, data.image_url, data.image]
+export function docToStorefrontProduct(id: string, data: Record<string, any> | undefined | null): StorefrontProduct {
+  const safeData = data || {};
+  const imgUrl = [safeData.imageUrl, safeData.image_url, safeData.image]
     .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
     ?.trim() || '';
 
   return {
     id,
-    name: String(data.name || '').trim(),
-    ...(data.nameEn ? { nameEn: String(data.nameEn).trim() } : {}),
-    ...(data.barcode ? { barcode: String(data.barcode).trim() } : {}),
-    categoryId: String(data.categoryId || 'general').trim(),
-    price: Number.isFinite(Number(data.price)) ? Number(data.price) : 0,
-    stock: Number.isFinite(Number(data.stock)) ? Math.max(0, Number(data.stock)) : 0,
-    unitType: data.unitType || 'piece',
+    name: String(safeData.name ?? '').trim(),
+    ...(safeData.nameEn ? { nameEn: String(safeData.nameEn).trim() } : {}),
+    ...(safeData.barcode ? { barcode: String(safeData.barcode).trim() } : {}),
+    categoryId: String(safeData.categoryId || 'general').trim(),
+    price: safeData.price != null && Number.isFinite(Number(safeData.price)) ? Number(safeData.price) : 0,
+    stock: safeData.stock != null && Number.isFinite(Number(safeData.stock)) ? Math.max(0, Number(safeData.stock)) : 0,
+    unitType: safeData.unitType || 'piece',
     published: true,
     ...(imgUrl ? { imageUrl: imgUrl, image_url: imgUrl, image: imgUrl } : {}),
-    ...(data.color ? { color: String(data.color).trim() } : {}),
-    ...(Array.isArray(data.variants) ? { variants: data.variants } : {}),
-    updatedAt: data.updatedAt?.toMillis?.() || (typeof data.updatedAt === 'number' ? data.updatedAt : Date.now())
+    ...(safeData.color ? { color: String(safeData.color).trim() } : {}),
+    ...(Array.isArray(safeData.variants) ? { variants: safeData.variants } : {}),
+    updatedAt: safeData.updatedAt?.toMillis?.() || (typeof safeData.updatedAt === 'number' ? safeData.updatedAt : Date.now())
   };
 }
 
@@ -102,8 +103,12 @@ export async function fetchPublishedProductsFromFirestore(
       return [];
     }
     return snap.docs
+      .filter((docSnap) => {
+        const raw = docSnap.data();
+        return raw && raw.price != null;
+      })
       .map((docSnap) => docToStorefrontProduct(docSnap.id, docSnap.data()))
-      .filter((p) => p && p.id && p.price != null && Number.isFinite(Number(p.price)));
+      .filter((p) => p && p.price != null);
   } catch (err) {
     console.error('Error fetching published products from Firestore:', err);
     return [];
@@ -123,8 +128,12 @@ export function subscribePublishedProductsFromFirestore(
       productsColRef,
       (snapshot) => {
         const products = snapshot.docs
+          .filter((docSnap) => {
+            const raw = docSnap.data();
+            return raw && raw.price != null;
+          })
           .map((docSnap) => docToStorefrontProduct(docSnap.id, docSnap.data()))
-          .filter((p) => p && p.id && p.price != null && Number.isFinite(Number(p.price)));
+          .filter((p) => p && p.price != null);
         onProducts(products);
       },
       (error) => {
@@ -229,7 +238,13 @@ export function subscribePublicStorefrontCatalog(
     });
 
     const unsubProducts = onSnapshot(productsColRef, (snap) => {
-      currentProducts = snap.docs.map((d) => docToStorefrontProduct(d.id, d.data()));
+      currentProducts = snap.docs
+        .filter((d) => {
+          const raw = d.data();
+          return raw && raw.price != null;
+        })
+        .map((d) => docToStorefrontProduct(d.id, d.data()))
+        .filter((p) => p && p.price != null);
       emit();
     });
 

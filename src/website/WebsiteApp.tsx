@@ -238,31 +238,31 @@ export const WebsiteApp: React.FC = () => {
   }, [catalog]);
 
   const filteredProducts = useMemo(() => {
-    const list = (catalog?.products || []).filter((p) => p && p.id && (p.price ?? 0) != null);
+    const list = (catalog?.products || []).filter((p) => p && p.price != null);
     const q = searchQuery.trim().toLowerCase();
 
     const filtered = list.filter((p) => {
-      const catId = p.categoryId || 'general';
+      const catId = p?.categoryId || 'general';
       if (selectedCategoryId !== 'all' && catId !== selectedCategoryId) {
         return false;
       }
-      if (onlyInStock && (p.stock ?? 0) <= 0) {
+      if (onlyInStock && (p?.stock ?? 0) <= 0) {
         return false;
       }
       if (q) {
         const catName = (categoryNameMap.get(catId) || '').toLowerCase();
-        const pName = (p.name || '').toLowerCase();
-        const pNameEn = (p.nameEn || '').toLowerCase();
+        const pName = (p?.name ?? '').toLowerCase();
+        const pNameEn = (p?.nameEn ?? '').toLowerCase();
         return pName.includes(q) || pNameEn.includes(q) || catName.includes(q);
       }
       return true;
     });
 
     if (sortOrder === 'price_asc') {
-      return [...filtered].sort((a, b) => (a.price ?? 0) - (b.price ?? 0));
+      return [...filtered].sort((a, b) => (a?.price ?? 0) - (b?.price ?? 0));
     }
     if (sortOrder === 'price_desc') {
-      return [...filtered].sort((a, b) => (b.price ?? 0) - (a.price ?? 0));
+      return [...filtered].sort((a, b) => (b?.price ?? 0) - (a?.price ?? 0));
     }
     return filtered;
   }, [catalog, searchQuery, selectedCategoryId, onlyInStock, sortOrder, categoryNameMap]);
@@ -331,7 +331,7 @@ export const WebsiteApp: React.FC = () => {
   const cartCount = cart.length;
 
   const cartTotal = useMemo(
-    () => cart.reduce((sum, item) => sum + item.product.price * item.quantity, 0),
+    () => cart.reduce((sum, item) => sum + (item?.product?.price ?? 0) * (item?.quantity ?? 0), 0),
     [cart]
   );
 
@@ -351,10 +351,10 @@ export const WebsiteApp: React.FC = () => {
   const buildOrderText = () => {
     const lines = cart.map(
       (item, idx) =>
-        `${idx + 1}. ${item.product.name} — ${formatSelectedMeasure(
+        `${idx + 1}. ${item?.product?.name ?? ''} — ${formatSelectedMeasure(
           item.product,
           item.quantity
-        )} × ${item.product.price.toFixed(2)} = ${(item.product.price * item.quantity).toFixed(
+        )} × ${(item?.product?.price ?? 0).toFixed(2)} = ${((item?.product?.price ?? 0) * (item?.quantity ?? 0)).toFixed(
           2
         )} ${currency}`
     );
@@ -699,10 +699,10 @@ export const WebsiteApp: React.FC = () => {
                 <Cloud className="w-7 h-7" />
               </div>
               <h3 className="text-xl font-bold text-stone-900 dark:text-white mb-2">
-                لا توجد منتجات منشورة في Supabase بعد
+                لا توجد منتجات منشورة في المتجر بعد
               </h3>
               <p className="text-sm text-stone-600 dark:text-slate-400 leading-relaxed mb-6">
-                لم يتم العثور على منتجات في جدول kadi_products بعد. أضف منتجات في تطبيق Kadi POS أو اضغط تحديث المنتجات عند الاتصال بالإنترنت.
+                لم يتم العثور على منتجات منشورة بعد. أضف منتجات في تطبيق Kadi POS واضغط على نشر أو تحديث المنتجات عند الاتصال بالإنترنت.
               </p>
               <button
                 type="button"
@@ -752,9 +752,9 @@ export const WebsiteApp: React.FC = () => {
                       className="relative aspect-[4/3] w-full overflow-hidden bg-stone-100 dark:bg-slate-800 text-right focus:outline-none"
                     >
                       <ProductImage
-                        src={product.image_url || product.imageUrl || product.image || product.imageBase64}
-                        alt={product.name}
-                        accentColor={product.color}
+                        src={product?.image_url || product?.imageUrl || product?.image || product?.imageBase64}
+                        alt={product?.name ?? ''}
+                        accentColor={product?.color}
                         className="transition-transform duration-300 group-hover:scale-[1.02]"
                       />
                     </button>
@@ -790,7 +790,7 @@ export const WebsiteApp: React.FC = () => {
                             onClick={() => openProductModal(product)}
                             className="text-right hover:underline"
                           >
-                            {product.name}
+                            {product?.name ?? ''}
                           </button>
                         </h3>
                       </div>
@@ -798,15 +798,15 @@ export const WebsiteApp: React.FC = () => {
                       <div className="pt-3 border-t border-stone-100 dark:border-slate-800 flex items-end justify-between gap-3">
                         <div>
                           <p className="text-lg font-bold font-mono tabular-nums text-stone-900 dark:text-white">
-                            {product.price.toFixed(2)}{' '}
+                            {(product?.price ?? 0).toFixed(2)}{' '}
                             <span className="text-xs font-sans font-semibold text-stone-500 dark:text-slate-400">
                               {currency}
                               {weighted ? ` / ${unitLabel}` : ''}
                             </span>
                           </p>
-                          {product.unitType === 'gram' && (
+                          {product?.unitType === 'gram' && (
                             <p className="mt-0.5 text-xs text-stone-500 dark:text-slate-400 font-mono tabular-nums">
-                              {(product.price * 1000).toFixed(2)} {currency} / كغ
+                              {((product?.price ?? 0) * 1000).toFixed(2)} {currency} / كغ
                             </p>
                           )}
                         </div>
@@ -922,9 +922,9 @@ export const WebsiteApp: React.FC = () => {
                   </div>
 
                   <h3 className="mt-2 text-xl font-bold text-stone-900 dark:text-white">
-                    {activeProduct.name}
+                    {activeProduct?.name ?? ''}
                   </h3>
-                  {activeProduct.nameEn && (
+                  {activeProduct?.nameEn && (
                     <p className="mt-0.5 text-xs text-stone-500 dark:text-slate-400">
                       {activeProduct.nameEn}
                     </p>
@@ -938,14 +938,14 @@ export const WebsiteApp: React.FC = () => {
                           : 'الثمن'}
                       </span>
                       <span className="text-xl font-extrabold font-mono tabular-nums text-stone-900 dark:text-white">
-                        {activeProduct.price.toFixed(2)} {currency}
+                        {(activeProduct?.price ?? 0).toFixed(2)} {currency}
                       </span>
                     </div>
-                    {activeProduct.unitType === 'gram' && (
+                    {activeProduct?.unitType === 'gram' && (
                       <div className="flex items-center justify-between text-xs text-stone-500 dark:text-slate-400">
                         <span>ثمن الكيلو (1000 غ)</span>
                         <span className="font-mono tabular-nums font-semibold">
-                          {(activeProduct.price * 1000).toFixed(2)} {currency}
+                          {((activeProduct?.price ?? 0) * 1000).toFixed(2)} {currency}
                         </span>
                       </div>
                     )}
@@ -1091,7 +1091,7 @@ export const WebsiteApp: React.FC = () => {
                         }}
                         className="w-full py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold transition-colors disabled:opacity-50"
                       >
-                        أضف للطلبية · {(activeProduct.price * detailQty).toFixed(2)} {currency}
+                        أضف للطلبية · {((activeProduct?.price ?? 0) * detailQty).toFixed(2)} {currency}
                       </button>
                     </div>
                   ) : (
@@ -1132,7 +1132,7 @@ export const WebsiteApp: React.FC = () => {
                         }}
                         className="w-full py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold transition-colors"
                       >
-                        أضف للطلبية · {(activeProduct.price * detailQty).toFixed(2)} {currency}
+                        أضف للطلبية · {((activeProduct?.price ?? 0) * detailQty).toFixed(2)} {currency}
                       </button>
                     </div>
                   )
@@ -1190,16 +1190,16 @@ export const WebsiteApp: React.FC = () => {
                         <div key={item.product.id} className="py-3.5 flex items-center gap-3">
                           <div className="w-16 h-14 rounded-lg overflow-hidden bg-stone-100 dark:bg-slate-800 shrink-0">
                             <ProductImage
-                              src={item.product.image_url || item.product.imageUrl || item.product.image || item.product.imageBase64}
-                              alt={item.product.name}
+                              src={item?.product?.image_url || item?.product?.imageUrl || item?.product?.image || item?.product?.imageBase64}
+                              alt={item?.product?.name ?? ''}
                             />
                           </div>
                           <div className="flex-1 min-w-0">
                             <p className="text-sm font-semibold text-stone-900 dark:text-white truncate">
-                              {item.product.name}
+                              {item?.product?.name ?? ''}
                             </p>
                             <p className="text-xs font-mono tabular-nums text-stone-500 dark:text-slate-400">
-                              {item.product.price.toFixed(2)} {currency} / {formatUnitLabel(item.product.unitType)}
+                              {(item?.product?.price ?? 0).toFixed(2)} {currency} / {formatUnitLabel(item?.product?.unitType)}
                             </p>
                             <div className="mt-1.5 flex items-center gap-2">
                               <button
@@ -1225,7 +1225,7 @@ export const WebsiteApp: React.FC = () => {
                           </div>
                           <div className="text-left shrink-0 space-y-1">
                             <p className="text-sm font-bold font-mono tabular-nums text-stone-900 dark:text-white">
-                              {(item.product.price * item.quantity).toFixed(2)} {currency}
+                              {((item?.product?.price ?? 0) * (item?.quantity ?? 0)).toFixed(2)} {currency}
                             </p>
                             <button
                               type="button"

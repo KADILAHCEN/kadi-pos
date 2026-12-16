@@ -128,29 +128,31 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
   const catalogProducts = useMemo(() => {
     // 1. Live Firestore `products` collection (published == true)
     if (liveCloudCatalog && liveCloudCatalog.products.length > 0) {
-      return liveCloudCatalog.products.map((p) => {
-        const resolvedImg = p.image_url || p.imageUrl || p.image || p.imageBase64;
-        return {
-          id: p.id,
-          name: p.name,
-          price: p.price,
-          costPrice: 0,
-          stock: p.stock,
-          image: resolvedImg,
-          image_url: p.image_url,
-          imageUrl: p.imageUrl,
-          imageBase64: p.imageBase64,
-          barcode: p.barcode,
-          unitType: p.unitType,
-          categoryId: p.categoryId
-        };
-      });
+      return liveCloudCatalog.products
+        .filter((p) => p && p.price != null)
+        .map((p) => {
+          const resolvedImg = p.image_url || p.imageUrl || p.image || p.imageBase64;
+          return {
+            id: p.id,
+            name: p?.name ?? '',
+            price: p?.price ?? 0,
+            costPrice: 0,
+            stock: p?.stock ?? 0,
+            image: resolvedImg,
+            image_url: p.image_url,
+            imageUrl: p.imageUrl,
+            imageBase64: p.imageBase64,
+            barcode: p.barcode,
+            unitType: p.unitType,
+            categoryId: p.categoryId
+          };
+        });
     }
     if (liveWebsiteCatalogSynced && liveWebsiteProducts.length > 0) {
-      return liveWebsiteProducts;
+      return liveWebsiteProducts.filter((p) => p && p.price != null);
     }
     if (externalPayload && externalPayload.products.length > 0) {
-      return externalPayload.products;
+      return externalPayload.products.filter((p) => p && p.price != null);
     }
     return [];
   }, [
@@ -233,14 +235,16 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
 
   const filteredProducts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return catalogProducts.filter((p) => {
-      const matchesSearch = !q || p.name.toLowerCase().includes(q);
-      const matchesCat =
-        selectedCatId === 'cat-all' ||
-        !('categoryId' in p) ||
-        (p as { categoryId?: string }).categoryId === selectedCatId;
-      return matchesSearch && matchesCat;
-    });
+    return catalogProducts
+      .filter((p) => p && p.price != null)
+      .filter((p) => {
+        const matchesSearch = !q || (p?.name ?? '').toLowerCase().includes(q);
+        const matchesCat =
+          selectedCatId === 'cat-all' ||
+          !('categoryId' in p) ||
+          (p as { categoryId?: string }).categoryId === selectedCatId;
+        return matchesSearch && matchesCat;
+      });
   }, [catalogProducts, searchTerm, selectedCatId]);
 
   const CATALOG_PAGE_SIZE = 36;
@@ -278,15 +282,16 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     return Object.entries(quantities)
       .filter(([, qty]) => qty > 0)
       .map(([productId, qty]) => {
-        const prod = catalogProducts.find((p) => p.id === productId);
+        const prod = catalogProducts.find((p) => p && p.id === productId);
         if (!prod) return null;
+        const unitPrice = prod?.price ?? 0;
         return {
           productId: prod.id,
-          productName: prod.name,
-          price: prod.price,
+          productName: prod?.name ?? '',
+          price: unitPrice,
           costPrice: prod.costPrice || 0,
           quantity: qty,
-          total: Number((prod.price * qty).toFixed(2)),
+          total: Number((unitPrice * qty).toFixed(2)),
           image: prod.image
         } as RemoteOrderItem;
       })
@@ -631,10 +636,10 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                     <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
                       <div>
                         <h3 className="text-xs font-extrabold text-slate-900 dark:text-white line-clamp-2 leading-snug">
-                          {prod.name}
+                          {prod?.name ?? ''}
                         </h3>
                         <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-1 font-mono tabular-nums">
-                          {prod.price.toFixed(2)} <span className="text-[11px] font-bold">{currencySymbol}</span>
+                          {(prod?.price ?? 0).toFixed(2)} <span className="text-[11px] font-bold">{currencySymbol}</span>
                         </div>
                       </div>
 
@@ -742,14 +747,14 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
               {cartItems.map((it) => (
                 <div key={it.productId} className="p-2.5 flex items-center justify-between gap-2 text-xs">
                   <div className="min-w-0">
-                    <div className="font-bold text-slate-900 dark:text-white truncate">{it.productName}</div>
+                    <div className="font-bold text-slate-900 dark:text-white truncate">{it?.productName ?? ''}</div>
                     <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                      {it.quantity} × {it.price.toFixed(2)} {currencySymbol}
+                      {it.quantity} × {(it?.price ?? 0).toFixed(2)} {currencySymbol}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      {it.total.toFixed(2)} {currencySymbol}
+                      {(it?.total ?? 0).toFixed(2)} {currencySymbol}
                     </span>
                     <button
                       type="button"

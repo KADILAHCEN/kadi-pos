@@ -297,10 +297,10 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
       if (!query) return true;
 
       return (
-        prod.name.toLowerCase().includes(query) ||
-        prod.nameEn.toLowerCase().includes(query) ||
-        prod.sku.toLowerCase().includes(query) ||
-        prod.barcode.toLowerCase().includes(query)
+        (prod?.name ?? '').toLowerCase().includes(query) ||
+        (prod?.nameEn ?? '').toLowerCase().includes(query) ||
+        (prod?.sku ?? '').toLowerCase().includes(query) ||
+        (prod?.barcode ?? '').toLowerCase().includes(query)
       );
     });
 
@@ -311,9 +311,9 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
         return getRemainingStock(a) - getRemainingStock(b);
       }
       if (sortBy === 'price_asc') {
-        return a.price - b.price;
+        return (a?.price ?? 0) - (b?.price ?? 0);
       }
-      return b.price - a.price;
+      return (b?.price ?? 0) - (a?.price ?? 0);
     });
   }, [
     products,

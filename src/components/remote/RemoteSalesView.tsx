@@ -276,15 +276,16 @@ export const RemoteSalesView: React.FC = () => {
     const items: RemoteOrderItem[] = Object.entries(manualItemQtyMap)
       .filter(([, q]) => q > 0)
       .map(([pid, qty]): RemoteOrderItem | null => {
-        const prod = products.find((p) => p.id === pid);
+        const prod = products.find((p) => p && p.id === pid);
         if (!prod) return null;
+        const unitPrice = prod?.price ?? 0;
         return {
           productId: prod.id,
-          productName: prod.name,
-          price: prod.price,
-          costPrice: prod.costPrice,
+          productName: prod?.name ?? '',
+          price: unitPrice,
+          costPrice: prod.costPrice ?? 0,
           quantity: qty,
-          total: Number((prod.price * qty).toFixed(2)),
+          total: Number((unitPrice * qty).toFixed(2)),
           image: prod.image
         };
       })
@@ -1388,8 +1389,8 @@ export const RemoteSalesView: React.FC = () => {
           const cat = categories.find((c) => c.id === p.categoryId);
           return {
             id: p.id,
-            name: p.name,
-            price: p.price,
+            name: p?.name ?? '',
+            price: p?.price ?? 0,
             unitType: p.unitType,
             categoryName: cat?.name || (isAr ? 'عرض متوفر' : 'Featured'),
             color: p.color || '#059669'
@@ -1605,11 +1606,11 @@ export const RemoteSalesView: React.FC = () => {
                             className="w-4 h-4 rounded text-emerald-600"
                           />
                           <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                            {p.name}
+                            {p?.name ?? ''}
                           </span>
                         </div>
                         <span className="font-mono font-bold text-emerald-600 shrink-0">
-                          {p.price.toFixed(2)} {currencySymbol}
+                          {(p?.price ?? 0).toFixed(2)} {currencySymbol}
                         </span>
                       </label>
                     );
@@ -1672,14 +1673,14 @@ export const RemoteSalesView: React.FC = () => {
                           ) : null}
                           <div className="p-3">
                             <div className="text-xs font-extrabold text-slate-900 leading-snug line-clamp-2">
-                              {p.name}
+                              {p?.name ?? ''}
                             </div>
                           </div>
                         </div>
 
                         <div className="px-3 pb-3">
                           <div className="py-1.5 px-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-center font-mono font-black text-base text-emerald-700 tabular-nums">
-                            {p.price.toFixed(2)} {currencySymbol}
+                            {(p?.price ?? 0).toFixed(2)} {currencySymbol}
                           </div>
                         </div>
                       </div>
@@ -1891,8 +1892,8 @@ export const RemoteSalesView: React.FC = () => {
                     return (
                       <div key={p.id} className="p-2.5 flex items-center justify-between gap-2 text-xs">
                         <div className="min-w-0">
-                          <div className="font-bold text-slate-900 dark:text-white truncate">{p.name}</div>
-                          <div className="text-[11px] font-mono text-emerald-600">{p.price.toFixed(2)} {currencySymbol}</div>
+                          <div className="font-bold text-slate-900 dark:text-white truncate">{p?.name ?? ''}</div>
+                          <div className="text-[11px] font-mono text-emerald-600">{(p?.price ?? 0).toFixed(2)} {currencySymbol}</div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <button
