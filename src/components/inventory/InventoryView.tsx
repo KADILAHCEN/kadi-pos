@@ -35,7 +35,10 @@ import {
   Barcode,
   PackageOpen,
   Smartphone,
-  RefreshCw
+  RefreshCw,
+  Globe,
+  EyeOff,
+  Loader2
 } from 'lucide-react';
 import { AddCategoryModal } from './AddCategoryModal';
 import { BulkUpdateModal } from './BulkUpdateModal';
@@ -162,6 +165,8 @@ export const InventoryView: React.FC = () => {
     supabaseSyncState,
     syncSupabaseNow,
     purgeDemoProducts,
+    toggleProductPublishStatus,
+    publishedWebProductIds,
     currencySymbol,
     language
   } = usePos();
@@ -248,6 +253,45 @@ export const InventoryView: React.FC = () => {
   const [isPurgingDemoProducts, setIsPurgingDemoProducts] = useState(false);
   const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
   const [showMobileTools, setShowMobileTools] = useState(false);
+  const [togglingPublishId, setTogglingPublishId] = useState<string | null>(null);
+
+  const publishedIdSet = React.useMemo(
+    () => new Set(publishedWebProductIds),
+    [publishedWebProductIds]
+  );
+
+  const handleTogglePublish = async (prod: Product) => {
+    if (togglingPublishId === prod.id) return;
+    setTogglingPublishId(prod.id);
+    try {
+      const currentlyPublished = Boolean(
+        prod.is_published ?? prod.published ?? publishedIdSet.has(prod.id)
+      );
+      const res = await toggleProductPublishStatus(prod.id, !currentlyPublished);
+      if (res.cloudSynced) {
+        playSound('beep');
+        setProductToast(
+          res.isPublished
+            ? isAr
+              ? `✅ تم نشر "${prod.name}" في الموقع (is_published = true)`
+              : `✅ Published "${prod.name}" to website`
+            : isAr
+            ? `👁️ تم إخفاء "${prod.name}" من الموقع (is_published = false)`
+            : `👁️ Hidden "${prod.name}" from website`
+        );
+      } else {
+        playSound('error');
+        setProductToast(
+          isAr
+            ? `❌ تعذر تحديث حالة النشر في Supabase: ${res.error || 'خطأ غير معروف'}`
+            : `❌ Failed to update publish state in Supabase: ${res.error || 'Error'}`
+        );
+      }
+      setTimeout(() => setProductToast(null), 3000);
+    } finally {
+      setTogglingPublishId((curr) => (curr === prod.id ? null : curr));
+    }
+  };
   const [priceLabelQueueIds, setPriceLabelQueueIds] = useState<string[]>(() => loadPriceLabelQueue());
 
   React.useEffect(() => {
@@ -1757,6 +1801,41 @@ export const InventoryView: React.FC = () => {
 
                       <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
                         <div className="flex flex-wrap items-center gap-1">
+                          {(() => {
+                            const isPub = Boolean(
+                              p.is_published ?? p.published ?? publishedIdSet.has(p.id)
+                            );
+                            const isToggling = togglingPublishId === p.id;
+                            return (
+                              <button
+                                type="button"
+                                disabled={isToggling}
+                                onClick={() => void handleTogglePublish(p)}
+                                className={`px-2 py-1 text-[11px] font-black rounded-lg inline-flex items-center gap-1 transition-colors disabled:opacity-50 ${
+                                  isPub
+                                    ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                                    : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                }`}
+                              >
+                                {isToggling ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : isPub ? (
+                                  <EyeOff className="w-3 h-3" />
+                                ) : (
+                                  <Globe className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {isPub
+                                    ? isAr
+                                      ? 'إخفاء من الموقع'
+                                      : 'Hide'
+                                    : isAr
+                                    ? 'نشر في الموقع'
+                                    : 'Publish'}
+                                </span>
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() => {
@@ -2061,6 +2140,50 @@ export const InventoryView: React.FC = () => {
                         </td>
                         <td className="py-3 px-4 text-center">
                           <div className="flex items-center justify-center gap-1.5">
+                            {(() => {
+                              const isPub = Boolean(
+                                p.is_published ?? p.published ?? publishedIdSet.has(p.id)
+                              );
+                              const isToggling = togglingPublishId === p.id;
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={isToggling}
+                                  onClick={() => void handleTogglePublish(p)}
+                                  className={`px-2 py-1 text-[11px] font-extrabold rounded-lg inline-flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-50 ${
+                                    isPub
+                                      ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+                                      : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                  }`}
+                                  title={
+                                    isPub
+                                      ? isAr
+                                        ? 'إخفاء من الموقع (is_published = false)'
+                                        : 'Hide from website'
+                                      : isAr
+                                      ? 'نشر في الموقع (is_published = true)'
+                                      : 'Publish to website'
+                                  }
+                                >
+                                  {isToggling ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : isPub ? (
+                                    <EyeOff className="w-3 h-3" />
+                                  ) : (
+                                    <Globe className="w-3 h-3" />
+                                  )}
+                                  <span>
+                                    {isPub
+                                      ? isAr
+                                        ? 'إخفاء من الموقع'
+                                        : 'Hide'
+                                      : isAr
+                                      ? 'نشر في الموقع'
+                                      : 'Publish'}
+                                  </span>
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() => setEditingProduct(p)}

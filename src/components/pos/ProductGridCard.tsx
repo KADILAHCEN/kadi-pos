@@ -3,6 +3,9 @@ import {
   Calendar,
   CheckCircle2,
   Ear,
+  EyeOff,
+  Globe,
+  Loader2,
   PackagePlus,
   Pencil,
   Scale,
@@ -23,12 +26,15 @@ export interface ProductGridCardProps {
   stockOutLabel: string;
   costLabel: string;
   isJustTapped: boolean;
+  isPublished?: boolean;
+  isTogglingPublish?: boolean;
   tberkika?: TberkikaEntry;
   getUnitBadge: (unit: Product['unitType']) => string;
   onCardClick: (prod: Product) => void;
   onEdit: (prod: Product) => void;
   onDelete: (prod: Product) => void;
   onBuy: (prod: Product) => void;
+  onTogglePublish?: (prod: Product) => void;
 }
 
 const DAY_MS = 86_400_000;
@@ -44,12 +50,15 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
     stockOutLabel,
     costLabel,
     isJustTapped,
+    isPublished,
+    isTogglingPublish,
     tberkika,
     getUnitBadge,
     onCardClick,
     onEdit,
     onDelete,
-    onBuy
+    onBuy,
+    onTogglePublish
   }) => {
     const safePrice = prod?.price ?? 0;
     const safeCost = prod?.costPrice ?? 0;
@@ -189,6 +198,48 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
               productId={prod.id}
               productName={isAr ? prod.name : prod.nameEn}
             />
+
+            {onTogglePublish && (
+              <button
+                type="button"
+                disabled={isTogglingPublish}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onTogglePublish(prod);
+                }}
+                className={`px-1.5 py-1 rounded-lg shadow-sm backdrop-blur-xs transition-all active:scale-90 flex items-center gap-1 text-[10px] font-extrabold disabled:opacity-60 ${
+                  isPublished
+                    ? 'bg-emerald-600 text-white hover:bg-amber-600'
+                    : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 hover:bg-emerald-600 hover:text-white'
+                }`}
+                title={
+                  isPublished
+                    ? isAr
+                      ? 'منشور — اضغط للإخفاء من الموقع'
+                      : 'Published — Click to hide'
+                    : isAr
+                    ? 'مخفي — اضغط للنشر في الموقع'
+                    : 'Hidden — Click to publish'
+                }
+              >
+                {isTogglingPublish ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : isPublished ? (
+                  <EyeOff className="w-3 h-3 stroke-[2]" />
+                ) : (
+                  <Globe className="w-3 h-3 stroke-[2]" />
+                )}
+                <span className="hidden sm:inline">
+                  {isPublished
+                    ? isAr
+                      ? 'إخفاء'
+                      : 'Hide'
+                    : isAr
+                    ? 'نشر'
+                    : 'Publish'}
+                </span>
+              </button>
+            )}
           </div>
 
           {/* Expiry date tag / badge */}

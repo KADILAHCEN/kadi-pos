@@ -244,8 +244,8 @@ export function PublishedScreen({
         playSound('error');
         notify(
           isAr
-            ? `فشل حذف المنتوج من Firestore: ${res.error || 'خطأ غير معروف'}`
-            : `Failed to delete product from Firestore: ${res.error || 'Unknown error'}`,
+            ? `فشل إخفاء المنتوج في Supabase: ${res.error || 'خطأ غير معروف'}`
+            : `Failed to hide product in Supabase: ${res.error || 'Unknown error'}`,
           false
         );
         return;
@@ -253,8 +253,8 @@ export function PublishedScreen({
       playSound('click');
       notify(
         isAr
-          ? 'تم حذف المنتوج من Firestore والموقع بنجاح'
-          : 'Removed from Firestore & website'
+          ? 'تم إخفاء المنتوج من الموقع بنجاح (is_published = false)'
+          : 'Hidden from website (is_published = false)'
       );
       setPendingUnpublishProduct(null);
     } catch {
@@ -467,12 +467,12 @@ export function PublishedScreen({
                   <button
                     type="button"
                     onClick={() => setPendingUnpublishProduct(prod)}
-                    title={isAr ? 'إلغاء من الموقع' : 'Remove from website'}
-                    aria-label={isAr ? `إلغاء ${prod.name} من الموقع` : `Remove ${prod.name} from website`}
-                    className="w-full py-1.5 px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/70 border border-rose-200 dark:border-rose-900/60 text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    title={isAr ? 'إخفاء من الموقع' : 'Hide from website'}
+                    aria-label={isAr ? `إخفاء ${prod.name} من الموقع` : `Hide ${prod.name} from website`}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70 border border-amber-200 dark:border-amber-900/60 text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>{isAr ? 'إلغاء من الموقع' : 'Remove from website'}</span>
+                    <span>{isAr ? 'إخفاء من الموقع' : 'Hide from website'}</span>
                   </button>
                 </div>
               </div>
@@ -495,12 +495,12 @@ export function PublishedScreen({
           >
             <div className="space-y-1.5">
               <h3 className="text-base font-black text-slate-900 dark:text-white">
-                {isAr ? 'إلغاء من الموقع' : 'Remove from Website'}
+                {isAr ? 'إخفاء من الموقع' : 'Hide from Website'}
               </h3>
               <p className="text-xs sm:text-sm text-stone-600 dark:text-slate-300 leading-relaxed">
                 {isAr
-                  ? `واش بغيتي تحيد "${pendingUnpublishProduct.name}" من الموقع؟`
-                  : `Are you sure you want to remove "${pendingUnpublishProduct.name}" from the website?`}
+                  ? `واش بغيتي تخفي "${pendingUnpublishProduct.name}" من الموقع؟ (غتبقى مسجلة في التطبيق)`
+                  : `Are you sure you want to hide "${pendingUnpublishProduct.name}" from the website?`}
               </p>
             </div>
 
@@ -517,10 +517,10 @@ export function PublishedScreen({
                 type="button"
                 disabled={isUnpublishingProduct}
                 onClick={() => void handleConfirmUnpublish()}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
               >
                 {isUnpublishingProduct && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{isAr ? 'آه، حيدها' : 'Yes, remove'}</span>
+                <span>{isAr ? 'آه، أخفيها' : 'Yes, hide'}</span>
               </button>
             </div>
           </div>

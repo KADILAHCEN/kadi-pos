@@ -70,7 +70,9 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     deleteCategory,
     adjustStock,
     updateProduct,
-    deleteProduct
+    deleteProduct,
+    toggleProductPublishStatus,
+    publishedWebProductIds
   } = usePosCatalog();
   const { cart, addToCart } = usePosCart();
   const { customers, orders } = usePosSales();
@@ -543,6 +545,9 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
     addToCart(product);
   }, [getRemainingStock, showNafedSnackBar, isAr, addToCart]);
 
+  const [togglingPublishId, setTogglingPublishId] = useState<string | null>(null);
+  const publishedIdSet = useMemo(() => new Set(publishedWebProductIds), [publishedWebProductIds]);
+
   const handleEditProduct = useCallback((prod: Product) => {
     setEditingProduct(prod);
   }, []);
@@ -550,6 +555,42 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
   const handleDeleteProduct = useCallback((prod: Product) => {
     setDeletingProduct(prod);
   }, []);
+
+  const handleTogglePublish = useCallback(
+    async (prod: Product) => {
+      if (togglingPublishId === prod.id) return;
+      setTogglingPublishId(prod.id);
+      try {
+        const currentlyPub = Boolean(
+          prod.is_published ?? prod.published ?? publishedIdSet.has(prod.id)
+        );
+        const res = await toggleProductPublishStatus(prod.id, !currentlyPub);
+        if (res.cloudSynced) {
+          playSound('beep');
+          setBarcodeToast(
+            res.isPublished
+              ? isAr
+                ? `✅ تم نشر "${prod.name}" في الموقع`
+                : `✅ Published "${prod.name}"`
+              : isAr
+              ? `👁️ تم إخفاء "${prod.name}" من الموقع`
+              : `👁️ Hidden "${prod.name}"`
+          );
+        } else {
+          playSound('error');
+          setBarcodeToast(
+            isAr
+              ? `❌ تعذر التحديث في Supabase: ${res.error || 'خطأ'}`
+              : `❌ Supabase error: ${res.error || 'Error'}`
+          );
+        }
+        setTimeout(() => setBarcodeToast(null), 2600);
+      } finally {
+        setTogglingPublishId((curr) => (curr === prod.id ? null : curr));
+      }
+    },
+    [togglingPublishId, publishedIdSet, toggleProductPublishStatus, isAr]
+  );
 
   const getUnitBadge = useCallback((unit?: string) => {
     switch (unit) {
@@ -957,12 +998,17 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
                 stockOutLabel={t.stock_out}
                 costLabel={t.cost}
                 isJustTapped={tappedProductId === prod.id}
+                isPublished={Boolean(
+                  prod.is_published ?? prod.published ?? publishedIdSet.has(prod.id)
+                )}
+                isTogglingPublish={togglingPublishId === prod.id}
                 tberkika={tberkikaByProductId.get(prod.id)}
                 getUnitBadge={getUnitBadge}
                 onCardClick={handleProductClick}
                 onEdit={handleEditProduct}
                 onDelete={handleDeleteProduct}
                 onBuy={openBuyProductDialog}
+                onTogglePublish={handleTogglePublish}
               />
             ))}
 

@@ -21,6 +21,7 @@ import {
   Search,
   Loader2,
   Globe,
+  EyeOff,
   Plus,
   Trash2
 } from 'lucide-react';
@@ -103,6 +104,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const [semiWholesalePrice, setSemiWholesalePrice] = useState('');
   const [wholesaleMinQty, setWholesaleMinQty] = useState('');
   const [wholesalePrice, setWholesalePrice] = useState('');
+  const [isPublished, setIsPublished] = useState<boolean>(false);
   const [showLabelPrintModal, setShowLabelPrintModal] = useState(false);
 
   // Camera, Lookup & File Upload
@@ -154,6 +156,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setSemiWholesalePrice(product.semiWholesalePrice ? String(product.semiWholesalePrice) : '');
     setWholesaleMinQty(product.wholesaleMinQty ? String(product.wholesaleMinQty) : '');
     setWholesalePrice(product.wholesalePrice ? String(product.wholesalePrice) : '');
+    setIsPublished(Boolean(product.is_published ?? product.published ?? false));
     setIsProcessingImage(false);
     setImageUploadError(null);
     pendingImageFileRef.current = null;
@@ -372,7 +375,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       semiWholesaleMinQty: Number.isFinite(parsedSemiQty) && parsedSemiQty > 0 ? parsedSemiQty : 0,
       semiWholesalePrice: Number.isFinite(parsedSemiPrice) && parsedSemiPrice > 0 ? parsedSemiPrice : 0,
       wholesaleMinQty: Number.isFinite(parsedWsQty) && parsedWsQty > 0 ? parsedWsQty : 0,
-      wholesalePrice: Number.isFinite(parsedWsPrice) && parsedWsPrice > 0 ? parsedWsPrice : 0
+      wholesalePrice: Number.isFinite(parsedWsPrice) && parsedWsPrice > 0 ? parsedWsPrice : 0,
+      published: isPublished,
+      is_published: isPublished
     };
 
     setIsSaving(true);
@@ -1242,6 +1247,55 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             )}
           </div>
 
+          {/* Website Publish Control (Supabase `is_published`) */}
+          <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  isPublished
+                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                    : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {isPublished ? <Globe className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+              </div>
+              <div>
+                <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                  {isAr ? 'الظهور في الموقع الإلكتروني' : 'Website Visibility'}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isPublished
+                    ? isAr
+                      ? 'منشور حالياً في الموقع (is_published = true)'
+                      : 'Published on website (is_published = true)'
+                    : isAr
+                    ? 'مخفي حالياً من الموقع (is_published = false)'
+                    : 'Hidden from website (is_published = false)'}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsPublished((prev) => !prev)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                isPublished
+                  ? 'bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/60 dark:hover:bg-amber-900/70 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+              }`}
+            >
+              {isPublished ? <EyeOff className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
+              <span>
+                {isPublished
+                  ? isAr
+                    ? 'إخفاء من الموقع'
+                    : 'Hide from Website'
+                  : isAr
+                  ? 'نشر في الموقع'
+                  : 'Publish to Website'}
+              </span>
+            </button>
+          </div>
 
           {/* Submit Footer */}
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5">

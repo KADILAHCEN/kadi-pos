@@ -13,14 +13,14 @@ import {
   openExternalLinkSafely
 } from '../../utils/remoteCatalog';
 import {
+  fetchProductsFromSupabase
+} from '../../utils/supabaseSync';
+import {
   DEFAULT_PUBLIC_CATALOG_ID,
   PUBLISHED_WEB_CATALOG_CHANGED_EVENT,
-  REMOTE_CATALOG_BROADCAST_CHANNEL
+  REMOTE_CATALOG_BROADCAST_CHANNEL,
+  loadStoreProfileFromLocalStorage
 } from '../../utils/webPublishSync';
-import {
-  fetchPublicStorefrontCatalog,
-  subscribePublicStorefrontCatalog
-} from '../../website/catalogService';
 import { StorefrontCatalog } from '../../website/types';
 import { playSound } from '../../utils/audio';
 import {
@@ -74,13 +74,48 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     return decodeCatalogFromHash();
   }, [isPreview]);
 
+  const loadSupabaseStorefrontCatalog = async (): Promise<StorefrontCatalog | null> => {
+    const res = await fetchProductsFromSupabase();
+    if (!res.success) return null;
+    const localProfile = loadStoreProfileFromLocalStorage();
+    const publishedOnly = res.products
+      .filter((p) => p && p.price != null && Boolean(p.is_published ?? p.published))
+      .map((p) => ({
+        id: p.id,
+        name: p.name ?? '',
+        nameEn: p.nameEn,
+        barcode: p.barcode,
+        categoryId: p.categoryId || 'general',
+        price: Number(p.price ?? 0),
+        stock: Number(p.stock ?? 0),
+        unitType: p.unitType || 'piece',
+        published: true,
+        image: p.image_url || p.imageUrl || p.image,
+        imageUrl: p.image_url || p.imageUrl,
+        image_url: p.image_url || p.imageUrl
+      }));
+
+    return {
+      catalogId: DEFAULT_PUBLIC_CATALOG_ID,
+      storeName: localProfile.storeName || settings.storeName || 'Kadi POS',
+      storePhone: localProfile.storePhone || settings.whatsappBusinessPhone || settings.phone || '',
+      storeAddress: localProfile.storeAddress || settings.address || '',
+      storeImage: localProfile.storeImage || settings.websiteImage || settings.storeLogo || '',
+      storeDescription: localProfile.storeDescription || settings.storeDescription || '',
+      currency: localProfile.currency || ctxCurrency || 'د.م',
+      categories: [],
+      products: publishedOnly,
+      sourceDocId: 'supabase:kadi_products',
+      sourceLastUpdated: Date.now(),
+      isPublished: true
+    };
+  };
+
   // Listen for live BroadcastChannel updates across tabs
   useEffect(() => {
     const refreshFromCloud = () => {
-      const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-      const requestedStore = params?.get('storeId') || params?.get('store') || DEFAULT_PUBLIC_CATALOG_ID;
-      void fetchPublicStorefrontCatalog(requestedStore)
-        .then((cat: StorefrontCatalog | null) => {
+      void loadSupabaseStorefrontCatalog()
+        .then((cat) => {
           if (cat) setLiveCloudCatalog(cat);
         })
         .catch(() => {});
@@ -103,31 +138,29 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     };
   }, [categories, settings, ctxCurrency]);
 
-  // Fetch and subscribe directly to Firestore `public_catalog > storefront > products`
+  // Fetch directly from Supabase `kadi_products` (`is_published = true`)
   useEffect(() => {
     let active = true;
-    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-    const requestedStore = params?.get('storeId') || params?.get('store') || DEFAULT_PUBLIC_CATALOG_ID;
-
-    void fetchPublicStorefrontCatalog(requestedStore).then((cat) => {
-      if (active && cat) setLiveCloudCatalog(cat);
-    }).catch(() => {});
-
-    const unsub = subscribePublicStorefrontCatalog(requestedStore, (cat) => {
-      if (active && cat) setLiveCloudCatalog(cat);
-    });
-
+    const loadNow = () => {
+      void loadSupabaseStorefrontCatalog()
+        .then((cat) => {
+          if (active && cat) setLiveCloudCatalog(cat);
+        })
+        .catch(() => {});
+    };
+    loadNow();
+    const timer = setInterval(loadNow, 15_000);
     return () => {
       active = false;
-      unsub();
+      clearInterval(timer);
     };
   }, []);
 
   const externalPayload = hashCatalog;
 
   const catalogProducts = useMemo(() => {
-    // 1. Live Firestore `products` collection (published == true)
-    if (liveCloudCatalog && liveCloudCatalog.products.length > 0) {
+    // 1. Live Supabase `kadi_products` (`is_published = true`)
+    if (liveCloudCatalog) {
       return liveCloudCatalog.products
         .filter((p) => p && p.price != null)
         .map((p) => {
@@ -149,7 +182,9 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
         });
     }
     if (liveWebsiteCatalogSynced && liveWebsiteProducts.length > 0) {
-      return liveWebsiteProducts.filter((p) => p && p.price != null);
+      return liveWebsiteProducts.filter(
+        (p) => p && p.price != null && Boolean(p.is_published ?? p.published)
+      );
     }
     if (externalPayload && externalPayload.products.length > 0) {
       return externalPayload.products.filter((p) => p && p.price != null);

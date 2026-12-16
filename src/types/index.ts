@@ -75,8 +75,9 @@ export interface Product {
   wholesaleMinQty?: number; // أقل كمية لسعر الجملة
   wholesalePrice?: number; // سعر الجملة
   needsPriceSetup?: boolean; // منتج أُضيف بسرعة أثناء البيع ويحتاج تحديد الثمن
-  published?: boolean; // محفوظ في مجموعة products في Firestore (published = true)
-  updatedAt?: number; // Timestamp ms for Firestore conflict merge
+  published?: boolean; // محفوظ في جدول kadi_products في Supabase (is_published)
+  is_published?: boolean; // حالة النشر في الموقع (true = منشور، false = مخفي)
+  updatedAt?: number; // Timestamp ms for conflict merge
 }
 
 export interface Branch {

@@ -152,6 +152,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [showBarcodeScanner, setShowBarcodeScanner] = useState<boolean>(false);
   const [customCapturedImage, setCustomCapturedImage] = useState<string | null>(null);
   const [isProcessingImage, setIsProcessingImage] = useState<boolean>(false);
+  const [publishToWebsite, setPublishToWebsite] = useState<boolean>(false);
 
   // Reset form cleanly whenever modal is opened
   React.useEffect(() => {
@@ -190,6 +191,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       setSelectedImage('');
       pendingImageFileRef.current = null;
       setRepType('image');
+      setPublishToWebsite(false);
     }
   }, [isOpen, defaultCategoryId]);
 
@@ -532,7 +534,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       semiWholesaleMinQty: Number.isFinite(parsedSemiQty) && parsedSemiQty > 0 ? parsedSemiQty : 0,
       semiWholesalePrice: Number.isFinite(parsedSemiPrice) && parsedSemiPrice > 0 ? parsedSemiPrice : 0,
       wholesaleMinQty: Number.isFinite(parsedWsQty) && parsedWsQty > 0 ? parsedWsQty : 0,
-      wholesalePrice: Number.isFinite(parsedWsPrice) && parsedWsPrice > 0 ? parsedWsPrice : 0
+      wholesalePrice: Number.isFinite(parsedWsPrice) && parsedWsPrice > 0 ? parsedWsPrice : 0,
+      published: publishToWebsite,
+      is_published: publishToWebsite
     };
 
     setIsSaving(true);
@@ -1678,6 +1682,44 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               </span>
             </label>
           )}
+
+          {/* Website Publish Toggle (Supabase `is_published`) */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Globe className={`w-4 h-4 ${publishToWebsite ? 'text-emerald-600' : 'text-slate-400'}`} />
+              <div>
+                <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                  {isAr ? 'النشر في الموقع الإلكتروني' : 'Publish to Website'}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {publishToWebsite
+                    ? isAr
+                      ? 'سيظهر في الموقع مباشرة (is_published = true)'
+                      : 'Visible on website (is_published = true)'
+                    : isAr
+                    ? 'محفوظ في Supabase ومخفي من الموقع (is_published = false)'
+                    : 'Saved to Supabase, hidden from website (is_published = false)'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPublishToWebsite((prev) => !prev)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
+                publishToWebsite
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500'
+              }`}
+            >
+              {publishToWebsite
+                ? isAr
+                  ? 'نشر في الموقع (مفعّل)'
+                  : 'Publish On'
+                : isAr
+                ? 'نشر في الموقع / مخفي'
+                : 'Hidden (Click to Publish)'}
+            </button>
+          </div>
 
           {/* Action Buttons */}
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">

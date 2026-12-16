@@ -30,6 +30,7 @@ import {
   Copy,
   ExternalLink,
   Eye,
+  EyeOff,
   Globe,
   ImagePlus,
   Layers,
@@ -155,7 +156,8 @@ export const ScanPublishView: React.FC = () => {
     liveWebsiteCatalogSynced,
     isSyncingPublishedFromWeb,
     refreshPublishedCatalogFromWebsite,
-    publishProductsToWeb
+    publishProductsToWeb,
+    unpublishProductFromWeb
   } = usePos();
 
   useEffect(() => {
@@ -684,16 +686,16 @@ export const ScanPublishView: React.FC = () => {
         s.productId === activeProduct.id ? { ...s, priceDraft: String(cleanPrice) } : s
       )
     );
-    if (isOnline && cloudSyncState.isSignedIn && !syncRes.cloudSynced) {
-      playSound('error');
-      showToast(
-        isAr
-          ? `حفظ محلياً فقط — فشل تحديث الثمن في Firestore: ${syncRes.error || 'خطأ'}`
-          : `Kept locally — Firestore price save failed: ${syncRes.error || 'Error'}`,
-        false
-      );
-      return;
-    }
+      if (isOnline && !syncRes.cloudSynced) {
+        playSound('error');
+        showToast(
+          isAr
+            ? `حفظ محلياً فقط — فشل تحديث الثمن في Supabase: ${syncRes.error || 'خطأ'}`
+            : `Kept locally — Supabase price save failed: ${syncRes.error || 'Error'}`,
+          false
+        );
+        return;
+      }
     playSound('beep');
     showToast(
       isAr
@@ -750,11 +752,11 @@ export const ScanPublishView: React.FC = () => {
 
       if (Object.keys(updates).length > 0) {
         const syncRes = await updateProductAndSync(activeProduct.id, updates);
-        if (isOnline && cloudSyncState.isSignedIn && !syncRes.cloudSynced) {
+        if (isOnline && !syncRes.cloudSynced) {
           playSound('error');
           const failMsg = isAr
-            ? `❌ فشل النشر: تعذر الحفظ في Firestore (${syncRes.error || 'خطأ غير معروف'})`
-            : `❌ Publish failed: Firestore error (${syncRes.error || 'Unknown error'})`;
+            ? `❌ فشل النشر: تعذر الحفظ في Supabase (${syncRes.error || 'خطأ غير معروف'})`
+            : `❌ Publish failed: Supabase error (${syncRes.error || 'Unknown error'})`;
           setPublishResultStatus({ ok: false, message: failMsg });
           showToast(failMsg, false);
           return;
@@ -2102,27 +2104,64 @@ export const ScanPublishView: React.FC = () => {
 
                 {/* Big Primary "نشر في الموقع" Button + Status + Add to 30-Slot Batch Button */}
                 <div className="space-y-2.5">
-                  <button
-                    type="button"
-                    onClick={handlePublishSpotlightNow}
-                    disabled={isPublishingSingle}
-                    className="w-full py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-base sm:text-lg font-black flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:opacity-60"
-                  >
-                    {isPublishingSingle ? (
-                      <Loader2 className="w-5 h-5 animate-spin" />
-                    ) : (
-                      <Rocket className="w-5 h-5" />
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handlePublishSpotlightNow}
+                      disabled={isPublishingSingle}
+                      className="flex-1 py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-base sm:text-lg font-black flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:opacity-60"
+                    >
+                      {isPublishingSingle ? (
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                      ) : (
+                        <Rocket className="w-5 h-5" />
+                      )}
+                      <span>
+                        {isActiveAlreadyPublished
+                          ? isAr
+                            ? 'تحديث في الموقع'
+                            : 'Update on Website'
+                          : isAr
+                          ? 'نشر في الموقع'
+                          : 'Publish to Website'}
+                      </span>
+                    </button>
+
+                    {isActiveAlreadyPublished && (
+                      <button
+                        type="button"
+                        disabled={isPublishingSingle}
+                        onClick={async () => {
+                          if (!activeProduct) return;
+                          setIsPublishingSingle(true);
+                          try {
+                            const res = await unpublishProductFromWeb(activeProduct.id);
+                            if (res.cloudSynced) {
+                              playSound('click');
+                              const okMsg = isAr
+                                ? `👁️ تم إخفاء "${activeProduct.name}" من الموقع (is_published = false)`
+                                : `👁️ Hidden "${activeProduct.name}" from website`;
+                              setPublishResultStatus({ ok: true, message: okMsg });
+                              showToast(okMsg, true);
+                            } else {
+                              playSound('error');
+                              const failMsg = isAr
+                                ? `❌ تعذر الإخفاء في Supabase: ${res.error || 'خطأ'}`
+                                : `❌ Failed to hide in Supabase: ${res.error || 'Error'}`;
+                              setPublishResultStatus({ ok: false, message: failMsg });
+                              showToast(failMsg, false);
+                            }
+                          } finally {
+                            setIsPublishingSingle(false);
+                          }
+                        }}
+                        className="py-4 px-5 rounded-2xl bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/70 dark:hover:bg-amber-900/70 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-sm sm:text-base font-black flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 shrink-0"
+                      >
+                        <EyeOff className="w-5 h-5" />
+                        <span>{isAr ? 'إخفاء من الموقع' : 'Hide from Website'}</span>
+                      </button>
                     )}
-                    <span>
-                      {isActiveAlreadyPublished
-                        ? isAr
-                          ? 'نشر في الموقع (تحديث)'
-                          : 'Publish to Website (Update)'
-                        : isAr
-                        ? 'نشر في الموقع'
-                        : 'Publish to Website'}
-                    </span>
-                  </button>
+                  </div>
 
                   {publishResultStatus && (
                     <div
