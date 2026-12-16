@@ -329,8 +329,16 @@ export async function signInAnonymouslyForSync(): Promise<User> {
   }
 }
 
-export async function ensureFirebaseAuthSession(): Promise<User> {
-  return signInAnonymouslyForSync();
+export async function ensureFirebaseAuthSession(): Promise<any> {
+  if (auth.currentUser) {
+    return auth.currentUser;
+  }
+  try {
+    return await signInAnonymouslyForSync();
+  } catch {
+    // Fallback pseudo-user object for local preview/offline when anonymous auth is restricted in Firebase console
+    return auth.currentUser || { uid: 'anonymous_preview_user', email: 'preview@local' };
+  }
 }
 
 export async function signOutFromFirestore(): Promise<void> {

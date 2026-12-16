@@ -238,32 +238,31 @@ export const WebsiteApp: React.FC = () => {
   }, [catalog]);
 
   const filteredProducts = useMemo(() => {
-    const list = catalog?.products || [];
+    const list = (catalog?.products || []).filter((p) => p && p.id && (p.price ?? 0) != null);
     const q = searchQuery.trim().toLowerCase();
 
     const filtered = list.filter((p) => {
-      if (selectedCategoryId !== 'all' && p.categoryId !== selectedCategoryId) {
+      const catId = p.categoryId || 'general';
+      if (selectedCategoryId !== 'all' && catId !== selectedCategoryId) {
         return false;
       }
-      if (onlyInStock && p.stock <= 0) {
+      if (onlyInStock && (p.stock ?? 0) <= 0) {
         return false;
       }
       if (q) {
-        const catName = (categoryNameMap.get(p.categoryId) || '').toLowerCase();
-        return (
-          p.name.toLowerCase().includes(q) ||
-          (p.nameEn || '').toLowerCase().includes(q) ||
-          catName.includes(q)
-        );
+        const catName = (categoryNameMap.get(catId) || '').toLowerCase();
+        const pName = (p.name || '').toLowerCase();
+        const pNameEn = (p.nameEn || '').toLowerCase();
+        return pName.includes(q) || pNameEn.includes(q) || catName.includes(q);
       }
       return true;
     });
 
     if (sortOrder === 'price_asc') {
-      return [...filtered].sort((a, b) => a.price - b.price);
+      return [...filtered].sort((a, b) => (a.price ?? 0) - (b.price ?? 0));
     }
     if (sortOrder === 'price_desc') {
-      return [...filtered].sort((a, b) => b.price - a.price);
+      return [...filtered].sort((a, b) => (b.price ?? 0) - (a.price ?? 0));
     }
     return filtered;
   }, [catalog, searchQuery, selectedCategoryId, onlyInStock, sortOrder, categoryNameMap]);

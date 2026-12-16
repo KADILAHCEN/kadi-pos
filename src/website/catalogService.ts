@@ -101,7 +101,9 @@ export async function fetchPublishedProductsFromFirestore(
     if (snap.empty) {
       return [];
     }
-    return snap.docs.map((docSnap) => docToStorefrontProduct(docSnap.id, docSnap.data()));
+    return snap.docs
+      .map((docSnap) => docToStorefrontProduct(docSnap.id, docSnap.data()))
+      .filter((p) => p && p.id && p.price != null && Number.isFinite(Number(p.price)));
   } catch (err) {
     console.error('Error fetching published products from Firestore:', err);
     return [];
@@ -120,9 +122,9 @@ export function subscribePublishedProductsFromFirestore(
     return onSnapshot(
       productsColRef,
       (snapshot) => {
-        const products = snapshot.docs.map((docSnap) =>
-          docToStorefrontProduct(docSnap.id, docSnap.data())
-        );
+        const products = snapshot.docs
+          .map((docSnap) => docToStorefrontProduct(docSnap.id, docSnap.data()))
+          .filter((p) => p && p.id && p.price != null && Number.isFinite(Number(p.price)));
         onProducts(products);
       },
       (error) => {
