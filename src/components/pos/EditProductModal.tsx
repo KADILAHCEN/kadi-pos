@@ -28,9 +28,12 @@ import {
 import { playSound } from '../../utils/audio';
 import {
   compressImageFile,
-  MAX_PRODUCT_IMAGE_BYTES,
-  MAX_PRODUCT_IMAGE_DIM,
-  SAFE_RASTER_IMAGE_ACCEPT
+  detectImageFormatLabel,
+  formatImageTypeLabelMessage,
+  MAX_CLOUDINARY_IMAGE_BYTES,
+  SAFE_RASTER_IMAGE_ACCEPT,
+  STANDARD_IMAGE_JPEG_QUALITY,
+  STANDARD_IMAGE_MAX_DIM
 } from '../../utils/imageUtils';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ShelfLabelPrintModal } from '../inventory/ShelfLabelPrintModal';
@@ -289,25 +292,31 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     if (!file) return;
     setImageUploadError(null);
 
+    const detectedType = await detectImageFormatLabel(file);
+
     try {
       setIsProcessingImage(true);
       pendingImageFileRef.current = file;
       const dataUrl = await compressImageFile(
         file,
-        MAX_PRODUCT_IMAGE_DIM,
-        MAX_PRODUCT_IMAGE_DIM,
-        0.65,
-        MAX_PRODUCT_IMAGE_BYTES
+        STANDARD_IMAGE_MAX_DIM,
+        STANDARD_IMAGE_MAX_DIM,
+        STANDARD_IMAGE_JPEG_QUALITY,
+        MAX_CLOUDINARY_IMAGE_BYTES
       );
       setImage(dataUrl);
       setRepType('image');
       playSound('beep');
-    } catch {
+    } catch (err) {
       pendingImageFileRef.current = null;
+      const errDetail = err instanceof Error ? err.message : '';
+      const baseTypeMsg = errDetail.includes('نوع الصورة:')
+        ? errDetail
+        : formatImageTypeLabelMessage(detectedType, 'تعذر معالجة الصورة المختارة');
       setImageUploadError(
         isAr
-          ? 'تعذر قراءة الصورة من الهاتف، جرّب صورة أخرى (JPG أو PNG).'
-          : 'Could not read photo from device. Please try another JPG/PNG image.'
+          ? `${baseTypeMsg} — يمكنك حفظ ونشر التعديلات بدون صورة وتغييرها لاحقاً.`
+          : `${baseTypeMsg} — You can still save and publish without a photo and change it later.`
       );
       playSound('error');
     } finally {
@@ -383,6 +392,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setIsSaving(true);
     try {
       let resolvedCloudImageUrl: string | undefined;
+      let imageUploadFailed = false;
       const targetProductId = duplicateOtherProduct ? duplicateOtherProduct.id : product.id;
       const hasNewLocalImage =
         repType === 'image' &&
@@ -401,7 +411,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
           });
           resolvedCloudImageUrl = uploadRes.image_url;
         } catch (cloudErr) {
-          console.warn('Cloudinary upload fallback to offline compressed image:', cloudErr);
+          imageUploadFailed = true;
+          console.warn('Cloudinary upload failed — saving product without failing publish:', cloudErr);
         }
       }
 
@@ -411,6 +422,13 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             image: resolvedCloudImageUrl,
             imageUrl: resolvedCloudImageUrl,
             image_url: resolvedCloudImageUrl
+          }
+        : imageUploadFailed
+        ? {
+            ...updatedPayload,
+            image: '',
+            imageUrl: '',
+            image_url: ''
           }
         : updatedPayload;
 

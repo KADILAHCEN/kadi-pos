@@ -54,7 +54,12 @@ import {
   PackageCheck
 } from 'lucide-react';
 import { OFFICIAL_APP_URL, buildQrImageUrl, openExternalLinkSafely } from '../../utils/remoteCatalog';
-import { compressImageFile, SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
+import {
+  compressImageFile,
+  detectImageFormatLabel,
+  formatImageTypeLabelMessage,
+  SAFE_RASTER_IMAGE_ACCEPT
+} from '../../utils/imageUtils';
 import { saveOrShareFileToDevice } from '../../utils/fileExport';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { BluetoothScannerModal } from '../scanner/BluetoothScannerModal';
@@ -682,12 +687,18 @@ export const SettingsView: React.FC = () => {
       return;
     }
     setLogoError(null);
+    const detectedType = await detectImageFormatLabel(file);
     try {
-      const compressed = await compressImageFile(file, 320, 320, 0.78, 62 * 1024);
+      const compressed = await compressImageFile(file, 320, 320, 0.7, 62 * 1024);
       setStoreLogo(compressed);
       updateSettings({ storeLogo: compressed });
-    } catch {
-      setLogoError(isAr ? 'تعذر قراءة الصورة المختارة (جرّب JPG أو PNG)' : 'Could not decode selected image');
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      setLogoError(
+        rawMsg.includes('نوع الصورة:')
+          ? rawMsg
+          : formatImageTypeLabelMessage(detectedType, 'تعذر قراءة الصورة المختارة')
+      );
     } finally {
       if (e.target) e.target.value = '';
     }

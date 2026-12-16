@@ -19,7 +19,12 @@ import {
   Eye
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
-import { compressImageFile, SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
+import {
+  compressImageFile,
+  detectImageFormatLabel,
+  formatImageTypeLabelMessage,
+  SAFE_RASTER_IMAGE_ACCEPT
+} from '../../utils/imageUtils';
 import { resolveProductImageUrl } from '../../utils/productImages';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
 
@@ -87,18 +92,24 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const detectedType = await detectImageFormatLabel(file);
 
     try {
       setIsProcessingImage(true);
-      const dataUrl = await compressImageFile(file, 300, 300, 0.6);
+      const dataUrl = await compressImageFile(file, 300, 300, 0.7);
       setSelectedImage(dataUrl);
       playSound('beep');
       setImageToast(isAr ? 'تم تحميل صورة الصنف من الهاتف بنجاح' : 'Photo uploaded from phone');
       setTimeout(() => setImageToast(null), 3000);
     } catch (err) {
       console.warn('Image compression error:', err);
-      setImageToast(isAr ? 'تعذر قراءة الصورة المختارة من الهاتف' : 'Could not read selected photo');
-      setTimeout(() => setImageToast(null), 3000);
+      const rawMsg = err instanceof Error ? err.message : '';
+      setImageToast(
+        rawMsg.includes('نوع الصورة:')
+          ? rawMsg
+          : formatImageTypeLabelMessage(detectedType, 'تعذر قراءة الصورة المختارة من الهاتف')
+      );
+      setTimeout(() => setImageToast(null), 3500);
     } finally {
       setIsProcessingImage(false);
       if (e.target) e.target.value = '';

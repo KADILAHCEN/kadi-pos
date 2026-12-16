@@ -775,8 +775,19 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
         return { ...product, image: compressed };
       }
     } catch {
-      // ignore compression error
+      // Fall through to strip broken image so product still publishes without image
     }
+  }
+
+  // If image could not be uploaded or compressed (e.g. broken HEIC/corrupted base64),
+  // publish/sync the product without the image so publishing is never blocked.
+  if (rawLocal.length > 150_000 || /^data:image\/(heic|heif)/i.test(rawLocal)) {
+    return {
+      ...product,
+      image: '',
+      imageUrl: '',
+      image_url: ''
+    };
   }
 
   return product;

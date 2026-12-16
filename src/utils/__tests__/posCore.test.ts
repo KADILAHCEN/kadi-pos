@@ -44,10 +44,17 @@ import {
   ProductImagesVault
 } from '../storage';
 import {
+  computeResizedDimensions800x800,
+  detectImageFormatLabel,
   estimateDataUrlBytes,
+  formatImageTypeLabelMessage,
   MAX_PRODUCT_IMAGE_BYTES,
-  MAX_PRODUCT_IMAGE_DIM
+  MAX_PRODUCT_IMAGE_DIM,
+  SAFE_RASTER_IMAGE_ACCEPT,
+  STANDARD_IMAGE_JPEG_QUALITY,
+  STANDARD_IMAGE_MAX_DIM
 } from '../imageUtils';
+import { resolveCloudinaryFilename } from '../cloudinaryUpload';
 import {
   computeDiffIdsToDelete,
   LEGACY_PRODUCTS_DB_NAME,
@@ -3426,6 +3433,40 @@ describe('Default Demo Product Removal, Non-Resurrection After Deletion & Firest
     expect(isSupabaseAutoSyncEnabled()).toBe(false);
   });
 });
+
+describe('Image Processing Standards (JPG, PNG, WEBP, HEIC -> 800px JPEG 0.7)', () => {
+  it('accepts image/* and all standard mobile/desktop extensions including HEIC/HEIF', () => {
+    for (const token of ['image/*', '.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif']) {
+      expect(SAFE_RASTER_IMAGE_ACCEPT).toContain(token);
+    }
+    expect(STANDARD_IMAGE_MAX_DIM).toBe(800);
+    expect(STANDARD_IMAGE_JPEG_QUALITY).toBe(0.7);
+    expect(resolveCloudinaryFilename('61112345', 'prod-1')).toBe('61112345.jpg');
+  });
+
+  it('detects JPG, PNG, WEBP, and HEIC/HEIF from magic bytes even without MIME/extension and formats clear error labels', async () => {
+    const jpgBlob = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])], { type: '' });
+    const pngBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])], { type: '' });
+    const webpBlob = new Blob(
+      [new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50])],
+      { type: '' }
+    );
+    const heicBlob = new Blob(
+      [new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])],
+      { type: '' }
+    );
+
+    expect(await detectImageFormatLabel(jpgBlob)).toBe('JPG');
+    expect(await detectImageFormatLabel(pngBlob)).toBe('PNG');
+    expect(await detectImageFormatLabel(webpBlob)).toBe('WEBP');
+    expect(await detectImageFormatLabel(heicBlob)).toBe('HEIC');
+    expect(formatImageTypeLabelMessage('HEIC', 'تعذر التحويل')).toContain('نوع الصورة: HEIC');
+
+    const resized = computeResizedDimensions800x800(3200, 1600, STANDARD_IMAGE_MAX_DIM);
+    expect(resized).toEqual({ width: 800, height: 400 });
+  });
+});
+
 
 
 

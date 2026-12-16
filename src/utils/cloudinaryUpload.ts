@@ -1,7 +1,11 @@
 import {
+  DetectedImageFormat,
+  detectImageFormatLabel,
+  formatImageTypeLabelMessage,
   MAX_CLOUDINARY_IMAGE_BYTES,
   MAX_CLOUDINARY_IMAGE_DIM,
-  prepareImageForCloudinary800x800
+  prepareImageForCloudinary800x800,
+  STANDARD_IMAGE_JPEG_QUALITY
 } from './imageUtils';
 
 export const DEFAULT_CLOUDINARY_CLOUD_NAME = 'jrrehjj6';
@@ -48,6 +52,8 @@ export interface UploadProductToCloudinaryResult {
   height: number;
   byteLength: number;
   mode: 'server-signed' | 'unsigned-preset';
+  detectedType?: DetectedImageFormat;
+  convertedFromHeic?: boolean;
 }
 
 export function sanitizeCloudinaryPublicId(barcode?: string, productId?: string): string {
@@ -64,7 +70,7 @@ export function sanitizeCloudinaryPublicId(barcode?: string, productId?: string)
 }
 
 export function resolveCloudinaryFilename(barcode?: string, productId?: string): string {
-  return `${sanitizeCloudinaryPublicId(barcode, productId)}.png`;
+  return `${sanitizeCloudinaryPublicId(barcode, productId)}.jpg`;
 }
 
 export function sanitizeCloudinaryFolder(folder?: string): string {
@@ -330,8 +336,10 @@ async function uploadViaUnsignedPreset(params: {
 export async function uploadProductImageToCloudinary(
   params: UploadProductToCloudinaryParams
 ): Promise<UploadProductToCloudinaryResult> {
+  const detectedType = await detectImageFormatLabel(params.fileOrDataUrl);
+
   if (params.fileOrDataUrl instanceof File && params.fileOrDataUrl.size > 25 * 1024 * 1024) {
-    throw new Error('حجم ملف الصورة كبير جداً');
+    throw new Error(formatImageTypeLabelMessage(detectedType, 'حجم ملف الصورة كبير جداً'));
   }
 
   const serverConfig = await fetchCloudinaryConfig();
@@ -343,25 +351,25 @@ export async function uploadProductImageToCloudinary(
   });
 
   if (!envStatus.isReady) {
-    throw new Error(envStatus.errorMessageAr);
+    throw new Error(formatImageTypeLabelMessage(detectedType, envStatus.errorMessageAr));
   }
 
   const prepared = await prepareImageForCloudinary800x800(
     params.fileOrDataUrl,
     MAX_CLOUDINARY_IMAGE_DIM,
-    MAX_CLOUDINARY_IMAGE_BYTES
+    MAX_CLOUDINARY_IMAGE_BYTES,
+    STANDARD_IMAGE_JPEG_QUALITY
   );
 
+  const effectiveType = prepared.detectedType || detectedType;
   const folder = envStatus.folder;
   const uploadPreset = envStatus.uploadPreset;
   const effectiveCloudName = envStatus.cloudName;
   const publicId = sanitizeCloudinaryPublicId(params.barcode, params.productId);
-  const fileName = `${publicId}.png`;
+  const fileName = `${publicId}.jpg`;
   const previousPublicId = extractCloudinaryPublicIdFromUrl(params.previousImageUrl);
 
-  // 1. If server API Key & Secret are configured, use signed `/api/cloudinary/upload` (destroy-old + overwrite)
-  let serverErrorMessage = '';
-  let serverExplicitlyRejected = false;
+  // 1. If server API Key & Secret are configured, try signed `/api/cloudinary/upload` (fallback to unsigned preset on failure)
   if (typeof window !== 'undefined' && serverConfig.configured) {
     try {
       const serverRes = await fetch('/api/cloudinary/upload', {
@@ -386,8 +394,6 @@ export async function uploadProductImageToCloudinary(
           public_id?: string;
           fileName?: string;
           folder?: string;
-          code?: string;
-          error?: string;
         };
         if (serverRes.ok && json.ok && json.image_url) {
           return {
@@ -400,20 +406,14 @@ export async function uploadProductImageToCloudinary(
             width: prepared.width,
             height: prepared.height,
             byteLength: prepared.byteLength,
-            mode: 'server-signed'
+            mode: 'server-signed',
+            detectedType: effectiveType,
+            convertedFromHeic: prepared.convertedFromHeic
           };
-        }
-        if (json.code !== 'MISSING_CLOUDINARY_CREDENTIALS') {
-          serverErrorMessage = json.error || '';
-          serverExplicitlyRejected = Boolean(serverErrorMessage);
         }
       }
     } catch {
-      // If /api is unreachable (e.g. Capacitor standalone APK), fall back to unsigned preset upload
-    }
-
-    if (serverExplicitlyRejected && serverErrorMessage) {
-      throw new Error(serverErrorMessage);
+      // Fall back cleanly to unsigned upload preset `kadi-pos-upload`
     }
   }
 
@@ -438,33 +438,50 @@ export async function uploadProductImageToCloudinary(
       width: prepared.width,
       height: prepared.height,
       byteLength: prepared.byteLength,
-      mode: 'unsigned-preset'
+      mode: 'unsigned-preset',
+      detectedType: effectiveType,
+      convertedFromHeic: prepared.convertedFromHeic
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
     if (/public_id|overwrite|display_name|external/i.test(msg)) {
-      const retryRes = await uploadViaUnsignedPreset({
-        cloudName: effectiveCloudName,
-        uploadPreset,
-        folder,
-        publicId,
-        fileName,
-        blob: prepared.blob,
-        includePublicId: false
-      });
-      return {
-        ok: true,
-        image_url: retryRes.secure_url,
-        previewDataUrl: prepared.dataUrl,
-        public_id: retryRes.public_id,
-        fileName,
-        folder,
-        width: prepared.width,
-        height: prepared.height,
-        byteLength: prepared.byteLength,
-        mode: 'unsigned-preset'
-      };
+      try {
+        const retryRes = await uploadViaUnsignedPreset({
+          cloudName: effectiveCloudName,
+          uploadPreset,
+          folder,
+          publicId,
+          fileName,
+          blob: prepared.blob,
+          includePublicId: false
+        });
+        return {
+          ok: true,
+          image_url: retryRes.secure_url,
+          previewDataUrl: prepared.dataUrl,
+          public_id: retryRes.public_id,
+          fileName,
+          folder,
+          width: prepared.width,
+          height: prepared.height,
+          byteLength: prepared.byteLength,
+          mode: 'unsigned-preset',
+          detectedType: effectiveType,
+          convertedFromHeic: prepared.convertedFromHeic
+        };
+      } catch (retryErr) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : '';
+        throw new Error(
+          retryMsg.includes('نوع الصورة:')
+            ? retryMsg
+            : formatImageTypeLabelMessage(effectiveType, retryMsg || 'تعذر رفع الصورة إلى Cloudinary')
+        );
+      }
     }
-    throw err;
+    throw new Error(
+      msg.includes('نوع الصورة:')
+        ? msg
+        : formatImageTypeLabelMessage(effectiveType, msg || 'تعذر رفع الصورة إلى Cloudinary')
+    );
   }
 }

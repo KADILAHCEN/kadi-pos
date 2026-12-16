@@ -4,9 +4,14 @@ import { usePos } from '../../context/PosContext';
 import {
   compressImageDataUrl,
   compressImageFile,
+  detectImageFormatLabel,
+  formatImageTypeLabelMessage,
+  MAX_CLOUDINARY_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_BYTES,
   MAX_PRODUCT_IMAGE_DIM,
-  SAFE_RASTER_IMAGE_ACCEPT
+  SAFE_RASTER_IMAGE_ACCEPT,
+  STANDARD_IMAGE_JPEG_QUALITY,
+  STANDARD_IMAGE_MAX_DIM
 } from '../../utils/imageUtils';
 
 interface VoiceCameraModalProps {
@@ -123,21 +128,23 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
   const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const detectedType = await detectImageFormatLabel(file);
     try {
       const compressed = await compressImageFile(
         file,
-        MAX_PRODUCT_IMAGE_DIM,
-        MAX_PRODUCT_IMAGE_DIM,
-        0.65,
-        MAX_PRODUCT_IMAGE_BYTES
+        STANDARD_IMAGE_MAX_DIM,
+        STANDARD_IMAGE_MAX_DIM,
+        STANDARD_IMAGE_JPEG_QUALITY,
+        MAX_CLOUDINARY_IMAGE_BYTES
       );
       setCapturedDataUrl(compressed);
       setCameraError(null);
-    } catch {
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
       setCameraError(
-        isAr
-          ? 'تعذر قراءة الصورة المختارة من الهاتف. جرّب صورة أخرى (JPG أو PNG).'
-          : 'Could not load selected photo. Try another JPG/PNG image.'
+        rawMsg.includes('نوع الصورة:')
+          ? rawMsg
+          : formatImageTypeLabelMessage(detectedType, 'تعذر معالجة الصورة المختارة')
       );
     } finally {
       if (e.target) e.target.value = '';

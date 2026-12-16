@@ -3,6 +3,8 @@ import { usePos } from '../../context/PosContext';
 import { Product } from '../../types';
 import {
   compressImageFile,
+  detectImageFormatLabel,
+  formatImageTypeLabelMessage,
   MAX_WEB_PRODUCT_IMAGE_BYTES,
   MAX_WEB_PRODUCT_IMAGE_DIM,
   MAX_WEBSITE_IMAGE_BYTES,
@@ -551,6 +553,7 @@ export const ScanPublishView: React.FC = () => {
     setIsCompressingPhoto(true);
     setPublishResultStatus(null);
 
+    const detectedType = await detectImageFormatLabel(file);
     const objectPreviewUrl =
       typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
         ? URL.createObjectURL(file)
@@ -560,29 +563,49 @@ export const ScanPublishView: React.FC = () => {
     }
 
     try {
-      const uploaded = await uploadProductImageToCloudinary({
-        fileOrDataUrl: file,
-        barcode: activeProduct.barcode,
-        productId: activeProduct.id,
-        previousImageUrl:
-          activeProduct.image_url || activeProduct.imageUrl || activeProduct.image,
-        cloudNameOverride: effectiveCloudinaryCloudName,
-        uploadPresetOverride:
-          cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
-        folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
-      });
+      let cloudinaryUrl = '';
+      let imageErrorDetail = '';
+      let uploadedFileName = '';
 
-      const cloudinaryUrl = uploaded.image_url;
-      setPendingPhoto(cloudinaryUrl);
+      try {
+        const uploaded = await uploadProductImageToCloudinary({
+          fileOrDataUrl: file,
+          barcode: activeProduct.barcode,
+          productId: activeProduct.id,
+          previousImageUrl:
+            activeProduct.image_url || activeProduct.imageUrl || activeProduct.image,
+          cloudNameOverride: effectiveCloudinaryCloudName,
+          uploadPresetOverride:
+            cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
+          folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
+        });
+        cloudinaryUrl = uploaded.image_url;
+        uploadedFileName = uploaded.fileName;
+        setPendingPhoto(cloudinaryUrl);
+      } catch (imgErr) {
+        const rawMsg = imgErr instanceof Error ? imgErr.message : '';
+        imageErrorDetail = rawMsg.includes('نوع الصورة:')
+          ? rawMsg
+          : formatImageTypeLabelMessage(detectedType, rawMsg || 'تعذر معالجة الصورة');
+        setPendingPhoto('');
+      }
 
       const cleanPrice = parsePriceNumber(draftPrice);
       const shouldUpdatePrice = cleanPrice > 0 && Number(cleanPrice) !== Number(activeProduct.price);
-      const updates: Partial<Product> = {
-        image: cloudinaryUrl,
-        imageUrl: cloudinaryUrl,
-        image_url: cloudinaryUrl,
-        ...(shouldUpdatePrice ? { price: cleanPrice } : {})
-      };
+      const updates: Partial<Product> = cloudinaryUrl
+        ? {
+            image: cloudinaryUrl,
+            imageUrl: cloudinaryUrl,
+            image_url: cloudinaryUrl,
+            ...(shouldUpdatePrice ? { price: cleanPrice } : {})
+          }
+        : {
+            image: '',
+            imageUrl: '',
+            image_url: '',
+            ...(shouldUpdatePrice ? { price: cleanPrice } : {})
+          };
+
       const syncRes = await updateProductAndSync(activeProduct.id, updates);
 
       if (shouldUpdatePrice) {
@@ -614,25 +637,39 @@ export const ScanPublishView: React.FC = () => {
       if (!syncRes.cloudSynced || !res.cloudSynced) {
         playSound('error');
         const errText = isAr
-          ? `❌ فشل النشر: تم رفع الصورة إلى Cloudinary (${uploaded.fileName}) لكن تعذر الحفظ: ${syncRes.error || res.error || 'خطأ'}`
-          : `❌ Publish failed: uploaded to Cloudinary but save failed`;
-        setPublishResultStatus({ ok: false, message: errText, imageUrl: cloudinaryUrl });
+          ? `❌ فشل النشر في Supabase: ${syncRes.error || res.error || 'خطأ'}${imageErrorDetail ? ` (${imageErrorDetail})` : ''}`
+          : `❌ Publish failed: save error`;
+        setPublishResultStatus({
+          ok: false,
+          message: errText,
+          ...(cloudinaryUrl ? { imageUrl: cloudinaryUrl } : {})
+        });
         showToast(errText, false);
+        return;
+      }
+
+      if (!cloudinaryUrl) {
+        playSound('beep');
+        const warnPublishedMsg = isAr
+          ? `✅ تم نشر "${activeProduct.name}" بدون صورة (${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}) — يمكنك تغيير الصورة لاحقاً`
+          : `✅ Published "${activeProduct.name}" without photo (${imageErrorDetail}) — change photo later`;
+        setPublishResultStatus({ ok: true, message: warnPublishedMsg });
+        showToast(warnPublishedMsg, true);
         return;
       }
 
       playSound('beep');
       const okText = isAr
-        ? `✅ تم النشر: رُفعت الصورة (${uploaded.fileName}) وحُفظت في image_url على الموقع`
-        : `✅ Published: uploaded ${uploaded.fileName} & saved image_url`;
+        ? `✅ تم النشر: رُفعت الصورة (${uploadedFileName}) وحُفظت في image_url على الموقع`
+        : `✅ Published: uploaded ${uploadedFileName} & saved image_url`;
       setPublishResultStatus({ ok: true, message: okText, imageUrl: cloudinaryUrl });
       showToast(okText, true);
     } catch (err) {
       playSound('error');
       const errMsg = err instanceof Error ? err.message : '';
       const failText = isAr
-        ? `❌ فشل النشر / الرفع إلى Cloudinary: ${errMsg || 'تأكد من إعداد Cloud Name ومفاتيح Cloudinary'}`
-        : `❌ Cloudinary upload failed: ${errMsg || 'Check Cloudinary Cloud Name & keys'}`;
+        ? `❌ فشل النشر (${formatImageTypeLabelMessage(detectedType)}): ${errMsg || 'خطأ غير متوقع'}`
+        : `❌ Publish failed (${detectedType}): ${errMsg || 'Unexpected error'}`;
       setPublishResultStatus({ ok: false, message: failText });
       showToast(failText, false);
     } finally {
@@ -813,21 +850,34 @@ export const ScanPublishView: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     setCompressingSlotProductId(productId);
+    const detectedType = await detectImageFormatLabel(file);
     try {
       const slotEntry = slots[slotIndex];
       const existingProd = productsById.get(productId);
-      const uploaded = await uploadProductImageToCloudinary({
-        fileOrDataUrl: file,
-        barcode: existingProd?.barcode,
-        productId,
-        previousImageUrl:
-          existingProd?.image_url || existingProd?.imageUrl || existingProd?.image,
-        cloudNameOverride: effectiveCloudinaryCloudName,
-        uploadPresetOverride:
-          cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
-        folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
-      });
-      const cloudinaryUrl = uploaded.image_url;
+      let cloudinaryUrl = '';
+      let uploadedFileName = '';
+      let imageErrorDetail = '';
+
+      try {
+        const uploaded = await uploadProductImageToCloudinary({
+          fileOrDataUrl: file,
+          barcode: existingProd?.barcode,
+          productId,
+          previousImageUrl:
+            existingProd?.image_url || existingProd?.imageUrl || existingProd?.image,
+          cloudNameOverride: effectiveCloudinaryCloudName,
+          uploadPresetOverride:
+            cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
+          folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
+        });
+        cloudinaryUrl = uploaded.image_url;
+        uploadedFileName = uploaded.fileName;
+      } catch (imgErr) {
+        const rawMsg = imgErr instanceof Error ? imgErr.message : '';
+        imageErrorDetail = rawMsg.includes('نوع الصورة:')
+          ? rawMsg
+          : formatImageTypeLabelMessage(detectedType, rawMsg || 'تعذر معالجة الصورة');
+      }
 
       const parsedDraft = slotEntry ? parsePriceNumber(slotEntry.priceDraft) : 0;
       const shouldUpdatePrice =
@@ -867,9 +917,19 @@ export const ScanPublishView: React.FC = () => {
         playSound('error');
         showToast(
           isAr
-            ? `❌ فشل النشر (البلاصة #${slotIndex + 1}): ${syncRes.error || res.error || 'خطأ في Firestore'}`
-            : `❌ Cloud save failed (Slot #${slotIndex + 1}): ${syncRes.error || res.error || 'Firestore error'}`,
+            ? `❌ فشل النشر (البلاصة #${slotIndex + 1}): ${syncRes.error || res.error || 'خطأ في Supabase'}`
+            : `❌ Cloud save failed (Slot #${slotIndex + 1}): ${syncRes.error || res.error || 'Supabase error'}`,
           false
+        );
+        return;
+      }
+
+      if (!cloudinaryUrl) {
+        playSound('beep');
+        showToast(
+          isAr
+            ? `✅ تم نشر السلعة بدون صورة (البلاصة #${slotIndex + 1}) — ${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}، يمكنك تغيير الصورة لاحقاً`
+            : `✅ Published without photo (Slot #${slotIndex + 1}) — ${imageErrorDetail}`
         );
         return;
       }
@@ -877,16 +937,16 @@ export const ScanPublishView: React.FC = () => {
       playSound('beep');
       showToast(
         isAr
-          ? `✅ تم النشر: رُفعت ${uploaded.fileName} وحُفظت في image_url (البلاصة #${slotIndex + 1})`
-          : `✅ Published ${uploaded.fileName} (Slot #${slotIndex + 1})`
+          ? `✅ تم النشر: رُفعت ${uploadedFileName} وحُفظت في image_url (البلاصة #${slotIndex + 1})`
+          : `✅ Published ${uploadedFileName} (Slot #${slotIndex + 1})`
       );
     } catch (err) {
       playSound('error');
       const errMsg = err instanceof Error ? err.message : '';
       showToast(
         isAr
-          ? `❌ فشل النشر: ${errMsg || 'تعذر رفع الصورة إلى Cloudinary'}`
-          : `❌ Upload failed: ${errMsg || 'Cloudinary error'}`,
+          ? `❌ فشل النشر (${formatImageTypeLabelMessage(detectedType)}): ${errMsg || 'خطأ غير متوقع'}`
+          : `❌ Publish failed (${detectedType}): ${errMsg || 'Error'}`,
         false
       );
     } finally {
@@ -1017,12 +1077,13 @@ export const ScanPublishView: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     setIsCompressingWebsiteImage(true);
+    const detectedType = await detectImageFormatLabel(file);
     try {
       const compressed = await compressImageFile(
         file,
         MAX_WEBSITE_IMAGE_DIM,
         MAX_WEBSITE_IMAGE_DIM,
-        0.68,
+        0.7,
         MAX_WEBSITE_IMAGE_BYTES
       );
       setDraftWebsiteImage(compressed);
@@ -1053,8 +1114,14 @@ export const ScanPublishView: React.FC = () => {
           ? 'تبدلات صورة الموقع مباشرة وتحفظات بنجاح!'
           : 'Website photo compressed, saved & updated live!'
       );
-    } catch {
-      showToast(isAr ? 'تعذر معالجة الصورة المختارة' : 'Failed to process image', false);
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      showToast(
+        rawMsg.includes('نوع الصورة:')
+          ? rawMsg
+          : formatImageTypeLabelMessage(detectedType, 'تعذر معالجة الصورة المختارة'),
+        false
+      );
     } finally {
       setIsCompressingWebsiteImage(false);
       if (e.target) e.target.value = '';

@@ -31,9 +31,12 @@ import { playSound } from '../../utils/audio';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import {
   compressImageFile,
-  MAX_PRODUCT_IMAGE_BYTES,
-  MAX_PRODUCT_IMAGE_DIM,
-  SAFE_RASTER_IMAGE_ACCEPT
+  detectImageFormatLabel,
+  formatImageTypeLabelMessage,
+  MAX_CLOUDINARY_IMAGE_BYTES,
+  SAFE_RASTER_IMAGE_ACCEPT,
+  STANDARD_IMAGE_JPEG_QUALITY,
+  STANDARD_IMAGE_MAX_DIM
 } from '../../utils/imageUtils';
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
@@ -233,15 +236,17 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     if (!file) return;
     setImageUploadError(null);
 
+    const detectedType = await detectImageFormatLabel(file);
+
     try {
       setIsProcessingImage(true);
       pendingImageFileRef.current = file;
       const dataUrl = await compressImageFile(
         file,
-        MAX_PRODUCT_IMAGE_DIM,
-        MAX_PRODUCT_IMAGE_DIM,
-        0.65,
-        MAX_PRODUCT_IMAGE_BYTES
+        STANDARD_IMAGE_MAX_DIM,
+        STANDARD_IMAGE_MAX_DIM,
+        STANDARD_IMAGE_JPEG_QUALITY,
+        MAX_CLOUDINARY_IMAGE_BYTES
       );
       setCustomCapturedImage(dataUrl);
       setSelectedImage(dataUrl);
@@ -250,10 +255,14 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     } catch (err) {
       pendingImageFileRef.current = null;
       console.error('Error compressing mobile image:', err);
+      const errDetail = err instanceof Error ? err.message : '';
+      const baseTypeMsg = errDetail.includes('نوع الصورة:')
+        ? errDetail
+        : formatImageTypeLabelMessage(detectedType, 'تعذر معالجة الصورة المختارة');
       setImageUploadError(
         isAr
-          ? 'تعذر تحميل الصورة المختارة من الهاتف. جرّب صورة أخرى (JPG أو PNG).'
-          : 'Could not load selected photo. Try another JPG/PNG image.'
+          ? `${baseTypeMsg} — سيتم حفظ ونشر السلعة بدون صورة ويمكنك تغييرها لاحقاً.`
+          : `${baseTypeMsg} — Item can still be saved/published without a photo and updated later.`
       );
       playSound('error');
     } finally {
@@ -542,6 +551,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     setIsSaving(true);
     try {
       let resolvedCloudImageUrl: string | undefined;
+      let imageFallbackWarning: string | undefined;
       const hasLocalImageToUpload =
         repType === 'image' &&
         Boolean(pendingImageFileRef.current || (finalImage && finalImage.startsWith('data:image/')));
@@ -555,9 +565,22 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           });
           resolvedCloudImageUrl = uploadRes.image_url;
         } catch (cloudErr) {
-          console.warn('Cloudinary upload fallback to offline compressed image:', cloudErr);
+          console.warn('Cloudinary upload failed — publishing product without blocking:', cloudErr);
+          const errMsg = cloudErr instanceof Error ? cloudErr.message : '';
+          imageFallbackWarning = errMsg.includes('نوع الصورة:')
+            ? `${errMsg} — تم نشر السلعة بدون صورة ويمكنك تغييرها لاحقاً`
+            : 'تعذر رفع الصورة — تم نشر السلعة بدون صورة ويمكنك تغييرها لاحقاً';
         }
       }
+
+      // If image upload failed online or image is unverified HEIC/oversized, publish without image rather than failing
+      const safeOfflineImage =
+        !imageFallbackWarning &&
+        finalImage &&
+        finalImage.startsWith('data:image/jpeg') &&
+        finalImage.length <= 220_000
+          ? finalImage
+          : '';
 
       const payloadToSave: Omit<Product, 'id'> = resolvedCloudImageUrl
         ? {
@@ -566,7 +589,17 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             imageUrl: resolvedCloudImageUrl,
             image_url: resolvedCloudImageUrl
           }
-        : newProductData;
+        : imageFallbackWarning
+        ? {
+            ...newProductData,
+            image: '',
+            imageUrl: '',
+            image_url: ''
+          }
+        : {
+            ...newProductData,
+            image: finalImage && !finalImage.startsWith('data:') ? finalImage : safeOfflineImage
+          };
 
       const serverValidation = await validateProductWithBackend(payloadToSave);
       if (!serverValidation.ok) {
@@ -621,7 +654,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       // Notify parent to switch view/category and display success toast
       onProductAdded?.(createdItem, {
         cloudSynced: res.cloudSynced,
-        error: res.error,
+        error: res.error || imageFallbackWarning,
         updatedExisting: updatedExistingFlag,
         duplicateBarcodeMessage: duplicateBarcodeMsg
       });
