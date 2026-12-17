@@ -37,6 +37,11 @@ export interface SupabaseStoreSettings {
   address?: string;
   cover_image_url?: string;
   logo_url?: string;
+  hawl_start_hijri?: string;
+  hawl_start_date?: string;
+  nisab_type?: 'gold' | 'silver';
+  gold_price?: number;
+  silver_price?: number;
   updated_at?: string | number;
 }
 export const SUPABASE_AUTO_SYNC_INTERVAL_MS = 30_000;
@@ -1205,6 +1210,26 @@ export async function fetchStoreSettingsFromSupabase(_options?: {
       address: String(row.address ?? row.storeAddress ?? '').trim(),
       cover_image_url: String(row.cover_image_url ?? row.coverImageUrl ?? row.website_image ?? row.websiteImage ?? '').trim(),
       logo_url: String(row.logo_url ?? row.logoUrl ?? row.store_logo ?? row.storeLogo ?? '').trim(),
+      hawl_start_hijri: String(
+        row.hawl_start_hijri ?? row.zakat_hawl_start_hijri ?? row.hawlStartHijri ?? ''
+      ).trim(),
+      hawl_start_date: String(
+        row.hawl_start_date ?? row.zakat_hawl_start_date ?? row.hawlStartDate ?? ''
+      ).trim(),
+      nisab_type:
+        row.nisab_type === 'silver' || row.zakat_nisab_type === 'silver'
+          ? 'silver'
+          : row.nisab_type === 'gold' || row.zakat_nisab_type === 'gold'
+          ? 'gold'
+          : undefined,
+      gold_price:
+        row.gold_price !== undefined && row.gold_price !== null && Number.isFinite(Number(row.gold_price))
+          ? Math.max(0, Number(row.gold_price))
+          : undefined,
+      silver_price:
+        row.silver_price !== undefined && row.silver_price !== null && Number.isFinite(Number(row.silver_price))
+          ? Math.max(0, Number(row.silver_price))
+          : undefined,
       updated_at: (row.updated_at ?? row.updatedAt) as string | number | undefined
     };
 
@@ -1248,42 +1273,42 @@ async function resolveCloudinaryStorePhoto(
  */
 export async function pushStoreSettingsToSupabase(
   settingsInput: Partial<StoreSettings>
-): Promise<{ success: boolean; error?: string; settings?: SupabaseStoreSettings }> {
+): Promise<{
+  success: boolean;
+  error?: string;
+  settings?: SupabaseStoreSettings;
+  hawlColumnSupported?: boolean;
+}> {
   const { url, key } = getSupabaseConfig();
   if (!url || !key) {
     return { success: false, error: 'إعدادات Supabase غير مكتملة' };
   }
 
+  const hasCoverField =
+    settingsInput.cover_image_url !== undefined || settingsInput.websiteImage !== undefined;
+  const hasLogoField =
+    settingsInput.logo_url !== undefined || settingsInput.storeLogo !== undefined;
+  const hasStoreNameField = settingsInput.storeName !== undefined;
+  const hasPhoneField =
+    settingsInput.phone !== undefined || settingsInput.whatsappBusinessPhone !== undefined;
+  const hasAddressField = settingsInput.address !== undefined;
+  const hasHawlHijriField = settingsInput.zakatHawlStartHijri !== undefined;
+  const hasHawlDateField = settingsInput.zakatHawlStartDate !== undefined;
+  const hasNisabTypeField = settingsInput.zakatNisabType !== undefined;
+  const hasGoldPriceField = settingsInput.goldPricePerGram !== undefined;
+  const hasSilverPriceField = settingsInput.silverPricePerGram !== undefined;
+
   const rawCover = settingsInput.cover_image_url || settingsInput.websiteImage || '';
   const rawLogo = settingsInput.logo_url || settingsInput.storeLogo || '';
 
   const [coverUrl, logoUrl] = await Promise.all([
-    resolveCloudinaryStorePhoto(rawCover, 'cover'),
-    resolveCloudinaryStorePhoto(rawLogo, 'logo')
+    hasCoverField ? resolveCloudinaryStorePhoto(rawCover, 'cover') : Promise.resolve(''),
+    hasLogoField ? resolveCloudinaryStorePhoto(rawLogo, 'logo') : Promise.resolve('')
   ]);
-
-  const storeName = String(settingsInput.storeName || '').trim();
-  const phone = String(settingsInput.phone || settingsInput.whatsappBusinessPhone || '').trim();
-  const address = String(settingsInput.address || '').trim();
-
-  const baseRow: Record<string, string> = {
-    store_name: storeName,
-    phone,
-    address,
-    cover_image_url: coverUrl || (rawCover.startsWith('https://') ? rawCover : ''),
-    logo_url: logoUrl || (rawLogo.startsWith('https://') ? rawLogo : '')
-  };
 
   const disallowedCols = new Set<string>();
 
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const payloadRow: Record<string, string> = {};
-    for (const [k, v] of Object.entries(baseRow)) {
-      if (!disallowedCols.has(k)) {
-        payloadRow[k] = v;
-      }
-    }
-
+  for (let attempt = 0; attempt < 12; attempt++) {
     try {
       const getRes = await fetch(
         `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}?select=*&limit=1&_t=${Date.now()}`,
@@ -1303,6 +1328,53 @@ export async function pushStoreSettingsToSupabase(
         const existingData = await getRes.json().catch(() => null);
         if (Array.isArray(existingData) && existingData.length > 0) {
           existingRow = existingData[0];
+        }
+      }
+
+      const resolvedStoreName = hasStoreNameField
+        ? String(settingsInput.storeName || '').trim()
+        : String(existingRow?.store_name || 'Kadi POS').trim() || 'Kadi POS';
+      const resolvedPhone = hasPhoneField
+        ? String(settingsInput.phone || settingsInput.whatsappBusinessPhone || '').trim()
+        : String(existingRow?.phone || '').trim();
+      const resolvedAddress = hasAddressField
+        ? String(settingsInput.address || '').trim()
+        : String(existingRow?.address || '').trim();
+      const resolvedCover = hasCoverField
+        ? coverUrl || (rawCover.startsWith('https://') ? rawCover : '')
+        : String(existingRow?.cover_image_url || '').trim();
+      const resolvedLogo = hasLogoField
+        ? logoUrl || (rawLogo.startsWith('https://') ? rawLogo : '')
+        : String(existingRow?.logo_url || '').trim();
+
+      const baseRow: Record<string, string | number> = {
+        store_name: resolvedStoreName,
+        phone: resolvedPhone,
+        address: resolvedAddress,
+        cover_image_url: resolvedCover,
+        logo_url: resolvedLogo
+      };
+
+      if (hasHawlHijriField) {
+        baseRow.hawl_start_hijri = String(settingsInput.zakatHawlStartHijri || '').trim();
+      }
+      if (hasHawlDateField) {
+        baseRow.hawl_start_date = String(settingsInput.zakatHawlStartDate || '').trim();
+      }
+      if (hasNisabTypeField) {
+        baseRow.nisab_type = settingsInput.zakatNisabType === 'silver' ? 'silver' : 'gold';
+      }
+      if (hasGoldPriceField) {
+        baseRow.gold_price = Math.max(0, Number(settingsInput.goldPricePerGram) || 0);
+      }
+      if (hasSilverPriceField) {
+        baseRow.silver_price = Math.max(0, Number(settingsInput.silverPricePerGram) || 0);
+      }
+
+      const payloadRow: Record<string, string | number> = {};
+      for (const [k, v] of Object.entries(baseRow)) {
+        if (!disallowedCols.has(k)) {
+          payloadRow[k] = v;
         }
       }
 
@@ -1338,14 +1410,32 @@ export async function pushStoreSettingsToSupabase(
       }
 
       if (saveRes.ok) {
+        const hawlColumnSupported =
+          !disallowedCols.has('hawl_start_hijri') && !disallowedCols.has('hawl_start_date');
         return {
           success: true,
+          hawlColumnSupported,
           settings: {
-            store_name: payloadRow.store_name,
-            phone: payloadRow.phone,
-            address: payloadRow.address,
-            cover_image_url: payloadRow.cover_image_url,
-            logo_url: payloadRow.logo_url
+            store_name: String(payloadRow.store_name ?? ''),
+            phone: String(payloadRow.phone ?? ''),
+            address: String(payloadRow.address ?? ''),
+            cover_image_url: String(payloadRow.cover_image_url ?? ''),
+            logo_url: String(payloadRow.logo_url ?? ''),
+            ...(payloadRow.hawl_start_hijri !== undefined
+              ? { hawl_start_hijri: String(payloadRow.hawl_start_hijri) }
+              : {}),
+            ...(payloadRow.hawl_start_date !== undefined
+              ? { hawl_start_date: String(payloadRow.hawl_start_date) }
+              : {}),
+            ...(payloadRow.nisab_type !== undefined
+              ? { nisab_type: payloadRow.nisab_type === 'silver' ? 'silver' : 'gold' }
+              : {}),
+            ...(payloadRow.gold_price !== undefined
+              ? { gold_price: Number(payloadRow.gold_price) }
+              : {}),
+            ...(payloadRow.silver_price !== undefined
+              ? { silver_price: Number(payloadRow.silver_price) }
+              : {})
           }
         };
       }
@@ -1369,6 +1459,48 @@ export async function pushStoreSettingsToSupabase(
   }
 
   return { success: false, error: 'تعذر مطابقة أعمدة store_settings في Supabase' };
+}
+
+export async function pushZakatHawlStartToSupabase(params: {
+  hawlStartHijri: string;
+  hawlStartDate: string;
+  fallbackStoreSettings?: Partial<StoreSettings>;
+}): Promise<{
+  success: boolean;
+  persistedInSupabase: boolean;
+  error?: string;
+}> {
+  const res = await pushStoreSettingsToSupabase({
+    ...(params.fallbackStoreSettings || {}),
+    zakatHawlStartHijri: params.hawlStartHijri,
+    zakatHawlStartDate: params.hawlStartDate
+  });
+  return {
+    success: res.success,
+    persistedInSupabase: Boolean(res.success && res.hawlColumnSupported !== false),
+    error: res.error
+  };
+}
+
+export async function pushZakatNisabToSupabase(params: {
+  nisabType: 'gold' | 'silver';
+  goldPrice: number;
+  silverPrice: number;
+  fallbackStoreSettings?: Partial<StoreSettings>;
+}): Promise<{
+  success: boolean;
+  error?: string;
+}> {
+  const res = await pushStoreSettingsToSupabase({
+    ...(params.fallbackStoreSettings || {}),
+    zakatNisabType: params.nisabType,
+    goldPricePerGram: Math.max(0, Number(params.goldPrice) || 0),
+    silverPricePerGram: Math.max(0, Number(params.silverPrice) || 0)
+  });
+  return {
+    success: res.success,
+    error: res.error
+  };
 }
 
 export async function syncProductsWithSupabase(params: {

@@ -1320,7 +1320,9 @@ export const AlertsView: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <Scale className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   <h2 className="text-sm font-black text-slate-900 dark:text-white">
-                    {isAr ? 'متابعة زكاة التجارة (نصاب 85 جم ذهب)' : 'Zakat Tracker (85g Gold Nisab)'}
+                    {isAr
+                      ? `متابعة زكاة التجارة (نصاب ${zakatSummary.nisabGrams} جم ${zakatSummary.nisabType === 'silver' ? 'فضة' : 'ذهب'})`
+                      : `Zakat Tracker (${zakatSummary.nisabGrams}g ${zakatSummary.nisabType === 'silver' ? 'Silver' : 'Gold'} Nisab)`}
                   </h2>
                 </div>
                 <span className="font-mono text-xs font-black text-amber-600 dark:text-amber-400 tabular-nums">
@@ -1331,13 +1333,17 @@ export const AlertsView: React.FC = () => {
               <div className="p-4 sm:p-5 space-y-3 text-xs flex-1 flex flex-col justify-between">
                 <div className="space-y-3">
                   <div className="font-black text-slate-900 dark:text-white">
-                    {zakatSummary.hasReachedNisab
+                    {zakatSummary.isZakatDueNow
                       ? isAr
-                        ? '✅ تم تجاوز نصاب 85 جم ذهب — الزكاة واجبة'
-                        : '✅ 85g Gold Nisab Exceeded'
+                        ? `✅ اكتمل الحول وتم تجاوز نصاب ${zakatSummary.nisabGrams} جم ${zakatSummary.nisabType === 'silver' ? 'فضة' : 'ذهب'} — الزكاة واجبة`
+                        : `✅ Hawl Complete & ${zakatSummary.nisabGrams}g ${zakatSummary.nisabType === 'silver' ? 'Silver' : 'Gold'} Nisab Exceeded`
+                      : zakatSummary.hasReachedNisab
+                      ? isAr
+                        ? `⏳ تجاوز النصاب، بانتظار اكتمال الحول (${zakatSummary.hawl?.statusTextAr || ''})`
+                        : `⏳ Nisab Reached, Awaiting Hawl (${zakatSummary.hawl?.statusTextEn || ''})`
                       : isAr
-                      ? '⏳ لم يبلغ الوعاء النصاب بعد'
-                      : '⏳ Below 85g Gold Nisab'}
+                      ? `⏳ لم يبلغ الوعاء نصاب ${zakatSummary.nisabGrams} جرام بعد`
+                      : `⏳ Below ${zakatSummary.nisabGrams}g Nisab`}
                   </div>
 
                   <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
@@ -1358,7 +1364,9 @@ export const AlertsView: React.FC = () => {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-500 dark:text-slate-400">
-                        {isAr ? 'النصاب (85g ذهب):' : 'Nisab (85g):'}
+                        {isAr
+                          ? `النصاب (${zakatSummary.nisabGrams}g ${zakatSummary.nisabType === 'silver' ? 'فضة' : 'ذهب'}):`
+                          : `Nisab (${zakatSummary.nisabGrams}g):`}
                       </span>
                       <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
                         {zakatSummary.nisabValue.toFixed(2)} {currencySymbol}
@@ -1368,8 +1376,18 @@ export const AlertsView: React.FC = () => {
                       <span className="font-bold text-slate-700 dark:text-slate-200">
                         {isAr ? 'الزكاة الواجبة (2.5%):' : 'Auto Zakat (2.5%):'}
                       </span>
-                      <span className="font-mono font-black text-base text-emerald-600 dark:text-emerald-400">
-                        {zakatSummary.zakatDue.toFixed(2)} {currencySymbol}
+                      <span
+                        className={`font-mono font-black text-base ${
+                          zakatSummary.isZakatDueNow
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {zakatSummary.isZakatDueNow
+                          ? `${zakatSummary.zakatDue.toFixed(2)} ${currencySymbol}`
+                          : isAr
+                          ? 'غير مستحقة حالياً'
+                          : 'Not Due'}
                       </span>
                     </div>
                   </div>

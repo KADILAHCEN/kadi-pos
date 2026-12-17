@@ -70,6 +70,7 @@ import {
 import {
   DEFAULT_SUPABASE_ANON_KEY,
   DEFAULT_SUPABASE_URL,
+  fetchStoreSettingsFromSupabase,
   formatSupabaseSyncError,
   getSupabaseClient,
   isSupabaseAutoSyncEnabled,
@@ -77,11 +78,19 @@ import {
   mapProductToSupabaseRow,
   mapSupabaseRowToProduct,
   mergeLocalAndSupabaseProducts,
+  pushZakatHawlStartToSupabase,
+  pushZakatNisabToSupabase,
   resetSupabaseSyncStateForTests,
   setSupabaseAutoSyncEnabled,
   SUPABASE_AUTO_SYNC_INTERVAL_MS,
   SUPABASE_PRODUCTS_TABLE
 } from '../supabaseSync';
+import {
+  calculateHawlStatus,
+  HIJRI_HAWL_DAYS,
+  parseHijriDateInput
+} from '../hijriHawl';
+import { calculateTradeZakatSummary } from '../zakat';
 import {
   isLegacyDefaultDemoProduct,
   isProductDeletedByTombstones,
@@ -3490,6 +3499,238 @@ describe('Image Processing Standards (JPG, JPEG, PNG, WEBP, HEIC, AVIF -> 800x80
     expect(uploadedFallback.displayUrl).toBeTruthy();
   });
 });
+
+describe('Hijri Hawl Tracking (+354 days) & 2.5% Zakat Gating', () => {
+  it('parses Arabic Hijri date "01 رجب 1447", computes end date = start + 354 days, and shows remaining vs complete status', () => {
+    const parsed = parseHijriDateInput('01 رجب 1447');
+    expect(parsed).toEqual({ day: 1, month: 7, year: 1447 });
+
+    // 1 Rajab 1447 == 2025-12-21 UTC; +354 days == 2026-12-10 UTC
+    const inProgress = calculateHawlStatus({
+      startHijri: '01 رجب 1447',
+      referenceDate: new Date('2026-08-12T12:00:00Z') // 234 days after 2025-12-21 => 120 remaining
+    });
+    expect(inProgress.startHijriFormatted).toBe('01 رجب 1447');
+    expect(inProgress.startGregorianIso).toBe('2025-12-21');
+    expect(inProgress.endGregorianIso).toBe('2026-12-10');
+    expect(inProgress.totalDays).toBe(HIJRI_HAWL_DAYS);
+    expect(inProgress.elapsedDays).toBe(234);
+    expect(inProgress.remainingDays).toBe(120);
+    expect(inProgress.progressPct).toBeCloseTo(66.1, 1);
+    expect(inProgress.isHawlComplete).toBe(false);
+    expect(inProgress.statusTextAr).toBe('باقي 120 يوم');
+
+    const completed = calculateHawlStatus({
+      startHijri: '01 رجب 1447',
+      referenceDate: new Date('2026-12-17T12:00:00Z')
+    });
+    expect(completed.isHawlComplete).toBe(true);
+    expect(completed.remainingDays).toBe(0);
+    expect(completed.progressPct).toBe(100);
+    expect(completed.statusTextAr).toBe('الحول اكتمل');
+  });
+
+  it('requires BOTH Hawl completion AND Nisab reached before calculating 2.5% Zakat due', () => {
+    const products: Product[] = [
+      makeProduct({ id: 'p-z', name: 'بضاعة', costPrice: 1000, price: 1200, stock: 100 }) // 100,000 MAD stock
+    ];
+    const baseSettings = {
+      storeName: 'متجر',
+      taxRate: 0,
+      currency: 'MAD',
+      currencySymbol: 'د.م',
+      language: 'ar',
+      goldPricePerGram: 800, // Nisab = 85 * 800 = 68,000
+      zakatCashOnHand: 0,
+      zakatPayableDebts: 0,
+      zakatHawlStartHijri: '01 رجب 1447'
+    } as StoreSettings;
+
+    // 1) Nisab exceeded (100,000 >= 68,000), but Hawl incomplete (120 days left) => zakatDue must be 0
+    const pendingHawl = calculateTradeZakatSummary(
+      products,
+      [],
+      baseSettings,
+      new Date('2026-08-12T12:00:00Z')
+    );
+    expect(pendingHawl.hasReachedNisab).toBe(true);
+    expect(pendingHawl.isHawlComplete).toBe(false);
+    expect(pendingHawl.isZakatDueNow).toBe(false);
+    expect(pendingHawl.zakatDue).toBe(0);
+
+    // 2) Hawl complete, but below Nisab => zakatDue must be 0
+    const belowNisab = calculateTradeZakatSummary(
+      [makeProduct({ id: 'p-low', name: 'بضاعة قليلة', costPrice: 100, price: 120, stock: 10 })],
+      [],
+      baseSettings,
+      new Date('2026-12-17T12:00:00Z')
+    );
+    expect(belowNisab.hasReachedNisab).toBe(false);
+    expect(belowNisab.isHawlComplete).toBe(true);
+    expect(belowNisab.isZakatDueNow).toBe(false);
+    expect(belowNisab.zakatDue).toBe(0);
+
+    // 3) BOTH Hawl complete AND Nisab exceeded => 2.5% of 100,000 = 2,500
+    const dueNow = calculateTradeZakatSummary(
+      products,
+      [],
+      baseSettings,
+      new Date('2026-12-17T12:00:00Z')
+    );
+    expect(dueNow.hasReachedNisab).toBe(true);
+    expect(dueNow.isHawlComplete).toBe(true);
+    expect(dueNow.isZakatDueNow).toBe(true);
+    expect(dueNow.zakatDue).toBe(2500);
+  });
+
+  it('saves and fetches hawl_start_hijri and hawl_start_date in Supabase store_settings without clearing store fields', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('/rest/v1/store_settings') && method === 'GET') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 1,
+              store_name: 'متجر القادري',
+              phone: '0612345678',
+              address: 'الرباط',
+              cover_image_url: 'https://cdn.example/cover.jpg',
+              logo_url: 'https://cdn.example/logo.jpg',
+              hawl_start_hijri: '01 رجب 1447',
+              hawl_start_date: '2025-12-21'
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/store_settings') && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body || '{}'));
+        expect(body.store_name).toBe('متجر القادري');
+        expect(body.hawl_start_hijri).toBe('01 رجب 1447');
+        expect(body.hawl_start_date).toBe('2025-12-21');
+        return new Response(JSON.stringify([body]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const pushRes = await pushZakatHawlStartToSupabase({
+        hawlStartHijri: '01 رجب 1447',
+        hawlStartDate: '2025-12-21'
+      });
+      expect(pushRes.success).toBe(true);
+      expect(pushRes.persistedInSupabase).toBe(true);
+
+      const fetched = await fetchStoreSettingsFromSupabase({ noCache: true });
+      expect(fetched.success).toBe(true);
+      expect(fetched.settings?.hawl_start_hijri).toBe('01 رجب 1447');
+      expect(fetched.settings?.hawl_start_date).toBe('2025-12-21');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('switches Nisab dynamically between Gold (85g) and Silver (595g) and stores both prices in Supabase', async () => {
+    const products: Product[] = [
+      makeProduct({ id: 'p-metal', name: 'سلعة', costPrice: 100, price: 120, stock: 100 }) // 10,000 MAD stock
+    ];
+
+    const goldSettings = {
+      storeName: 'متجر',
+      taxRate: 0,
+      currency: 'MAD',
+      currencySymbol: 'د.م',
+      language: 'ar',
+      zakatNisabType: 'gold',
+      goldPricePerGram: 800, // 85 * 800 = 68,000 (above 10,000)
+      silverPricePerGram: 12, // 595 * 12 = 7,140 (below 10,000)
+      zakatCashOnHand: 0,
+      zakatPayableDebts: 0,
+      zakatHawlStartHijri: '01 رجب 1447'
+    } as StoreSettings;
+
+    const goldSummary = calculateTradeZakatSummary(
+      products,
+      [],
+      goldSettings,
+      new Date('2026-12-17T12:00:00Z')
+    );
+    expect(goldSummary.nisabType).toBe('gold');
+    expect(goldSummary.nisabGrams).toBe(85);
+    expect(goldSummary.nisabValue).toBe(68000);
+    expect(goldSummary.hasReachedNisab).toBe(false);
+    expect(goldSummary.zakatDue).toBe(0);
+
+    const silverSummary = calculateTradeZakatSummary(
+      products,
+      [],
+      { ...goldSettings, zakatNisabType: 'silver' },
+      new Date('2026-12-17T12:00:00Z')
+    );
+    expect(silverSummary.nisabType).toBe('silver');
+    expect(silverSummary.nisabGrams).toBe(595);
+    expect(silverSummary.nisabValue).toBe(7140);
+    expect(silverSummary.goldPricePerGram).toBe(800);
+    expect(silverSummary.silverPricePerGram).toBe(12);
+    expect(silverSummary.hasReachedNisab).toBe(true);
+    expect(silverSummary.isZakatDueNow).toBe(true);
+    expect(silverSummary.zakatDue).toBe(250);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('/rest/v1/store_settings') && method === 'GET') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 1,
+              store_name: 'متجر القادري',
+              nisab_type: 'silver',
+              gold_price: 800,
+              silver_price: 12
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/store_settings') && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body || '{}'));
+        expect(body.nisab_type).toBe('silver');
+        expect(body.gold_price).toBe(800);
+        expect(body.silver_price).toBe(12);
+        return new Response(JSON.stringify([body]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const res = await pushZakatNisabToSupabase({
+        nisabType: 'silver',
+        goldPrice: 800,
+        silverPrice: 12
+      });
+      expect(res.success).toBe(true);
+
+      const fetched = await fetchStoreSettingsFromSupabase({ noCache: true });
+      expect(fetched.success).toBe(true);
+      expect(fetched.settings?.nisab_type).toBe('silver');
+      expect(fetched.settings?.gold_price).toBe(800);
+      expect(fetched.settings?.silver_price).toBe(12);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 
 
 

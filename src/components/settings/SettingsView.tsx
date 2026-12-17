@@ -75,6 +75,8 @@ import { ConnectedDevicesSection } from './ConnectedDevicesSection';
 import { ClearAllInvoicesModal } from '../orders/ClearAllInvoicesModal';
 import { InvoicesTrashModal } from '../orders/InvoicesTrashModal';
 import { checkPinRateLimit } from '../../utils/pinSecurity';
+import { HijriHawlCard } from './HijriHawlCard';
+import { pushZakatNisabToSupabase } from '../../utils/supabaseSync';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -447,15 +449,64 @@ export const SettingsView: React.FC = () => {
     settings.managerPin
   ]);
 
-  // Zakat al-Tijarah & 85g Gold Nisab Settings
+  // Zakat al-Tijarah & 85g Gold / 595g Silver Nisab Settings
+  const [zakatNisabType, setZakatNisabType] = useState<'gold' | 'silver'>(
+    settings.zakatNisabType === 'silver' ? 'silver' : 'gold'
+  );
   const [goldPricePerGram, setGoldPricePerGram] = useState<number>(settings.goldPricePerGram ?? 750);
+  const [silverPricePerGram, setSilverPricePerGram] = useState<number>(
+    settings.silverPricePerGram ?? 12
+  );
   const [zakatCashOnHand, setZakatCashOnHand] = useState<number>(settings.zakatCashOnHand ?? 5000);
   const [zakatPayableDebts, setZakatPayableDebts] = useState<number>(settings.zakatPayableDebts ?? 0);
+  const zakatSupabaseTimerRef = React.useRef<number | null>(null);
 
-  const dynamicNisabValue = Math.max(0, (goldPricePerGram || 0) * 85);
+  useEffect(() => {
+    setZakatNisabType(settings.zakatNisabType === 'silver' ? 'silver' : 'gold');
+    if (settings.goldPricePerGram !== undefined) setGoldPricePerGram(settings.goldPricePerGram);
+    if (settings.silverPricePerGram !== undefined) setSilverPricePerGram(settings.silverPricePerGram);
+  }, [settings.zakatNisabType, settings.goldPricePerGram, settings.silverPricePerGram]);
+
+  const scheduleZakatSupabaseSync = (next: {
+    nisabType: 'gold' | 'silver';
+    goldPrice: number;
+    silverPrice: number;
+  }) => {
+    if (zakatSupabaseTimerRef.current) {
+      window.clearTimeout(zakatSupabaseTimerRef.current);
+    }
+    zakatSupabaseTimerRef.current = window.setTimeout(() => {
+      void pushZakatNisabToSupabase({
+        nisabType: next.nisabType,
+        goldPrice: next.goldPrice,
+        silverPrice: next.silverPrice,
+        fallbackStoreSettings: settings
+      });
+    }, 350);
+  };
+
+  const handleToggleNisabType = (nextType: 'gold' | 'silver') => {
+    setZakatNisabType(nextType);
+    updateSettings({
+      zakatNisabType: nextType,
+      goldPricePerGram: Math.max(0, Number(goldPricePerGram) || 0),
+      silverPricePerGram: Math.max(0, Number(silverPricePerGram) || 0)
+    });
+    scheduleZakatSupabaseSync({
+      nisabType: nextType,
+      goldPrice: Math.max(0, Number(goldPricePerGram) || 0),
+      silverPrice: Math.max(0, Number(silverPricePerGram) || 0)
+    });
+  };
+
+  const activeNisabGrams = zakatNisabType === 'silver' ? 595 : 85;
+  const activeMetalPricePerGram = zakatNisabType === 'silver' ? silverPricePerGram : goldPricePerGram;
+  const dynamicNisabValue = Math.max(0, (activeMetalPricePerGram || 0) * activeNisabGrams);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    const safeGold = Math.max(0, Number(goldPricePerGram) || 0);
+    const safeSilver = Math.max(0, Number(silverPricePerGram) || 0);
     updateSettings({
       storeName,
       storeLogo,
@@ -491,11 +542,20 @@ export const SettingsView: React.FC = () => {
       printerConnectionType,
       autoPrintOnCheckout,
       managerPin: managerPin.trim() || '1234',
-      goldPricePerGram: Math.max(0, Number(goldPricePerGram) || 0),
+      zakatNisabType,
+      goldPricePerGram: safeGold,
+      silverPricePerGram: safeSilver,
       zakatCashOnHand: Math.max(0, Number(zakatCashOnHand) || 0),
       zakatPayableDebts: Math.max(0, Number(zakatPayableDebts) || 0),
       whatsappBusinessPhone: whatsappBusinessPhone.trim(),
       publicAppUrl: publicAppUrl.trim() || OFFICIAL_APP_URL
+    });
+
+    void pushZakatNisabToSupabase({
+      nisabType: zakatNisabType,
+      goldPrice: safeGold,
+      silverPrice: safeSilver,
+      fallbackStoreSettings: settings
     });
 
     updateCpuSettings({
@@ -1883,41 +1943,100 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
-        {/* Zakat al-Tijarah & 85g Gold Nisab Settings (إعدادات زكاة التجارة وسعر جرام الذهب والنصاب) */}
+        {/* Zakat al-Tijarah & 85g Gold / 595g Silver Nisab Settings (إعدادات زكاة التجارة والنصاب) */}
         <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 shadow-xs space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-2">
               <Scale className="w-4 h-4 text-amber-500" />
-              <span>{isAr ? 'إعدادات زكاة التجارة ونصاب الذهب (85 جرام)' : 'Trade Zakat & 85g Gold Nisab Settings'}</span>
+              <span>
+                {zakatNisabType === 'silver'
+                  ? (isAr ? 'إعدادات زكاة التجارة ونصاب الفضة (595 جرام)' : 'Trade Zakat & 595g Silver Nisab Settings')
+                  : (isAr ? 'إعدادات زكاة التجارة ونصاب الذهب (85 جرام)' : 'Trade Zakat & 85g Gold Nisab Settings')}
+              </span>
             </h3>
-            <span className="px-3 py-1 rounded-full text-xs font-black bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800 tabular-nums">
-              {isAr ? 'النصاب الحالي:' : 'Current Nisab:'} {dynamicNisabValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currencySymbol}
-            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Compact [ الذهب | الفضة ] Toggle (الذهب في اليسار والفضة في اليمين) */}
+              <div
+                dir="ltr"
+                role="group"
+                aria-label={isAr ? 'نوع النصاب: الذهب أو الفضة' : 'Nisab Type: Gold or Silver'}
+                className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-amber-200/80 dark:border-amber-800/70"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleToggleNisabType('gold')}
+                  className={`px-3 py-1 rounded-lg text-xs font-extrabold transition-colors ${
+                    zakatNisabType === 'gold'
+                      ? 'bg-amber-500 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {isAr ? 'الذهب' : 'Gold'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleNisabType('silver')}
+                  className={`px-3 py-1 rounded-lg text-xs font-extrabold transition-colors ${
+                    zakatNisabType === 'silver'
+                      ? 'bg-amber-500 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {isAr ? 'الفضة' : 'Silver'}
+                </button>
+              </div>
+
+              <span className="px-3 py-1 rounded-full text-xs font-black bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800 tabular-nums">
+                {isAr ? 'النصاب الحالي:' : 'Current Nisab:'} {dynamicNisabValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currencySymbol}
+              </span>
+            </div>
           </div>
 
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            {isAr
-              ? 'حدّث سعر جرام الذهب (عيار 24) وفق السعر الجاري في السوق ليتم احتساب قيمة النصاب الشرعي لزكاة عروض التجارة (85 جرام × سعر الجرام) تلقائياً في التقارير.'
-              : 'Update the current price per gram of 24K gold so the 85g Nisab threshold for trade Zakat updates dynamically in Analytics.'}
+            {zakatNisabType === 'silver'
+              ? (isAr
+                  ? 'حدّث سعر غرام الفضة وفق السعر الجاري في السوق ليتم احتساب قيمة النصاب الشرعي لزكاة عروض التجارة (595 جرام × سعر الفضة) تلقائياً في التقارير.'
+                  : 'Update the current price per gram of silver so the 595g Nisab threshold for trade Zakat updates dynamically in Analytics.')
+              : (isAr
+                  ? 'حدّث سعر غرام الذهب (عيار 24) وفق السعر الجاري في السوق ليتم احتساب قيمة النصاب الشرعي لزكاة عروض التجارة (85 جرام × سعر الذهب) تلقائياً في التقارير.'
+                  : 'Update the current price per gram of 24K gold so the 85g Nisab threshold for trade Zakat updates dynamically in Analytics.')}
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* Current Gold Price per Gram */}
+            {/* Single Active Metal Price per Gram (Gold OR Silver — keeps both stored in background) */}
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                {isAr ? `سعر جرام الذهب الحالي (${currencySymbol} / جم) *` : `Gold Price per Gram (${currencySymbol}/g) *`}
+                {zakatNisabType === 'silver'
+                  ? (isAr ? `سعر غرام الفضة (${currencySymbol} / جم) *` : `Silver Price per Gram (${currencySymbol}/g) *`)
+                  : (isAr ? `سعر غرام الذهب (${currencySymbol} / جم) *` : `Gold Price per Gram (${currencySymbol}/g) *`)}
               </label>
               <div className="relative">
                 <input
                   type="number"
                   step="any"
                   min="0"
-                  value={goldPricePerGram === 0 ? '' : goldPricePerGram}
-                  placeholder="750"
+                  value={activeMetalPricePerGram === 0 ? '' : activeMetalPricePerGram}
+                  placeholder={zakatNisabType === 'silver' ? '12' : '750'}
                   onChange={(e) => {
                     const val = e.target.value === '' ? 0 : Math.max(0, parseFloat(e.target.value) || 0);
-                    setGoldPricePerGram(val);
-                    updateSettings({ goldPricePerGram: val });
+                    if (zakatNisabType === 'silver') {
+                      setSilverPricePerGram(val);
+                      updateSettings({ zakatNisabType: 'silver', silverPricePerGram: val });
+                      scheduleZakatSupabaseSync({
+                        nisabType: 'silver',
+                        goldPrice: goldPricePerGram,
+                        silverPrice: val
+                      });
+                    } else {
+                      setGoldPricePerGram(val);
+                      updateSettings({ zakatNisabType: 'gold', goldPricePerGram: val });
+                      scheduleZakatSupabaseSync({
+                        nisabType: 'gold',
+                        goldPrice: val,
+                        silverPrice: silverPricePerGram
+                      });
+                    }
                   }}
                   className="w-full px-3.5 py-2.5 text-sm font-mono font-black bg-amber-50/50 dark:bg-amber-950/20 border border-amber-300 dark:border-amber-800 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:border-amber-500 tabular-nums"
                 />
@@ -1926,7 +2045,9 @@ export const SettingsView: React.FC = () => {
                 </span>
               </div>
               <div className="text-[10px] text-slate-400 mt-1">
-                {isAr ? 'يتحدث النصاب (85 جم) مباشرة عند التعديل' : 'Updates 85g Nisab immediately'}
+                {zakatNisabType === 'silver'
+                  ? (isAr ? 'يتحدث النصاب (595 جم) مباشرة عند التعديل' : 'Updates 595g Nisab immediately')
+                  : (isAr ? 'يتحدث النصاب (85 جم) مباشرة عند التعديل' : 'Updates 85g Nisab immediately')}
               </div>
             </div>
 
@@ -1988,7 +2109,7 @@ export const SettingsView: React.FC = () => {
                   {isAr ? 'معادلة النصاب الشرعي لزكاة التجارة:' : 'Dynamic Trade Zakat Nisab Formula:'}
                 </div>
                 <div className="text-[11px] font-mono font-bold text-amber-800 dark:text-amber-300 mt-0.5 tabular-nums">
-                  85 g × {Number(goldPricePerGram || 0).toFixed(2)} {currencySymbol} ={' '}
+                  {activeNisabGrams} g × {Number(activeMetalPricePerGram || 0).toFixed(2)} {currencySymbol} ={' '}
                   <span className="text-sm font-black underline">
                     {dynamicNisabValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currencySymbol}
                   </span>
@@ -2001,23 +2122,34 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
 
-          {/* Live Automatic Zakat Calculation When Nisab Exceeded */}
+          {/* Middle Card: Hijri Hawl Tracking (الحول الهجري) */}
+          <HijriHawlCard
+            settings={settings}
+            updateSettings={updateSettings}
+            language={language}
+          />
+
+          {/* Live Automatic Zakat Calculation When BOTH Hawl Completed AND Nisab Exceeded */}
           <div
             className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-              zakatSummary.hasReachedNisab
+              zakatSummary.isZakatDueNow
                 ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800'
                 : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
             }`}
           >
             <div className="space-y-1">
               <div className="text-xs font-black text-slate-900 dark:text-white">
-                {zakatSummary.hasReachedNisab
+                {zakatSummary.isZakatDueNow
                   ? (isAr
-                      ? '✅ الحساب الآلي: الوعاء الزكوي تجاوز النصاب — الزكاة المستحقة (2.5%)'
-                      : '✅ Auto Calculation: Nisab Exceeded — Zakat Due (2.5%)')
+                      ? '✅ الحساب الآلي: اكتمل الحول وتجاوز الوعاء النصاب — الزكاة المستحقة (2.5%)'
+                      : '✅ Auto Calculation: Hawl Complete & Nisab Exceeded — Zakat Due (2.5%)')
+                  : zakatSummary.hasReachedNisab
+                  ? (isAr
+                      ? `⏳ الوعاء تجاوز النصاب، بانتظار اكتمال الحول الهجري (${zakatSummary.hawl?.statusTextAr || ''})`
+                      : `⏳ Nisab Reached, Awaiting Hijri Hawl (${zakatSummary.hawl?.statusTextEn || ''})`)
                   : (isAr
-                      ? '⏳ الحساب الآلي: الوعاء الزكوي لم يبلغ نصاب 85 جرام بعد'
-                      : '⏳ Auto Calculation: Zakatable Base Below 85g Nisab')}
+                      ? `⏳ الحساب الآلي: الوعاء الزكوي لم يبلغ نصاب ${activeNisabGrams} جرام بعد`
+                      : `⏳ Auto Calculation: Zakatable Base Below ${activeNisabGrams}g Nisab`)}
               </div>
               <div className="text-[11px] text-slate-600 dark:text-slate-400 font-medium flex flex-wrap gap-2">
                 <span>
@@ -2046,23 +2178,28 @@ export const SettingsView: React.FC = () => {
               </div>
             </div>
 
-            <div className="text-end shrink-0">
-              <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                {isAr ? 'الزكاة الواجبة آلياً:' : 'Auto Zakat Due:'}
-              </div>
-              <div
-                className={`text-xl font-black font-mono tabular-nums ${
-                  zakatSummary.hasReachedNisab ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
-                }`}
-              >
-                {zakatSummary.zakatDue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currencySymbol}
-              </div>
-              {zakatSummary.hasReachedNisab && (
+            {zakatSummary.isZakatDueNow ? (
+              <div className="text-end shrink-0">
+                <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                  {isAr ? 'الزكاة الواجبة آلياً (2.5%):' : 'Auto Zakat Due (2.5%):'}
+                </div>
+                <div className="text-xl font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {zakatSummary.zakatDue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currencySymbol}
+                </div>
                 <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 font-mono">
                   +{zakatSummary.excessOverNisab.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {isAr ? 'فوق النصاب' : 'over Nisab'}
                 </div>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="text-end shrink-0">
+                <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                  {isAr ? 'حالة الزكاة:' : 'Zakat Status:'}
+                </div>
+                <div className="text-sm font-black text-slate-500 dark:text-slate-400">
+                  {isAr ? 'غير مستحقة حالياً' : 'Not Due Yet'}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

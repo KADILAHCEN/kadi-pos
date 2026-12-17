@@ -137,6 +137,7 @@ import {
   pushDeletedProductToSupabase,
   pushProductsBatchToSupabase,
   pushSingleProductToSupabase,
+  fetchStoreSettingsFromSupabase,
   setSupabaseAutoSyncEnabled,
   SUPABASE_AUTO_SYNC_INTERVAL_MS,
   syncProductsWithSupabase
@@ -11424,6 +11425,53 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       window.removeEventListener('online', handleReconnect);
     };
   }, [productsHydrated, syncSupabaseNow]);
+
+  // Hydrate Trade Zakat settings (Hijri Hawl + Nisab type + gold/silver prices) from Supabase `store_settings` on startup
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    let cancelled = false;
+    void fetchStoreSettingsFromSupabase({ noCache: true }).then((res) => {
+      if (cancelled || !res.success || !res.settings) return;
+      const remoteHijri = (res.settings.hawl_start_hijri || '').trim();
+      const remoteDate = (res.settings.hawl_start_date || '').trim();
+      const remoteNisabType = res.settings.nisab_type;
+      const remoteGoldPrice = res.settings.gold_price;
+      const remoteSilverPrice = res.settings.silver_price;
+      const remoteUpdatedMs = res.settings.updated_at ? Date.parse(String(res.settings.updated_at)) : 0;
+
+      setSettings((prev) => {
+        const localUpdatedMs = prev.updatedAt || 0;
+        const remoteIsNewer = Number.isFinite(remoteUpdatedMs) && remoteUpdatedMs > localUpdatedMs;
+        const patch: Partial<StoreSettings> = {};
+
+        if ((remoteHijri || remoteDate) && (!(prev.zakatHawlStartHijri && prev.zakatHawlStartDate) || remoteIsNewer)) {
+          if (remoteHijri && prev.zakatHawlStartHijri !== remoteHijri) patch.zakatHawlStartHijri = remoteHijri;
+          if (remoteDate && prev.zakatHawlStartDate !== remoteDate) patch.zakatHawlStartDate = remoteDate;
+        }
+        if (remoteNisabType && (!prev.updatedAt || remoteIsNewer)) {
+          if (prev.zakatNisabType !== remoteNisabType) patch.zakatNisabType = remoteNisabType;
+        }
+        if (remoteGoldPrice !== undefined && (!prev.updatedAt || remoteIsNewer)) {
+          if (prev.goldPricePerGram !== remoteGoldPrice) patch.goldPricePerGram = remoteGoldPrice;
+        }
+        if (remoteSilverPrice !== undefined && (!prev.updatedAt || remoteIsNewer)) {
+          if (prev.silverPricePerGram !== remoteSilverPrice) patch.silverPricePerGram = remoteSilverPrice;
+        }
+
+        if (Object.keys(patch).length === 0) {
+          return prev;
+        }
+
+        const merged: StoreSettings = { ...prev, ...patch };
+        safeLocalStorageSet('kadi_pos_settings_v3', JSON.stringify(merged));
+        return merged;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Quick debounced push when local catalog changes while online (only if Supabase auto-sync is enabled)
   useEffect(() => {

@@ -14,6 +14,8 @@ import {
   Info,
   TrendingUp
 } from 'lucide-react';
+import { HijriHawlCard } from '../settings/HijriHawlCard';
+import { pushZakatNisabToSupabase } from '../../utils/supabaseSync';
 
 export const ZakatCalculatorSection: React.FC = () => {
   const {
@@ -28,7 +30,11 @@ export const ZakatCalculatorSection: React.FC = () => {
   const isAr = language === 'ar';
 
   const {
+    nisabType = 'gold',
+    nisabGrams,
     goldPricePerGram,
+    silverPricePerGram = 12,
+    activeMetalPricePerGram = goldPricePerGram,
     nisabValue,
     valuationBasis,
     includeReceivables,
@@ -42,8 +48,28 @@ export const ZakatCalculatorSection: React.FC = () => {
     remainingToNisab,
     nisabProgressPct,
     zakatDue,
-    monthlyReserve
+    monthlyReserve,
+    hawl,
+    isHawlComplete,
+    isZakatDueNow
   } = zakatSummary;
+  const showZakatDue = Boolean(isZakatDueNow);
+  const isSilver = nisabType === 'silver';
+  const metalLabelAr = isSilver ? 'الفضة' : 'الذهب';
+  const metalLabelEn = isSilver ? 'Silver' : 'Gold';
+
+  const syncNisabToSupabase = (next: {
+    nisabType: 'gold' | 'silver';
+    goldPrice: number;
+    silverPrice: number;
+  }) => {
+    void pushZakatNisabToSupabase({
+      nisabType: next.nisabType,
+      goldPrice: next.goldPrice,
+      silverPrice: next.silverPrice,
+      fallbackStoreSettings: settings
+    });
+  };
 
   const fmt = (val: number) =>
     val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -62,7 +88,9 @@ export const ZakatCalculatorSection: React.FC = () => {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="font-black text-base text-slate-900 dark:text-white">
-                {isAr ? 'زكاة التجارة والحساب الآلي عند تجاوز النصاب (85g ذهب)' : 'Automatic Trade Zakat Calculator (85g Gold Nisab)'}
+                {isSilver
+                  ? (isAr ? 'زكاة التجارة والحساب الآلي — نصاب الفضة (595 جرام)' : 'Automatic Trade Zakat Calculator (595g Silver Nisab)')
+                  : (isAr ? 'زكاة التجارة والحساب الآلي — نصاب الذهب (85 جرام)' : 'Automatic Trade Zakat Calculator (85g Gold Nisab)')}
               </h3>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300/60 dark:border-amber-800">
                 {isAr ? 'حساب آلي · 2.5%' : 'Auto 2.5%'}
@@ -70,23 +98,69 @@ export const ZakatCalculatorSection: React.FC = () => {
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isAr
-                ? 'يحسب النظام تلقائياً الوعاء الزكوي (المخزون + كناش الكريدي + السيولة − ديون الموردين) ويستخرج الزكاة الواجبة فوراً عند تجاوز نصاب 85 جرام ذهب'
-                : 'Automatically calculates net zakatable trade base and outputs 2.5% Zakat due as soon as the 85g gold Nisab is exceeded'}
+                ? `يحسب النظام تلقائياً الوعاء الزكوي (المخزون + كناش الكريدي + السيولة − ديون الموردين) ويستخرج الزكاة الواجبة عند اكتمال الحول وتجاوز نصاب ${nisabGrams} جرام ${metalLabelAr}`
+                : `Automatically calculates net zakatable trade base and outputs 2.5% Zakat due once Hawl completes and the ${nisabGrams}g ${metalLabelEn.toLowerCase()} Nisab is exceeded`}
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCurrentTab('settings')}
-          className="px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold flex items-center gap-1.5 transition-colors shrink-0"
-        >
-          <Settings className="w-3.5 h-3.5" />
-          <span>{isAr ? 'تحديث سعر الذهب من الإعدادات' : 'Update Gold Price in Settings'}</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <div
+            dir="ltr"
+            role="group"
+            aria-label={isAr ? 'نوع النصاب' : 'Nisab Type'}
+            className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-amber-200/80 dark:border-amber-800/70"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                updateSettings({ zakatNisabType: 'gold' });
+                syncNisabToSupabase({
+                  nisabType: 'gold',
+                  goldPrice: goldPricePerGram,
+                  silverPrice: silverPricePerGram
+                });
+              }}
+              className={`px-3 py-1 rounded-lg text-xs font-extrabold transition-colors ${
+                !isSilver
+                  ? 'bg-amber-500 text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {isAr ? 'الذهب' : 'Gold'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                updateSettings({ zakatNisabType: 'silver' });
+                syncNisabToSupabase({
+                  nisabType: 'silver',
+                  goldPrice: goldPricePerGram,
+                  silverPrice: silverPricePerGram
+                });
+              }}
+              className={`px-3 py-1 rounded-lg text-xs font-extrabold transition-colors ${
+                isSilver
+                  ? 'bg-amber-500 text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {isAr ? 'الفضة' : 'Silver'}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCurrentTab('settings')}
+            className="px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold flex items-center gap-1.5 transition-colors shrink-0"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>{isAr ? 'الإعدادات' : 'Settings'}</span>
+          </button>
+        </div>
       </div>
 
-      {/* Dynamic Gold Nisab Bar */}
+      {/* Dynamic Metal Nisab Bar */}
       <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/60 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
         <div className="lg:col-span-5 flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
@@ -94,31 +168,49 @@ export const ZakatCalculatorSection: React.FC = () => {
           </div>
           <div>
             <div className="text-[11px] font-bold text-amber-900 dark:text-amber-300">
-              {isAr ? 'النصاب الشرعي المعتمد (85 جرام ذهب عيار 24):' : 'Nisab Threshold (85g Pure Gold):'}
+              {isSilver
+                ? (isAr ? 'النصاب الشرعي المعتمد (595 جرام فضة):' : 'Nisab Threshold (595g Pure Silver):')
+                : (isAr ? 'النصاب الشرعي المعتمد (85 جرام ذهب عيار 24):' : 'Nisab Threshold (85g Pure Gold):')}
             </div>
             <div className="text-lg font-black text-amber-700 dark:text-amber-400 font-mono tabular-nums mt-0.5">
               {fmt(nisabValue)} {currencySymbol}
             </div>
             <div className="text-[10px] text-amber-700/80 dark:text-amber-400/80 font-mono">
-              85g × {goldPricePerGram.toFixed(2)} {currencySymbol}/g
+              {nisabGrams}g × {activeMetalPricePerGram.toFixed(2)} {currencySymbol}/g
             </div>
           </div>
         </div>
 
-        {/* Inline quick gold price editor */}
+        {/* Inline quick active metal price editor */}
         <div className="lg:col-span-3">
           <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-            {isAr ? `سعر جرام الذهب (${currencySymbol}/جم):` : `Gold Price (${currencySymbol}/g):`}
+            {isSilver
+              ? (isAr ? `سعر غرام الفضة (${currencySymbol}/جم):` : `Silver Price (${currencySymbol}/g):`)
+              : (isAr ? `سعر غرام الذهب (${currencySymbol}/جم):` : `Gold Price (${currencySymbol}/g):`)}
           </label>
           <input
             type="number"
             step="any"
             min="0"
-            value={goldPricePerGram === 0 ? '' : goldPricePerGram}
-            placeholder="750"
+            value={activeMetalPricePerGram === 0 ? '' : activeMetalPricePerGram}
+            placeholder={isSilver ? '12' : '750'}
             onChange={(e) => {
               const val = e.target.value === '' ? 0 : Math.max(0, parseFloat(e.target.value) || 0);
-              updateSettings({ goldPricePerGram: val });
+              if (isSilver) {
+                updateSettings({ silverPricePerGram: val });
+                syncNisabToSupabase({
+                  nisabType: 'silver',
+                  goldPrice: goldPricePerGram,
+                  silverPrice: val
+                });
+              } else {
+                updateSettings({ goldPricePerGram: val });
+                syncNisabToSupabase({
+                  nisabType: 'gold',
+                  goldPrice: val,
+                  silverPrice: silverPricePerGram
+                });
+              }
             }}
             className="w-full px-3 py-1.5 text-sm font-mono font-black bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-800 rounded-xl text-slate-900 dark:text-white tabular-nums focus:border-amber-500"
           />
@@ -276,10 +368,17 @@ export const ZakatCalculatorSection: React.FC = () => {
         </div>
       </div>
 
+      {/* Hijri Hawl Middle Card */}
+      <HijriHawlCard
+        settings={settings}
+        updateSettings={updateSettings}
+        language={language}
+      />
+
       {/* Automatic Zakat Calculation Formula & Final Result Card */}
       <div
         className={`p-5 rounded-2xl border space-y-4 ${
-          hasReachedNisab
+          showZakatDue
             ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800'
             : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
         }`}
@@ -287,19 +386,23 @@ export const ZakatCalculatorSection: React.FC = () => {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2">
-              {hasReachedNisab ? (
+              {showZakatDue ? (
                 <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
               ) : (
                 <AlertCircle className="w-5 h-5 text-amber-500 shrink-0" />
               )}
               <span className="text-sm font-black text-slate-900 dark:text-white">
-                {hasReachedNisab
+                {showZakatDue
                   ? (isAr
-                      ? 'تم تجاوز النصاب (85 جم ذهب) — تم حساب الزكاة آلياً (2.5%)'
-                      : 'Nisab Exceeded (85g Gold) — Zakat Automatically Calculated (2.5%)')
+                      ? `اكتمل الحول وتجاوز النصاب (${nisabGrams} جم ${metalLabelAr}) — تم حساب الزكاة آلياً (2.5%)`
+                      : `Hawl Complete & Nisab Exceeded (${nisabGrams}g ${metalLabelEn}) — Zakat Calculated (2.5%)`)
+                  : hasReachedNisab && !isHawlComplete
+                  ? (isAr
+                      ? `الوعاء تجاوز النصاب، بانتظار اكتمال الحول (${hawl?.statusTextAr || ''})`
+                      : `Nisab Exceeded, Waiting for Hawl (${hawl?.statusTextEn || ''})`)
                   : (isAr
-                      ? 'الوعاء الزكوي لم يبلغ نصاب 85 جم ذهب بعد (لا زكاة واجبة حالياً)'
-                      : 'Zakatable Base Below 85g Gold Nisab (0.00 Zakat Due)')}
+                      ? `الوعاء الزكوي لم يبلغ نصاب ${nisabGrams} جم ${metalLabelAr} بعد (لا زكاة واجبة حالياً)`
+                      : `Zakatable Base Below ${nisabGrams}g ${metalLabelEn} Nisab (0.00 Zakat Due)`)}
               </span>
             </div>
 
@@ -312,7 +415,7 @@ export const ZakatCalculatorSection: React.FC = () => {
               </span>
               <span>·</span>
               <span>
-                {isAr ? 'النصاب (85 جم ذهب):' : 'Nisab (85g Gold):'}{' '}
+                {isAr ? `النصاب (${nisabGrams} جم ${metalLabelAr}):` : `Nisab (${nisabGrams}g ${metalLabelEn}):`}{' '}
                 <strong className="font-mono text-amber-700 dark:text-amber-400">
                   {fmt(nisabValue)} {currencySymbol}
                 </strong>
@@ -330,27 +433,32 @@ export const ZakatCalculatorSection: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
-            <div className="text-end">
-              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                {isAr ? 'مقدار الزكاة المحسوب آلياً (2.5%)' : 'Auto-Calculated Zakat Due (2.5%)'}
-              </div>
-              <div
-                className={`text-2xl sm:text-3xl font-black font-mono tabular-nums ${
-                  hasReachedNisab ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
-                }`}
-              >
-                {fmt(zakatDue)} {currencySymbol}
-              </div>
-              {hasReachedNisab && (
+          {showZakatDue ? (
+            <div className="flex items-center gap-4 shrink-0">
+              <div className="text-end">
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  {isAr ? 'مقدار الزكاة المحسوب آلياً (2.5%)' : 'Auto-Calculated Zakat Due (2.5%)'}
+                </div>
+                <div className="text-2xl sm:text-3xl font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {fmt(zakatDue)} {currencySymbol}
+                </div>
                 <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
                   {isAr
                     ? `ما يعادل ادخار ${fmt(monthlyReserve)} ${currencySymbol} شهرياً`
                     : `≈ ${fmt(monthlyReserve)} ${currencySymbol} / month`}
                 </div>
-              )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="text-end shrink-0">
+              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                {isAr ? 'حالة استحقاق الزكاة' : 'Zakat Eligibility'}
+              </div>
+              <div className="text-base font-black text-slate-500 dark:text-slate-400">
+                {isAr ? 'غير مستحقة حالياً' : 'Not Due Yet'}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Live Automatic Equation Breakdown */}
@@ -360,12 +468,16 @@ export const ZakatCalculatorSection: React.FC = () => {
             <span>{isAr ? 'المعادلة الآلية المباشرة:' : 'Live Auto Formula:'}</span>
           </div>
           <div className="text-slate-800 dark:text-slate-200 font-bold tabular-nums" dir="ltr">
-            {hasReachedNisab ? (
+            {showZakatDue ? (
               <span>
                 {fmt(zakatableBase)} × 2.5% ={' '}
                 <span className="text-emerald-700 dark:text-emerald-400 font-black">
                   {fmt(zakatDue)} {currencySymbol}
                 </span>
+              </span>
+            ) : hasReachedNisab && !isHawlComplete ? (
+              <span className="text-amber-600 dark:text-amber-400 font-sans">
+                {isAr ? hawl?.statusTextAr || 'الحول لم يكتمل' : hawl?.statusTextEn || 'Hawl incomplete'} ⇒ 0.00 {currencySymbol}
               </span>
             ) : (
               <span className="text-slate-500">

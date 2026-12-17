@@ -484,12 +484,16 @@ export interface StoreSettings {
   bluetoothAutoAddToCart?: boolean;
   bluetoothSoundFeedback?: boolean;
   bluetoothVibrationFeedback?: boolean;
-  // Zakat al-Tijarah (زكاة التجارة ونصاب 85g ذهب)
+  // Zakat al-Tijarah (زكاة التجارة ونصاب 85g ذهب / 595g فضة)
+  zakatNisabType?: 'gold' | 'silver';
   goldPricePerGram?: number;
+  silverPricePerGram?: number;
   zakatCashOnHand?: number;
   zakatPayableDebts?: number;
   zakatValuationBasis?: 'cost' | 'retail';
   zakatIncludeReceivables?: boolean;
+  zakatHawlStartHijri?: string;
+  zakatHawlStartDate?: string;
   // Remote Sales & WhatsApp Catalog Settings
   whatsappBusinessPhone?: string;
   publicAppUrl?: string;

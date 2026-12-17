@@ -1390,8 +1390,8 @@ export const AnalyticsView: React.FC = () => {
         </section>
       </div>
 
-      {/* Automatic Zakat Due Alert Strip when 85g Gold Nisab Exceeded */}
-      {zakatSummary.hasReachedNisab && (
+      {/* Automatic Zakat Due Alert Strip when BOTH Hawl Completed AND 85g Gold Nisab Exceeded */}
+      {zakatSummary.isZakatDueNow && (
         <div className="p-4 rounded-2xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300/80 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
@@ -1400,8 +1400,8 @@ export const AnalyticsView: React.FC = () => {
             <div>
               <div className="text-xs font-black text-slate-900 dark:text-white">
                 {isAr
-                  ? 'حساب آلي لزكاة التجارة: الوعاء الزكوي تجاوز نصاب 85 جرام ذهب'
-                  : 'Automatic Trade Zakat: Zakatable Base Exceeded 85g Gold Nisab'}
+                  ? `حساب آلي لزكاة التجارة: اكتمل الحول والوعاء تجاوز نصاب ${zakatSummary.nisabGrams} جرام ${zakatSummary.nisabType === 'silver' ? 'فضة' : 'ذهب'}`
+                  : `Automatic Trade Zakat: Hawl Complete & Base Exceeded ${zakatSummary.nisabGrams}g ${zakatSummary.nisabType === 'silver' ? 'Silver' : 'Gold'} Nisab`}
               </div>
               <div className="text-[11px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">
                 {isAr

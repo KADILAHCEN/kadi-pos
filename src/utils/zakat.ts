@@ -1,7 +1,14 @@
 import { Customer, Product, StoreSettings } from '../types';
+import { calculateHawlStatus, type HawlStatusSummary } from './hijriHawl';
+
+export const GOLD_NISAB_GRAMS = 85;
+export const SILVER_NISAB_GRAMS = 595;
 
 export interface ZakatSummary {
+  nisabType?: 'gold' | 'silver';
   goldPricePerGram: number;
+  silverPricePerGram?: number;
+  activeMetalPricePerGram?: number;
   nisabGrams: number;
   nisabValue: number;
   valuationBasis: 'cost' | 'retail';
@@ -22,17 +29,25 @@ export interface ZakatSummary {
   zakatRate: number; // 0.025 (2.5%)
   zakatDue: number;
   monthlyReserve: number;
+  hawl?: HawlStatusSummary;
+  isHawlComplete?: boolean;
+  isZakatDueNow?: boolean;
 }
 
 export function calculateTradeZakatSummary(
   products: Product[],
   customers: Customer[],
-  settings: StoreSettings
+  settings: StoreSettings,
+  referenceDate?: Date
 ): ZakatSummary {
-  const nisabGrams = 85;
+  const nisabType: 'gold' | 'silver' = settings.zakatNisabType === 'silver' ? 'silver' : 'gold';
+  const nisabGrams = nisabType === 'silver' ? SILVER_NISAB_GRAMS : GOLD_NISAB_GRAMS;
   const zakatRate = 0.025;
-  const goldPricePerGram = Math.max(0, settings.goldPricePerGram ?? 750);
-  const nisabValue = Number((goldPricePerGram * nisabGrams).toFixed(2));
+  const goldPricePerGram = Math.max(0, Number(settings.goldPricePerGram ?? 750));
+  const silverPricePerGram = Math.max(0, Number(settings.silverPricePerGram ?? 12));
+  const activeMetalPricePerGram =
+    nisabType === 'silver' ? silverPricePerGram : goldPricePerGram;
+  const nisabValue = Number((activeMetalPricePerGram * nisabGrams).toFixed(2));
   const valuationBasis: 'cost' | 'retail' = settings.zakatValuationBasis || 'cost';
   const includeReceivables = settings.zakatIncludeReceivables ?? true;
 
@@ -88,14 +103,25 @@ export function calculateTradeZakatSummary(
       ? Math.min(100, Number(((zakatableBase / nisabValue) * 100).toFixed(1)))
       : 0;
 
-  // Automatic 2.5% calculation strictly triggered when Nisab is reached/exceeded
-  const zakatDue = hasReachedNisab
+  const hawl = calculateHawlStatus({
+    startHijri: settings.zakatHawlStartHijri,
+    startIso: settings.zakatHawlStartDate,
+    referenceDate
+  });
+  const isHawlComplete = hawl.isHawlComplete;
+  const isZakatDueNow = hasReachedNisab && isHawlComplete;
+
+  // Automatic 2.5% calculation strictly triggered when BOTH Hawl (354 days) is complete AND Nisab is reached/exceeded
+  const zakatDue = isZakatDueNow
     ? Number((zakatableBase * zakatRate).toFixed(2))
     : 0;
   const monthlyReserve = Number((zakatDue / 12).toFixed(2));
 
   return {
+    nisabType,
     goldPricePerGram,
+    silverPricePerGram,
+    activeMetalPricePerGram,
     nisabGrams,
     nisabValue,
     valuationBasis,
@@ -115,6 +141,9 @@ export function calculateTradeZakatSummary(
     nisabProgressPct,
     zakatRate,
     zakatDue,
-    monthlyReserve
+    monthlyReserve,
+    hawl,
+    isHawlComplete,
+    isZakatDueNow
   };
 }
