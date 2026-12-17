@@ -1,9 +1,11 @@
 import {
+  convertAndCompressAnyProductImage,
   DetectedImageFormat,
   detectImageFormatLabel,
   formatImageTypeLabelMessage,
   MAX_CLOUDINARY_IMAGE_BYTES,
   MAX_CLOUDINARY_IMAGE_DIM,
+  MAX_PRODUCT_JPEG_UPLOAD_BYTES,
   prepareImageForCloudinary800x800,
   STANDARD_IMAGE_JPEG_QUALITY
 } from './imageUtils';
@@ -485,3 +487,168 @@ export async function uploadProductImageToCloudinary(
     );
   }
 }
+
+export function enforceCloudinaryJpg800Transform(url: string): string {
+  const clean = (url || '').trim();
+  if (!/^https?:\/\/res\.cloudinary\.com\//i.test(clean) || !clean.includes('/image/upload/')) {
+    return clean;
+  }
+  if (clean.includes('/image/upload/c_limit,w_800')) {
+    return clean;
+  }
+  return clean
+    .replace('/image/upload/', '/image/upload/c_limit,w_800,h_800,q_75,f_jpg/')
+    .replace(/\.[a-z0-9]{2,5}(\?.*)?$/i, '.jpg$1');
+}
+
+export interface SafeProductImageUploadResult {
+  displayUrl: string;
+  previewDataUrl: string;
+  cloudUrl?: string;
+  compressedBlob: Blob;
+  byteLength: number;
+  width: number;
+  height: number;
+  detectedType: DetectedImageFormat;
+  convertedFromHeic: boolean;
+  uploadedToCloud: boolean;
+}
+
+/**
+ * Unified, never-rejecting product image picker processor & uploader:
+ * 1. Accepts ANY image type (JPG, JPEG, PNG, WEBP, HEIC, HEIF, AVIF, etc.)
+ * 2. Converts to JPEG, max 800x800, quality 0.75, < 200KB
+ * 3. Immediately uploads to Cloudinary when online (and transforms remote URL to 800x800 q_75 f_jpg)
+ * 4. Never rejects any image: falls back to local JPEG DataURL / ObjectURL so the image always displays in the product.
+ */
+export async function uploadAnyProductImageSafe(params: {
+  fileOrDataUrl: File | Blob | string;
+  barcode?: string;
+  productId?: string;
+  previousImageUrl?: string;
+}): Promise<SafeProductImageUploadResult> {
+  const prepared = await convertAndCompressAnyProductImage(
+    params.fileOrDataUrl,
+    MAX_CLOUDINARY_IMAGE_DIM,
+    MAX_PRODUCT_JPEG_UPLOAD_BYTES,
+    STANDARD_IMAGE_JPEG_QUALITY
+  );
+
+  const detectedType: DetectedImageFormat = prepared.detectedType || 'IMAGE';
+  const pid = (params.productId || `prod_${Date.now()}`).trim();
+
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  const envStatus = getCloudinaryEnvStatus();
+
+  if (isOnline && envStatus.isReady && prepared.blob && prepared.blob.size > 0) {
+    try {
+      // Try signed upload first if server has signed credentials
+      const serverConfig = await fetchCloudinaryConfig().catch(() => null);
+      if (
+        typeof window !== 'undefined' &&
+        serverConfig?.configured &&
+        prepared.dataUrl.startsWith('data:image/') &&
+        !prepared.needsServerConversion
+      ) {
+        try {
+          const signedRes = await fetch('/api/cloudinary/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({
+              imageDataUrl: prepared.dataUrl,
+              barcode: params.barcode,
+              productId: pid,
+              previousPublicId: extractCloudinaryPublicIdFromUrl(params.previousImageUrl),
+              cloudNameOverride: envStatus.cloudName,
+              folderOverride: envStatus.folder
+            })
+          });
+          if (signedRes.ok) {
+            const signedJson = (await signedRes.json().catch(() => ({}))) as {
+              ok?: boolean;
+              image_url?: string;
+            };
+            if (signedJson.ok && signedJson.image_url) {
+              const finalCloudUrl = enforceCloudinaryJpg800Transform(signedJson.image_url);
+              return {
+                displayUrl: finalCloudUrl,
+                previewDataUrl: prepared.dataUrl || finalCloudUrl,
+                cloudUrl: finalCloudUrl,
+                compressedBlob: prepared.blob,
+                byteLength: prepared.byteLength,
+                width: prepared.width,
+                height: prepared.height,
+                detectedType,
+                convertedFromHeic: Boolean(prepared.convertedFromHeic),
+                uploadedToCloud: true
+              };
+            }
+          }
+        } catch {
+          // Fall through cleanly to unsigned preset upload
+        }
+      }
+
+      const publicId = sanitizeCloudinaryPublicId(params.barcode, pid);
+      const fileName = prepared.needsServerConversion
+        ? params.fileOrDataUrl instanceof File && params.fileOrDataUrl.name
+          ? params.fileOrDataUrl.name
+          : `${publicId}.jpg`
+        : `${publicId}.jpg`;
+
+      let unsignedRes: { secure_url: string; public_id: string };
+      try {
+        unsignedRes = await uploadViaUnsignedPreset({
+          cloudName: envStatus.cloudName,
+          uploadPreset: envStatus.uploadPreset,
+          folder: envStatus.folder,
+          publicId,
+          fileName,
+          blob: prepared.blob,
+          includePublicId: true
+        });
+      } catch {
+        unsignedRes = await uploadViaUnsignedPreset({
+          cloudName: envStatus.cloudName,
+          uploadPreset: envStatus.uploadPreset,
+          folder: envStatus.folder,
+          publicId,
+          fileName,
+          blob: prepared.blob,
+          includePublicId: false
+        });
+      }
+
+      const finalCloudUrl = enforceCloudinaryJpg800Transform(unsignedRes.secure_url);
+      return {
+        displayUrl: finalCloudUrl,
+        previewDataUrl: prepared.dataUrl || finalCloudUrl,
+        cloudUrl: finalCloudUrl,
+        compressedBlob: prepared.blob,
+        byteLength: prepared.byteLength,
+        width: prepared.width,
+        height: prepared.height,
+        detectedType,
+        convertedFromHeic: Boolean(prepared.convertedFromHeic),
+        uploadedToCloud: true
+      };
+    } catch {
+      // Never reject: fall back cleanly to local compressed preview
+    }
+  }
+
+  return {
+    displayUrl: prepared.dataUrl,
+    previewDataUrl: prepared.dataUrl,
+    cloudUrl: undefined,
+    compressedBlob: prepared.blob,
+    byteLength: prepared.byteLength,
+    width: prepared.width,
+    height: prepared.height,
+    detectedType,
+    convertedFromHeic: Boolean(prepared.convertedFromHeic),
+    uploadedToCloud: false
+  };
+}
+

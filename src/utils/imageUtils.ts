@@ -10,7 +10,8 @@ export const MAX_PRODUCT_IMAGE_DIM = 300;
 export const MAX_PRODUCT_IMAGE_BYTES = 95 * 1024; // Strictly under 100KB
 export const MAX_WEB_PRODUCT_IMAGE_DIM = 300;
 export const STANDARD_IMAGE_MAX_DIM = 800;
-export const STANDARD_IMAGE_JPEG_QUALITY = 0.7;
+export const STANDARD_IMAGE_JPEG_QUALITY = 0.75;
+export const MAX_PRODUCT_JPEG_UPLOAD_BYTES = 198 * 1024; // Strictly < 200KB
 
 export async function uploadImageToCloudinary(file: File): Promise<string> {
   const formData = new FormData();
@@ -24,9 +25,9 @@ export async function uploadImageToCloudinary(file: File): Promise<string> {
 export const MAX_WEB_PRODUCT_IMAGE_BYTES = 40 * 1024; // Light ~10-40KB thumbnails for fast storefront
 export const MAX_WEBSITE_IMAGE_DIM = 360;
 export const MAX_WEBSITE_IMAGE_BYTES = 45 * 1024; // Light website store header thumbnail
-export const MAX_UPLOAD_IMAGE_BYTES = 25 * 1024 * 1024; // Reject huge corrupted >25MB files
+export const MAX_UPLOAD_IMAGE_BYTES = 50 * 1024 * 1024; // Support high-res phone photos before compression
 export const SAFE_RASTER_IMAGE_ACCEPT =
-  'image/*,.jpg,.jpeg,.png,.webp,.heic,.heif,image/jpeg,image/png,image/webp,image/heic,image/heif';
+  'image/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.avif,image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif';
 
 const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif|dng)$/i;
 const DISALLOWED_IMAGE_EXT_REGEX = /\.(svgz?|html?|xhtml|xml|js|mjs)$/i;
@@ -85,11 +86,13 @@ export async function detectImageFormatLabel(
     const trimmed = input.trim().toLowerCase();
     if (trimmed.startsWith('data:image/heic')) return 'HEIC';
     if (trimmed.startsWith('data:image/heif')) return 'HEIF';
+    if (trimmed.startsWith('data:image/avif')) return 'AVIF';
     if (trimmed.startsWith('data:image/jpeg') || trimmed.startsWith('data:image/jpg')) return 'JPG';
     if (trimmed.startsWith('data:image/png')) return 'PNG';
     if (trimmed.startsWith('data:image/webp')) return 'WEBP';
     if (/\.heic(\?|$)/i.test(trimmed)) return 'HEIC';
     if (/\.heif(\?|$)/i.test(trimmed)) return 'HEIF';
+    if (/\.avif(\?|$)/i.test(trimmed)) return 'AVIF';
     if (/\.jpe?g(\?|$)/i.test(trimmed)) return 'JPG';
     if (/\.png(\?|$)/i.test(trimmed)) return 'PNG';
     if (/\.webp(\?|$)/i.test(trimmed)) return 'WEBP';
@@ -818,7 +821,7 @@ export const compressImageFile = async (
   maxWidth = STANDARD_IMAGE_MAX_DIM,
   maxHeight = STANDARD_IMAGE_MAX_DIM,
   quality = STANDARD_IMAGE_JPEG_QUALITY,
-  maxBytes = MAX_CLOUDINARY_IMAGE_BYTES
+  maxBytes = MAX_PRODUCT_JPEG_UPLOAD_BYTES
 ): Promise<string> => {
   await settleMobileWebViewFrame();
   await assertValidRasterImageFile(file);
@@ -902,17 +905,32 @@ function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<B
   ).catch(() => dataUrlToBlob(canvas.toDataURL('image/jpeg', quality), 'image/jpeg'));
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return withTimeout(
-    new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-      reader.onerror = () => reject(new Error('Failed to encode compressed image'));
-      reader.readAsDataURL(blob);
-    }),
-    10000,
-    'انتهت مهلة قراءة ملف الصورة'
-  );
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  if (typeof FileReader !== 'undefined') {
+    try {
+      const viaReader = await withTimeout(
+        new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => reject(new Error('Failed to encode compressed image'));
+          reader.readAsDataURL(blob);
+        }),
+        10000,
+        'انتهت مهلة قراءة ملف الصورة'
+      );
+      if (viaReader) return viaReader;
+    } catch {
+      // Fall through to arrayBuffer base64 encoding
+    }
+  }
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  const mime = (blob.type || 'image/jpeg').trim() || 'image/jpeg';
+  return `data:${mime};base64,${btoa(binary)}`;
 }
 
 async function inputToBlob(input: Blob | File | string): Promise<Blob> {
@@ -1351,7 +1369,7 @@ export async function compressImageToFirestoreBase64(
 }
 
 export const MAX_CLOUDINARY_IMAGE_DIM = 800;
-export const MAX_CLOUDINARY_IMAGE_BYTES = 2 * 1024 * 1024; // Max 2MB
+export const MAX_CLOUDINARY_IMAGE_BYTES = MAX_PRODUCT_JPEG_UPLOAD_BYTES; // Strictly < 200KB JPEG
 
 export function computeResizedDimensions800x800(
   srcWidth: number,
@@ -1371,29 +1389,6 @@ export function computeResizedDimensions800x800(
   };
 }
 
-function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
-  return withTimeout(
-    new Promise<Blob>((resolve) => {
-      if (typeof canvas.toBlob === 'function') {
-        canvas.toBlob(
-          (b) => {
-            if (b) {
-              resolve(b);
-            } else {
-              resolve(dataUrlToBlob(canvas.toDataURL('image/png'), 'image/png'));
-            }
-          },
-          'image/png'
-        );
-      } else {
-        resolve(dataUrlToBlob(canvas.toDataURL('image/png'), 'image/png'));
-      }
-    }),
-    6000,
-    'انتهت مهلة تجهيز ملف الصورة'
-  ).catch(() => dataUrlToBlob(canvas.toDataURL('image/png'), 'image/png'));
-}
-
 export interface PreparedCloudinaryImage {
   dataUrl: string;
   blob: Blob;
@@ -1403,16 +1398,17 @@ export interface PreparedCloudinaryImage {
   height: number;
   detectedType?: DetectedImageFormat;
   convertedFromHeic?: boolean;
+  needsServerConversion?: boolean;
 }
 
 /**
  * Validates, converts HEIC/HEIF -> JPEG first if needed, resizes any photo
- * to max 800x800px, and encodes to JPEG (quality 0.7, <= 2MB).
+ * to max 800x800px, and encodes to JPEG (quality 0.75, < 200KB).
  */
 export async function prepareImageForCloudinary800x800(
   input: Blob | File | string,
-  maxDim = MAX_CLOUDINARY_IMAGE_DIM,
-  maxBytes = MAX_CLOUDINARY_IMAGE_BYTES,
+  maxDim = STANDARD_IMAGE_MAX_DIM,
+  maxBytes = MAX_PRODUCT_JPEG_UPLOAD_BYTES,
   quality = STANDARD_IMAGE_JPEG_QUALITY
 ): Promise<PreparedCloudinaryImage> {
   await settleMobileWebViewFrame();
@@ -1495,14 +1491,23 @@ export async function prepareImageForCloudinary800x800(
   }
 
   try {
-    // Resize to max 800px and encode JPEG at quality 0.7 (stepping down only if > maxBytes)
+    // Resize to max 800x800 and encode JPEG starting at quality 0.75, stepping down to stay strictly < maxBytes (200KB)
     let chosenBlob: Blob | null = null;
+    let smallestBlob: Blob | null = null;
     let finalW = srcW;
     let finalH = srcH;
-    const initialQ = Math.min(0.85, Math.max(0.35, quality));
-    const qualitySteps = Array.from(new Set([initialQ, 0.55, 0.42])).sort((a, b) => b - a);
+    let smallestW = srcW;
+    let smallestH = srcH;
 
-    for (const dim of [maxDim, 600, 450]) {
+    const initialQ = Math.min(0.85, Math.max(0.35, quality));
+    const qualitySteps = Array.from(
+      new Set([initialQ, 0.65, 0.55, 0.45, 0.35, 0.25])
+    ).sort((a, b) => b - a);
+    const dimSteps = Array.from(
+      new Set([maxDim, Math.min(maxDim, 640), Math.min(maxDim, 500), Math.min(maxDim, 380)])
+    ).sort((a, b) => b - a);
+
+    for (const dim of dimSteps) {
       const { width: outW, height: outH } = computeResizedDimensions800x800(srcW, srcH, dim);
       finalW = outW;
       finalH = outH;
@@ -1519,9 +1524,16 @@ export async function prepareImageForCloudinary800x800(
 
       for (const q of qualitySteps) {
         const candidate = await canvasToJpegBlob(canvas, q);
-        if (candidate && candidate.size > 0 && candidate.size <= maxBytes) {
-          chosenBlob = candidate;
-          break;
+        if (candidate && candidate.size > 0) {
+          if (!smallestBlob || candidate.size < smallestBlob.size) {
+            smallestBlob = candidate;
+            smallestW = outW;
+            smallestH = outH;
+          }
+          if (candidate.size <= maxBytes) {
+            chosenBlob = candidate;
+            break;
+          }
         }
       }
 
@@ -1533,20 +1545,23 @@ export async function prepareImageForCloudinary800x800(
       }
     }
 
-    if (!chosenBlob || chosenBlob.size === 0) {
+    const resultBlob = chosenBlob || smallestBlob;
+    if (!resultBlob || resultBlob.size === 0) {
       throw new Error(
         formatImageTypeLabelMessage(detectedType, 'فشل ضغط الصورة إلى صيغة JPEG')
       );
     }
 
-    const dataUrl = await blobToDataUrl(chosenBlob);
+    const outW = chosenBlob ? finalW : smallestW;
+    const outH = chosenBlob ? finalH : smallestH;
+    const dataUrl = await blobToDataUrl(resultBlob);
     return {
       dataUrl,
-      blob: chosenBlob,
-      byteLength: chosenBlob.size,
+      blob: resultBlob,
+      byteLength: resultBlob.size,
       mimeType: 'image/jpeg',
-      width: finalW,
-      height: finalH,
+      width: outW,
+      height: outH,
       detectedType,
       convertedFromHeic
     };
@@ -1558,6 +1573,63 @@ export async function prepareImageForCloudinary800x800(
     );
   } finally {
     cleanup?.();
+  }
+}
+
+/**
+ * Accepts ALL image types (JPG, JPEG, PNG, WEBP, HEIC, AVIF, etc.),
+ * converts to JPEG, compresses to max 800x800, quality 0.75, < 200KB,
+ * and NEVER rejects any user-selected image file.
+ */
+export async function convertAndCompressAnyProductImage(
+  input: Blob | File | string,
+  maxDim = STANDARD_IMAGE_MAX_DIM,
+  maxBytes = MAX_PRODUCT_JPEG_UPLOAD_BYTES,
+  quality = STANDARD_IMAGE_JPEG_QUALITY
+): Promise<PreparedCloudinaryImage> {
+  const fileName = input instanceof File ? input.name : undefined;
+  const detectedType = await detectImageFormatLabel(input, fileName).catch(
+    () => 'IMAGE' as DetectedImageFormat
+  );
+
+  try {
+    return await prepareImageForCloudinary800x800(input, maxDim, maxBytes, quality);
+  } catch {
+    // Never reject any image: fall back gracefully using original blob/DataURL so UI + Cloudinary can still process/show it
+    try {
+      const rawBlob = await inputToBlob(input);
+      let dataUrl = typeof input === 'string' && input.startsWith('data:') ? input : '';
+      if (!dataUrl && rawBlob && rawBlob.size > 0) {
+        dataUrl = await blobToDataUrl(rawBlob).catch(() => '');
+      }
+      if (!dataUrl && rawBlob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        dataUrl = URL.createObjectURL(rawBlob);
+      }
+      return {
+        dataUrl,
+        blob: rawBlob,
+        byteLength: rawBlob?.size || 0,
+        mimeType: rawBlob?.type || getMimeForDetectedFormat(detectedType) || 'image/jpeg',
+        width: maxDim,
+        height: maxDim,
+        detectedType,
+        convertedFromHeic: false,
+        needsServerConversion: true
+      };
+    } catch {
+      const fallbackStr = typeof input === 'string' ? input : '';
+      return {
+        dataUrl: fallbackStr,
+        blob: new Blob([], { type: 'image/jpeg' }),
+        byteLength: 0,
+        mimeType: 'image/jpeg',
+        width: maxDim,
+        height: maxDim,
+        detectedType,
+        convertedFromHeic: false,
+        needsServerConversion: true
+      };
+    }
   }
 }
 

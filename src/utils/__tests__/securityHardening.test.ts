@@ -55,7 +55,7 @@ describe('Security Hardening Suite', () => {
     });
   });
 
-  it('keeps Supabase keys and secrets out of frontend defaults and .gitignore excludes .env', () => {
+  it('keeps service_role completely out of app/server code, uses VITE_SUPABASE_* + anon RLS, and isolates elevated ops in Edge Function', () => {
     expect(DEFAULT_SUPABASE_URL).toBe('https://asockxmnysggfbkmoyr.supabase.co');
     expect(DEFAULT_SUPABASE_ANON_KEY).toBe('sb_publishable_OesKbNhB0xE3oPf_l6vmhQ_EjwK8YUl');
     expect(getSupabaseClient()).not.toBeNull();
@@ -65,13 +65,27 @@ describe('Security Hardening Suite', () => {
     expect(gitignore).toMatch(/^\.env\.\*$/m);
 
     const envExample = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf8');
-    expect(envExample).not.toContain('VITE_SUPABASE_ANON_KEY');
+    expect(envExample).toContain('VITE_SUPABASE_URL=');
+    expect(envExample).toContain('VITE_SUPABASE_ANON_KEY=');
     expect(envExample).not.toContain('sb_publishable_');
-    expect(envExample).toContain('SUPABASE_URL=');
-    expect(envExample).toContain('SUPABASE_SERVICE_ROLE_KEY=');
+    expect(envExample).not.toContain('SUPABASE_SERVICE_ROLE_KEY');
+
+    const routerCode = fs.readFileSync(
+      path.resolve(process.cwd(), 'server/securityRouter.ts'),
+      'utf8'
+    );
+    expect(routerCode).not.toContain('SUPABASE_SERVICE_ROLE_KEY');
+    expect(routerCode).toContain('VITE_SUPABASE_URL');
+    expect(routerCode).toContain('VITE_SUPABASE_ANON_KEY');
+
+    const edgeFnCode = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/functions/kadi-admin-ops/index.ts'),
+      'utf8'
+    );
+    expect(edgeFnCode).toContain('Deno.serve');
   });
 
-  it('enables and forces Row Level Security (RLS) on all Supabase tables', () => {
+  it('enables and forces Row Level Security (RLS) on all Supabase tables with anon key policies and zero service_role', () => {
     const migration = fs.readFileSync(
       path.resolve(process.cwd(), 'supabase/migrations/001_enable_rls.sql'),
       'utf8'
@@ -80,7 +94,10 @@ describe('Security Hardening Suite', () => {
     expect(migration).toContain('FORCE ROW LEVEL SECURITY');
     expect(migration).toContain('REVOKE ALL ON TABLE');
     expect(migration).toContain('kadi_products');
+    expect(migration).toContain('store_settings');
     expect(migration).toContain('kadi_orders');
+    expect(migration).toContain('TO anon, authenticated');
+    expect(migration).not.toContain('TO service_role');
   });
 
   it('validates product, order, and price override payloads authoritatively', () => {

@@ -1,0 +1,237 @@
+import React, { useRef, useState } from 'react';
+import { Image as ImageIcon, Loader2, Smartphone, Upload, X } from 'lucide-react';
+import { ProductImageThumb } from './ProductImageThumb';
+import { SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
+import {
+  type SafeProductImageUploadResult,
+  uploadAnyProductImageSafe
+} from '../../utils/cloudinaryUpload';
+
+export interface ProductImagePickerProps {
+  imageSrc: string;
+  productId?: string;
+  barcode?: string;
+  productName?: string;
+  color?: string;
+  isAr?: boolean;
+  onUploadingChange?: (uploading: boolean) => void;
+  onImageChange: (nextImageUrl: string, meta?: SafeProductImageUploadResult) => void;
+  onClearImage: () => void;
+  fallbackIcon?: React.ReactNode;
+  galleryInputId?: string;
+  cameraInputId?: string;
+}
+
+export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
+  imageSrc,
+  productId,
+  barcode,
+  productName,
+  color = '#059669',
+  isAr = true,
+  onUploadingChange,
+  onImageChange,
+  onClearImage,
+  fallbackIcon,
+  galleryInputId = 'kadi-product-gallery-upload',
+  cameraInputId = 'kadi-product-camera-upload'
+}) => {
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadSizeKb, setUploadSizeKb] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSelectedFile = async (file?: File | null) => {
+    if (!file) return;
+
+    setIsUploading(true);
+    onUploadingChange?.(true);
+
+    try {
+      const result = await uploadAnyProductImageSafe({
+        fileOrDataUrl: file,
+        barcode: barcode?.trim() || undefined,
+        productId: productId || `prod-${Date.now()}`,
+        previousImageUrl: imageSrc || undefined
+      });
+
+      const resolvedUrl = result.cloudUrl || result.previewDataUrl || result.displayUrl;
+      if (result.byteLength > 0) {
+        setUploadSizeKb(Math.max(1, Math.round(result.byteLength / 1024)));
+      } else {
+        setUploadSizeKb(null);
+      }
+
+      if (resolvedUrl) {
+        onImageChange(resolvedUrl, result);
+      } else if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        onImageChange(URL.createObjectURL(file), result);
+      }
+    } finally {
+      setIsUploading(false);
+      onUploadingChange?.(false);
+      if (galleryInputRef.current) galleryInputRef.current.value = '';
+      if (cameraInputRef.current) cameraInputRef.current.value = '';
+    }
+  };
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      void handleSelectedFile(file);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      void handleSelectedFile(file);
+    }
+  };
+
+  return (
+    <div
+      className={`p-3 rounded-2xl border transition-colors ${
+        isDragging
+          ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500'
+          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+      }`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={handleDrop}
+    >
+      <div className="flex items-center gap-3">
+        {/* Live Product Image Thumbnail */}
+        <div className="relative w-20 h-20 rounded-2xl overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 flex items-center justify-center">
+          {isUploading ? (
+            <div className="flex flex-col items-center justify-center gap-1 text-emerald-600 p-1">
+              <Loader2 className="w-6 h-6 animate-spin" />
+              <span className="text-[9px] font-bold leading-tight text-center">JPG</span>
+            </div>
+          ) : imageSrc ? (
+            <ProductImageThumb
+              src={imageSrc}
+              productId={imageSrc && !imageSrc.startsWith('data:image/') ? productId : undefined}
+              alt={productName || 'Product photo'}
+              color={color}
+              fallbackIcon={fallbackIcon || <ImageIcon className="w-6 h-6 text-slate-400" />}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <ImageIcon className="w-6 h-6 text-slate-400" />
+          )}
+
+          {imageSrc && !isUploading && (
+            <button
+              type="button"
+              onClick={() => {
+                setUploadSizeKb(null);
+                onClearImage();
+              }}
+              title={isAr ? 'حذف الصورة' : 'Remove photo'}
+              aria-label={isAr ? 'حذف الصورة' : 'Remove photo'}
+              className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700 z-10"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+
+        {/* Upload Actions */}
+        <div className="flex-1 min-w-0 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200 truncate">
+              {isUploading ? (
+                <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>Uploading image...</span>
+                </span>
+              ) : imageSrc ? (
+                <span>{isAr ? 'تم تجهيز صورة المنتج (JPG)' : 'Product image ready (JPG)'}</span>
+              ) : (
+                <span>
+                  {isAr
+                    ? 'اختر أي صورة (JPG, PNG, WEBP, HEIC, AVIF)'
+                    : 'Choose any image (JPG, PNG, WEBP, HEIC, AVIF)'}
+                </span>
+              )}
+            </div>
+
+            {uploadSizeKb !== null && !isUploading && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 shrink-0">
+                JPG {uploadSizeKb}KB
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label
+              htmlFor={galleryInputId}
+              className={`relative overflow-hidden py-2 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer select-none ${
+                isUploading ? 'opacity-60 pointer-events-none' : ''
+              }`}
+              title={isAr ? 'اختيار صورة من الهاتف أو الحاسوب' : 'Choose image from device'}
+            >
+              <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{isAr ? 'اختيار صورة' : 'Choose Photo'}</span>
+              <input
+                ref={galleryInputRef}
+                id={galleryInputId}
+                type="file"
+                aria-label={isAr ? 'اختيار صورة' : 'Choose image'}
+                accept={SAFE_RASTER_IMAGE_ACCEPT}
+                onClick={(e) => {
+                  e.currentTarget.value = '';
+                }}
+                onChange={handleInputChange}
+                className="sr-only"
+              />
+            </label>
+
+            <label
+              htmlFor={cameraInputId}
+              className={`relative overflow-hidden py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer select-none ${
+                isUploading ? 'opacity-60 pointer-events-none' : ''
+              }`}
+              title={isAr ? 'التقاط عبر كاميرا الهاتف' : 'Take photo with camera'}
+            >
+              <Smartphone className="w-4 h-4 shrink-0" />
+              <span>{isAr ? 'كاميرا الهاتف' : 'Camera'}</span>
+              <input
+                ref={cameraInputRef}
+                id={cameraInputId}
+                type="file"
+                aria-label={isAr ? 'التقاط صورة بالكاميرا' : 'Take photo with camera'}
+                accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
+                capture="environment"
+                onClick={(e) => {
+                  e.currentTarget.value = '';
+                }}
+                onChange={handleInputChange}
+                className="sr-only"
+              />
+            </label>
+          </div>
+        </div>
+      </div>
+
+      {isUploading && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mt-2 py-1.5 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-2"
+        >
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span>Uploading image...</span>
+        </div>
+      )}
+    </div>
+  );
+};

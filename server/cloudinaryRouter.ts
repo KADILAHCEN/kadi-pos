@@ -241,11 +241,11 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
           uploadPreset: env.uploadPreset,
           folder,
           publicId,
-          fileName: `${publicId}.png`
+          fileName: `${publicId}.jpg`
         });
       }
 
-      // Requirement #7: Delete existing image(s) before uploading replacement with the same barcode filename
+      // Delete existing image(s) before uploading replacement with the same barcode filename
       const previousFullId = sanitizeFullPublicId(
         typeof body.previousPublicId === 'string' ? body.previousPublicId : ''
       );
@@ -270,7 +270,7 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
       const signature = signCloudinaryParams(
         {
           folder,
-          format: 'png',
+          format: 'jpg',
           invalidate: 'true',
           overwrite: 'true',
           public_id: publicId,
@@ -288,7 +288,7 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
       form.append('timestamp', String(timestamp));
       form.append('folder', folder);
       form.append('public_id', publicId);
-      form.append('format', 'png');
+      form.append('format', 'jpg');
       form.append('overwrite', 'true');
       form.append('invalidate', 'true');
       form.append('signature', signature);
@@ -324,7 +324,7 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
         ok: true,
         image_url: uploadJson.secure_url,
         public_id: uploadJson.public_id || fullPublicId,
-        fileName: `${publicId}.png`,
+        fileName: `${publicId}.jpg`,
         folder,
         bytes: uploadJson.bytes ?? parsedImage.buffer.length
       });

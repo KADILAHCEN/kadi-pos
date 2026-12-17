@@ -11,13 +11,11 @@ import {
   Layers,
   Sparkles,
   Camera,
-  Upload,
   Image as ImageIcon,
   Scale,
   DollarSign,
   Calendar,
   AlertTriangle,
-  Smartphone,
   Search,
   Loader2,
   Globe,
@@ -26,16 +24,8 @@ import {
   Trash2
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
-import {
-  compressImageFile,
-  detectImageFormatLabel,
-  formatImageTypeLabelMessage,
-  MAX_CLOUDINARY_IMAGE_BYTES,
-  SAFE_RASTER_IMAGE_ACCEPT,
-  STANDARD_IMAGE_JPEG_QUALITY,
-  STANDARD_IMAGE_MAX_DIM
-} from '../../utils/imageUtils';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { ProductImagePicker } from './ProductImagePicker';
 import { ShelfLabelPrintModal } from '../inventory/ShelfLabelPrintModal';
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
@@ -48,7 +38,6 @@ import {
 } from '../../utils/fefoBatches';
 import { RetailProductSearchSelect } from './RetailProductSearchSelect';
 import { resolveProductImageUrl } from '../../utils/productImages';
-import { ProductImageThumb } from './ProductImageThumb';
 import {
   ensureProductImageCachedOffline,
   getMemoryCachedProductImage,
@@ -113,7 +102,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   // Camera, Lookup & File Upload
   const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
-  const [imageUploadError, setImageUploadError] = useState<string | null>(null);
   const [editFormError, setEditFormError] = useState<string | null>(null);
   const [isLookingUpBarcode, setIsLookingUpBarcode] = useState(false);
   const [barcodeLookupNote, setBarcodeLookupNote] = useState<{
@@ -161,7 +149,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setWholesalePrice(product.wholesalePrice ? String(product.wholesalePrice) : '');
     setIsPublished(Boolean(product.is_published ?? product.published ?? false));
     setIsProcessingImage(false);
-    setImageUploadError(null);
     pendingImageFileRef.current = null;
     setIsLookingUpBarcode(false);
     setBarcodeLookupNote(null);
@@ -287,44 +274,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       )
     : undefined;
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setImageUploadError(null);
-
-    const detectedType = await detectImageFormatLabel(file);
-
-    try {
-      setIsProcessingImage(true);
-      pendingImageFileRef.current = file;
-      const dataUrl = await compressImageFile(
-        file,
-        STANDARD_IMAGE_MAX_DIM,
-        STANDARD_IMAGE_MAX_DIM,
-        STANDARD_IMAGE_JPEG_QUALITY,
-        MAX_CLOUDINARY_IMAGE_BYTES
-      );
-      setImage(dataUrl);
-      setRepType('image');
-      playSound('beep');
-    } catch (err) {
-      pendingImageFileRef.current = null;
-      const errDetail = err instanceof Error ? err.message : '';
-      const baseTypeMsg = errDetail.includes('نوع الصورة:')
-        ? errDetail
-        : formatImageTypeLabelMessage(detectedType, 'تعذر معالجة الصورة المختارة');
-      setImageUploadError(
-        isAr
-          ? `${baseTypeMsg} — يمكنك حفظ ونشر التعديلات بدون صورة وتغييرها لاحقاً.`
-          : `${baseTypeMsg} — You can still save and publish without a photo and change it later.`
-      );
-      playSound('error');
-    } finally {
-      setIsProcessingImage(false);
-      if (e.target) e.target.value = '';
-    }
-  };
-
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
@@ -392,7 +341,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setIsSaving(true);
     try {
       let resolvedCloudImageUrl: string | undefined;
-      let imageUploadFailed = false;
       const targetProductId = duplicateOtherProduct ? duplicateOtherProduct.id : product.id;
       const hasNewLocalImage =
         repType === 'image' &&
@@ -411,8 +359,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
           });
           resolvedCloudImageUrl = uploadRes.image_url;
         } catch (cloudErr) {
-          imageUploadFailed = true;
-          console.warn('Cloudinary upload failed — saving product without failing publish:', cloudErr);
+          console.warn('Cloudinary upload failed — keeping compressed offline JPEG image:', cloudErr);
         }
       }
 
@@ -422,13 +369,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             image: resolvedCloudImageUrl,
             imageUrl: resolvedCloudImageUrl,
             image_url: resolvedCloudImageUrl
-          }
-        : imageUploadFailed
-        ? {
-            ...updatedPayload,
-            image: '',
-            imageUrl: '',
-            image_url: ''
           }
         : updatedPayload;
 
@@ -1163,89 +1103,28 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             </div>
 
             {repType === 'image' ? (
-              <div className="space-y-3">
-                {/* Active Photo Preview & Camera Buttons */}
-                <div className="flex items-center gap-3">
-                  <div className="relative w-20 h-20 rounded-2xl overflow-hidden bg-slate-200 dark:bg-slate-700 shrink-0 border border-slate-300 dark:border-slate-700">
-                    <ProductImageThumb
-                      src={image}
-                      productId={image && !image.startsWith('data:image/') ? product.id : undefined}
-                      alt={name || 'Preview'}
-                      color={color}
-                      fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
-                      className="w-full h-full object-cover"
-                    />
-                    {image && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setImage('');
-                          pendingImageFileRef.current = null;
-                        }}
-                        title={isAr ? 'حذف الصورة' : 'Remove photo'}
-                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow hover:bg-rose-700"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex-1 space-y-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div
-                        className="relative overflow-hidden py-2.5 px-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer select-none"
-                        title={isAr ? 'معرض صور الهاتف' : 'Photo gallery'}
-                      >
-                        <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>{isAr ? 'معرض الصور (الهاتف)' : 'Phone Gallery'}</span>
-                        <input
-                          id="kadi-edit-product-gallery-upload"
-                          type="file"
-                          aria-label={isAr ? 'اختيار صورة من المعرض' : 'Choose from gallery'}
-                          onClick={(e) => {
-                            e.currentTarget.value = '';
-                          }}
-                          onChange={handleFileUpload}
-                          accept={SAFE_RASTER_IMAGE_ACCEPT}
-                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                        />
-                      </div>
-
-                      <div
-                        className="relative overflow-hidden py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer select-none"
-                        title={isAr ? 'كاميرا الهاتف السريعة' : 'Phone camera'}
-                      >
-                        <Smartphone className="w-4 h-4 shrink-0" />
-                        <span>{isAr ? 'كاميرا الهاتف' : 'Phone Snap'}</span>
-                        <input
-                          id="kadi-edit-product-phone-snap"
-                          type="file"
-                          aria-label={isAr ? 'التقاط صورة بالكاميرا' : 'Take photo with camera'}
-                          onClick={(e) => {
-                            e.currentTarget.value = '';
-                          }}
-                          onChange={handleFileUpload}
-                          accept={SAFE_RASTER_IMAGE_ACCEPT}
-                          capture="environment"
-                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                        />
-                      </div>
-                    </div>
-
-                    {isProcessingImage && (
-                      <div className="text-[10px] text-emerald-600 font-bold animate-pulse text-center">
-                        {isAr ? 'جاري تحسين وضغط الصورة...' : 'Processing photo...'}
-                      </div>
-                    )}
-
-                    {imageUploadError && (
-                      <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-300 text-center">
-                        {imageUploadError}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
+              <ProductImagePicker
+                imageSrc={image}
+                productId={product.id}
+                barcode={barcode}
+                productName={name}
+                color={color}
+                isAr={isAr}
+                galleryInputId="kadi-edit-product-gallery-upload"
+                cameraInputId="kadi-edit-product-phone-snap"
+                onUploadingChange={setIsProcessingImage}
+                onImageChange={(nextImageUrl) => {
+                  pendingImageFileRef.current = null;
+                  setImage(nextImageUrl);
+                  setRepType('image');
+                  playSound('beep');
+                }}
+                onClearImage={() => {
+                  setImage('');
+                  pendingImageFileRef.current = null;
+                }}
+                fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
+              />
             ) : (
               <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
                 {paletteColors.map((c) => (
@@ -1335,7 +1214,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isSaving || (costPrice > 0 && price + 0.0001 < costPrice)}
+                disabled={isSaving || isProcessingImage || (costPrice > 0 && price + 0.0001 < costPrice)}
                 className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-extrabold shadow-sm hover:shadow transition-all flex items-center gap-2 active:scale-95"
               >
                 {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4 stroke-[3]" />}

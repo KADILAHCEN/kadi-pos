@@ -232,18 +232,21 @@ export function sameOriginGuard(
   return next();
 }
 
-function createServerSupabaseClient(): SupabaseClient | null {
-  const url = String(process.env.SUPABASE_URL || '').trim();
-  const key = String(
-    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || ''
-  ).trim();
-  if (!url || !/^https?:\/\//i.test(url) || !key) return null;
-  return createClient(url, key, {
+function createServerSupabaseClient(callerBearerToken?: string | null): SupabaseClient | null {
+  const url = String(process.env.VITE_SUPABASE_URL || '').trim();
+  const anonKey = String(process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  if (!url || !/^https?:\/\//i.test(url) || !anonKey) return null;
+  const headers: Record<string, string> = {};
+  if (callerBearerToken && callerBearerToken.split('.').length === 3) {
+    headers.Authorization = `Bearer ${callerBearerToken}`;
+  }
+  return createClient(url, anonKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
       detectSessionInUrl: false
-    }
+    },
+    ...(Object.keys(headers).length > 0 ? { global: { headers } } : {})
   });
 }
 
@@ -670,28 +673,31 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
     });
   });
 
-  // Server-side Supabase Proxy (keeps SUPABASE_URL & keys strictly server-side)
+  // Server-side Supabase Proxy (uses ONLY VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY + RLS; never holds service_role)
   router.use('/supabase', sameOriginGuard);
 
-  function extractSupabaseCallerIdentity(req: express.Request): string | null {
+  function extractSupabaseCallerIdentity(req: express.Request): {
+    ownerUid: string | null;
+    bearerToken: string | null;
+  } {
     const { session, bearerToken } = extractCallerSession(req, state);
-    if (session?.storeId) return session.storeId;
+    if (session?.storeId) return { ownerUid: session.storeId, bearerToken };
     if (bearerToken && bearerToken.split('.').length === 3) {
       try {
         const payload = JSON.parse(
           Buffer.from(bearerToken.split('.')[1], 'base64url').toString('utf8')
         ) as { user_id?: unknown; sub?: unknown };
         const uid = String(payload.user_id || payload.sub || '').trim();
-        if (uid) return uid.slice(0, 128);
+        if (uid) return { ownerUid: uid.slice(0, 128), bearerToken };
       } catch {
         // invalid JWT payload
       }
     }
-    return null;
+    return { ownerUid: null, bearerToken: null };
   }
 
   router.post('/supabase/products/pull', async (req, res) => {
-    const ownerUid = extractSupabaseCallerIdentity(req);
+    const { ownerUid, bearerToken } = extractSupabaseCallerIdentity(req);
     if (!ownerUid) {
       return res.status(401).json({
         ok: false,
@@ -699,7 +705,7 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
         error: 'يرجى تسجيل الدخول للمزامنة السحابية الآمنة مع Supabase'
       });
     }
-    const client = createServerSupabaseClient();
+    const client = createServerSupabaseClient(bearerToken);
     if (!client) {
       return res.status(503).json({
         ok: false,
@@ -725,7 +731,7 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
   });
 
   router.post('/supabase/products/push', async (req, res) => {
-    const ownerUid = extractSupabaseCallerIdentity(req);
+    const { ownerUid, bearerToken } = extractSupabaseCallerIdentity(req);
     if (!ownerUid) {
       return res.status(401).json({
         ok: false,
@@ -733,7 +739,7 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
         error: 'يرجى تسجيل الدخول لحفظ المنتجات في Supabase'
       });
     }
-    const client = createServerSupabaseClient();
+    const client = createServerSupabaseClient(bearerToken);
     if (!client) {
       return res.status(503).json({
         ok: false,
@@ -802,7 +808,7 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
   });
 
   router.post('/supabase/products/delete', async (req, res) => {
-    const ownerUid = extractSupabaseCallerIdentity(req);
+    const { ownerUid, bearerToken } = extractSupabaseCallerIdentity(req);
     if (!ownerUid) {
       return res.status(401).json({
         ok: false,
@@ -810,7 +816,7 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
         error: 'يرجى تسجيل الدخول لحذف السجلات السحابية'
       });
     }
-    const client = createServerSupabaseClient();
+    const client = createServerSupabaseClient(bearerToken);
     if (!client) {
       return res.status(503).json({
         ok: false,
@@ -844,6 +850,45 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
       return res.status(502).json({ ok: false, error: error.message });
     }
     return res.json({ ok: true, pushed: rows.length });
+  });
+
+  // Delegates elevated admin operations strictly to Supabase Edge Function `kadi-admin-ops`
+  router.post('/supabase/admin-ops', async (req, res) => {
+    const { ownerUid, bearerToken } = extractSupabaseCallerIdentity(req);
+    if (!ownerUid || !bearerToken) {
+      return res.status(401).json({
+        ok: false,
+        code: 'AUTH_REQUIRED',
+        error: 'Authenticated session required'
+      });
+    }
+    const supabaseUrl = String(process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+    const anonKey = String(process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+    if (!supabaseUrl || !anonKey) {
+      return res.status(503).json({
+        ok: false,
+        code: 'SUPABASE_NOT_CONFIGURED',
+        error: 'Supabase is not configured.'
+      });
+    }
+    try {
+      const edgeRes = await fetch(`${supabaseUrl}/functions/v1/kadi-admin-ops`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: anonKey,
+          Authorization: `Bearer ${bearerToken}`
+        },
+        body: JSON.stringify(req.body || {})
+      });
+      const json = await edgeRes.json().catch(() => ({ ok: false }));
+      return res.status(edgeRes.status).json(json);
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Edge function unreachable'
+      });
+    }
   });
 
   return { router, state };
