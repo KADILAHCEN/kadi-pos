@@ -17,9 +17,8 @@ import {
   SAFE_RASTER_IMAGE_ACCEPT
 } from '../imageUtils';
 import {
-  DEFAULT_SUPABASE_ANON_KEY,
-  DEFAULT_SUPABASE_URL,
-  getSupabaseClient
+  getSupabaseClient,
+  getSupabaseConfig
 } from '../supabaseSync';
 import {
   checkPinRateLimit,
@@ -56,9 +55,8 @@ describe('Security Hardening Suite', () => {
   });
 
   it('keeps service_role completely out of app/server code, uses VITE_SUPABASE_* + anon RLS, and isolates elevated ops in Edge Function', () => {
-    expect(DEFAULT_SUPABASE_URL).toBe('https://asockxmnysggfbkmoyr.supabase.co');
-    expect(DEFAULT_SUPABASE_ANON_KEY).toBe('sb_publishable_OesKbNhB0xE3oPf_l6vmhQ_EjwK8YUl');
-    expect(getSupabaseClient()).not.toBeNull();
+    const config = getSupabaseConfig();
+    expect(config).toBeDefined();
 
     const gitignore = fs.readFileSync(path.resolve(process.cwd(), '.gitignore'), 'utf8');
     expect(gitignore).toMatch(/^\.env$/m);

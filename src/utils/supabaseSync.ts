@@ -49,9 +49,6 @@ export const SUPABASE_AUTO_SYNC_OPT_IN_KEY = 'kadi_supabase_auto_sync_v1';
 export const SUPABASE_PENDING_SYNC_IDS_KEY = 'kadi_supabase_pending_sync_ids_v1';
 export const SUPABASE_REQUEST_TIMEOUT_MS = 12_000;
 
-export const DEFAULT_SUPABASE_URL = 'https://asockxmnysggfbkmoyr.supabase.co';
-export const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_OesKbNhB0xE3oPf_l6vmhQ_EjwK8YUl';
-
 export type DeletedProductInput = Record<string, DeletedProductSnapshot | number>;
 
 export interface SupabaseSchemaFlavor {
@@ -93,12 +90,12 @@ let cachedFlavor: SupabaseSchemaFlavor = {
 
 export function getSupabaseConfig(): { url: string; key: string } {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-  const rawEnvUrl = String(env?.VITE_SUPABASE_URL || '').trim();
-  const rawEnvKey = String(env?.VITE_SUPABASE_ANON_KEY || '').trim();
-  const url =
-    rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) ? rawEnvUrl : DEFAULT_SUPABASE_URL;
-  const key = rawEnvKey || DEFAULT_SUPABASE_ANON_KEY;
-  return { url, key };
+  const rawEnvUrl = String(env?.VITE_SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const rawEnvKey = String(env?.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  return {
+    url: rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) ? rawEnvUrl : '',
+    key: rawEnvKey
+  };
 }
 
 export function isSupabaseConfigured(): boolean {
