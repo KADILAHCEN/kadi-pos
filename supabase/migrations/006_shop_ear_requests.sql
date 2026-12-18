@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS public.shop_ear_requests (
   date_key TEXT NOT NULL DEFAULT to_char(CURRENT_DATE, 'YYYY-MM-DD'),
   input_source TEXT NOT NULL DEFAULT 'catalog',
   status TEXT NOT NULL DEFAULT 'pending',
+  shop_id TEXT NOT NULL DEFAULT 'default-shop',
   customer_name TEXT,
   customer_phone TEXT,
   estimated_unit_price NUMERIC(12, 2),

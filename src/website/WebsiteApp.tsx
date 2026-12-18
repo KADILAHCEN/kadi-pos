@@ -271,12 +271,12 @@ export const WebsiteApp: React.FC = () => {
   // Automatically log missing searches (e.g. "ستيلو") to Supabase (+ Firestore) when no products match
   useEffect(() => {
     const q = searchQuery.trim();
-    if (q.length < 2 || filteredProducts.length > 0 || !catalog) return;
+    if (q.length < 2 || filteredProducts.length > 0) return;
     const timer = window.setTimeout(() => {
       void logMissingItemSearch(q, requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID);
     }, 1200);
     return () => window.clearTimeout(timer);
-  }, [searchQuery, filteredProducts.length, catalog, requestedStoreId]);
+  }, [searchQuery, filteredProducts.length, requestedStoreId]);
 
   const storeStats = useMemo(() => {
     const all = catalog?.products || [];
