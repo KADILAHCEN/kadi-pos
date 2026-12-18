@@ -140,7 +140,8 @@ import {
   fetchStoreSettingsFromSupabase,
   setSupabaseAutoSyncEnabled,
   SUPABASE_AUTO_SYNC_INTERVAL_MS,
-  syncProductsWithSupabase
+  syncProductsWithSupabase,
+  subscribeShopEarRequestsFromSupabase
 } from '../utils/supabaseSync';
 import {
   CLOUD_SYNC_ENABLED_KEY,
@@ -1459,9 +1460,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return settings.theme === 'dark';
   }, [settings.themeMode, settings.theme, systemPrefersDark, timeIsDark]);
 
-  // Real-time Firestore subscription for website Shop Ear requests
+  // Real-time Supabase (+ Firestore fallback) subscription for website Shop Ear requests
   useEffect(() => {
-    const unsub = subscribeShopEarRequestsFromFirestore((remoteRequests) => {
+    const mergeIncomingRequests = (remoteRequests: ShopEarRequest[]) => {
       if (!Array.isArray(remoteRequests) || remoteRequests.length === 0) return;
       setShopEarRequests((prev) => {
         const map = new Map<string, ShopEarRequest>();
@@ -1484,9 +1485,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
         return merged;
       });
-    });
+    };
+
+    const unsubSupabase = subscribeShopEarRequestsFromSupabase(mergeIncomingRequests);
+    const unsubFirestore = subscribeShopEarRequestsFromFirestore(mergeIncomingRequests);
+
     return () => {
-      unsub();
+      unsubSupabase();
+      unsubFirestore();
     };
   }, [settings.enableSoundEffects]);
 

@@ -1544,7 +1544,13 @@ export const ShopEarView: React.FC = () => {
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-900 dark:text-white">{req.itemName}</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {req.inputSource === 'catalog'
+                        ? isAr
+                          ? `زبون قلب على: ${req.itemName}`
+                          : `Customer searched: ${req.itemName}`
+                        : req.itemName}
+                    </span>
                     <span
                       className={`text-[11px] font-bold ${
                         req.status === 'arrived'
@@ -1569,7 +1575,13 @@ export const ShopEarView: React.FC = () => {
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {req.customerName ? `${req.customerName} · ` : ''}
+                    {req.customerName
+                      ? `${req.customerName} · `
+                      : req.inputSource === 'catalog'
+                      ? isAr
+                        ? 'من الموقع الإلكتروني · '
+                        : 'From Website · '
+                      : ''}
                     {getRelativeDayLabel(req.requestedAt, isAr)} ·{' '}
                     <span className="font-mono tabular-nums">
                       {new Date(req.requestedAt).toLocaleTimeString([], {
@@ -1577,7 +1589,11 @@ export const ShopEarView: React.FC = () => {
                         minute: '2-digit'
                       })}
                     </span>
-                    {req.inputSource === 'voice' ? ` · ${isAr ? 'بالصوت' : 'Voice'}` : ''}
+                    {req.inputSource === 'voice'
+                      ? ` · ${isAr ? 'بالصوت' : 'Voice'}`
+                      : req.inputSource === 'catalog'
+                      ? ` · ${isAr ? 'بحث في الموقع' : 'Website search'}`
+                      : ''}
                   </div>
                 </div>
 

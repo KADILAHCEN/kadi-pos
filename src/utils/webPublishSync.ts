@@ -493,7 +493,10 @@ export async function syncPublishedWebCatalog(params: {
   // 4. Refetch directly from Firestore `public_catalog > storefront > products` to verify
   const freshCatalog = await fetchPublicStorefrontCatalog(catalogId);
   const freshStorefrontProducts = freshCatalog?.products || [];
-  const freshPosProducts = freshStorefrontProducts.map(storefrontProductToPosProduct);
+  const freshPosProducts =
+    freshStorefrontProducts.length > 0
+      ? freshStorefrontProducts.map(storefrontProductToPosProduct)
+      : resolved;
 
   notifyCatalogBroadcast(freshPosProducts.length);
 

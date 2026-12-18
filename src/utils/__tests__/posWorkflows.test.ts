@@ -4,6 +4,7 @@ import type { Branch, CartItem, Customer, Order, Product, StoreSettings } from '
 vi.mock('../../firebase', () => ({
   db: {},
   auth: { currentUser: null },
+  ensureFirebaseAuthSession: vi.fn().mockResolvedValue({ uid: 'mock_uid' }),
   OperationType: {
     CREATE: 'create',
     UPDATE: 'update',

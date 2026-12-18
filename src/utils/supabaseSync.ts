@@ -10,7 +10,7 @@
  */
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Product, StoreSettings, UnitType } from '../types';
+import type { Product, StoreSettings, UnitType, ShopEarRequest } from '../types';
 import {
   compressProductImageForDB,
   type DeletedProductSnapshot
@@ -30,6 +30,8 @@ import {
 
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_STORE_SETTINGS_TABLE = 'store_settings';
+export const SUPABASE_SHOP_EAR_TABLE = 'shop_ear_requests';
+export const SUPABASE_SHOP_EAR_FALLBACK_TABLE = 'shop_ear';
 
 export interface SupabaseStoreSettings {
   store_name?: string;
@@ -1649,3 +1651,303 @@ export async function syncProductsWithSupabase(params: {
     syncedAt
   };
 }
+
+// =========================================================================
+// Shop Ear ("ودن الحانوت") Customer Searches Supabase Sync Engine
+// =========================================================================
+
+export function mapSupabaseRowToShopEarRequest(row: Record<string, unknown>): ShopEarRequest | null {
+  if (!row || typeof row !== 'object') return null;
+
+  const rawItemName = [
+    row.item_name,
+    row.itemName,
+    row.item,
+    row.query,
+    row.search_query,
+    row.name,
+    row.product_name
+  ].find((v) => typeof v === 'string' && v.trim().length > 0);
+
+  const cleanItem = String(rawItemName || '').trim();
+  if (!cleanItem) return null;
+
+  const id = String(row.id || `supa_ear_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`).trim();
+
+  const rawRequestedAt = [
+    row.requested_at,
+    row.requestedAt,
+    row.created_at,
+    row.createdAt,
+    row.date
+  ].find((v) => v !== undefined && v !== null);
+
+  let requestedAt = new Date().toISOString();
+  if (typeof rawRequestedAt === 'string' && rawRequestedAt.trim()) {
+    const parsed = Date.parse(rawRequestedAt.trim());
+    if (!Number.isNaN(parsed)) {
+      requestedAt = new Date(parsed).toISOString();
+    }
+  } else if (typeof rawRequestedAt === 'number' && Number.isFinite(rawRequestedAt)) {
+    requestedAt = new Date(rawRequestedAt).toISOString();
+  }
+
+  const rawDateKey = [row.date_key, row.dateKey].find((v) => typeof v === 'string' && v.trim().length > 0);
+  const dateKey = String(rawDateKey || requestedAt.split('T')[0]).trim();
+
+  const rawNorm = [row.normalized_name, row.normalizedName].find((v) => typeof v === 'string' && v.trim().length > 0);
+  const normalizedName = String(rawNorm || cleanItem.toLowerCase()).trim();
+
+  const rawSource = row.input_source || row.inputSource || 'catalog';
+  const inputSource = rawSource === 'voice' || rawSource === 'manual' ? rawSource : 'catalog';
+  const rawStatus = row.status;
+  const status = rawStatus === 'arrived' || rawStatus === 'notified' ? rawStatus : 'pending';
+
+  const customerName = [row.customer_name, row.customerName].find((v) => typeof v === 'string' && v.trim().length > 0);
+  const customerPhone = [row.customer_phone, row.customerPhone].find((v) => typeof v === 'string' && v.trim().length > 0);
+  const notes = [row.notes, row.note].find((v) => typeof v === 'string' && v.trim().length > 0);
+  const rawPrice = row.estimated_unit_price ?? row.estimatedUnitPrice ?? row.price;
+  const estimatedUnitPrice = rawPrice != null && Number.isFinite(Number(rawPrice)) ? Number(rawPrice) : undefined;
+
+  return {
+    id,
+    itemName: cleanItem,
+    normalizedName,
+    requestedAt,
+    dateKey,
+    inputSource,
+    status,
+    ...(customerName ? { customerName: String(customerName).trim() } : {}),
+    ...(customerPhone ? { customerPhone: String(customerPhone).trim() } : {}),
+    ...(notes ? { notes: String(notes).trim() } : {}),
+    ...(estimatedUnitPrice !== undefined ? { estimatedUnitPrice } : {}),
+    updatedAt: Date.now()
+  };
+}
+
+export async function fetchShopEarRequestsFromSupabase(): Promise<ShopEarRequest[]> {
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) return [];
+
+  const candidateTables = [SUPABASE_SHOP_EAR_TABLE, SUPABASE_SHOP_EAR_FALLBACK_TABLE];
+
+  for (const table of candidateTables) {
+    try {
+      const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${table}?select=*&order=requested_at.desc&limit=150&_t=${Date.now()}`;
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          'Cache-Control': 'no-cache, no-store',
+          Pragma: 'no-cache'
+        },
+        cache: 'no-store'
+      });
+
+      if (!res.ok) {
+        if (res.status === 404 || res.status === 400) {
+          continue;
+        }
+        return [];
+      }
+
+      const data = await res.json().catch(() => null);
+      if (!Array.isArray(data)) return [];
+
+      return data
+        .map((row) => mapSupabaseRowToShopEarRequest(row))
+        .filter((r): r is ShopEarRequest => Boolean(r && r.itemName));
+    } catch {
+      // try next candidate table
+    }
+  }
+
+  return [];
+}
+
+export async function logMissingItemSearchToSupabase(
+  queryText: string
+): Promise<{ success: boolean; request?: ShopEarRequest; queuedOffline?: boolean; error?: string }> {
+  const clean = (queryText || '').trim();
+  if (!clean || clean.length < 2) return { success: false, error: 'Query too short' };
+
+  const nowIso = new Date().toISOString();
+  const dateKey = nowIso.split('T')[0];
+  const norm = clean.toLowerCase();
+  const requestId = `web_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  const localReq: ShopEarRequest = {
+    id: requestId,
+    itemName: clean,
+    normalizedName: norm,
+    requestedAt: nowIso,
+    dateKey,
+    inputSource: 'catalog',
+    status: 'pending',
+    updatedAt: Date.now()
+  };
+
+  // Immediate local broadcast for 0ms cross-tab update
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel('kadi_shop_ear_channel');
+      bc.postMessage({
+        type: 'NEW_SHOP_EAR_REQUEST',
+        request: localReq
+      });
+      bc.close();
+    }
+  } catch {
+    // ignore
+  }
+
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) {
+    return { success: true, request: localReq };
+  }
+
+  const candidateTables = [SUPABASE_SHOP_EAR_TABLE, SUPABASE_SHOP_EAR_FALLBACK_TABLE];
+
+  for (const table of candidateTables) {
+    const disallowedCols = new Set<string>();
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const payload: Record<string, unknown> = {
+        id: requestId,
+        item_name: clean,
+        normalized_name: norm,
+        requested_at: nowIso,
+        date_key: dateKey,
+        input_source: 'catalog',
+        status: 'pending'
+      };
+
+      for (const col of disallowedCols) {
+        delete payload[col];
+      }
+
+      try {
+        const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${table}`;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=representation'
+          },
+          body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+          const inserted = await res.json().catch(() => null);
+          const row = Array.isArray(inserted) && inserted.length > 0 ? inserted[0] : payload;
+          const mapped = mapSupabaseRowToShopEarRequest(row) || localReq;
+          return { success: true, request: mapped };
+        }
+
+        const errText = await res.text().catch(() => '');
+        if (res.status === 404 || errText.includes('PGRST205') || errText.includes('could not find the table')) {
+          break;
+        }
+
+        const colMatch =
+          errText.match(/Could not find (?:the )?['"]([^'"]+)['"] column/i) ||
+          errText.match(/column ['"]([^'"]+)['"] of relation ['"]([^'"]+)['"] does not exist/i) ||
+          errText.match(/column ['"]([^'"]+)['"] does not exist/i);
+        if (colMatch?.[1]) {
+          disallowedCols.add(colMatch[1]);
+          continue;
+        }
+
+      } catch {
+        return { success: true, request: localReq, queuedOffline: true };
+      }
+    }
+  }
+
+  return { success: true, request: localReq };
+}
+
+export function subscribeShopEarRequestsFromSupabase(
+  onRequests: (requests: ShopEarRequest[]) => void
+): () => void {
+  let active = true;
+
+  const fetchAndEmit = async () => {
+    if (!active) return;
+    try {
+      const items = await fetchShopEarRequestsFromSupabase();
+      if (active && items.length > 0) {
+        onRequests(items);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  void fetchAndEmit();
+
+  // Fast background polling every 3.5s ensures updates even without Postgres publication setup
+  const interval = setInterval(() => {
+    void fetchAndEmit();
+  }, 3500);
+
+  // BroadcastChannel for instant 0ms inter-tab communication
+  let bc: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel('kadi_shop_ear_channel');
+      bc.onmessage = (ev) => {
+        if (!active || !ev.data) return;
+        if (ev.data.type === 'NEW_SHOP_EAR_REQUEST' && ev.data.request) {
+          onRequests([ev.data.request]);
+        }
+      };
+    }
+  } catch {
+    // ignore
+  }
+
+  // Supabase Realtime Channel
+  let channel: ReturnType<SupabaseClient['channel']> | null = null;
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      channel = client
+        .channel('realtime_kadi_shop_ear')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: SUPABASE_SHOP_EAR_TABLE },
+          () => {
+            void fetchAndEmit();
+          }
+        )
+        .subscribe();
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') {
+      void fetchAndEmit();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibility);
+  }
+
+  return () => {
+    active = false;
+    clearInterval(interval);
+    bc?.close();
+    if (channel && client) {
+      void client.removeChannel(channel);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    }
+  };
+}
+

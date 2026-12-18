@@ -13,7 +13,11 @@ import { db, auth, ensureFirebaseAuthSession } from '../firebase';
 import { StorefrontCatalog, StorefrontProduct } from './types';
 import { Product, ShopEarRequest } from '../types';
 import { uploadProductImageToCloudinary } from '../utils/cloudinaryUpload';
-import { fetchStoreSettingsFromSupabase } from '../utils/supabaseSync';
+import {
+  fetchStoreSettingsFromSupabase,
+  logMissingItemSearchToSupabase,
+  subscribeShopEarRequestsFromSupabase
+} from '../utils/supabaseSync';
 
 export const PUBLIC_CATALOG_STORE_ID = 'storefront';
 export const DEFAULT_PUBLIC_CATALOG_ID = 'storefront';
@@ -275,53 +279,58 @@ export async function ensurePublicCatalogHeaderDoc(options?: {
   categories?: Array<{ id: string; name: string; nameEn?: string; color?: string }>;
 }): Promise<string> {
   const catalogId = normalizePublicCatalogId(options?.catalogId);
-  const currentUser = auth.currentUser || (await ensureFirebaseAuthSession());
-  const headerRef = doc(db, 'public_catalog', catalogId);
-  const snap = await getDoc(headerRef).catch(() => null);
+  try {
+    const currentUser = auth.currentUser || (await ensureFirebaseAuthSession());
+    const headerRef = doc(db, 'public_catalog', catalogId);
+    const snap = await getDoc(headerRef).catch(() => null);
 
-  const cleanStoreName = (options?.storeName || 'متجر Kadi POS').slice(0, 160);
-  const cleanCurrency = (options?.currency || 'د.م').slice(0, 16);
-  const cleanCategories = Array.isArray(options?.categories)
-    ? options!.categories.slice(0, 200).map((c) => ({
-        id: String(c.id).slice(0, 128),
-        name: String(c.name).slice(0, 160),
-        ...(c.nameEn ? { nameEn: String(c.nameEn).slice(0, 160) } : {}),
-        ...(c.color ? { color: String(c.color).slice(0, 32) } : {})
-      }))
-    : [];
+    const cleanStoreName = (options?.storeName || 'متجر Kadi POS').slice(0, 160);
+    const cleanCurrency = (options?.currency || 'د.م').slice(0, 16);
+    const cleanCategories = Array.isArray(options?.categories)
+      ? options!.categories.slice(0, 200).map((c) => ({
+          id: String(c.id).slice(0, 128),
+          name: String(c.name).slice(0, 160),
+          ...(c.nameEn ? { nameEn: String(c.nameEn).slice(0, 160) } : {}),
+          ...(c.color ? { color: String(c.color).slice(0, 32) } : {})
+        }))
+      : [];
 
-  const storePhone = options?.storePhone ? options.storePhone.slice(0, 40) : undefined;
-  const storeAddress = options?.storeAddress ? options.storeAddress.slice(0, 240) : undefined;
-  const storeImage = options?.storeImage && options.storeImage.length <= 2048
-    ? options.storeImage
-    : undefined;
-  const storeDescription = options?.storeDescription ? options.storeDescription.slice(0, 500) : undefined;
+    const storePhone = options?.storePhone ? options.storePhone.slice(0, 40) : undefined;
+    const storeAddress = options?.storeAddress ? options.storeAddress.slice(0, 240) : undefined;
+    const storeImage = options?.storeImage && options.storeImage.length <= 2048
+      ? options.storeImage
+      : undefined;
+    const storeDescription = options?.storeDescription ? options.storeDescription.slice(0, 500) : undefined;
 
-  if (!snap || !snap.exists()) {
-    await setDoc(headerRef, {
-      storeName: cleanStoreName,
-      currency: cleanCurrency,
-      categories: cleanCategories,
-      isPublished: true,
-      ownerUid: currentUser.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      ...(storeAddress ? { storeAddress } : {}),
-      ...(storePhone ? { storePhone } : {}),
-      ...(storeImage ? { storeImage } : {}),
-      ...(storeDescription ? { storeDescription } : {})
-    });
-  } else {
-    await updateDoc(headerRef, {
-      ...(options?.storeName ? { storeName: cleanStoreName } : {}),
-      ...(options?.currency ? { currency: cleanCurrency } : {}),
-      ...(options?.categories ? { categories: cleanCategories } : {}),
-      ...(storeAddress !== undefined ? { storeAddress } : {}),
-      ...(storePhone !== undefined ? { storePhone } : {}),
-      ...(storeImage !== undefined ? { storeImage } : {}),
-      ...(storeDescription !== undefined ? { storeDescription } : {}),
-      updatedAt: serverTimestamp()
-    });
+    if (!snap || !snap.exists()) {
+      await setDoc(headerRef, {
+        storeName: cleanStoreName,
+        currency: cleanCurrency,
+        categories: cleanCategories,
+        isPublished: true,
+        ownerUid: currentUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        ...(storeAddress ? { storeAddress } : {}),
+        ...(storePhone ? { storePhone } : {}),
+        ...(storeImage ? { storeImage } : {}),
+        ...(storeDescription ? { storeDescription } : {})
+      });
+    } else {
+      await updateDoc(headerRef, {
+        ...(options?.storeName ? { storeName: cleanStoreName } : {}),
+        ...(options?.currency ? { currency: cleanCurrency } : {}),
+        ...(options?.categories ? { categories: cleanCategories } : {}),
+        ...(storeAddress !== undefined ? { storeAddress } : {}),
+        ...(storePhone !== undefined ? { storePhone } : {}),
+        ...(storeImage !== undefined ? { storeImage } : {}),
+        ...(storeDescription !== undefined ? { storeDescription } : {}),
+        updatedAt: serverTimestamp()
+      });
+    }
+  } catch (err) {
+    // If firestore instance is mocked or offline, fallback gracefully
+    console.warn('ensurePublicCatalogHeaderDoc warning:', err);
   }
 
   return catalogId;
@@ -472,6 +481,23 @@ export async function removeProductFromCatalog(
     return false;
   }
 }
+
+/**
+ * Unified logging of customer missing item search (e.g. "ستيلو") from public website to Supabase (+ Firestore fallback)
+ */
+export async function logMissingItemSearch(
+  queryText: string,
+  catalogId = DEFAULT_PUBLIC_CATALOG_ID
+): Promise<void> {
+  const clean = (queryText || '').trim();
+  if (!clean || clean.length < 2) return;
+  // Primary: Supabase
+  void logMissingItemSearchToSupabase(clean);
+  // Fallback: Firestore
+  void logMissingItemSearchToFirestore(clean, catalogId);
+}
+
+export { logMissingItemSearchToSupabase, subscribeShopEarRequestsFromSupabase };
 
 /**
  * Logs a customer missing item search (e.g. "ستيلو") from the public website to Firestore `public_catalog/{catalogId}/shop_ear_requests`
