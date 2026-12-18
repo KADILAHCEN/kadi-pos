@@ -25,7 +25,8 @@ import {
 } from '../utils/webPublishSync';
 import {
   fetchPublicStorefrontCatalog,
-  subscribePublicStorefrontCatalog
+  subscribePublicStorefrontCatalog,
+  logMissingItemSearchToFirestore
 } from './catalogService';
 import { ProductImage } from './ProductImage';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
@@ -266,6 +267,16 @@ export const WebsiteApp: React.FC = () => {
     }
     return filtered;
   }, [catalog, searchQuery, selectedCategoryId, onlyInStock, sortOrder, categoryNameMap]);
+
+  // Automatically log missing searches (e.g. "ستيلو") to Firestore Shop Ear when no products match
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2 || filteredProducts.length > 0 || !catalog) return;
+    const timer = window.setTimeout(() => {
+      void logMissingItemSearchToFirestore(q, requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, filteredProducts.length, catalog, requestedStoreId]);
 
   const storeStats = useMemo(() => {
     const all = catalog?.products || [];

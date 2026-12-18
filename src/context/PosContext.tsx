@@ -167,6 +167,7 @@ import {
 } from '../utils/defaultProductsCleanup';
 
 import { calculateTradeZakatSummary, ZakatSummary } from '../utils/zakat';
+import { subscribeShopEarRequestsFromFirestore } from '../website/catalogService';
 import {
   buildProductCostMap,
   calculateSalesReport,
@@ -1250,6 +1251,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     safeLocalStorageSet('kadi_pos_shop_ear_requests_v1', JSON.stringify(shopEarRequests));
   }, [shopEarRequests]);
 
+
+
   const markMatchingShopEarArrivedInternal = useCallback((prod: { id: string; name: string; price?: number }) => {
     const normProdName = normalizeShopEarName(prod.name);
     const nowIso = new Date().toISOString();
@@ -1455,6 +1458,37 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (mode === 'auto_time') return timeIsDark;
     return settings.theme === 'dark';
   }, [settings.themeMode, settings.theme, systemPrefersDark, timeIsDark]);
+
+  // Real-time Firestore subscription for website Shop Ear requests
+  useEffect(() => {
+    const unsub = subscribeShopEarRequestsFromFirestore((remoteRequests) => {
+      if (!Array.isArray(remoteRequests) || remoteRequests.length === 0) return;
+      setShopEarRequests((prev) => {
+        const map = new Map<string, ShopEarRequest>();
+        prev.forEach((r) => map.set(r.id, r));
+        let newAdded = false;
+        remoteRequests.forEach((rr) => {
+          const existing = map.get(rr.id);
+          if (!existing) {
+            newAdded = true;
+            map.set(rr.id, rr);
+          } else {
+            map.set(rr.id, { ...existing, ...rr });
+          }
+        });
+        const merged = Array.from(map.values()).sort(
+          (a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime()
+        );
+        if (newAdded && settings.enableSoundEffects) {
+          playSound('beep');
+        }
+        return merged;
+      });
+    });
+    return () => {
+      unsub();
+    };
+  }, [settings.enableSoundEffects]);
 
   const language = settings.language;
 

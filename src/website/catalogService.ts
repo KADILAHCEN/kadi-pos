@@ -11,7 +11,7 @@ import {
 } from 'firebase/firestore';
 import { db, auth, ensureFirebaseAuthSession } from '../firebase';
 import { StorefrontCatalog, StorefrontProduct } from './types';
-import { Product } from '../types';
+import { Product, ShopEarRequest } from '../types';
 import { uploadProductImageToCloudinary } from '../utils/cloudinaryUpload';
 import { fetchStoreSettingsFromSupabase } from '../utils/supabaseSync';
 
@@ -472,3 +472,79 @@ export async function removeProductFromCatalog(
     return false;
   }
 }
+
+/**
+ * Logs a customer missing item search (e.g. "ستيلو") from the public website to Firestore `public_catalog/{catalogId}/shop_ear_requests`
+ */
+export async function logMissingItemSearchToFirestore(
+  queryText: string,
+  catalogId = DEFAULT_PUBLIC_CATALOG_ID
+): Promise<void> {
+  const clean = (queryText || '').trim();
+  if (!clean || clean.length < 2) return;
+  try {
+    const user = auth.currentUser || (await ensureFirebaseAuthSession());
+    const reqRef = doc(collection(db, 'public_catalog', catalogId, 'shop_ear_requests'));
+    const nowIso = new Date().toISOString();
+    const dateKey = nowIso.split('T')[0];
+    await setDoc(reqRef, {
+      id: reqRef.id,
+      itemName: clean,
+      normalizedName: clean.toLowerCase(),
+      requestedAt: nowIso,
+      dateKey,
+      inputSource: 'catalog',
+      status: 'pending',
+      ownerUid: user.uid,
+      updatedAt: Date.now()
+    }, { merge: true });
+  } catch (err) {
+    console.warn('Failed to log missing search to Firestore:', err);
+  }
+}
+
+/**
+ * Real-time subscription to missing item search requests in `public_catalog/{catalogId}/shop_ear_requests` for the POS app
+ */
+export function subscribeShopEarRequestsFromFirestore(
+  onRequests: (requests: ShopEarRequest[]) => void,
+  catalogId = DEFAULT_PUBLIC_CATALOG_ID
+): () => void {
+  try {
+    const reqColRef = collection(db, 'public_catalog', catalogId, 'shop_ear_requests');
+    return onSnapshot(
+      reqColRef,
+      (snapshot) => {
+        const items = snapshot.docs.map((docSnap) => {
+          const d = docSnap.data();
+          const itemName = String(d.itemName || d.name || '').trim();
+          return {
+            id: docSnap.id,
+            itemName,
+            normalizedName: String(d.normalizedName || itemName).trim().toLowerCase(),
+            productId: d.productId || undefined,
+            estimatedUnitPrice: d.estimatedUnitPrice != null ? Number(d.estimatedUnitPrice) : undefined,
+            customerId: d.customerId || undefined,
+            customerName: d.customerName || undefined,
+            customerPhone: d.customerPhone || undefined,
+            requestedAt: String(d.requestedAt || new Date().toISOString()),
+            dateKey: String(d.dateKey || new Date().toISOString().split('T')[0]),
+            inputSource: (d.inputSource as any) || 'catalog',
+            status: (d.status as any) || 'pending',
+            arrivedAt: d.arrivedAt || undefined,
+            notifiedAt: d.notifiedAt || undefined,
+            notes: d.notes || undefined,
+            updatedAt: d.updatedAt ? Number(d.updatedAt) : Date.now()
+          } as ShopEarRequest;
+        }).filter((r) => r.itemName);
+        onRequests(items);
+      },
+      (error) => {
+        console.warn('ShopEar requests subscription error:', error);
+      }
+    );
+  } catch {
+    return () => {};
+  }
+}
+
