@@ -1819,7 +1819,8 @@ export async function logMissingItemSearchToSupabase(
         requested_at: nowIso,
         date_key: dateKey,
         input_source: 'catalog',
-        status: 'pending'
+        status: 'pending',
+        shop_id: 'default-shop'
       };
 
       for (const col of disallowedCols) {
