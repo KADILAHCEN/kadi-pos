@@ -1,6 +1,6 @@
 /**
  * Supabase-Only Offline-First Sync Engine for `kadi_products`
- * - Connects directly to Supabase (`https://asockxmnysggfbkmoyr.supabase.co`) using the publishable anon key
+ * - Connects directly to Supabase (`https://bievmhnziumddtwmmgyz.supabase.co`) using the publishable anon key
  * - Syncs add, edit (price, name, image_url, stock, is_published), and delete operations directly to `kadi_products`
  * - Stores website visibility in `is_published` (`true` / `false`)
  * - Offline-first: all writes persist immediately to IndexedDB (`kadi_db`) & pending queue (`localStorage`),
@@ -30,8 +30,8 @@ import {
 
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_STORE_SETTINGS_TABLE = 'store_settings';
-export const SUPABASE_SHOP_EAR_TABLE = 'shop_ear_requests';
-export const SUPABASE_SHOP_EAR_FALLBACK_TABLE = 'shop_ear';
+export const SUPABASE_SHOP_EAR_TABLE = 'ear_requests';
+export const SUPABASE_SHOP_EAR_FALLBACK_TABLE = 'ear_requests';
 
 export interface SupabaseStoreSettings {
   store_name?: string;
@@ -90,13 +90,17 @@ let cachedFlavor: SupabaseSchemaFlavor = {
   disallowedCols: new Set<string>()
 };
 
+export const EXPECTED_SUPABASE_PROJECT_REF = 'bievmhnziumddtwmmgyz';
+const BLOCKED_SUPABASE_PROJECT_RE = /asockx[a-z0-9]*/i;
+
 export function getSupabaseConfig(): { url: string; key: string } {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
   const rawEnvUrl = String(env?.VITE_SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
   const rawEnvKey = String(env?.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  const isBlockedProject = BLOCKED_SUPABASE_PROJECT_RE.test(rawEnvUrl);
   return {
-    url: rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) ? rawEnvUrl : '',
-    key: rawEnvKey
+    url: rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) && !isBlockedProject ? rawEnvUrl : '',
+    key: isBlockedProject ? '' : rawEnvKey
   };
 }
 
@@ -1662,11 +1666,16 @@ export function mapSupabaseRowToShopEarRequest(row: Record<string, unknown>): Sh
   const rawItemName = [
     row.item_name,
     row.itemName,
+    row.product_name,
+    row.productName,
     row.item,
     row.query,
     row.search_query,
+    row.search_term,
+    row.keyword,
+    row.term,
     row.name,
-    row.product_name
+    row.title
   ].find((v) => typeof v === 'string' && v.trim().length > 0);
 
   const cleanItem = String(rawItemName || '').trim();
@@ -1692,8 +1701,17 @@ export function mapSupabaseRowToShopEarRequest(row: Record<string, unknown>): Sh
     requestedAt = new Date(rawRequestedAt).toISOString();
   }
 
+  const formatLocalYmd = (iso: string): string => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.split('T')[0];
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
   const rawDateKey = [row.date_key, row.dateKey].find((v) => typeof v === 'string' && v.trim().length > 0);
-  const dateKey = String(rawDateKey || requestedAt.split('T')[0]).trim();
+  const dateKey = String(rawDateKey || formatLocalYmd(requestedAt)).trim();
 
   const rawNorm = [row.normalized_name, row.normalizedName].find((v) => typeof v === 'string' && v.trim().length > 0);
   const normalizedName = String(rawNorm || cleanItem.toLowerCase()).trim();
@@ -1729,11 +1747,15 @@ export async function fetchShopEarRequestsFromSupabase(): Promise<ShopEarRequest
   const { url, key } = getSupabaseConfig();
   if (!url || !key) return [];
 
-  const candidateTables = [SUPABASE_SHOP_EAR_TABLE, SUPABASE_SHOP_EAR_FALLBACK_TABLE];
+  const PAGE_SIZE = 1000;
+  const MAX_PAGES = 20;
 
-  for (const table of candidateTables) {
-    try {
-      const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${table}?select=*&order=requested_at.desc&limit=150&_t=${Date.now()}`;
+  try {
+    const allRows: Record<string, unknown>[] = [];
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const offset = page * PAGE_SIZE;
+      const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?select=*&order=created_at.desc&limit=${PAGE_SIZE}&offset=${offset}&_t=${Date.now()}`;
       const res = await fetch(endpoint, {
         method: 'GET',
         headers: {
@@ -1746,24 +1768,22 @@ export async function fetchShopEarRequestsFromSupabase(): Promise<ShopEarRequest
       });
 
       if (!res.ok) {
-        if (res.status === 404 || res.status === 400) {
-          continue;
-        }
         return [];
       }
 
       const data = await res.json().catch(() => null);
-      if (!Array.isArray(data)) return [];
-
-      return data
-        .map((row) => mapSupabaseRowToShopEarRequest(row))
-        .filter((r): r is ShopEarRequest => Boolean(r && r.itemName));
-    } catch {
-      // try next candidate table
+      if (!Array.isArray(data)) break;
+      allRows.push(...(data as Record<string, unknown>[]));
+      if (data.length < PAGE_SIZE) break;
     }
-  }
 
-  return [];
+    return allRows
+      .map((row) => mapSupabaseRowToShopEarRequest(row))
+      .filter((r): r is ShopEarRequest => Boolean(r && r.itemName))
+      .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
+  } catch {
+    return [];
+  }
 }
 
 export async function logMissingItemSearchToSupabase(
@@ -1807,67 +1827,81 @@ export async function logMissingItemSearchToSupabase(
     return { success: true, request: localReq };
   }
 
-  const candidateTables = [SUPABASE_SHOP_EAR_TABLE, SUPABASE_SHOP_EAR_FALLBACK_TABLE];
+  // Table `ear_requests` on bievmhnziumddtwmmgyz has columns: id, search_term, count, created_at.
+  // Insert ONLY { search_term, count: 1 } — no other columns.
+  try {
+    const payload = {
+      search_term: clean,
+      count: 1
+    };
+    const res = await fetch(`${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation'
+      },
+      body: JSON.stringify(payload)
+    });
 
-  for (const table of candidateTables) {
-    const disallowedCols = new Set<string>();
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const payload: Record<string, unknown> = {
-        id: requestId,
-        item_name: clean,
-        normalized_name: norm,
-        requested_at: nowIso,
-        date_key: dateKey,
-        input_source: 'catalog',
-        status: 'pending',
-        shop_id: 'default-shop'
-      };
+    if (res.ok) {
+      const inserted = await res.json().catch(() => null);
+      const row = Array.isArray(inserted) && inserted.length > 0 ? inserted[0] : payload;
+      const mapped = mapSupabaseRowToShopEarRequest(row) || localReq;
+      return { success: true, request: mapped };
+    }
 
-      for (const col of disallowedCols) {
-        delete payload[col];
-      }
+    const errText = await res.text().catch(() => '');
 
+    // Duplicate unique search_term -> increment existing row's `count`
+    if (res.status === 409 || errText.includes('23505')) {
       try {
-        const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${table}`;
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            apikey: key,
-            Authorization: `Bearer ${key}`,
-            'Content-Type': 'application/json',
-            Prefer: 'return=representation'
-          },
-          body: JSON.stringify(payload)
-        });
-
-        if (res.ok) {
-          const inserted = await res.json().catch(() => null);
-          const row = Array.isArray(inserted) && inserted.length > 0 ? inserted[0] : payload;
-          const mapped = mapSupabaseRowToShopEarRequest(row) || localReq;
-          return { success: true, request: mapped };
+        const getRes = await fetch(
+          `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?search_term=eq.${encodeURIComponent(clean)}&limit=1`,
+          {
+            method: 'GET',
+            headers: {
+              apikey: key,
+              Authorization: `Bearer ${key}`
+            }
+          }
+        );
+        if (getRes.ok) {
+          const existingRows = await getRes.json().catch(() => []);
+          const existing = Array.isArray(existingRows) ? existingRows[0] : null;
+          if (existing && existing.id !== undefined) {
+            const nextCount = (Number(existing.count) || 1) + 1;
+            const patchRes = await fetch(
+              `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?id=eq.${encodeURIComponent(String(existing.id))}`,
+              {
+                method: 'PATCH',
+                headers: {
+                  apikey: key,
+                  Authorization: `Bearer ${key}`,
+                  'Content-Type': 'application/json',
+                  Prefer: 'return=representation'
+                },
+                body: JSON.stringify({ count: nextCount })
+              }
+            );
+            if (patchRes.ok) {
+              const patched = await patchRes.json().catch(() => null);
+              const row = Array.isArray(patched) && patched.length > 0 ? patched[0] : existing;
+              const mapped = mapSupabaseRowToShopEarRequest(row) || localReq;
+              return { success: true, request: mapped };
+            }
+          }
         }
-
-        const errText = await res.text().catch(() => '');
-        if (res.status === 404 || errText.includes('PGRST205') || errText.includes('could not find the table')) {
-          break;
-        }
-
-        const colMatch =
-          errText.match(/Could not find (?:the )?['"]([^'"]+)['"] column/i) ||
-          errText.match(/column ['"]([^'"]+)['"] of relation ['"]([^'"]+)['"] does not exist/i) ||
-          errText.match(/column ['"]([^'"]+)['"] does not exist/i);
-        if (colMatch?.[1]) {
-          disallowedCols.add(colMatch[1]);
-          continue;
-        }
-
       } catch {
-        return { success: true, request: localReq, queuedOffline: true };
+        // fall through
       }
     }
-  }
 
-  return { success: true, request: localReq };
+    return { success: false, request: localReq, error: errText || `HTTP ${res.status}` };
+  } catch {
+    return { success: true, request: localReq, queuedOffline: true };
+  }
 }
 
 export function subscribeShopEarRequestsFromSupabase(
@@ -1889,10 +1923,10 @@ export function subscribeShopEarRequestsFromSupabase(
 
   void fetchAndEmit();
 
-  // Fast background polling every 3.5s ensures updates even without Postgres publication setup
+  // Fast background polling every 3s ensures updates even if Realtime WebSocket reconnects
   const interval = setInterval(() => {
     void fetchAndEmit();
-  }, 3500);
+  }, 3000);
 
   // BroadcastChannel for instant 0ms inter-tab communication
   let bc: BroadcastChannel | null = null;
@@ -1910,17 +1944,24 @@ export function subscribeShopEarRequestsFromSupabase(
     // ignore
   }
 
-  // Supabase Realtime Channel
+  // Supabase Realtime Channel (unique name prevents React StrictMode collision)
   let channel: ReturnType<SupabaseClient['channel']> | null = null;
   const client = getSupabaseClient();
   if (client) {
     try {
+      const channelName = `realtime_kadi_shop_ear_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       channel = client
-        .channel('realtime_kadi_shop_ear')
+        .channel(channelName)
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: SUPABASE_SHOP_EAR_TABLE },
-          () => {
+          (payload) => {
+            if (payload?.new && typeof payload.new === 'object') {
+              const mapped = mapSupabaseRowToShopEarRequest(payload.new as Record<string, unknown>);
+              if (mapped && active) {
+                onRequests([mapped]);
+              }
+            }
             void fetchAndEmit();
           }
         )
@@ -1935,8 +1976,14 @@ export function subscribeShopEarRequestsFromSupabase(
       void fetchAndEmit();
     }
   };
+  const handleManualRefresh = () => {
+    void fetchAndEmit();
+  };
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibility);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('kadi:shop-ear-refresh', handleManualRefresh);
   }
 
   return () => {
@@ -1948,6 +1995,9 @@ export function subscribeShopEarRequestsFromSupabase(
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibility);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('kadi:shop-ear-refresh', handleManualRefresh);
     }
   };
 }

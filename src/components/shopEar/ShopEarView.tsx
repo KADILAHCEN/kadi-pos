@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { exportShopEarWholesalePdf, ShopEarWholesalePdfItem } from '../../utils/exportReports';
@@ -190,6 +190,11 @@ export const ShopEarView: React.FC = () => {
   const todayYMD = getLocalTodayYMD();
   const currentHour = new Date().getHours();
   const isEvening = currentHour >= 18 || currentHour < 5;
+
+  // Fetch latest rows from Supabase `ear_requests` whenever this page opens
+  useEffect(() => {
+    window.dispatchEvent(new Event('kadi:shop-ear-refresh'));
+  }, []);
 
   const [copiedWholesale, setCopiedWholesale] = useState(false);
   const [pdfFeedback, setPdfFeedback] = useState<string | null>(null);
@@ -1531,7 +1536,7 @@ export const ShopEarView: React.FC = () => {
           </div>
         </div>
 
-        <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800 max-h-72 overflow-y-auto">
+        <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800 max-h-[32rem] overflow-y-auto">
           {filteredLog.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
               {isAr ? 'لا توجد طلبات في هذا التصنيف' : 'No entries in this filter'}
