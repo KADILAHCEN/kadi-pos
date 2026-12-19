@@ -32,6 +32,7 @@ export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_STORE_SETTINGS_TABLE = 'store_settings';
 export const SUPABASE_SHOP_EAR_TABLE = 'ear_requests';
 export const SUPABASE_SHOP_EAR_FALLBACK_TABLE = 'ear_requests';
+export const SUPABASE_EAR_ARCHIVE_TABLE = 'ear_archive';
 
 export interface SupabaseStoreSettings {
   store_name?: string;
@@ -2011,4 +2012,382 @@ export function subscribeShopEarRequestsFromSupabase(
     }
   };
 }
+
+// =========================================================================
+// Shop Ear ("ودن الحانوت") Monthly Archive (`ear_archive`) on bievmhnziumddtwmmgyz
+// =========================================================================
+
+export const MOROCCAN_ARABIC_MONTHS = [
+  'يناير',
+  'فبراير',
+  'مارس',
+  'أبريل',
+  'ماي',
+  'يونيو',
+  'يوليوز',
+  'غشت',
+  'شتنبر',
+  'أكتوبر',
+  'نونبر',
+  'دجنبر'
+] as const;
+
+export function getArabicMonthName(monthIndexZeroBased: number): string {
+  const safeIdx = ((Math.floor(monthIndexZeroBased) % 12) + 12) % 12;
+  return MOROCCAN_ARABIC_MONTHS[safeIdx];
+}
+
+export function getArabicMonthOrder(monthName: string): number {
+  const clean = (monthName || '').trim();
+  const directIdx = MOROCCAN_ARABIC_MONTHS.indexOf(
+    clean as (typeof MOROCCAN_ARABIC_MONTHS)[number]
+  );
+  if (directIdx >= 0) return directIdx;
+  const aliases: Record<string, number> = {
+    ابريل: 3,
+    مايو: 4,
+    يوليو: 6,
+    أغسطس: 7,
+    اغسطس: 7,
+    سبتمبر: 8,
+    نوفمبر: 10,
+    ديسمبر: 11
+  };
+  if (clean in aliases) return aliases[clean];
+  const numeric = Number(clean);
+  if (Number.isFinite(numeric) && numeric >= 1 && numeric <= 12) {
+    return numeric - 1;
+  }
+  return -1;
+}
+
+export interface EarArchiveRow {
+  id?: string | number;
+  month: string;
+  year: number;
+  search_term: string;
+  total_count: number;
+  created_at?: string;
+}
+
+export async function fetchEarArchiveFromSupabase(): Promise<{
+  rows: EarArchiveRow[];
+  error: string | null;
+  isMissingTable?: boolean;
+}> {
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) {
+    return { rows: [], error: 'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY' };
+  }
+
+  try {
+    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_EAR_ARCHIVE_TABLE}?select=*`;
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Cache-Control': 'no-cache, no-store',
+        Pragma: 'no-cache'
+      },
+      cache: 'no-store'
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const isMissingTable =
+        res.status === 404 || errText.includes('PGRST205') || errText.includes('42P01');
+      return {
+        rows: [],
+        error: `HTTP ${res.status}: ${errText}`,
+        isMissingTable
+      };
+    }
+
+    const data = await res.json().catch(() => []);
+    const rows: EarArchiveRow[] = Array.isArray(data)
+      ? data
+          .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+          .map((r) => ({
+            id: r.id as string | number | undefined,
+            month: String(r.month ?? '').trim(),
+            year: Number(r.year) || new Date().getFullYear(),
+            search_term: String(r.search_term ?? '').trim(),
+            total_count: Math.max(1, Number(r.total_count) || 1),
+            created_at: r.created_at ? String(r.created_at) : undefined
+          }))
+          .filter((r) => r.search_term.length > 0 && r.month.length > 0)
+      : [];
+
+    return { rows, error: null };
+  } catch (err) {
+    return {
+      rows: [],
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+export async function archiveAndClearEarRequests(options?: {
+  targetMonth?: string;
+  targetYear?: number;
+  onlyIds?: Array<string | number>;
+}): Promise<{
+  success: boolean;
+  archivedCount: number;
+  clearedCount: number;
+  month: string;
+  year: number;
+  isMissingTable?: boolean;
+  error?: string;
+}> {
+  const now = new Date();
+  const month = options?.targetMonth?.trim() || getArabicMonthName(now.getMonth());
+  const year = options?.targetYear ?? now.getFullYear();
+
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) {
+    return {
+      success: false,
+      archivedCount: 0,
+      clearedCount: 0,
+      month,
+      year,
+      error: 'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY'
+    };
+  }
+
+  const fetched = await fetchRawEarRequestsFromSupabase();
+  if (fetched.error) {
+    return {
+      success: false,
+      archivedCount: 0,
+      clearedCount: 0,
+      month,
+      year,
+      error: fetched.error
+    };
+  }
+
+  const idAllowSet =
+    options?.onlyIds && options.onlyIds.length > 0
+      ? new Set(options.onlyIds.map((id) => String(id)))
+      : null;
+
+  const targetRows = fetched.rows.filter((row) => {
+    if (!idAllowSet) return true;
+    return row.id !== undefined && row.id !== null && idAllowSet.has(String(row.id));
+  });
+
+  if (targetRows.length === 0) {
+    return {
+      success: true,
+      archivedCount: 0,
+      clearedCount: 0,
+      month,
+      year
+    };
+  }
+
+  // Aggregate by search_term preserving total counts before inserting into ear_archive
+  const grouped = new Map<string, { search_term: string; total_count: number }>();
+  const rowIdsToClear: Array<string | number> = [];
+
+  for (const row of targetRows) {
+    if (row.id !== undefined && row.id !== null) {
+      rowIdsToClear.push(row.id);
+    }
+    const term = String(row.search_term ?? row.item_name ?? row.product_name ?? '').trim();
+    if (!term) continue;
+    const rowCount = Math.max(1, Number(row.count) || 1);
+    const keyNorm = term.toLowerCase();
+    const existing = grouped.get(keyNorm);
+    if (existing) {
+      existing.total_count += rowCount;
+    } else {
+      grouped.set(keyNorm, {
+        search_term: term,
+        total_count: rowCount
+      });
+    }
+  }
+
+  const archivePayload = Array.from(grouped.values()).map((entry) => ({
+    month,
+    year,
+    search_term: entry.search_term,
+    total_count: entry.total_count
+  }));
+
+  if (archivePayload.length > 0) {
+    try {
+      const archiveRes = await fetch(
+        `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_EAR_ARCHIVE_TABLE}`,
+        {
+          method: 'POST',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=representation'
+          },
+          body: JSON.stringify(archivePayload)
+        }
+      );
+
+      if (!archiveRes.ok) {
+        const errText = await archiveRes.text().catch(() => '');
+        const isMissingTable =
+          archiveRes.status === 404 ||
+          errText.includes('PGRST205') ||
+          errText.includes('42P01');
+        // NEVER clear ear_requests if archiving failed
+        return {
+          success: false,
+          archivedCount: 0,
+          clearedCount: 0,
+          month,
+          year,
+          isMissingTable,
+          error: `HTTP ${archiveRes.status}: ${errText}`
+        };
+      }
+    } catch (err) {
+      return {
+        success: false,
+        archivedCount: 0,
+        clearedCount: 0,
+        month,
+        year,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  // Archive succeeded -> now clear those exact rows from ear_requests
+  if (rowIdsToClear.length > 0) {
+    try {
+      const inList = rowIdsToClear.map((id) => encodeURIComponent(String(id))).join(',');
+      const delRes = await fetch(
+        `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?id=in.(${inList})`,
+        {
+          method: 'DELETE',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            Prefer: 'return=representation'
+          }
+        }
+      );
+
+      if (!delRes.ok) {
+        const errText = await delRes.text().catch(() => '');
+        return {
+          success: false,
+          archivedCount: archivePayload.length,
+          clearedCount: 0,
+          month,
+          year,
+          error: `Archived ${archivePayload.length} items, but failed to clear ear_requests: HTTP ${delRes.status}: ${errText}`
+        };
+      }
+    } catch (err) {
+      return {
+        success: false,
+        archivedCount: archivePayload.length,
+        clearedCount: 0,
+        month,
+        year,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  return {
+    success: true,
+    archivedCount: archivePayload.length,
+    clearedCount: rowIdsToClear.length,
+    month,
+    year
+  };
+}
+
+export async function autoArchivePreviousMonthEarRequestsIfNeeded(): Promise<{
+  ran: boolean;
+  archivedCount: number;
+  clearedCount: number;
+  isMissingTable?: boolean;
+  error?: string;
+}> {
+  const fetched = await fetchRawEarRequestsFromSupabase();
+  if (fetched.error || fetched.rows.length === 0) {
+    return { ran: false, archivedCount: 0, clearedCount: 0, error: fetched.error ?? undefined };
+  }
+
+  const now = new Date();
+  const curYear = now.getFullYear();
+  const curMonthIdx = now.getMonth();
+
+  const buckets = new Map<
+    string,
+    { month: string; year: number; ids: Array<string | number> }
+  >();
+
+  for (const row of fetched.rows) {
+    if (!row.created_at || row.id === undefined || row.id === null) continue;
+    const d = new Date(String(row.created_at));
+    if (Number.isNaN(d.getTime())) continue;
+    const rowYear = d.getFullYear();
+    const rowMonthIdx = d.getMonth();
+
+    const isStrictlyPreviousMonth =
+      rowYear < curYear || (rowYear === curYear && rowMonthIdx < curMonthIdx);
+    if (!isStrictlyPreviousMonth) continue;
+
+    const bucketKey = `${rowYear}-${rowMonthIdx}`;
+    const existing = buckets.get(bucketKey);
+    if (existing) {
+      existing.ids.push(row.id);
+    } else {
+      buckets.set(bucketKey, {
+        month: getArabicMonthName(rowMonthIdx),
+        year: rowYear,
+        ids: [row.id]
+      });
+    }
+  }
+
+  if (buckets.size === 0) {
+    return { ran: false, archivedCount: 0, clearedCount: 0 };
+  }
+
+  let totalArchived = 0;
+  let totalCleared = 0;
+
+  for (const bucket of buckets.values()) {
+    const res = await archiveAndClearEarRequests({
+      targetMonth: bucket.month,
+      targetYear: bucket.year,
+      onlyIds: bucket.ids
+    });
+    if (!res.success) {
+      return {
+        ran: true,
+        archivedCount: totalArchived,
+        clearedCount: totalCleared,
+        isMissingTable: res.isMissingTable,
+        error: res.error
+      };
+    }
+    totalArchived += res.archivedCount;
+    totalCleared += res.clearedCount;
+  }
+
+  return {
+    ran: true,
+    archivedCount: totalArchived,
+    clearedCount: totalCleared
+  };
+}
+
 

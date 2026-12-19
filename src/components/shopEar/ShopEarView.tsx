@@ -4,8 +4,14 @@ import { getLocalTodayYMD } from '../../utils/expenses';
 import { exportShopEarWholesalePdf, ShopEarWholesalePdfItem } from '../../utils/exportReports';
 import {
   fetchRawEarRequestsFromSupabase,
+  fetchEarArchiveFromSupabase,
+  archiveAndClearEarRequests,
+  autoArchivePreviousMonthEarRequestsIfNeeded,
+  getArabicMonthOrder,
   getSupabaseClient,
-  SUPABASE_SHOP_EAR_TABLE
+  SUPABASE_SHOP_EAR_TABLE,
+  SUPABASE_EAR_ARCHIVE_TABLE,
+  EarArchiveRow
 } from '../../utils/supabaseSync';
 import { SupplierInvoice } from '../../types';
 import {
@@ -31,7 +37,10 @@ import {
   Compass,
   TrendingUp,
   ArrowUpDown,
-  Boxes
+  Boxes,
+  Archive,
+  Award,
+  Calendar
 } from 'lucide-react';
 
 interface AggregatedShopEarItem {
@@ -196,6 +205,7 @@ export const ShopEarView: React.FC = () => {
   const currentHour = new Date().getHours();
   const isEvening = currentHour >= 18 || currentHour < 5;
 
+  const [activeTab, setActiveTab] = useState<'current' | 'archive'>('current');
   const [rawEarRows, setRawEarRows] = useState<
     Array<{ id?: string | number; search_term?: string; count?: number; created_at?: string; [k: string]: unknown }>
   >([]);
@@ -203,7 +213,35 @@ export const ShopEarView: React.FC = () => {
   const [rawEarLoading, setRawEarLoading] = useState<boolean>(true);
   const [rawEarUrl, setRawEarUrl] = useState<string>('');
 
-  // DIRECT: SELECT * FROM ear_requests (NO date filter, NO count filter, NO localStorage fallback)
+  const [archiveRows, setArchiveRows] = useState<EarArchiveRow[]>([]);
+  const [archiveLoading, setArchiveLoading] = useState<boolean>(true);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [archiveMissingTable, setArchiveMissingTable] = useState<boolean>(false);
+  const [clearMonthBusy, setClearMonthBusy] = useState<boolean>(false);
+  const [confirmClearMonth, setConfirmClearMonth] = useState<boolean>(false);
+  const [archiveFeedback, setArchiveFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [copiedArchiveSql, setCopiedArchiveSql] = useState<boolean>(false);
+
+  const EAR_ARCHIVE_SQL = `CREATE TABLE IF NOT EXISTS public.ear_archive (
+  id BIGSERIAL PRIMARY KEY,
+  month TEXT NOT NULL,
+  year INTEGER NOT NULL,
+  search_term TEXT NOT NULL,
+  total_count INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE public.ear_archive ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.ear_archive TO anon, authenticated;
+GRANT USAGE, SELECT ON SEQUENCE public.ear_archive_id_seq TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.ear_requests TO anon, authenticated;
+CREATE POLICY ear_archive_anon_read ON public.ear_archive FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY ear_archive_anon_insert ON public.ear_archive FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, authenticated USING (true);`;
+
+  // DIRECT: SELECT * FROM ear_requests & SELECT * FROM ear_archive + auto-archive previous months
   useEffect(() => {
     let active = true;
 
@@ -222,7 +260,35 @@ export const ShopEarView: React.FC = () => {
       }
     };
 
-    void loadDirect();
+    const loadArchive = async () => {
+      try {
+        const res = await fetchEarArchiveFromSupabase();
+        if (!active) return;
+        setArchiveRows(res.rows);
+        setArchiveError(res.error);
+        setArchiveMissingTable(Boolean(res.isMissingTable));
+        setArchiveLoading(false);
+      } catch (err) {
+        if (!active) return;
+        setArchiveError(err instanceof Error ? err.message : String(err));
+        setArchiveLoading(false);
+      }
+    };
+
+    const init = async () => {
+      const autoRes = await autoArchivePreviousMonthEarRequestsIfNeeded();
+      if (active && autoRes.ran && autoRes.archivedCount > 0) {
+        setArchiveFeedback({
+          type: 'success',
+          message: isAr
+            ? `تم أرشفة ${autoRes.archivedCount} طلبات من الأشهر السابقة تلقائياً قبل المسح.`
+            : `Auto-archived ${autoRes.archivedCount} items from previous months.`
+        });
+      }
+      await Promise.all([loadDirect(), loadArchive()]);
+    };
+
+    void init();
     window.dispatchEvent(new Event('kadi:shop-ear-refresh'));
 
     const interval = setInterval(() => {
@@ -230,6 +296,7 @@ export const ShopEarView: React.FC = () => {
     }, 3000);
 
     let channel: ReturnType<NonNullable<ReturnType<typeof getSupabaseClient>>['channel']> | null = null;
+    let archiveChannel: ReturnType<NonNullable<ReturnType<typeof getSupabaseClient>>['channel']> | null = null;
     const client = getSupabaseClient();
     if (client) {
       try {
@@ -244,6 +311,17 @@ export const ShopEarView: React.FC = () => {
             }
           )
           .subscribe();
+
+        archiveChannel = client
+          .channel(`shop_ear_archive_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: SUPABASE_EAR_ARCHIVE_TABLE },
+            () => {
+              void loadArchive();
+            }
+          )
+          .subscribe();
       } catch {
         // ignore
       }
@@ -255,8 +333,11 @@ export const ShopEarView: React.FC = () => {
       if (channel && client) {
         void client.removeChannel(channel);
       }
+      if (archiveChannel && client) {
+        void client.removeChannel(archiveChannel);
+      }
     };
-  }, []);
+  }, [isAr]);
 
   const [copiedWholesale, setCopiedWholesale] = useState(false);
   const [pdfFeedback, setPdfFeedback] = useState<string | null>(null);
@@ -801,6 +882,128 @@ export const ShopEarView: React.FC = () => {
     window.dispatchEvent(new CustomEvent('kadi:open-shop-ear-modal'));
   };
 
+  const topAllTimeArchiveItems = useMemo(() => {
+    const totals = new Map<string, { search_term: string; total_count: number }>();
+    for (const row of archiveRows) {
+      const key = row.search_term.trim().toLowerCase();
+      if (!key) continue;
+      const prev = totals.get(key);
+      if (prev) {
+        prev.total_count += row.total_count;
+      } else {
+        totals.set(key, { search_term: row.search_term.trim(), total_count: row.total_count });
+      }
+    }
+    return Array.from(totals.values())
+      .sort((a, b) => b.total_count - a.total_count)
+      .slice(0, 5);
+  }, [archiveRows]);
+
+  const monthlyArchiveGroups = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        key: string;
+        month: string;
+        year: number;
+        totalRequests: number;
+        items: Array<{ search_term: string; total_count: number }>;
+      }
+    >();
+
+    for (const row of archiveRows) {
+      const key = `${row.year}__${row.month}`;
+      let grp = groups.get(key);
+      if (!grp) {
+        grp = {
+          key,
+          month: row.month,
+          year: row.year,
+          totalRequests: 0,
+          items: []
+        };
+        groups.set(key, grp);
+      }
+      grp.totalRequests += row.total_count;
+      const existingItem = grp.items.find(
+        (it) => it.search_term.toLowerCase() === row.search_term.trim().toLowerCase()
+      );
+      if (existingItem) {
+        existingItem.total_count += row.total_count;
+      } else {
+        grp.items.push({ search_term: row.search_term.trim(), total_count: row.total_count });
+      }
+    }
+
+    return Array.from(groups.values())
+      .map((grp) => ({
+        ...grp,
+        items: [...grp.items].sort((a, b) => b.total_count - a.total_count)
+      }))
+      .sort((a, b) => {
+        if (b.year !== a.year) return b.year - a.year;
+        return getArabicMonthOrder(b.month) - getArabicMonthOrder(a.month);
+      });
+  }, [archiveRows]);
+
+  const handleArchiveAndClearMonth = async () => {
+    if (clearMonthBusy) return;
+    setClearMonthBusy(true);
+    setArchiveFeedback(null);
+
+    try {
+      const res = await archiveAndClearEarRequests();
+      if (!res.success) {
+        if (res.isMissingTable) {
+          setArchiveMissingTable(true);
+        }
+        setArchiveFeedback({
+          type: 'error',
+          message: isAr
+            ? `تعذرت الأرشفة — لم يتم مسح الطلبات: ${res.error || ''}`
+            : `Archive failed — requests were NOT cleared: ${res.error || ''}`
+        });
+        setConfirmClearMonth(false);
+        return;
+      }
+
+      const [rawRes, arcRes] = await Promise.all([
+        fetchRawEarRequestsFromSupabase(),
+        fetchEarArchiveFromSupabase()
+      ]);
+      setRawEarRows(rawRes.rows);
+      setRawEarError(rawRes.error);
+      setArchiveRows(arcRes.rows);
+      setArchiveError(arcRes.error);
+      setArchiveMissingTable(Boolean(arcRes.isMissingTable));
+      setConfirmClearMonth(false);
+
+      setArchiveFeedback({
+        type: 'success',
+        message:
+          res.archivedCount === 0
+            ? isAr
+              ? 'ما كاين حتى طلبات حالياً للأرشفة.'
+              : 'No active requests to archive right now.'
+            : isAr
+            ? `تم حفظ ${res.archivedCount} صنف في أرشيف ${res.month} ${res.year} ومسح طلبات هذا الشهر.`
+            : `Archived ${res.archivedCount} items to ${res.month} ${res.year} and cleared current requests.`
+      });
+    } finally {
+      setClearMonthBusy(false);
+    }
+  };
+
+  const handleCopyArchiveSql = async () => {
+    try {
+      await navigator.clipboard.writeText(EAR_ARCHIVE_SQL);
+      setCopiedArchiveSql(true);
+      window.setTimeout(() => setCopiedArchiveSql(false), 2500);
+    } catch {
+      // ignore
+    }
+  };
+
   return (
     <div className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-6 space-y-5">
       {/* Header */}
@@ -815,13 +1018,54 @@ export const ShopEarView: React.FC = () => {
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
               {isAr
-                ? 'سجل أي سلعة سول عليها زبون · ورقة الجملة مع حاسبة الهامش الربحي · تنبؤ التوريد الذكي · رادار اتجاهات السوق.'
-                : 'Voice/manual missed item logging · Wholesale sheet with margin calculator · Smart replenishment · Market radar.'}
+                ? 'سجل أي سلعة سول عليها زبون · ورقة الجملة مع حاسبة الهامش الربحي · تنبؤ التوريد الذكي · الأرشيف الشهري.'
+                : 'Voice/manual missed item logging · Wholesale sheet with margin calculator · Smart replenishment · Monthly Archive.'}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setActiveTab('current')}
+              className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-black flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                activeTab === 'current'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Ear className="w-4 h-4 text-amber-500" />
+              <span>{isAr ? 'الطلبات الحالية' : 'Current Requests'}</span>
+              <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
+                ({rawEarRows.length})
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('archive');
+                void fetchEarArchiveFromSupabase().then((res) => {
+                  setArchiveRows(res.rows);
+                  setArchiveError(res.error);
+                  setArchiveMissingTable(Boolean(res.isMissingTable));
+                  setArchiveLoading(false);
+                });
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-black flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                activeTab === 'archive'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Archive className="w-4 h-4 text-indigo-500" />
+              <span>{isAr ? 'الأرشيف' : 'Archive'}</span>
+              <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400">
+                ({monthlyArchiveGroups.length})
+              </span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={openQuickModal}
@@ -840,55 +1084,250 @@ export const ShopEarView: React.FC = () => {
         </div>
       )}
 
-      {/* DIRECT RAW `ear_requests` ROWS (no date filter, no count filter, no localStorage) */}
-      <section className="bg-white dark:bg-slate-900 border-2 border-amber-400/70 dark:border-amber-500/60 rounded-2xl p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
-            {isAr
-              ? `طلبات ear_requests المباشرة من Supabase (${rawEarRows.length})`
-              : `Live ear_requests from Supabase (${rawEarRows.length})`}
-          </h2>
-          {rawEarUrl && (
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              {rawEarUrl}
-            </span>
+      {archiveFeedback && (
+        <div
+          className={`px-4 py-2.5 rounded-2xl border text-xs font-bold flex items-center gap-2 ${
+            archiveFeedback.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+          }`}
+        >
+          {archiveFeedback.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
           )}
+          <span>{archiveFeedback.message}</span>
         </div>
+      )}
 
-        {rawEarError && (
-          <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-mono">
-            {rawEarError}
+      {archiveMissingTable && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-2xl p-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs sm:text-sm font-black text-amber-900 dark:text-amber-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                {isAr
+                  ? 'جدول ear_archive مازال ما تنشأش في Supabase (bievmhnziumddtwmmgyz). نفّذ هاد SQL في Supabase SQL Editor:'
+                  : 'Table ear_archive does not exist yet in Supabase. Run this SQL in Supabase SQL Editor:'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyArchiveSql()}
+              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black flex items-center gap-1.5"
+            >
+              {copiedArchiveSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedArchiveSql ? (isAr ? 'تم النسخ' : 'Copied') : isAr ? 'نسخ SQL' : 'Copy SQL'}</span>
+            </button>
           </div>
-        )}
+          <pre className="p-3 rounded-xl bg-slate-950 text-amber-200 text-[11px] font-mono overflow-x-auto dir-ltr text-left">
+            {EAR_ARCHIVE_SQL}
+          </pre>
+        </div>
+      )}
 
-        {rawEarLoading ? (
-          <div className="text-xs text-slate-500 dark:text-slate-400 py-3">
-            {isAr ? 'جاري التحميل...' : 'Loading...'}
-          </div>
-        ) : rawEarRows.length === 0 ? (
-          <div className="text-xs text-slate-500 dark:text-slate-400 py-3">
-            {isAr ? 'لا توجد صفوف في ear_requests حالياً.' : 'No rows in ear_requests yet.'}
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
-            {rawEarRows.map((row, idx) => (
-              <div
-                key={String(row.id ?? idx)}
-                className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
-              >
-                <div className="font-black text-slate-900 dark:text-white">
-                  {String(row.search_term ?? row.item_name ?? row.product_name ?? JSON.stringify(row))}
-                </div>
-                <div className="flex items-center gap-3 text-[11px] font-mono text-slate-600 dark:text-slate-300">
-                  <span>id: {String(row.id ?? '-')}</span>
-                  <span>count: {String(row.count ?? 1)}</span>
-                  <span>{String(row.created_at ?? '')}</span>
-                </div>
+      {activeTab === 'archive' ? (
+        <div className="space-y-5">
+          {/* TOP 5 MOST REQUESTED OF ALL TIME */}
+          <section className="bg-white dark:bg-slate-900 border-2 border-indigo-400/60 dark:border-indigo-500/50 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <Award className="w-5 h-5 text-amber-500" />
+                <span>
+                  {isAr
+                    ? 'أكثر 5 طلبات في كل الأوقات'
+                    : 'Top 5 Most Requested of All Time'}
+                </span>
+              </h2>
+              <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                {isAr ? `${archiveRows.length} سجل في الأرشيف` : `${archiveRows.length} archived rows`}
+              </span>
+            </div>
+
+            {archiveLoading ? (
+              <div className="py-6 text-xs text-slate-500 dark:text-slate-400">
+                {isAr ? 'جاري تحميل الأرشيف...' : 'Loading archive...'}
               </div>
-            ))}
-          </div>
-        )}
-      </section>
+            ) : archiveError && !archiveMissingTable ? (
+              <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-mono">
+                {archiveError}
+              </div>
+            ) : topAllTimeArchiveItems.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                {isAr
+                  ? 'الأرشيف مازال خاوي. منين تدوز نهاية الشهر ولا تضغط على «مسح ديال هاد الشهر»، الطلبات غادي تتحفظ هنا تلقائياً.'
+                  : 'Archive is empty. Requests are saved here automatically every month or when clicking "Clear This Month".'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                {topAllTimeArchiveItems.map((item, idx) => (
+                  <div
+                    key={item.search_term}
+                    className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 flex flex-col justify-between gap-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-black font-mono text-indigo-600 dark:text-indigo-400">
+                        #{idx + 1}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-xs font-black font-mono tabular-nums">
+                        {item.total_count} {isAr ? 'طلب' : 'reqs'}
+                      </span>
+                    </div>
+                    <div className="text-sm font-black text-slate-900 dark:text-white leading-snug">
+                      {item.search_term}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* MONTHLY ARCHIVE LIST */}
+          <section className="space-y-4">
+            <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <Calendar className="w-5 h-5 text-indigo-500" />
+              <span>{isAr ? 'أرشيف الطلبات حسب الشهر' : 'Monthly Requests Archive'}</span>
+            </h2>
+
+            {monthlyArchiveGroups.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                {isAr ? 'لا توجد شهور مؤرشفة بعد.' : 'No archived months yet.'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {monthlyArchiveGroups.map((group) => (
+                  <div
+                    key={group.key}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+                      <div className="text-base font-black text-slate-900 dark:text-white">
+                        {group.month} {group.year} - {group.totalRequests} {isAr ? 'طلب' : 'requests'}
+                      </div>
+                      <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                        {group.items.length} {isAr ? 'أصناف' : 'items'}
+                      </span>
+                    </div>
+
+                    <div className="text-xs font-black text-amber-700 dark:text-amber-300">
+                      {isAr ? 'أكثر الطلبات في البحث' : 'Most Searched Requests'}
+                    </div>
+
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
+                      {group.items.map((item, idx) => (
+                        <div
+                          key={`${group.key}_${item.search_term}_${idx}`}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm"
+                        >
+                          <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
+                            <span className="font-mono text-xs text-slate-400">#{idx + 1}</span>
+                            <span>{item.search_term}</span>
+                          </div>
+                          <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono font-black text-xs text-slate-800 dark:text-slate-200 tabular-nums">
+                            {item.total_count}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        <>
+          {/* DIRECT RAW `ear_requests` ROWS (no date filter, no count filter, no localStorage) */}
+          <section className="bg-white dark:bg-slate-900 border-2 border-amber-400/70 dark:border-amber-500/60 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                  {isAr
+                    ? `طلبات ear_requests المباشرة من Supabase (${rawEarRows.length})`
+                    : `Live ear_requests from Supabase (${rawEarRows.length})`}
+                </h2>
+                {rawEarUrl && (
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {rawEarUrl}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!confirmClearMonth ? (
+                  <button
+                    type="button"
+                    disabled={clearMonthBusy || rawEarRows.length === 0}
+                    onClick={() => setConfirmClearMonth(true)}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'مسح ديال هاد الشهر' : 'Archive & Clear This Month'}</span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={clearMonthBusy}
+                      onClick={() => void handleArchiveAndClearMonth()}
+                      className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-black whitespace-nowrap"
+                    >
+                      {clearMonthBusy
+                        ? isAr
+                          ? 'جاري الأرشفة والمسح...'
+                          : 'Archiving...'
+                        : isAr
+                        ? 'تأكيد الأرشفة والمسح'
+                        : 'Confirm Archive & Clear'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clearMonthBusy}
+                      onClick={() => setConfirmClearMonth(false)}
+                      className="px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold"
+                    >
+                      {isAr ? 'إلغاء' : 'Cancel'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {rawEarError && (
+              <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-mono">
+                {rawEarError}
+              </div>
+            )}
+
+            {rawEarLoading ? (
+              <div className="text-xs text-slate-500 dark:text-slate-400 py-3">
+                {isAr ? 'جاري التحميل...' : 'Loading...'}
+              </div>
+            ) : rawEarRows.length === 0 ? (
+              <div className="text-xs text-slate-500 dark:text-slate-400 py-3">
+                {isAr ? 'لا توجد صفوف في ear_requests حالياً.' : 'No rows in ear_requests yet.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
+                {rawEarRows.map((row, idx) => (
+                  <div
+                    key={String(row.id ?? idx)}
+                    className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
+                  >
+                    <div className="font-black text-slate-900 dark:text-white">
+                      {String(row.search_term ?? row.item_name ?? row.product_name ?? JSON.stringify(row))}
+                    </div>
+                    <div className="flex items-center gap-3 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                      <span>id: {String(row.id ?? '-')}</span>
+                      <span>count: {String(row.count ?? 1)}</span>
+                      <span>{String(row.created_at ?? '')}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
 
       {/* Top 4 KPI Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -1729,6 +2168,8 @@ export const ShopEarView: React.FC = () => {
           )}
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 };
