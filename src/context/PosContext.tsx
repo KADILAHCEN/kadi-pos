@@ -130,13 +130,16 @@ import {
   enqueueSupabasePendingSyncId,
   enqueueSupabasePendingSyncIds,
   fetchProductsFromSupabase,
+  flushPendingSyncQueue,
   isSupabaseAutoSyncEnabled,
   isSupabaseConfigured,
+  loadPendingSyncQueue,
   loadSupabasePendingSyncIds,
   pushDeletedProductsBatchToSupabase,
   pushDeletedProductToSupabase,
   pushProductsBatchToSupabase,
   pushSingleProductToSupabase,
+  saveProductEditDirectToSupabase,
   fetchStoreSettingsFromSupabase,
   setSupabaseAutoSyncEnabled,
   SUPABASE_AUTO_SYNC_INTERVAL_MS,
@@ -436,10 +439,16 @@ interface PosContextType {
   ) => void;
   updateProductAndSync: (
     id: string,
-    updated: Partial<Product>
+    updated: Partial<Product>,
+    options?: {
+      imageChanged?: boolean;
+      previousImageUrl?: string;
+      pendingFile?: File | Blob | null;
+    }
   ) => Promise<{
     success: boolean;
     cloudSynced: boolean;
+    queuedOffline?: boolean;
     error?: string;
     product?: Product;
   }>;
@@ -2650,11 +2659,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ? false
         : prevProd?.needsPriceSetup;
 
+    const explicitImgUrl =
+      typeof updated.image_url === 'string'
+        ? updated.image_url.trim()
+        : typeof updated.imageUrl === 'string'
+        ? updated.imageUrl.trim()
+        : undefined;
     const nextImageUrlPatch = hasExplicitImageField
       ? normalizedUpdatedImage && /^https?:\/\//i.test(normalizedUpdatedImage)
         ? { imageUrl: normalizedUpdatedImage, image_url: normalizedUpdatedImage, imageBase64: undefined }
+        : explicitImgUrl && /^https?:\/\//i.test(explicitImgUrl)
+        ? { imageUrl: explicitImgUrl, image_url: explicitImgUrl }
         : { imageUrl: undefined, image_url: undefined }
       : {};
+
+    const hasExplicitExpiry =
+      Object.prototype.hasOwnProperty.call(updated, 'expiryDate') ||
+      Object.prototype.hasOwnProperty.call(updated, 'expiry_date');
+    const resolvedExpiryDate = hasExplicitExpiry
+      ? String(updated.expiryDate ?? updated.expiry_date ?? '').trim()
+      : prevProd?.expiryDate ?? prevProd?.expiry_date;
 
     const resolvedPublished =
       updated.is_published !== undefined
@@ -2673,6 +2697,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...updated,
         ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
         ...nextImageUrlPatch,
+        ...(resolvedExpiryDate !== undefined
+          ? { expiryDate: resolvedExpiryDate, expiry_date: resolvedExpiryDate }
+          : {}),
         published: resolvedPublished,
         is_published: resolvedPublished,
         needsPriceSetup: resolvedNeedsPrice,
@@ -2692,6 +2719,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             ...updated,
             ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
             ...nextImageUrlPatch,
+            ...(resolvedExpiryDate !== undefined
+              ? { expiryDate: resolvedExpiryDate, expiry_date: resolvedExpiryDate }
+              : {}),
             published: resolvedPublished,
             is_published: resolvedPublished,
             needsPriceSetup: resolvedNeedsPrice,
@@ -2749,13 +2779,31 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const updateProductAndSync = async (
     id: string,
-    updated: Partial<Product>
+    updated: Partial<Product>,
+    options?: {
+      imageChanged?: boolean;
+      previousImageUrl?: string;
+      pendingFile?: File | Blob | null;
+    }
   ): Promise<{
     success: boolean;
     cloudSynced: boolean;
+    queuedOffline?: boolean;
     error?: string;
     product?: Product;
   }> => {
+    const prevProdSnapshot = latestProductsRef.current.find((p) => p.id === id);
+    const prevImgUrl = (
+      options?.previousImageUrl ??
+      prevProdSnapshot?.image_url ??
+      prevProdSnapshot?.imageUrl ??
+      (prevProdSnapshot?.image && !prevProdSnapshot.image.startsWith('data:image/')
+        ? prevProdSnapshot.image
+        : '') ??
+      ''
+    ).trim();
+
+    // 1. Save immediately on phone (state + localStorage + kadi_db) so UI updates right away
     const updatedProd = updateProduct(id, updated, { skipAutoCloudPush: true });
     if (!updatedProd) {
       return {
@@ -2765,43 +2813,83 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       };
     }
 
-    const pushRes = await pushSingleProductToFirestorePrimaryRef.current(updatedProd);
-    if (!pushRes.cloudSynced) {
+    const inferredImageChanged =
+      options?.imageChanged !== undefined
+        ? Boolean(options.imageChanged)
+        : Object.prototype.hasOwnProperty.call(updated, 'image') ||
+          Object.prototype.hasOwnProperty.call(updated, 'image_url') ||
+          Object.prototype.hasOwnProperty.call(updated, 'imageUrl') ||
+          Boolean(options?.pendingFile);
+
+    // 2. Online -> await Storage upload (if changed), update Supabase `products` (.eq('id', id)), and re-read from Supabase
+    //    Offline -> store in `pending_sync` on phone and flush automatically when internet returns
+    const syncRes = await saveProductEditDirectToSupabase({
+      product: updatedProd,
+      imageChanged: inferredImageChanged,
+      previousImageUrl: prevImgUrl,
+      pendingFile: options?.pendingFile,
+      patch: updated
+    });
+
+    const pendingCount = Math.max(
+      loadPendingSyncQueue().length,
+      loadSupabasePendingSyncIds().length
+    );
+    setPendingProductSyncCount(pendingCount);
+    setHasPendingLocalChanges(pendingCount > 0 || Boolean(getPendingCloudSyncFlag()));
+
+    if (!syncRes.cloudSynced) {
       return {
         success: true,
         cloudSynced: false,
-        error: pushRes.error,
-        product: updatedProd
+        queuedOffline: syncRes.queuedOffline,
+        error: syncRes.error,
+        product: syncRes.product
       };
     }
 
-    const latestProd = latestProductsRef.current.find((p) => p.id === id) || updatedProd;
-    const syncedDisplayImg = pushRes.imageUrl || pushRes.imageBase64;
-    if (pushRes.imageUrl && pushRes.imageUrl !== latestProd.image_url) {
-      const updatedWithUrl: Product = {
-        ...latestProd,
-        image: pushRes.imageUrl,
-        imageUrl: pushRes.imageUrl,
-        image_url: pushRes.imageUrl
-      };
-      const nextList = latestProductsRef.current.map((p) =>
-        p.id === id ? updatedWithUrl : p
+    // 3. Apply the freshly re-read Supabase row to phone state + IndexedDB so old values never come back
+    const freshProduct = syncRes.product;
+    const freshImg = freshProduct.image_url || freshProduct.imageUrl || freshProduct.image || '';
+    if (freshImg) {
+      const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
+        { productId: id, image: freshImg, updatedAt: Number(freshProduct.updatedAt) || Date.now() }
+      ]);
+      if (changed) {
+        productImagesVaultRef.current = nextVault;
+        void saveProductImagesVault(nextVault);
+      }
+      scheduleProductImageOfflineCache(id, freshImg, Number(freshProduct.updatedAt) || Date.now());
+    } else {
+      const nextVault = applyVaultRemovalInMemory(
+        productImagesVaultRef.current,
+        id,
+        Number(freshProduct.updatedAt) || Date.now()
       );
-      skipNextSupabaseAutoPushRef.current = true;
-      persistProductsNow(nextList);
-      setProducts(nextList);
+      productImagesVaultRef.current = nextVault;
+      void saveProductImagesVault(nextVault);
     }
+
+    const nextList = latestProductsRef.current.map((p) =>
+      p.id === id ? freshProduct : p
+    );
+    skipNextSupabaseAutoPushRef.current = true;
+    persistProductsNow(nextList);
+    setProducts(nextList);
+
+    const isFreshPub = Boolean(freshProduct.is_published ?? freshProduct.published);
+    const nextPubList = isFreshPub
+      ? [freshProduct, ...liveWebsiteProductsRef.current.filter((p) => p.id !== id)]
+      : liveWebsiteProductsRef.current.filter((p) => p.id !== id);
+    liveWebsiteProductsRef.current = nextPubList;
+    setLiveWebsiteProducts(nextPubList);
+    setPublishedWebProductIds(nextPubList.map((p) => p.id));
+
     return {
       success: true,
       cloudSynced: true,
-      product: syncedDisplayImg
-        ? {
-            ...latestProd,
-            ...(pushRes.imageBase64 ? { imageBase64: pushRes.imageBase64 } : {}),
-            ...(pushRes.imageUrl ? { imageUrl: pushRes.imageUrl, image_url: pushRes.imageUrl } : {}),
-            image: syncedDisplayImg
-          }
-        : latestProd
+      queuedOffline: false,
+      product: freshProduct
     };
   };
 
@@ -10319,10 +10407,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [cloudHasPendingWrites, setCloudHasPendingWrites] = useState<boolean>(false);
   const [cloudLastSyncedAtIso, setCloudLastSyncedAtIso] = useState<string | null>(null);
   const [hasPendingLocalChanges, setHasPendingLocalChanges] = useState<boolean>(
-    () => loadSupabasePendingSyncIds().length > 0 || Boolean(getPendingCloudSyncFlag())
+    () =>
+      loadPendingSyncQueue().length > 0 ||
+      loadSupabasePendingSyncIds().length > 0 ||
+      Boolean(getPendingCloudSyncFlag())
   );
   const [pendingProductSyncCount, setPendingProductSyncCount] = useState<number>(
-    () => loadSupabasePendingSyncIds().length
+    () => Math.max(loadPendingSyncQueue().length, loadSupabasePendingSyncIds().length)
   );
 
   const setCloudSyncEnabled = useCallback((enabled: boolean) => {
@@ -11431,6 +11522,47 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     },
     [pushCurrentStoreToCloud]
   );
+
+  // Unconditional auto-flush for offline `pending_sync` edits whenever internet is available or returns
+  useEffect(() => {
+    if (!productsHydrated) return;
+
+    const flushQueuedEdits = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (loadPendingSyncQueue().length === 0) return;
+
+      const res = await flushPendingSyncQueue(latestProductsRef.current);
+      if (res.updatedProducts.length > 0) {
+        const refreshedMap = new Map(res.updatedProducts.map((p) => [p.id, p]));
+        const nextList = latestProductsRef.current.map((p) => refreshedMap.get(p.id) || p);
+        for (const refreshed of res.updatedProducts) {
+          if (!latestProductsRef.current.some((p) => p.id === refreshed.id)) {
+            nextList.unshift(refreshed);
+          }
+        }
+        skipNextSupabaseAutoPushRef.current = true;
+        persistProductsNow(nextList);
+        setProducts(nextList);
+      }
+
+      const remaining = Math.max(
+        loadPendingSyncQueue().length,
+        loadSupabasePendingSyncIds().length
+      );
+      setPendingProductSyncCount(remaining);
+      setHasPendingLocalChanges(remaining > 0 || Boolean(getPendingCloudSyncFlag()));
+    };
+
+    void flushQueuedEdits();
+
+    const handleOnlineFlush = () => {
+      void flushQueuedEdits();
+    };
+    window.addEventListener('online', handleOnlineFlush);
+    return () => {
+      window.removeEventListener('online', handleOnlineFlush);
+    };
+  }, [productsHydrated]);
 
   // Automatic Supabase sync: runs ONLY when explicitly enabled via custom env or merchant opt-in
   useEffect(() => {

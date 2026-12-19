@@ -94,18 +94,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     imageUrl?: string;
   } | null>(null);
 
-  // Loyverse Palette Colors
-  const loyverseColors = [
-    { name: 'Emerald', hex: '#10B981' },
-    { name: 'Blue', hex: '#3B82F6' },
-    { name: 'Indigo', hex: '#6366F1' },
-    { name: 'Purple', hex: '#8B5CF6' },
-    { name: 'Amber', hex: '#F59E0B' },
-    { name: 'Rose', hex: '#F43F5E' },
-    { name: 'Cyan', hex: '#06B6D4' },
-    { name: 'Dark Slate', hex: '#334155' }
-  ];
-
 
   // Loyverse Form State
   const [name, setName] = useState('');
@@ -141,10 +129,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [lowStockThreshold, setLowStockThreshold] = useState<number>(5);
   const [expiryDate, setExpiryDate] = useState<string>('');
 
-  // Representation on POS (صورة أو لون Loyverse — بدون إلصاق صورة افتراضية خاطئة)
-  const [repType, setRepType] = useState<'image' | 'color'>('image');
+  // Product Image
   const [selectedImage, setSelectedImage] = useState<string>('');
-  const [selectedColor, setSelectedColor] = useState<string>(loyverseColors[0].hex);
   const [showBarcodeScanner, setShowBarcodeScanner] = useState<boolean>(false);
   const [customCapturedImage, setCustomCapturedImage] = useState<string | null>(null);
   const [isProcessingImage, setIsProcessingImage] = useState<boolean>(false);
@@ -187,7 +173,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       setCustomCapturedImage(null);
       setSelectedImage('');
       pendingImageFileRef.current = null;
-      setRepType('image');
       setPublishToWebsite(false);
     }
   }, [isOpen, defaultCategoryId]);
@@ -352,7 +337,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     const createdCat = addCategory({
       name: catName,
       nameEn: catEn,
-      color: selectedColor
+      color: '#10B981'
     });
     if (createdCat?.id) {
       setCategoryId(createdCat.id);
@@ -406,12 +391,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     );
 
     const finalSku = sku.trim() || 'SKU-' + finalBarcode.slice(-4);
-    const resolvedSelectedImg =
-      repType === 'image' && selectedImage
-        ? getMemoryCachedProductImage(undefined, selectedImage) || resolveProductImageUrl(selectedImage)
-        : '';
+    const resolvedSelectedImg = selectedImage
+      ? getMemoryCachedProductImage(undefined, selectedImage) || resolveProductImageUrl(selectedImage)
+      : '';
     const finalImage = resolvedSelectedImg || '';
-    const finalColor = selectedColor || '#10B981';
 
     // Build ProductVariant array if hasVariants is true (never undefined)
     const parsedVariants: ProductVariant[] = hasVariants && variantsList.length > 0
@@ -468,10 +451,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           ? 'box'
           : 'piece',
       image: finalImage,
-      color: finalColor,
       hasVariants: Boolean(hasVariants),
       variants: parsedVariants,
       expiryDate: expiryDate ? expiryDate : '',
+      expiry_date: expiryDate ? expiryDate : '',
       batches:
         expiryDate && trackStock && totalStock > 0
           ? [
@@ -505,9 +488,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     try {
       let resolvedCloudImageUrl: string | undefined;
       let imageFallbackWarning: string | undefined;
-      const hasLocalImageToUpload =
-        repType === 'image' &&
-        Boolean(pendingImageFileRef.current || (finalImage && finalImage.startsWith('data:image/')));
+      const hasLocalImageToUpload = Boolean(
+        pendingImageFileRef.current || (finalImage && finalImage.startsWith('data:image/'))
+      );
 
       if (hasLocalImageToUpload && isOnline && getCloudinaryEnvStatus().isReady) {
         try {
@@ -799,7 +782,6 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                           setCustomCapturedImage(localReady);
                           setSelectedImage(localReady);
                           pendingImageFileRef.current = null;
-                          setRepType('image');
                           if (!localReady.startsWith('data:image/')) {
                             void ensureProductImageCachedOffline({ src: targetUrl }).then(
                               (localDataUrl) => {
@@ -1423,89 +1405,36 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             </div>
           </div>
 
-          {/* Section 5: Representation on POS (شكل الصنف بشاشة الكاشير مثل Loyverse: صورة أو لون) */}
+          {/* Section 5: Product Photo (صورة المنتج) */}
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 space-y-3">
             <div className="flex items-center justify-between">
               <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <ImageIcon className="w-4 h-4 text-emerald-600" />
-                <span>{isAr ? 'التمثيل في شاشة المبيعات (صورة أو لون)' : 'Representation on POS'}</span>
-              </div>
-              <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-white dark:bg-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setRepType('image')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                    repType === 'image'
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {isAr ? 'صورة' : 'Image'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRepType('color')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                    repType === 'color'
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {isAr ? 'لون وشكل' : 'Color'}
-                </button>
+                <span>{isAr ? 'صورة المنتج' : 'Product Photo'}</span>
               </div>
             </div>
 
-            {repType === 'image' ? (
-              <ProductImagePicker
-                imageSrc={customCapturedImage || ''}
-                productId={localDraftProductIdRef.current || undefined}
-                barcode={barcode}
-                productName={name}
-                color={selectedColor}
-                isAr={isAr}
-                galleryInputId="kadi-add-product-gallery-upload"
-                cameraInputId="kadi-add-product-phone-snap"
-                onUploadingChange={setIsProcessingImage}
-                onImageChange={(nextImageUrl) => {
-                  pendingImageFileRef.current = null;
-                  setCustomCapturedImage(nextImageUrl);
-                  setSelectedImage(nextImageUrl);
-                  setRepType('image');
-                  playSound('beep');
-                }}
-                onClearImage={() => {
-                  setCustomCapturedImage(null);
-                  setSelectedImage('');
-                  pendingImageFileRef.current = null;
-                }}
-              />
-            ) : (
-              /* Loyverse Signature Color Palette */
-              <div className="space-y-2">
-                <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
-                  {loyverseColors.map((c) => {
-                    const isSelected = selectedColor === c.hex;
-                    return (
-                      <button
-                        key={c.hex}
-                        type="button"
-                        onClick={() => setSelectedColor(c.hex)}
-                        style={{ backgroundColor: c.hex }}
-                        className={`h-10 rounded-xl flex items-center justify-center text-white transition-all ${
-                          isSelected
-                            ? 'ring-3 ring-emerald-400 shadow-md scale-105'
-                            : 'opacity-85 hover:opacity-100'
-                        }`}
-                        title={c.name}
-                      >
-                        {isSelected && <Check className="w-4 h-4 stroke-[3]" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            <ProductImagePicker
+              imageSrc={customCapturedImage || ''}
+              productId={localDraftProductIdRef.current || undefined}
+              barcode={barcode}
+              productName={name}
+              isAr={isAr}
+              galleryInputId="kadi-add-product-gallery-upload"
+              cameraInputId="kadi-add-product-phone-snap"
+              onUploadingChange={setIsProcessingImage}
+              onImageChange={(nextImageUrl) => {
+                pendingImageFileRef.current = null;
+                setCustomCapturedImage(nextImageUrl);
+                setSelectedImage(nextImageUrl);
+                playSound('beep');
+              }}
+              onClearImage={() => {
+                setCustomCapturedImage(null);
+                setSelectedImage('');
+                pendingImageFileRef.current = null;
+              }}
+            />
           </div>
 
 

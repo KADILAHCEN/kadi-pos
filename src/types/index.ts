@@ -66,6 +66,7 @@ export interface Product {
   availableModifiers?: ProductModifier[];
   branchStocks?: Record<string, number>; // Specific stock allocated per branch ID
   expiryDate?: string; // YYYY-MM-DD تاريخ انتهاء الصلاحية
+  expiry_date?: string; // YYYY-MM-DD (Supabase column alias)
   batches?: ProductBatch[]; // دفعات الصلاحية بنظام FEFO (الأقرب انتهاءً يُباع أولاً)
   scalePlu?: string; // PLU للميزان الإلكتروني (مثال: 00105)
   boxChildProductId?: string; // ربط الكرتون بسلعة التفصيل (الحبة) لفك الكرتون تلقائياً

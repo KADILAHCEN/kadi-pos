@@ -1688,8 +1688,9 @@ export const InventoryView: React.FC = () => {
 
                   let expiryText: string | null = null;
                   let expiryClass = 'text-slate-500 dark:text-slate-400';
-                  if (p.expiryDate) {
-                    const exp = new Date(p.expiryDate);
+                  const mobileExpiry = (p.expiryDate || p.expiry_date || '').trim();
+                  if (mobileExpiry) {
+                    const exp = new Date(mobileExpiry);
                     if (!isNaN(exp.getTime())) {
                       const todayTime = new Date().setHours(0, 0, 0, 0);
                       const expTime = exp.setHours(0, 0, 0, 0);
@@ -1701,8 +1702,10 @@ export const InventoryView: React.FC = () => {
                         expiryText = isAr ? `ينتهي خلال ${diffDays} يوم` : `${diffDays}d left`;
                         expiryClass = 'text-amber-600 dark:text-amber-400 font-black';
                       } else {
-                        expiryText = p.expiryDate;
+                        expiryText = mobileExpiry;
                       }
+                    } else {
+                      expiryText = mobileExpiry;
                     }
                   }
 
@@ -1997,22 +2000,23 @@ export const InventoryView: React.FC = () => {
                     const isSelected = selectedProductIds.has(p.id);
 
                     let expiryBadge = null;
-                    if (p.expiryDate) {
-                      const exp = new Date(p.expiryDate);
+                    const tableExpiry = (p.expiryDate || p.expiry_date || '').trim();
+                    if (tableExpiry) {
+                      const exp = new Date(tableExpiry);
                       if (!isNaN(exp.getTime())) {
                         const todayTime = new Date().setHours(0, 0, 0, 0);
                         const expTime = exp.setHours(0, 0, 0, 0);
                         const diffDays = Math.round((expTime - todayTime) / (1000 * 60 * 60 * 24));
                         if (diffDays < 0) {
                           expiryBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-800" title={p.expiryDate}>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-800" title={tableExpiry}>
                               <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
                               <span>{isAr ? 'منتهي الصلاحية' : 'Expired'}</span>
                             </span>
                           );
                         } else if (diffDays <= 30) {
                           expiryBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800" title={p.expiryDate}>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800" title={tableExpiry}>
                               <Calendar className="w-3 h-3 text-amber-600 shrink-0" />
                               <span>{isAr ? `ينتهي خلال ${diffDays} يوم` : `${diffDays}d left`}</span>
                             </span>
@@ -2020,10 +2024,16 @@ export const InventoryView: React.FC = () => {
                         } else {
                           expiryBadge = (
                             <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                              {p.expiryDate}
+                              {tableExpiry}
                             </span>
                           );
                         }
+                      } else {
+                        expiryBadge = (
+                          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            {tableExpiry}
+                          </span>
+                        );
                       }
                     }
 

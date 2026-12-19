@@ -44,10 +44,6 @@ import {
   loadCachedProductImageFromIDB
 } from '../../utils/storage';
 import { validateProductWithBackend } from '../../utils/backendSecurityClient';
-import {
-  getCloudinaryEnvStatus,
-  uploadProductImageToCloudinary
-} from '../../utils/cloudinaryUpload';
 
 interface EditProductModalProps {
   product: Product | null;
@@ -64,10 +60,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const t = getT(language);
   const isAr = language === 'ar';
-  const isFr = language === 'fr';
-
-
-  const paletteColors = ['#059669', '#2563EB', '#D97706', '#DC2626', '#7C3AED', '#DB2777', '#0D9488', '#475569'];
 
   // Form Fields
   const [name, setName] = useState('');
@@ -87,8 +79,6 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const [newBatchExpiry, setNewBatchExpiry] = useState<string>('');
   const [newBatchLot, setNewBatchLot] = useState<string>('');
   const [image, setImage] = useState<string>('');
-  const [color, setColor] = useState<string>('#059669');
-  const [repType, setRepType] = useState<'image' | 'color'>('image');
   const [scalePlu, setScalePlu] = useState('');
   const [boxChildProductId, setBoxChildProductId] = useState('');
   const [unitsPerBox, setUnitsPerBox] = useState('');
@@ -111,6 +101,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   } | null>(null);
   const lastInitKeyRef = useRef<string | null>(null);
   const pendingImageFileRef = useRef<File | null>(null);
+  const initialImageUrlRef = useRef<string>('');
+  const hasUserChangedImageRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!isOpen || !product) {
@@ -131,15 +123,25 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setSku(product.sku || '');
     const sortedExistingBatches = product.batches ? sortBatchesFefo(product.batches) : [];
     setBatches(sortedExistingBatches);
-    setExpiryDate(getEarliestExpiryFromBatches(sortedExistingBatches) || product.expiryDate || '');
+    setExpiryDate(
+      getEarliestExpiryFromBatches(sortedExistingBatches) ||
+        product.expiryDate ||
+        product.expiry_date ||
+        ''
+    );
     setNewBatchQty('');
     setNewBatchExpiry('');
     setNewBatchLot('');
-    const resolvedImg = resolveProductImageUrl(product.image);
-    const immediateImg = getMemoryCachedProductImage(product.id, resolvedImg) || resolvedImg;
+    const originalImgUrl = (
+      product.image_url ||
+      product.imageUrl ||
+      resolveProductImageUrl(product.image) ||
+      ''
+    ).trim();
+    initialImageUrlRef.current = originalImgUrl;
+    hasUserChangedImageRef.current = false;
+    const immediateImg = getMemoryCachedProductImage(product.id, originalImgUrl) || originalImgUrl;
     setImage(immediateImg);
-    setColor(product.color || '#059669');
-    setRepType(immediateImg ? 'image' : 'color');
     setScalePlu(product.scalePlu || '');
     setBoxChildProductId(product.boxChildProductId || '');
     setUnitsPerBox(product.unitsPerBox ? String(product.unitsPerBox) : '');
@@ -154,11 +156,10 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setBarcodeLookupNote(null);
 
     let active = true;
-    void loadCachedProductImageFromIDB(product.id, resolvedImg).then((idbImg) => {
-      if (!active || !idbImg) return;
+    void loadCachedProductImageFromIDB(product.id, originalImgUrl).then((idbImg) => {
+      if (!active || !idbImg || hasUserChangedImageRef.current) return;
       setImage((curr) => {
         if (!curr || /^https?:\/\//i.test(curr)) {
-          setRepType('image');
           return idbImg;
         }
         return curr;
@@ -304,13 +305,17 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
     const sortedBatches = batches.length > 0 ? sortBatchesFefo(batches) : [];
     const earliestBatchExpiry = getEarliestExpiryFromBatches(sortedBatches);
+    const resolvedExpiry = (earliestBatchExpiry || expiryDate || '').trim();
 
-    const resolvedImg =
-      repType === 'image' && image
+    const imageChanged = hasUserChangedImageRef.current;
+    const keptOldImage = initialImageUrlRef.current;
+    const nextImageVal = imageChanged
+      ? image
         ? getMemoryCachedProductImage(product.id, image) || resolveProductImageUrl(image)
-        : '';
+        : ''
+      : keptOldImage || (image ? resolveProductImageUrl(image) : '');
 
-    const updatedPayload = {
+    const updatedPayload: Partial<Product> = {
       name: name.trim(),
       nameEn: nameEn.trim() || name.trim(),
       price: nextPrice,
@@ -320,10 +325,15 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       stock: safeStock,
       barcode: barcode.trim(),
       sku: sku.trim() || (barcode.trim() ? `SKU-${barcode.trim().slice(-4)}` : `SKU-${product.id.slice(-4)}`),
-      image: resolvedImg || '',
-      color: color || '#059669',
+      image: nextImageVal,
+      ...(nextImageVal && /^https?:\/\//i.test(nextImageVal)
+        ? { imageUrl: nextImageVal, image_url: nextImageVal }
+        : imageChanged && !nextImageVal
+        ? { imageUrl: '', image_url: '' }
+        : {}),
       batches: sortedBatches,
-      expiryDate: earliestBatchExpiry || expiryDate || '',
+      expiryDate: resolvedExpiry,
+      expiry_date: resolvedExpiry,
       scalePlu: scalePlu.trim() || '',
       boxChildProductId: unitType === 'box' && boxChildProductId ? boxChildProductId : '',
       unitsPerBox:
@@ -340,39 +350,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
     setIsSaving(true);
     try {
-      let resolvedCloudImageUrl: string | undefined;
       const targetProductId = duplicateOtherProduct ? duplicateOtherProduct.id : product.id;
-      const hasNewLocalImage =
-        repType === 'image' &&
-        Boolean(
-          pendingImageFileRef.current ||
-            (resolvedImg && resolvedImg.startsWith('data:image/') && resolvedImg !== product.image)
-        );
 
-      if (hasNewLocalImage && isOnline && getCloudinaryEnvStatus().isReady) {
-        try {
-          const uploadRes = await uploadProductImageToCloudinary({
-            fileOrDataUrl: pendingImageFileRef.current || resolvedImg,
-            barcode: updatedPayload.barcode || undefined,
-            productId: targetProductId,
-            previousImageUrl: product.image_url || product.imageUrl || product.image
-          });
-          resolvedCloudImageUrl = uploadRes.image_url;
-        } catch (cloudErr) {
-          console.warn('Cloudinary upload failed — keeping compressed offline JPEG image:', cloudErr);
-        }
-      }
-
-      const finalPayload = resolvedCloudImageUrl
-        ? {
-            ...updatedPayload,
-            image: resolvedCloudImageUrl,
-            imageUrl: resolvedCloudImageUrl,
-            image_url: resolvedCloudImageUrl
-          }
-        : updatedPayload;
-
-      const serverValidation = await validateProductWithBackend(finalPayload);
+      const serverValidation = await validateProductWithBackend(updatedPayload);
       if (!serverValidation.ok) {
         console.error('Product edit validation error:', serverValidation.error);
         setEditFormError(serverValidation.error || 'بيانات المنتج غير صالحة');
@@ -380,7 +360,11 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
         return;
       }
 
-      const res = await updateProductAndSync(targetProductId, finalPayload);
+      const res = await updateProductAndSync(targetProductId, updatedPayload, {
+        imageChanged,
+        previousImageUrl: keptOldImage,
+        pendingFile: pendingImageFileRef.current
+      });
       if (!res.success) {
         console.error('Product edit save error:', res);
         setEditFormError(res.error || 'تعذر حفظ التعديلات');
@@ -389,6 +373,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       }
 
       pendingImageFileRef.current = null;
+      hasUserChangedImageRef.current = false;
 
       if (nextCost > 0 && nextPrice <= nextCost) {
         recordPriceAlert({
@@ -549,9 +534,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                           if (!targetUrl) return;
                           const localReady =
                             getMemoryCachedProductImage(product.id, targetUrl) || targetUrl;
+                          hasUserChangedImageRef.current = true;
                           setImage(localReady);
                           pendingImageFileRef.current = null;
-                          setRepType('image');
                           if (!localReady.startsWith('data:image/')) {
                             void ensureProductImageCachedOffline({
                               productId: product.id,
@@ -1080,68 +1065,30 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 <ImageIcon className="w-4 h-4 text-emerald-600" />
                 <span>{isAr ? 'صورة المنتج' : 'Product Photo'}</span>
               </div>
-              <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-white dark:bg-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setRepType('image')}
-                  className={`px-3 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                    repType === 'image' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {isAr ? 'صورة' : 'Image'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRepType('color')}
-                  className={`px-3 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                    repType === 'color' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {isAr ? 'لون وشكل' : 'Color'}
-                </button>
-              </div>
             </div>
 
-            {repType === 'image' ? (
-              <ProductImagePicker
-                imageSrc={image}
-                productId={product.id}
-                barcode={barcode}
-                productName={name}
-                color={color}
-                isAr={isAr}
-                galleryInputId="kadi-edit-product-gallery-upload"
-                cameraInputId="kadi-edit-product-phone-snap"
-                onUploadingChange={setIsProcessingImage}
-                onImageChange={(nextImageUrl) => {
-                  pendingImageFileRef.current = null;
-                  setImage(nextImageUrl);
-                  setRepType('image');
-                  playSound('beep');
-                }}
-                onClearImage={() => {
-                  setImage('');
-                  pendingImageFileRef.current = null;
-                }}
-                fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
-              />
-            ) : (
-              <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
-                {paletteColors.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setColor(c)}
-                    style={{ backgroundColor: c }}
-                    className={`h-10 rounded-xl flex items-center justify-center text-white transition-all ${
-                      color === c ? 'ring-3 ring-emerald-400 shadow-md scale-105' : 'opacity-85 hover:opacity-100'
-                    }`}
-                  >
-                    {color === c && <Check className="w-4 h-4 stroke-[3]" />}
-                  </button>
-                ))}
-              </div>
-            )}
+            <ProductImagePicker
+              imageSrc={image}
+              productId={product.id}
+              barcode={barcode}
+              productName={name}
+              isAr={isAr}
+              galleryInputId="kadi-edit-product-gallery-upload"
+              cameraInputId="kadi-edit-product-phone-snap"
+              onUploadingChange={setIsProcessingImage}
+              onImageChange={(nextImageUrl) => {
+                pendingImageFileRef.current = null;
+                hasUserChangedImageRef.current = true;
+                setImage(nextImageUrl);
+                playSound('beep');
+              }}
+              onClearImage={() => {
+                hasUserChangedImageRef.current = true;
+                setImage('');
+                pendingImageFileRef.current = null;
+              }}
+              fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
+            />
           </div>
 
           {/* Website Publish Control (Supabase `is_published`) */}
