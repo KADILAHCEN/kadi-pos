@@ -10,6 +10,7 @@ import {
   startFastBarcodeLoop,
   triggerTrackSingleShotFocus
 } from '../../utils/fastBarcodeEngine';
+import { matchesProductSearch } from '../../utils/searchUtils';
 import {
   Barcode,
   Camera,
@@ -354,16 +355,10 @@ export const PriceCheckerModal: React.FC = () => {
   };
 
   const manualMatches = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     if (!q) return [];
     return products
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.nameEn.toLowerCase().includes(q) ||
-          p.barcode.toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q)
-      )
+      .filter((p) => matchesProductSearch(p, q))
       .slice(0, 6);
   }, [products, searchQuery]);
 
@@ -590,6 +585,14 @@ export const PriceCheckerModal: React.FC = () => {
                 <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
                 <input
                   type="text"
+                  inputMode="text"
+                  lang={isAr ? 'ar' : undefined}
+                  dir={isAr ? 'rtl' : 'auto'}
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={
@@ -597,7 +600,7 @@ export const PriceCheckerModal: React.FC = () => {
                       ? 'أو اكتب الباركود / اسم السلعة يدوياً...'
                       : 'Or enter barcode / product name...'
                   }
-                  className="w-full ps-9 pe-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs sm:text-sm text-white placeholder:text-slate-500 font-semibold focus:outline-none focus:border-amber-400"
+                  className="w-full ps-9 pe-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs sm:text-sm select-text text-white placeholder:text-slate-500 font-semibold focus:outline-none focus:border-amber-400"
                 />
               </div>
               <button

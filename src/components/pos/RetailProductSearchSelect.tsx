@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Search, X } from 'lucide-react';
 import { Product } from '../../types';
+import { matchesProductSearch, normalizeSearchText } from '../../utils/searchUtils';
 
 interface RetailProductSearchSelectProps {
   products: Product[];
@@ -61,19 +62,14 @@ export const RetailProductSearchSelect: React.FC<RetailProductSearchSelectProps>
   }, []);
 
   const filteredProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
+    const normSelectedName = selectedProduct ? normalizeSearchText(selectedProduct.name) : '';
     // If the text matches the currently selected product exactly while closed/opening, show all top items so user can easily switch
-    if (!q || (selectedProduct && q === selectedProduct.name.trim().toLowerCase())) {
+    if (!q || (normSelectedName && normalizeSearchText(q) === normSelectedName)) {
       return retailCandidates.slice(0, 25);
     }
     return retailCandidates
-      .filter((p) => {
-        const matchName = p.name.toLowerCase().includes(q);
-        const matchNameEn = (p.nameEn || '').toLowerCase().includes(q);
-        const matchBarcode = (p.barcode || '').toLowerCase().includes(q);
-        const matchSku = (p.sku || '').toLowerCase().includes(q);
-        return matchName || matchNameEn || matchBarcode || matchSku;
-      })
+      .filter((p) => matchesProductSearch(p, q))
       .slice(0, 25);
   }, [retailCandidates, searchQuery, selectedProduct]);
 
@@ -98,6 +94,14 @@ export const RetailProductSearchSelect: React.FC<RetailProductSearchSelectProps>
         <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 pointer-events-none" />
         <input
           type="text"
+          inputMode="text"
+          lang={isAr ? 'ar' : undefined}
+          dir={isAr ? 'rtl' : 'auto'}
+          data-barcode-allow-input="true"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
           value={searchQuery}
           onFocus={() => setShowList(true)}
           onChange={(e) => {

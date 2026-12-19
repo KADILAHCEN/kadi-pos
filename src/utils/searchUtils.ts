@@ -16,12 +16,14 @@ export function normalizeSearchText(text?: string | null): string {
 
   return (
     String(text)
+      // Strip leading/trailing whitespace early
+      .trim()
       // Normalize Unicode decomposition (splits accented characters like é -> e + accent)
       .normalize('NFD')
       // Remove Latin accent diacritical marks (\u0300-\u036f)
       .replace(/[\u0300-\u036f]/g, '')
-      // Remove Arabic Tashkeel / Harakat (fathatan, dammatan, kasratan, fatha, damma, kasra, shadda, sukun, dagger alef)
-      .replace(/[\u064B-\u065F\u0670]/g, '')
+      // Remove all Arabic Tashkeel / Harakat / Quranic annotation marks
+      .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E4\u06E7\u06E8\u06EA-\u06ED]/g, '')
       // Remove Arabic Tatweel / Kashida (ـ)
       .replace(/\u0640/g, '')
       // Normalize Arabic Alef variants (أ, إ, آ, ٱ) -> ا
@@ -46,7 +48,7 @@ export function normalizeSearchText(text?: string | null): string {
 
 /**
  * Checks whether a product matches a search query across all languages (Arabic, French, English)
- * and identifiers (barcode, SKU, name, nameEn). Supports multi-word queries.
+ * and identifiers (product name, nameEn, barcode, SKU, and category name). Supports multi-word queries.
  */
 export function matchesProductSearch(
   product: {
@@ -54,8 +56,12 @@ export function matchesProductSearch(
     nameEn?: string | null;
     barcode?: string | null;
     sku?: string | null;
+    category?: string | null;
+    categoryName?: string | null;
+    categoryId?: string | null;
   },
-  query: string
+  query: string,
+  extraCategoryText?: string | null
 ): boolean {
   if (!query || !query.trim()) return true;
 
@@ -63,6 +69,7 @@ export function matchesProductSearch(
   const normQ = normalizeSearchText(rawQ);
   if (!normQ) return true;
 
+  const lowerQ = rawQ.toLowerCase();
   const rawBarcode = (product.barcode ?? '').trim().toLowerCase();
   const rawSku = (product.sku ?? '').trim().toLowerCase();
   const normBarcode = normalizeSearchText(product.barcode);
@@ -70,8 +77,8 @@ export function matchesProductSearch(
 
   // Fast direct match on barcode or SKU (raw or normalized)
   if (
-    rawBarcode === rawQ.toLowerCase() ||
-    rawSku === rawQ.toLowerCase() ||
+    rawBarcode === lowerQ ||
+    rawSku === lowerQ ||
     normBarcode === normQ ||
     normSku === normQ ||
     (normBarcode && normBarcode.includes(normQ)) ||
@@ -80,10 +87,13 @@ export function matchesProductSearch(
     return true;
   }
 
-  // Combined searchable text
+  // Combined searchable text: name, nameEn, barcode, sku, and category
   const normName = normalizeSearchText(product.name);
   const normNameEn = normalizeSearchText(product.nameEn);
-  const fullHaystack = `${normName} ${normNameEn} ${normBarcode} ${normSku}`.trim();
+  const normCategory = normalizeSearchText(
+    [product.category, product.categoryName, extraCategoryText].filter(Boolean).join(' ')
+  );
+  const fullHaystack = `${normName} ${normNameEn} ${normBarcode} ${normSku} ${normCategory}`.trim();
 
   // If entire normalized query is contained in haystack
   if (fullHaystack.includes(normQ)) {
@@ -93,7 +103,7 @@ export function matchesProductSearch(
   // Multi-term / multi-word search (all words must match)
   const terms = normQ.split(' ').filter(Boolean);
   if (terms.length <= 1) {
-    // Single term already checked via fullHaystack.includes(normQ), but check "ال" variant if applicable
+    // Check Arabic definite article "ال" prefix variant (e.g. الحليب <-> حليب)
     const single = terms[0];
     if (single && single.length > 3 && single.startsWith('ال')) {
       const stripped = single.slice(2);
@@ -104,7 +114,6 @@ export function matchesProductSearch(
 
   return terms.every((term) => {
     if (fullHaystack.includes(term)) return true;
-    // If term starts with Arabic "ال" (e.g. الحليب -> حليب)
     if (term.length > 3 && term.startsWith('ال')) {
       const stripped = term.slice(2);
       if (fullHaystack.includes(stripped)) return true;
@@ -122,6 +131,8 @@ export function findSearchSubmitTarget<
     nameEn?: string | null;
     barcode?: string | null;
     sku?: string | null;
+    category?: string | null;
+    categoryName?: string | null;
   }
 >(products: T[], rawQuery: string, filteredProducts: T[]): T | null {
   const clean = rawQuery.trim();

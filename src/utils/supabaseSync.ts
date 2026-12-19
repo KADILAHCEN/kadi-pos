@@ -1948,6 +1948,135 @@ export async function fetchProductsFromSupabase(options?: {
 }
 
 /**
+ * Direct, no-cache single SELECT from Supabase `kadi_products` strictly for published items
+ * (`is_published = true`). Never reads from localStorage, cache, or unpublished rows.
+ */
+export async function fetchPublishedProductsFromSupabase(): Promise<{
+  success: boolean;
+  products: Product[];
+  count: number;
+  error?: string;
+}> {
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) {
+    return {
+      success: false,
+      products: [],
+      count: 0,
+      error: 'إعدادات Supabase غير مكتملة'
+    };
+  }
+
+  const baseUrl = url.replace(/\/+$/, '');
+  const noCacheHeaders: Record<string, string> = {
+    apikey: key,
+    Authorization: `Bearer ${key}`,
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    Pragma: 'no-cache'
+  };
+
+  try {
+    const endpoint =
+      `${baseUrl}/rest/v1/${SUPABASE_PRODUCTS_TABLE}` +
+      `?select=id,name,barcode,price,cost,stock,category,unit,image_url,expiry_date,is_published,updated_at&is_published=eq.true`;
+
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: noCacheHeaders,
+      cache: 'no-store'
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return {
+        success: false,
+        products: [],
+        count: 0,
+        error: formatSupabaseSyncError(errText || `HTTP ${res.status}`, true)
+      };
+    }
+
+    cachedFlavor.disallowedCols.delete('is_published');
+    const data = await res.json().catch(() => []);
+    const rows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
+    detectSchemaFlavorFromRows(rows);
+    const parsedProducts: Product[] = [];
+    for (const row of rows) {
+      const mapped = mapSupabaseRowToProduct(row);
+      if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
+        parsedProducts.push({
+          ...mapped.product,
+          published: true,
+          is_published: true
+        });
+      }
+    }
+    return {
+      success: true,
+      products: parsedProducts,
+      count: parsedProducts.length
+    };
+  } catch (err) {
+    return {
+      success: false,
+      products: [],
+      count: 0,
+      error: formatSupabaseSyncError(err, true)
+    };
+  }
+}
+
+/**
+ * Bulk-publishes all rows in Supabase `kadi_products` (`UPDATE kadi_products SET is_published = true`).
+ * Uses `return=minimal` to avoid downloading large image payloads, then callers re-read live counts.
+ */
+export async function publishAllProductsInSupabase(): Promise<{
+  success: boolean;
+  error?: string;
+}> {
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) {
+    return {
+      success: false,
+      error: 'إعدادات Supabase غير مكتملة'
+    };
+  }
+
+  const baseUrl = url.replace(/\/+$/, '');
+  try {
+    const endpoint = `${baseUrl}/rest/v1/${SUPABASE_PRODUCTS_TABLE}?id=not.is.null`;
+    const res = await fetch(endpoint, {
+      method: 'PATCH',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+        'Cache-Control': 'no-cache, no-store, must-revalidate'
+      },
+      body: JSON.stringify({ is_published: true }),
+      cache: 'no-store'
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return {
+        success: false,
+        error: formatSupabaseSyncError(errText || `HTTP ${res.status}`, true)
+      };
+    }
+
+    cachedFlavor.disallowedCols.delete('is_published');
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: formatSupabaseSyncError(err, true)
+    };
+  }
+}
+
+/**
  * Reads single-row store settings from Supabase table `store_settings`
  * (store_name, phone, address, cover_image_url, logo_url) without cache.
  */

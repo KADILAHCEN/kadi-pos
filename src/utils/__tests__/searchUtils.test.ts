@@ -98,6 +98,14 @@ describe('searchUtils - matchesProductSearch', () => {
     expect(matchesProductSearch(products[3], 'زيت 5 لتر')).toBe(true);
     expect(matchesProductSearch(products[3], 'زيت ٥')).toBe(true);
   });
+
+  it('matches Arabic category names with hamza, taa marbouta, alef maqsoura, and tashkeel normalization', () => {
+    expect(matchesProductSearch(products[0], 'مشروبات', 'مَشْرُوبَاتٌ')).toBe(true);
+    expect(matchesProductSearch(products[1], 'البان', 'أَلْبَانٌ وَأَجْبَانٌ')).toBe(true);
+    expect(matchesProductSearch(products[1], 'مشتقات الحليب', 'مشتقاتُ الحليبِ')).toBe(true);
+    expect(matchesProductSearch({ ...products[2], category: 'حَلْوَى وَشُوكُولَاطَةٌ' }, 'حلوي')).toBe(true);
+    expect(matchesProductSearch({ ...products[2], category: 'حَلْوَى وَشُوكُولَاطَةٌ' }, 'شوكولاطه')).toBe(true);
+  });
 });
 
 describe('searchUtils - findSearchSubmitTarget', () => {

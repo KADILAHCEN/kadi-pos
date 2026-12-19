@@ -13,7 +13,9 @@ import {
   openExternalLinkSafely
 } from '../../utils/remoteCatalog';
 import {
-  fetchProductsFromSupabase
+  fetchProductsFromSupabase,
+  fetchPublishedProductsFromSupabase,
+  fetchStoreSettingsFromSupabase
 } from '../../utils/supabaseSync';
 import {
   DEFAULT_PUBLIC_CATALOG_ID,
@@ -23,6 +25,7 @@ import {
 } from '../../utils/webPublishSync';
 import { StorefrontCatalog } from '../../website/types';
 import { playSound } from '../../utils/audio';
+import { matchesProductSearch } from '../../utils/searchUtils';
 import {
   ShoppingBag,
   Search,
@@ -39,7 +42,13 @@ import {
   Copy,
   Check,
   Store,
-  Package
+  Package,
+  X,
+  Loader2,
+  RefreshCw,
+  Barcode,
+  Calendar,
+  Layers
 } from 'lucide-react';
 
 interface PublicCatalogViewProps {
@@ -67,6 +76,23 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
 
   const isAr = language === 'ar';
   const [liveCloudCatalog, setLiveCloudCatalog] = useState<StorefrontCatalog | null>(null);
+  const [isLoadingPreview, setIsLoadingPreview] = useState<boolean>(isPreview);
+  const [previewLoadError, setPreviewLoadError] = useState<string | null>(null);
+  const [selectedPreviewProduct, setSelectedPreviewProduct] = useState<{
+    id: string;
+    name: string;
+    price: number;
+    stock: number;
+    image?: string;
+    image_url?: string;
+    imageUrl?: string;
+    imageBase64?: string;
+    barcode?: string;
+    unitType?: string;
+    categoryId?: string;
+    expiryDate?: string;
+    expiry_date?: string;
+  } | null>(null);
 
   // Decode hash payload (#cat=...) when opened via shared catalog link on any phone/browser
   const hashCatalog: SharedCatalogPayload | null = useMemo(() => {
@@ -74,9 +100,63 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     return decodeCatalogFromHash();
   }, [isPreview]);
 
-  const loadSupabaseStorefrontCatalog = async (): Promise<StorefrontCatalog | null> => {
+  const loadSupabaseStorefrontCatalog = async (): Promise<{
+    catalog: StorefrontCatalog | null;
+    error?: string;
+  }> => {
+    if (isPreview) {
+      const [prodRes, settingsRes] = await Promise.all([
+        fetchPublishedProductsFromSupabase(),
+        fetchStoreSettingsFromSupabase({ noCache: true })
+      ]);
+
+      if (!prodRes.success) {
+        return {
+          catalog: null,
+          error: prodRes.error || (isAr ? 'تعذر تحميل المنتجات من Supabase' : 'Failed to load products from Supabase')
+        };
+      }
+
+      const st = settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
+      const publishedOnly = prodRes.products
+        .filter((p) => p && p.price != null)
+        .map((p) => ({
+          id: p.id,
+          name: p.name ?? '',
+          nameEn: p.nameEn,
+          barcode: p.barcode,
+          categoryId: p.categoryId || 'general',
+          price: Number(p.price ?? 0),
+          stock: Number(p.stock ?? 0),
+          unitType: p.unitType || 'piece',
+          published: true,
+          image: p.image_url || p.imageUrl || p.image,
+          imageUrl: p.image_url || p.imageUrl,
+          image_url: p.image_url || p.imageUrl,
+          expiryDate: p.expiryDate || p.expiry_date,
+          expiry_date: p.expiry_date || p.expiryDate
+        }));
+
+      return {
+        catalog: {
+          catalogId: DEFAULT_PUBLIC_CATALOG_ID,
+          storeName: st?.store_name || settings.storeName || 'Kadi POS',
+          storePhone: st?.phone || settings.whatsappBusinessPhone || settings.phone || '',
+          storeAddress: st?.address || settings.address || '',
+          storeImage: st?.cover_image_url || st?.logo_url || settings.websiteImage || settings.storeLogo || '',
+          storeDescription: settings.storeDescription || '',
+          currency: 'د.م',
+          categories: [],
+          products: publishedOnly,
+          sourceDocId: 'supabase:kadi_products',
+          sourceLastUpdated: Date.now(),
+          isPublished: true
+        }
+      };
+    }
+
     const res = await fetchProductsFromSupabase();
-    if (!res.success) return null;
+    if (!res.success) return { catalog: null, error: res.error };
     const localProfile = loadStoreProfileFromLocalStorage();
     const publishedOnly = res.products
       .filter((p) => p && p.price != null && Boolean(p.is_published ?? p.published))
@@ -96,18 +176,20 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       }));
 
     return {
-      catalogId: DEFAULT_PUBLIC_CATALOG_ID,
-      storeName: localProfile.storeName || settings.storeName || 'Kadi POS',
-      storePhone: localProfile.storePhone || settings.whatsappBusinessPhone || settings.phone || '',
-      storeAddress: localProfile.storeAddress || settings.address || '',
-      storeImage: localProfile.storeImage || settings.websiteImage || settings.storeLogo || '',
-      storeDescription: localProfile.storeDescription || settings.storeDescription || '',
-      currency: localProfile.currency || ctxCurrency || 'د.م',
-      categories: [],
-      products: publishedOnly,
-      sourceDocId: 'supabase:kadi_products',
-      sourceLastUpdated: Date.now(),
-      isPublished: true
+      catalog: {
+        catalogId: DEFAULT_PUBLIC_CATALOG_ID,
+        storeName: localProfile.storeName || settings.storeName || 'Kadi POS',
+        storePhone: localProfile.storePhone || settings.whatsappBusinessPhone || settings.phone || '',
+        storeAddress: localProfile.storeAddress || settings.address || '',
+        storeImage: localProfile.storeImage || settings.websiteImage || settings.storeLogo || '',
+        storeDescription: localProfile.storeDescription || settings.storeDescription || '',
+        currency: localProfile.currency || ctxCurrency || 'د.م',
+        categories: [],
+        products: publishedOnly,
+        sourceDocId: 'supabase:kadi_products',
+        sourceLastUpdated: Date.now(),
+        isPublished: true
+      }
     };
   };
 
@@ -115,8 +197,13 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
   useEffect(() => {
     const refreshFromCloud = () => {
       void loadSupabaseStorefrontCatalog()
-        .then((cat) => {
-          if (cat) setLiveCloudCatalog(cat);
+        .then(({ catalog, error }) => {
+          if (catalog) {
+            setLiveCloudCatalog(catalog);
+            setPreviewLoadError(null);
+          } else if (isPreview && error) {
+            setPreviewLoadError(error);
+          }
         })
         .catch(() => {});
     };
@@ -136,35 +223,59 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       window.removeEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, refreshFromCloud);
       bc?.close();
     };
-  }, [categories, settings, ctxCurrency]);
+  }, [categories, settings, ctxCurrency, isPreview]);
 
-  // Fetch directly from Supabase `kadi_products` (`is_published = true`)
+  // Fetch directly from Supabase `kadi_products` (no cache in preview)
   useEffect(() => {
     let active = true;
-    const loadNow = () => {
+    const loadNow = (showSpinner = false) => {
+      if (isPreview && showSpinner) {
+        setIsLoadingPreview(true);
+        setPreviewLoadError(null);
+      }
       void loadSupabaseStorefrontCatalog()
-        .then((cat) => {
-          if (active && cat) setLiveCloudCatalog(cat);
+        .then(({ catalog, error }) => {
+          if (!active) return;
+          if (catalog) {
+            setLiveCloudCatalog(catalog);
+            setPreviewLoadError(null);
+          } else if (isPreview) {
+            setPreviewLoadError(
+              error || (isAr ? 'تعذر تحميل المنتجات من Supabase' : 'Failed to load products from Supabase')
+            );
+          }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (active && isPreview) {
+            setPreviewLoadError(
+              isAr ? 'تعذر الاتصال بـ Supabase — تأكد من الأنترنت' : 'Cannot reach Supabase'
+            );
+          }
+        })
+        .finally(() => {
+          if (active && isPreview) {
+            setIsLoadingPreview(false);
+          }
+        });
     };
-    loadNow();
-    const timer = setInterval(loadNow, 15_000);
+    loadNow(true);
+    const timer = isPreview ? null : setInterval(() => loadNow(false), 15_000);
     return () => {
       active = false;
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
     };
-  }, []);
+  }, [isPreview]);
 
   const externalPayload = hashCatalog;
 
   const catalogProducts = useMemo(() => {
-    // 1. Live Supabase `kadi_products` (`is_published = true`)
+    // 1. Live Supabase `kadi_products`
     if (liveCloudCatalog) {
       return liveCloudCatalog.products
         .filter((p) => p && p.price != null)
         .map((p) => {
           const resolvedImg = p.image_url || p.imageUrl || p.image || p.imageBase64;
+          const extra = p as { expiryDate?: string; expiry_date?: string };
           return {
             id: p.id,
             name: p?.name ?? '',
@@ -177,9 +288,14 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
             imageBase64: p.imageBase64,
             barcode: p.barcode,
             unitType: p.unitType,
-            categoryId: p.categoryId
+            categoryId: p.categoryId,
+            expiryDate: extra.expiryDate || extra.expiry_date,
+            expiry_date: extra.expiry_date || extra.expiryDate
           };
         });
+    }
+    if (isPreview) {
+      return [];
     }
     if (liveWebsiteCatalogSynced && liveWebsiteProducts.length > 0) {
       return liveWebsiteProducts.filter(
@@ -192,6 +308,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     return [];
   }, [
     liveCloudCatalog,
+    isPreview,
     liveWebsiteCatalogSynced,
     liveWebsiteProducts,
     externalPayload
@@ -209,7 +326,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
   }, [externalPayload, contextZones]);
 
   const preferCloudStoreMeta =
-    !isPreview && contextProducts.length === 0 && Boolean(liveCloudCatalog);
+    Boolean(liveCloudCatalog) && (isPreview || contextProducts.length === 0);
   const storeName =
     (preferCloudStoreMeta ? liveCloudCatalog?.storeName : undefined) ||
     externalPayload?.storeName ||
@@ -268,19 +385,78 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     [activeZones, selectedZoneId]
   );
 
+  const categoryNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
+    }
+    return map;
+  }, [categories]);
+
+  const previewCategoryChips = useMemo(() => {
+    if (!isPreview) return [];
+    const seen = new Set<string>();
+    const chips: Array<{ id: string; label: string }> = [
+      { id: 'cat-all', label: isAr ? 'الكل' : 'All' }
+    ];
+    for (const p of catalogProducts) {
+      const cid = ('categoryId' in p ? String(p.categoryId || '').trim() : '') || 'general';
+      if (!cid || seen.has(cid)) continue;
+      seen.add(cid);
+      const matched = categories.find((c) => c.id === cid);
+      const label = matched
+        ? isAr
+          ? matched.name
+          : matched.nameEn || matched.name
+        : cid === 'general'
+        ? isAr
+          ? 'عام'
+          : 'General'
+        : cid;
+      chips.push({ id: cid, label });
+    }
+    return chips;
+  }, [isPreview, catalogProducts, categories, isAr]);
+
+  const formatUnitLabel = (unitType?: string) => {
+    switch (unitType) {
+      case 'kg':
+        return isAr ? 'كغ' : 'kg';
+      case 'gram':
+        return isAr ? 'غ' : 'g';
+      case 'liter':
+        return isAr ? 'لتر' : 'L';
+      case 'box':
+        return isAr ? 'كرتون' : 'Box';
+      case 'piece':
+      default:
+        return isAr ? 'حبة' : 'Unit';
+    }
+  };
+
+  const resolveCategoryLabel = (categoryId?: string) => {
+    const cid = (categoryId || '').trim() || 'general';
+    const matched = categories.find((c) => c.id === cid);
+    if (matched) return isAr ? matched.name : matched.nameEn || matched.name;
+    if (cid === 'general') return isAr ? 'عام' : 'General';
+    return cid;
+  };
+
   const filteredProducts = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = searchTerm.trim();
     return catalogProducts
       .filter((p) => p && p.price != null)
       .filter((p) => {
-        const matchesSearch = !q || (p?.name ?? '').toLowerCase().includes(q);
+        const catId = 'categoryId' in p ? ((p as { categoryId?: string }).categoryId || '') : '';
+        const matchesSearch =
+          !q || matchesProductSearch(p, q, categoryNameById.get(catId) || catId);
         const matchesCat =
           selectedCatId === 'cat-all' ||
           !('categoryId' in p) ||
-          (p as { categoryId?: string }).categoryId === selectedCatId;
+          catId === selectedCatId;
         return matchesSearch && matchesCat;
       });
-  }, [catalogProducts, searchTerm, selectedCatId]);
+  }, [catalogProducts, searchTerm, selectedCatId, categoryNameById]);
 
   const CATALOG_PAGE_SIZE = 36;
   const [visibleCatalogLimit, setVisibleCatalogLimit] = useState<number>(CATALOG_PAGE_SIZE);
@@ -494,20 +670,30 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5 font-mono tabular-nums">
-              <ShoppingBag className="w-4 h-4 text-emerald-600" />
-              <span>{totalItemsCount} {isAr ? 'منتج' : 'items'}</span>
-              <span>·</span>
-              <span>{grandTotal.toFixed(2)} {currencySymbol}</span>
-            </div>
+            {!isPreview && (
+              <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5 font-mono tabular-nums">
+                <ShoppingBag className="w-4 h-4 text-emerald-600" />
+                <span>{totalItemsCount} {isAr ? 'منتج' : 'items'}</span>
+                <span>·</span>
+                <span>{grandTotal.toFixed(2)} {currencySymbol}</span>
+              </div>
+            )}
 
             <button
               type="button"
               onClick={exitCatalogToPos}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors"
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <ArrowRight className="w-4 h-4" />
-              <span>{isPreview ? (isAr ? 'إغلاق المعاينة' : 'Close Preview') : (isAr ? 'دخول التاجر / POS' : 'Merchant POS')}</span>
+              {isPreview ? <X className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
+              <span>
+                {isPreview
+                  ? isAr
+                    ? 'رجوع'
+                    : 'Back'
+                  : isAr
+                  ? 'دخول التاجر / POS'
+                  : 'Merchant POS'}
+              </span>
             </button>
           </div>
         </div>
@@ -579,55 +765,193 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       )}
 
       {/* Main Content Grid */}
-      <div className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Products Catalog (7/12) */}
-        <div className="lg:col-span-7 space-y-4">
+      <div
+        className={`flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 ${
+          isPreview ? 'space-y-4' : 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+        }`}
+      >
+        {/* Products Catalog */}
+        <div className={`${isPreview ? 'w-full' : 'lg:col-span-7'} space-y-4`}>
           {/* Search + Categories */}
           <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3 shadow-xs">
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
+                inputMode="text"
+                lang={isAr ? 'ar' : undefined}
+                dir={isAr ? 'rtl' : 'auto'}
+                data-barcode-allow-input="true"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder={isAr ? 'ابحث عن منتج بالاسم...' : 'Search products...'}
-                className="w-full ps-10 pe-4 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden focus:border-emerald-500"
+                className="w-full ps-10 pe-4 py-2.5 text-sm select-text bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden focus:border-emerald-500"
               />
             </div>
 
-            {categories.length > 0 && (
+            {isPreview && previewCategoryChips.length > 1 ? (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                {categories.map((cat) => (
+                {previewCategoryChips.map((chip) => (
                   <button
-                    key={cat.id}
+                    key={chip.id}
                     type="button"
-                    onClick={() => setSelectedCatId(cat.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
-                      selectedCatId === cat.id
+                    onClick={() => setSelectedCatId(chip.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                      selectedCatId === chip.id
                         ? 'bg-emerald-600 text-white'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                     }`}
                   >
-                    {isAr ? cat.name : cat.nameEn || cat.name}
+                    {chip.label}
                   </button>
                 ))}
               </div>
+            ) : (
+              !isPreview &&
+              categories.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  {categories.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setSelectedCatId(cat.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
+                        selectedCatId === cat.id
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {isAr ? cat.name : cat.nameEn || cat.name}
+                    </button>
+                  ))}
+                </div>
+              )
             )}
           </div>
 
           {/* Product Grid */}
-          {filteredProducts.length === 0 ? (
+          {isPreview && isLoadingPreview ? (
+            <div className="p-12 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-3">
+              <Loader2 className="w-8 h-8 text-emerald-600 animate-spin mx-auto" />
+              <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
+                {isAr ? 'جاري تحميل المنتجات الحقيقية من الموقع...' : 'Loading live products...'}
+              </p>
+            </div>
+          ) : isPreview && previewLoadError && catalogProducts.length === 0 ? (
+            <div className="p-10 rounded-3xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-center space-y-3">
+              <Package className="w-10 h-10 text-rose-400 mx-auto" />
+              <p className="text-sm font-bold text-rose-700 dark:text-rose-300">
+                {previewLoadError}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsLoadingPreview(true);
+                  setPreviewLoadError(null);
+                  void loadSupabaseStorefrontCatalog()
+                    .then(({ catalog, error }) => {
+                      if (catalog) {
+                        setLiveCloudCatalog(catalog);
+                        setPreviewLoadError(null);
+                      } else {
+                        setPreviewLoadError(
+                          error || (isAr ? 'تعذر تحميل المنتجات' : 'Failed to load products')
+                        );
+                      }
+                    })
+                    .finally(() => setIsLoadingPreview(false));
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>{isAr ? 'إعادة المحاولة' : 'Retry'}</span>
+              </button>
+            </div>
+          ) : filteredProducts.length === 0 ? (
             <div className="p-10 rounded-3xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
               <Package className="w-10 h-10 text-slate-300 mx-auto" />
               <p className="text-sm font-bold text-slate-500">
-                {isAr ? 'لا توجد منتجات مطابقة للبحث حالياً' : 'No matching products available'}
+                {isPreview && catalogProducts.length === 0 && !searchTerm.trim()
+                  ? isAr
+                    ? 'ما كاين حتى منتوج منشور دابا فالموقع'
+                    : 'No published products yet'
+                  : isAr
+                  ? 'ما كاين حتى نتيجة'
+                  : 'No matching products available'}
               </p>
             </div>
           ) : (
             <div className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
+            <div
+              className={`grid gap-3.5 ${
+                isPreview
+                  ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5'
+                  : 'grid-cols-2 sm:grid-cols-3'
+              }`}
+            >
               {visibleCatalogProducts.map((prod) => {
                 const qty = quantities[prod.id] || 0;
+                const imgSrc =
+                  String(
+                    ('image_url' in prod ? prod.image_url : '') ||
+                      ('imageUrl' in prod ? prod.imageUrl : '') ||
+                      prod.image ||
+                      ('imageBase64' in prod ? prod.imageBase64 : '') ||
+                      ''
+                  ).trim() || '/no-image.png';
+
+                if (isPreview) {
+                  return (
+                    <button
+                      key={prod.id}
+                      type="button"
+                      onClick={() => setSelectedPreviewProduct(prod)}
+                      className="text-start rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500 hover:shadow-md overflow-hidden flex flex-col justify-between transition-all shadow-2xs cursor-pointer group"
+                    >
+                      <div className="aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden flex items-center justify-center">
+                        <img
+                          src={imgSrc}
+                          alt={prod.name}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          loading="lazy"
+                          onError={(e) => {
+                            const target = e.currentTarget;
+                            if (!target.dataset.fallbackApplied) {
+                              target.dataset.fallbackApplied = '1';
+                              target.src = '/no-image.png';
+                            }
+                          }}
+                        />
+                        {Number(prod.stock ?? 0) <= 0 && (
+                          <span className="absolute top-2 end-2 px-2 py-0.5 rounded-lg bg-rose-600/90 text-white text-[10px] font-bold">
+                            {isAr ? 'غير متوفر' : 'Out of stock'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="p-3 w-full flex-1 flex flex-col justify-between gap-2">
+                        <h3 className="text-xs font-extrabold text-slate-900 dark:text-white line-clamp-2 leading-snug">
+                          {prod?.name ?? ''}
+                        </h3>
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                            {Number(prod?.price ?? 0).toFixed(2)}{' '}
+                            <span className="text-[11px] font-bold">{currencySymbol}</span>
+                          </div>
+                          <span className="text-[10px] font-bold text-slate-400">
+                            {formatUnitLabel(prod.unitType)}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                }
+
                 return (
                   <div
                     key={prod.id}
@@ -640,16 +964,9 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                     {/* Product Image */}
                     <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800 relative overflow-hidden flex items-center justify-center">
                       <img
-                        src={
-                          String(
-                            ('image_url' in prod ? prod.image_url : '') ||
-                              ('imageUrl' in prod ? prod.imageUrl : '') ||
-                              prod.image ||
-                              ('imageBase64' in prod ? prod.imageBase64 : '') ||
-                              ''
-                          ).trim() || '/no-image.png'
-                        }
+                        src={imgSrc}
                         alt={prod.name}
+                        referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                         loading="lazy"
                         onError={(e) => {
@@ -749,7 +1066,8 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
           )}
         </div>
 
-        {/* Cart & Delivery Checkout Sidebar (5/12) */}
+        {/* Cart & Delivery Checkout Sidebar (hidden in read-only preview mode) */}
+        {!isPreview && (
         <form
           onSubmit={handleSubmitWhatsAppOrder}
           className="lg:col-span-5 p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 lg:sticky lg:top-24"
@@ -950,7 +1268,129 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
             </button>
           </div>
         </form>
+        )}
       </div>
+
+      {/* Read-Only Product Details Modal (Preview Mode Only) */}
+      {isPreview && selectedPreviewProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSelectedPreviewProduct(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden flex items-center justify-center">
+              <img
+                src={
+                  String(
+                    selectedPreviewProduct.image_url ||
+                      selectedPreviewProduct.imageUrl ||
+                      selectedPreviewProduct.image ||
+                      selectedPreviewProduct.imageBase64 ||
+                      ''
+                  ).trim() || '/no-image.png'
+                }
+                alt={selectedPreviewProduct.name}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+                onError={(e) => {
+                  const target = e.currentTarget;
+                  if (!target.dataset.fallbackApplied) {
+                    target.dataset.fallbackApplied = '1';
+                    target.src = '/no-image.png';
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setSelectedPreviewProduct(null)}
+                aria-label={isAr ? 'إغلاق' : 'Close'}
+                className="absolute top-3 end-3 w-9 h-9 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-center justify-center shadow-sm hover:bg-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <h2 className="text-lg font-black text-slate-900 dark:text-white leading-snug">
+                  {selectedPreviewProduct.name}
+                </h2>
+                <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                  {Number(selectedPreviewProduct.price ?? 0).toFixed(2)}{' '}
+                  <span className="text-sm font-bold">{currencySymbol}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1">
+                  <div className="text-slate-500 flex items-center gap-1 font-bold">
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'القسم' : 'Category'}</span>
+                  </div>
+                  <div className="font-extrabold text-slate-900 dark:text-white truncate">
+                    {resolveCategoryLabel(selectedPreviewProduct.categoryId)}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1">
+                  <div className="text-slate-500 flex items-center gap-1 font-bold">
+                    <Package className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'التوفر / المخزون' : 'Stock'}</span>
+                  </div>
+                  <div
+                    className={`font-extrabold font-mono tabular-nums ${
+                      Number(selectedPreviewProduct.stock ?? 0) > 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {Number(selectedPreviewProduct.stock ?? 0) > 0
+                      ? `${Number(selectedPreviewProduct.stock)} ${formatUnitLabel(selectedPreviewProduct.unitType)}`
+                      : isAr
+                      ? 'غير متوفر'
+                      : 'Out of stock'}
+                  </div>
+                </div>
+
+                {selectedPreviewProduct.barcode && (
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1 col-span-2">
+                    <div className="text-slate-500 flex items-center gap-1 font-bold">
+                      <Barcode className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'الباركود' : 'Barcode'}</span>
+                    </div>
+                    <div className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
+                      {selectedPreviewProduct.barcode}
+                    </div>
+                  </div>
+                )}
+
+                {(selectedPreviewProduct.expiryDate || selectedPreviewProduct.expiry_date) && (
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1 col-span-2">
+                    <div className="text-slate-500 flex items-center gap-1 font-bold">
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'تاريخ الصلاحية' : 'Expiry Date'}</span>
+                    </div>
+                    <div className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">
+                      {selectedPreviewProduct.expiryDate || selectedPreviewProduct.expiry_date}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedPreviewProduct(null)}
+                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-extrabold transition-colors cursor-pointer"
+              >
+                {isAr ? 'إغلاق' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

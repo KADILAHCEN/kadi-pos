@@ -36,6 +36,7 @@ import {
 } from './catalogService';
 import { ProductImage } from './ProductImage';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
+import { matchesProductSearch } from '../utils/searchUtils';
 
 type SortOrder = 'default' | 'price_asc' | 'price_desc';
 
@@ -295,7 +296,7 @@ export const WebsiteApp: React.FC = () => {
 
   const filteredProducts = useMemo(() => {
     const list = (catalog?.products || []).filter((p) => p && p.price != null);
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
 
     const filtered = list.filter((p) => {
       const catId = p?.categoryId || 'general';
@@ -306,10 +307,8 @@ export const WebsiteApp: React.FC = () => {
         return false;
       }
       if (q) {
-        const catName = (categoryNameMap.get(catId) || '').toLowerCase();
-        const pName = (p?.name ?? '').toLowerCase();
-        const pNameEn = (p?.nameEn ?? '').toLowerCase();
-        return pName.includes(q) || pNameEn.includes(q) || catName.includes(q);
+        const catName = categoryNameMap.get(catId) || '';
+        return matchesProductSearch(p, q, catName);
       }
       return true;
     });
@@ -819,7 +818,15 @@ export const WebsiteApp: React.FC = () => {
               <div className="relative flex-1 sm:w-64">
                 <Search className="w-4 h-4 text-stone-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
-                  type="search"
+                  type="text"
+                  inputMode="text"
+                  lang="ar"
+                  dir="rtl"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onKeyDown={(e) => {
@@ -842,8 +849,18 @@ export const WebsiteApp: React.FC = () => {
                   }}
                   placeholder="ابحث عن منتج..."
                   aria-label="ابحث عن منتج"
-                  className="w-full pr-9 pl-3 py-2.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-stone-900 dark:text-white placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  className="w-full pr-9 pl-9 py-2.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm select-text text-stone-900 dark:text-white placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-emerald-600"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="مسح البحث"
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-stone-400 hover:text-stone-700 dark:hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -955,7 +972,7 @@ export const WebsiteApp: React.FC = () => {
           ) : filteredProducts.length === 0 ? (
             <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
               <p className="text-base font-semibold text-stone-800 dark:text-slate-200">
-                ما لقينا حتى منتج يطابق البحث ديالك
+                ما كاين حتى نتيجة
               </p>
               <button
                 type="button"

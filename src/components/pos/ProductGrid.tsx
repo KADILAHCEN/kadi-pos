@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useDeferredValue, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Product, ProductModifier, Category } from '../../types';
 import {
   usePosCart,
@@ -105,7 +105,6 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('cat-all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const deferredSearchQuery = useDeferredValue(searchQuery);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modals state
@@ -238,7 +237,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
   // Global "/" or "F2" keyboard shortcut to focus POS search immediately
   useEffect(() => {
     const handleGlobalKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
       const activeEl = document.activeElement as HTMLElement | null;
       const isTyping =
         activeEl &&
@@ -277,9 +276,18 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
   const activeCartFilterKey =
     showOnlyInStock || sortBy === 'lowest_stock' ? cartQtyByProductId : null;
 
-  // Fast memoized filtering & optional sorting across thousands of products
+  // Pre-compute category names map so instant Arabic search matches category/section too
+  const categoryTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
+    }
+    return map;
+  }, [categories]);
+
+  // Fast instant filtering & optional sorting across thousands of products
   const filteredProducts = useMemo(() => {
-    const query = deferredSearchQuery.trim();
+    const query = searchQuery.trim();
 
     const list = products.filter((prod) => {
       const matchesCat = selectedCategoryId === 'cat-all' || prod.categoryId === selectedCategoryId;
@@ -299,7 +307,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
       if (!query) return true;
 
-      return matchesProductSearch(prod, query);
+      return matchesProductSearch(prod, query, categoryTextById.get(prod.categoryId));
     });
 
     if (sortBy === 'default') return list;
@@ -316,7 +324,8 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
   }, [
     products,
     selectedCategoryId,
-    deferredSearchQuery,
+    searchQuery,
+    categoryTextById,
     showOnlyExpiring,
     showOnlyInStock,
     sortBy,
@@ -691,10 +700,13 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
           <input
             ref={searchInputRef}
             type="text"
+            inputMode="text"
+            lang={isAr ? 'ar' : undefined}
+            dir={isAr ? 'rtl' : 'auto'}
             data-barcode-allow-input="true"
-            dir="auto"
             autoComplete="off"
             autoCorrect="off"
+            autoCapitalize="off"
             spellCheck={false}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -956,7 +968,16 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
           ) : (
             <div className="flex flex-col items-center justify-center h-64 text-center p-6 text-slate-400">
               <Search className="w-8 h-8 mb-2 stroke-1 text-slate-300 dark:text-slate-600" />
-              <p className="text-sm font-semibold">{isAr ? 'لا توجد منتجات مطابقة للبحث' : isFr ? 'Aucun article trouvé' : 'No matching products'}</p>
+              <p className="text-sm font-semibold">{isAr ? 'ما كاين حتى نتيجة' : isFr ? 'Aucun article trouvé' : 'No matching products'}</p>
+              {searchQuery.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="mt-2 px-3 py-1 text-xs font-bold rounded-lg bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700 transition-colors"
+                >
+                  {isAr ? 'مسح البحث' : isFr ? 'Effacer la recherche' : 'Clear search'}
+                </button>
+              )}
               <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
                 <button
                   onClick={() => setShowAddProductModal(true)}

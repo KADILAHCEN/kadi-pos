@@ -209,7 +209,6 @@ export const InventoryView: React.FC = () => {
   const [onlyNeedsReorder, setOnlyNeedsReorder] = useState<boolean>(false);
   const [copiedSupplierKey, setCopiedSupplierKey] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const deferredSearchQuery = React.useDeferredValue(searchQuery);
   const [selectedCat, setSelectedCat] = useState('all');
   const [selectedUnit, setSelectedUnit] = useState<string>('all');
   const [onlyLowStock, setOnlyLowStock] = useState(false);
@@ -557,9 +556,17 @@ export const InventoryView: React.FC = () => {
     );
   };
 
-  // High-capacity memoized filtering & sorting for 2,000+ items
+  const categoryTextById = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
+    }
+    return map;
+  }, [categories]);
+
+  // High-capacity instant filtering & sorting for 2,000+ items
   const filteredProducts = React.useMemo(() => {
-    const query = deferredSearchQuery.trim();
+    const query = searchQuery.trim();
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -585,7 +592,7 @@ export const InventoryView: React.FC = () => {
       if (!matchesCat || !matchesUnit || !matchesLow || !matchesOutOfStock || !matchesExpiring || !matchesStagnant) return false;
       if (!query) return true;
 
-      return matchesProductSearch(p, query);
+      return matchesProductSearch(p, query, categoryTextById.get(p.categoryId));
     });
 
     // Apply sorting
@@ -608,7 +615,7 @@ export const InventoryView: React.FC = () => {
       }
       return sortOrder === 'asc' ? comparison : -comparison;
     });
-  }, [products, selectedCat, selectedUnit, onlyLowStock, onlyOutOfStock, onlyExpiring, onlyStagnant, stagnantProductIds, deferredSearchQuery, sortField, sortOrder, isAr]);
+  }, [products, selectedCat, selectedUnit, onlyLowStock, onlyOutOfStock, onlyExpiring, onlyStagnant, stagnantProductIds, searchQuery, categoryTextById, sortField, sortOrder, isAr]);
 
   const totalPages = Math.ceil(filteredProducts.length / pageSize) || 1;
   const paginatedProducts = React.useMemo(() => {
@@ -1328,10 +1335,13 @@ export const InventoryView: React.FC = () => {
                 <Search className="absolute right-3 rtl:right-3 rtl:left-auto left-3 rtl:right-auto top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input
                   type="text"
+                  inputMode="text"
+                  lang={isAr ? 'ar' : undefined}
+                  dir={isAr ? 'rtl' : 'auto'}
                   data-barcode-allow-input="true"
-                  dir="auto"
                   autoComplete="off"
                   autoCorrect="off"
+                  autoCapitalize="off"
                   spellCheck={false}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
@@ -1671,6 +1681,24 @@ export const InventoryView: React.FC = () => {
                   </div>
                 )}
 
+                {paginatedProducts.length === 0 && (
+                  <div className="py-12 px-4 text-center rounded-2xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700">
+                    <Search className="w-8 h-8 mx-auto mb-2 text-slate-300 dark:text-slate-600" />
+                    <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
+                      {isAr ? 'ما كاين حتى نتيجة' : isFr ? 'Aucun résultat' : 'No matching products'}
+                    </p>
+                    {searchQuery.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="mt-3 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+                      >
+                        {isAr ? 'مسح البحث' : isFr ? 'Effacer' : 'Clear search'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {paginatedProducts.map((p) => {
                   const unitProfit = p.price - p.costPrice;
                   const marginPercent = p.price > 0 ? ((unitProfit / p.price) * 100).toFixed(1) : '0';
@@ -1992,6 +2020,27 @@ export const InventoryView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  {paginatedProducts.length === 0 && (
+                    <tr>
+                      <td colSpan={9} className="py-14 px-6 text-center">
+                        <div className="flex flex-col items-center justify-center gap-2 text-slate-400">
+                          <Search className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                          <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
+                            {isAr ? 'ما كاين حتى نتيجة' : isFr ? 'Aucun résultat' : 'No matching products'}
+                          </p>
+                          {searchQuery.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => setSearchQuery('')}
+                              className="mt-1 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+                            >
+                              {isAr ? 'مسح البحث' : isFr ? 'Effacer' : 'Clear search'}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
                   {paginatedProducts.map((p) => {
                     const unitProfit = p.price - p.costPrice;
                     const marginPercent = p.price > 0 ? ((unitProfit / p.price) * 100).toFixed(1) : '0';

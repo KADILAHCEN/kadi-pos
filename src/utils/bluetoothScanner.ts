@@ -260,6 +260,11 @@ class BluetoothScannerManager {
 
   private handleKeyDown(e: KeyboardEvent) {
     if (!this.config.enabled) return;
+    // Never interfere with Arabic / IME composition typing
+    if (e.isComposing || e.key === 'Process') {
+      this.resetBuffer();
+      return;
+    }
 
     const now = Date.now();
     const timeSinceLast = now - this.lastCharTime;
@@ -271,16 +276,17 @@ class BluetoothScannerManager {
       (this.config.suffixKey === 'Any' && (e.key === 'Enter' || e.key === 'Tab'));
 
     if (isSuffix) {
+      const isAllowedInput = this.activeInputAtBurstStart?.el?.dataset?.barcodeAllowInput === 'true';
       if (this.buffer.length >= this.config.minBarcodeLength) {
         const totalDuration = now - this.firstCharTime;
         const avgSpeed = this.buffer.length > 0 ? totalDuration / this.buffer.length : 0;
+        const isAsciiBarcode = /^[A-Za-z0-9\-_.\/:+]+$/.test(this.buffer.trim());
 
-        // Hardware HID scanners burst very quickly (< 85ms/char)
-        // Never treat human typing (speed > maxInterKeyDelayMs) as a hardware burst just because length >= 8
-        const isAllowedInput = this.activeInputAtBurstStart?.el?.dataset?.barcodeAllowInput === 'true';
-        const isHardwareBurst = avgSpeed <= this.config.maxInterKeyDelayMs;
+        // Hardware HID scanners burst very quickly (< 85ms/char) and send ASCII barcode chars
+        // Never treat human typing or Arabic text as a hardware burst
+        const isHardwareBurst = avgSpeed <= this.config.maxInterKeyDelayMs && isAsciiBarcode;
 
-        if (isHardwareBurst) {
+        if (isHardwareBurst && !isAllowedInput) {
           e.preventDefault();
           e.stopPropagation();
 
@@ -291,7 +297,7 @@ class BluetoothScannerManager {
           return;
         }
 
-        // If the user was typing in a search/barcode input, reset buffer and let Enter propagate natively
+        // If user pressed Enter in a search input, let Enter submit naturally
         if (isAllowedInput) {
           this.resetBuffer();
           return;
@@ -302,8 +308,14 @@ class BluetoothScannerManager {
       return;
     }
 
-    // Single printable character collection
-    if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    // Single printable ASCII character collection (barcodes never contain Arabic letters)
+    if (
+      e.key.length === 1 &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      /^[A-Za-z0-9\-_.\/:+]$/.test(e.key)
+    ) {
       // If pause between keystrokes was long, assume new sequence
       if (this.buffer.length > 0 && timeSinceLast > this.config.maxInterKeyDelayMs * 2.5) {
         this.resetBuffer();

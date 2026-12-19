@@ -14,6 +14,7 @@ import {
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
 import { playSound } from '../../utils/audio';
+import { matchesProductSearch } from '../../utils/searchUtils';
 import {
   OFFICIAL_WEBSITE_URL,
   openExternalLinkSafely
@@ -61,7 +62,11 @@ import {
   resolveCloudinaryFilename,
   uploadProductImageToCloudinary
 } from '../../utils/cloudinaryUpload';
-import { pushStoreSettingsToSupabase } from '../../utils/supabaseSync';
+import {
+  fetchPublishedProductsFromSupabase,
+  publishAllProductsInSupabase,
+  pushStoreSettingsToSupabase
+} from '../../utils/supabaseSync';
 
 const DEFAULT_BATCH_SLOT_COUNT = 30;
 const BATCH_SLOTS_STORAGE_KEY = 'kadi_pos_scan_publish_slots_v1';
@@ -162,6 +167,63 @@ export const ScanPublishView: React.FC = () => {
     publishProductsToWeb,
     unpublishProductFromWeb
   } = usePos();
+
+  // Direct, no-cache published count & IDs from Supabase (`is_published = true`)
+  const [livePublishedIds, setLivePublishedIds] = useState<Set<string>>(() => new Set());
+  const [livePublishedCount, setLivePublishedCount] = useState<number | null>(null);
+  const [isLoadingLivePublished, setIsLoadingLivePublished] = useState<boolean>(true);
+  const [isPublishingAll, setIsPublishingAll] = useState<boolean>(false);
+  const prevShowPublishedPageRef = useRef<boolean>(false);
+
+  const loadLivePublishedFromSupabase = useCallback(async (): Promise<number | null> => {
+    setIsLoadingLivePublished(true);
+    try {
+      const res = await fetchPublishedProductsFromSupabase();
+      if (res.success) {
+        const ids = new Set(res.products.map((p) => p.id));
+        setLivePublishedIds(ids);
+        setLivePublishedCount(res.count);
+        return res.count;
+      }
+      return null;
+    } finally {
+      setIsLoadingLivePublished(false);
+    }
+  }, []);
+
+  const markPublishedLocally = useCallback((productIds: string[]) => {
+    setLivePublishedIds((prev) => {
+      const next = new Set(prev);
+      let added = 0;
+      for (const rawId of productIds) {
+        const id = String(rawId || '').trim();
+        if (id && !next.has(id)) {
+          next.add(id);
+          added += 1;
+        }
+      }
+      if (added > 0) {
+        setLivePublishedCount((count) => (count ?? prev.size) + added);
+      }
+      return next;
+    });
+  }, []);
+
+  const markUnpublishedLocally = useCallback((productId: string) => {
+    const id = String(productId || '').trim();
+    if (!id) return;
+    setLivePublishedIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      setLivePublishedCount((count) => Math.max(0, (count ?? prev.size) - 1));
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    void loadLivePublishedFromSupabase();
+  }, [loadLivePublishedFromSupabase]);
 
   useEffect(() => {
     void refreshPublishedCatalogFromWebsite();
@@ -271,6 +333,14 @@ export const ScanPublishView: React.FC = () => {
   const [barcodeScanTarget, setBarcodeScanTarget] = useState<'spotlight' | number>('spotlight');
   const [showWebsitePreview, setShowWebsitePreview] = useState(false);
   const [showPublishedPage, setShowPublishedPage] = useState(false);
+
+  // Refresh live count from Supabase when returning from the Published page
+  useEffect(() => {
+    if (prevShowPublishedPageRef.current && !showPublishedPage) {
+      void loadLivePublishedFromSupabase();
+    }
+    prevShowPublishedPageRef.current = showPublishedPage;
+  }, [showPublishedPage, loadLivePublishedFromSupabase]);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Clean feedback banner
@@ -314,7 +384,8 @@ export const ScanPublishView: React.FC = () => {
     return map;
   }, [categories, isAr]);
 
-  const publishedIdSet = useMemo(() => new Set(publishedWebProductIds), [publishedWebProductIds]);
+  const publishedIdSet = livePublishedIds;
+  const displayedPublishedCount = livePublishedCount ?? livePublishedIds.size;
 
   const activeProduct = useMemo(
     () => (selectedProductId ? productsById.get(selectedProductId) || null : null),
@@ -525,20 +596,14 @@ export const ScanPublishView: React.FC = () => {
   }, [showBarcodeModal, activeSlotPickerIndex, handleBarcodeLookup]);
 
   const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     if (!q) {
       return products.slice(0, 12);
     }
     return products
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          (p.nameEn && p.nameEn.toLowerCase().includes(q)) ||
-          (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-          (p.sku && p.sku.toLowerCase().includes(q))
-      )
+      .filter((p) => matchesProductSearch(p, q, categoriesById.get(p.categoryId)))
       .slice(0, 24);
-  }, [products, searchQuery]);
+  }, [products, searchQuery, categoriesById]);
 
   const missingPhotoSuggestions = useMemo(
     () => products.filter((p) => !p.image).slice(0, 6),
@@ -649,6 +714,8 @@ export const ScanPublishView: React.FC = () => {
         return;
       }
 
+      markPublishedLocally([activeProduct.id]);
+      void loadLivePublishedFromSupabase();
       if (!cloudinaryUrl) {
         playSound('beep');
         const warnPublishedMsg = isAr
@@ -822,6 +889,8 @@ export const ScanPublishView: React.FC = () => {
         return;
       }
 
+      markPublishedLocally([activeProduct.id]);
+      void loadLivePublishedFromSupabase();
       playSound('beep');
       const okMsg = isAr
         ? `✅ تم النشر: "${activeProduct.name}" (${cleanPrice.toFixed(2)} ${currencySymbol})`
@@ -925,6 +994,8 @@ export const ScanPublishView: React.FC = () => {
         return;
       }
 
+      markPublishedLocally([productId]);
+      void loadLivePublishedFromSupabase();
       if (!cloudinaryUrl) {
         playSound('beep');
         showToast(
@@ -1021,6 +1092,8 @@ export const ScanPublishView: React.FC = () => {
         return;
       }
 
+      markPublishedLocally(batchIds);
+      void loadLivePublishedFromSupabase();
       playSound('beep');
       showToast(
         isAr
@@ -1031,6 +1104,38 @@ export const ScanPublishView: React.FC = () => {
       showToast(isAr ? 'تعذر النشر الجماعي، عاود المحاولة' : 'Batch publish failed', false);
     } finally {
       setIsPublishingBatch(false);
+    }
+  };
+
+  const handlePublishAllProducts = async () => {
+    if (isPublishingAll) return;
+    setIsPublishingAll(true);
+    try {
+      const res = await publishAllProductsInSupabase();
+      if (!res.success) {
+        playSound('error');
+        showToast(
+          isAr
+            ? `❌ فشل نشر الكل: ${res.error || 'خطأ في Supabase'}`
+            : `❌ Publish all failed: ${res.error || 'Supabase error'}`,
+          false
+        );
+        return;
+      }
+
+      const freshCount = await loadLivePublishedFromSupabase();
+      void refreshPublishedCatalogFromWebsite();
+      playSound('beep');
+      showToast(
+        isAr
+          ? `✅ تم نشر جميع المنتجات في الموقع (${freshCount ?? 0} منتوج)`
+          : `✅ Published all products (${freshCount ?? 0} live)`
+      );
+    } catch {
+      playSound('error');
+      showToast(isAr ? 'تعذر نشر جميع المنتجات، عاود المحاولة' : 'Publish all failed', false);
+    } finally {
+      setIsPublishingAll(false);
     }
   };
 
@@ -1335,8 +1440,12 @@ export const ScanPublishView: React.FC = () => {
                 <Globe className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>{isAr ? 'فالموقع:' : 'Live:'}</span>
                 <strong className="font-mono tabular-nums text-slate-900 dark:text-white text-sm flex items-center gap-1">
-                  {publishedProductsList.length}
-                  {isSyncingPublishedFromWeb && (
+                  {livePublishedCount === null && isLoadingLivePublished ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                  ) : (
+                    displayedPublishedCount
+                  )}
+                  {(isLoadingLivePublished || isSyncingPublishedFromWeb) && livePublishedCount !== null && (
                     <Loader2 className="w-3 h-3 animate-spin text-orange-500" />
                   )}
                 </strong>
@@ -1359,15 +1468,37 @@ export const ScanPublishView: React.FC = () => {
               }}
               className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
             >
-              {isSyncingPublishedFromWeb ? (
+              {isLoadingLivePublished || isSyncingPublishedFromWeb ? (
                 <Loader2 className="w-4 h-4 animate-spin shrink-0" />
               ) : (
                 <Globe className="w-4 h-4 shrink-0" />
               )}
               <span>
                 {isAr
-                  ? `المنشورة (${publishedProductsList.length})`
-                  : `Published (${publishedProductsList.length})`}
+                  ? `المنشورة (${livePublishedCount === null && isLoadingLivePublished ? '...' : displayedPublishedCount})`
+                  : `Published (${livePublishedCount === null && isLoadingLivePublished ? '...' : displayedPublishedCount})`}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handlePublishAllProducts()}
+              disabled={isPublishingAll}
+              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-700 dark:hover:bg-emerald-600 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer disabled:opacity-60"
+            >
+              {isPublishingAll ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Rocket className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {isPublishingAll
+                  ? isAr
+                    ? 'جاري النشر...'
+                    : 'Publishing...'
+                  : isAr
+                  ? 'نشر الكل'
+                  : 'Publish All'}
               </span>
             </button>
 
@@ -1842,6 +1973,14 @@ export const ScanPublishView: React.FC = () => {
               <input
                 ref={searchInputRef}
                 type="text"
+                inputMode="text"
+                lang={isAr ? 'ar' : undefined}
+                dir={isAr ? 'rtl' : 'auto'}
+                data-barcode-allow-input="true"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
                 value={searchQuery}
                 onFocus={() => setShowSearchDropdown(true)}
                 onChange={(e) => {
@@ -1859,7 +1998,7 @@ export const ScanPublishView: React.FC = () => {
                     ? 'قلّب بسمية السلعة أو الكود بار (مثال: أتاي، حليب، زيت...)'
                     : 'Search product by name, barcode, or SKU...'
                 }
-                className="w-full ps-11 pe-10 py-3 rounded-xl bg-stone-50 dark:bg-slate-800/80 border border-stone-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white placeholder:text-stone-400 focus:outline-hidden focus:border-emerald-600 focus:bg-white dark:focus:bg-slate-800 transition-colors"
+                className="w-full ps-11 pe-10 py-3 rounded-xl bg-stone-50 dark:bg-slate-800/80 border border-stone-200 dark:border-slate-700 text-sm font-semibold select-text text-slate-900 dark:text-white placeholder:text-stone-400 focus:outline-hidden focus:border-emerald-600 focus:bg-white dark:focus:bg-slate-800 transition-colors"
               />
               {searchQuery && (
                 <button
@@ -1900,7 +2039,7 @@ export const ScanPublishView: React.FC = () => {
               <div className="relative z-20 mt-2 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg max-h-72 overflow-y-auto divide-y divide-stone-100 dark:divide-slate-800">
                 {searchResults.length === 0 ? (
                   <div className="p-6 text-center text-xs text-stone-500">
-                    {isAr ? 'ما لقايناش سلعة بهاد السمية' : 'No matching product found'}
+                    {isAr ? 'ما كاين حتى نتيجة' : 'No matching product found'}
                   </div>
                 ) : (
                   searchResults.map((prod) => {
@@ -2236,6 +2375,8 @@ export const ScanPublishView: React.FC = () => {
                           try {
                             const res = await unpublishProductFromWeb(activeProduct.id);
                             if (res.cloudSynced) {
+                              markUnpublishedLocally(activeProduct.id);
+                              void loadLivePublishedFromSupabase();
                               playSound('click');
                               const okMsg = isAr
                                 ? `👁️ تم إخفاء "${activeProduct.name}" من الموقع (is_published = false)`
