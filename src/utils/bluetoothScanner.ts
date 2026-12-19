@@ -275,8 +275,10 @@ class BluetoothScannerManager {
         const totalDuration = now - this.firstCharTime;
         const avgSpeed = this.buffer.length > 0 ? totalDuration / this.buffer.length : 0;
 
-        // Hardware HID scanners burst very quickly (< 85ms/char) or send >= 6 chars rapidly
-        const isHardwareBurst = avgSpeed <= this.config.maxInterKeyDelayMs || this.buffer.length >= 8;
+        // Hardware HID scanners burst very quickly (< 85ms/char)
+        // Never treat human typing (speed > maxInterKeyDelayMs) as a hardware burst just because length >= 8
+        const isAllowedInput = this.activeInputAtBurstStart?.el?.dataset?.barcodeAllowInput === 'true';
+        const isHardwareBurst = avgSpeed <= this.config.maxInterKeyDelayMs;
 
         if (isHardwareBurst) {
           e.preventDefault();
@@ -286,6 +288,12 @@ class BluetoothScannerManager {
           this.rollbackPollutedInput(code);
           this.resetBuffer();
           this.emitScan(code, 'bluetooth_hid', totalDuration, avgSpeed);
+          return;
+        }
+
+        // If the user was typing in a search/barcode input, reset buffer and let Enter propagate natively
+        if (isAllowedInput) {
+          this.resetBuffer();
           return;
         }
       }

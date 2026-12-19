@@ -2632,13 +2632,23 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ? normalizeProductImageSrc(updated.image)
       : undefined;
     const normalizedUpdatedImage = rawUpdatedImage
-      ? getMemoryCachedProductImage(id, rawUpdatedImage) || rawUpdatedImage
+      ? /^https?:\/\//i.test(rawUpdatedImage)
+        ? rawUpdatedImage
+        : getMemoryCachedProductImage(id, rawUpdatedImage) || rawUpdatedImage
       : undefined;
 
     if (hasExplicitImageField) {
       if (normalizedUpdatedImage) {
         const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
-          { productId: id, image: normalizedUpdatedImage, updatedAt: nowTs }
+          {
+            productId: id,
+            image: normalizedUpdatedImage,
+            sourceUrl: /^https?:\/\//i.test(normalizedUpdatedImage)
+              ? normalizedUpdatedImage
+              : undefined,
+            updatedAt: nowTs,
+            forceReplace: true
+          }
         ]);
         if (changed) {
           productImagesVaultRef.current = nextVault;
@@ -2840,7 +2850,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (!syncRes.cloudSynced) {
       return {
-        success: true,
+        success: syncRes.success,
         cloudSynced: false,
         queuedOffline: syncRes.queuedOffline,
         error: syncRes.error,
@@ -2853,7 +2863,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const freshImg = freshProduct.image_url || freshProduct.imageUrl || freshProduct.image || '';
     if (freshImg) {
       const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
-        { productId: id, image: freshImg, updatedAt: Number(freshProduct.updatedAt) || Date.now() }
+        {
+          productId: id,
+          image: freshImg,
+          sourceUrl: /^https?:\/\//i.test(freshImg) ? freshImg : undefined,
+          updatedAt: Number(freshProduct.updatedAt) || Date.now(),
+          forceReplace: true
+        }
       ]);
       if (changed) {
         productImagesVaultRef.current = nextVault;

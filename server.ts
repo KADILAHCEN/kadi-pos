@@ -317,7 +317,7 @@ Keep every point specific to the actual metrics provided, concise, and practical
             typeof (m as { text?: unknown }).text === 'string'
         )
         .map((m) => ({ role: m.role, text: m.text.slice(0, 2000) }));
-      const storeSummary =
+      const supabaseData =
         body.storeSummary && typeof body.storeSummary === 'object' && !Array.isArray(body.storeSummary)
           ? body.storeSummary
           : {};
@@ -331,33 +331,61 @@ Keep every point specific to the actual metrics provided, concise, and practical
       }
 
       const langLabel =
-        language === 'ar' ? 'Arabic (Moroccan retail & Darija-friendly clear business Arabic)' : language === 'fr' ? 'French' : 'English';
+        language === 'ar' ? 'Arabic (Moroccan retail Darija-friendly clear business Arabic)' : language === 'fr' ? 'French' : 'English';
 
       const transcript = history
         .slice(-6)
-        .map((m) => `${m.role === 'user' ? 'Store Owner' : 'Advisor'}: ${m.text}`)
+        .map((m) => `${m.role === 'user' ? 'Store Owner' : 'AI Assistant'}: ${m.text}`)
         .join('\n');
 
-      const modeRole =
-        mode === 'tutor'
-          ? `You are a patient, practical Financial & Moroccan Tax Coach inside Kadi POS. Teach the store owner step by step using simple formulas and their REAL store numbers (gross profit vs net pocket profit, break-even daily sales, Moroccan CPU tax = turnover * profession coeff * tax rate, CNSS AMO & Retirement, annual Patente, Trade Zakat Nisab 85g gold, and credit cashflow). Always give a clear worked numerical example using the provided store data.`
-          : mode === 'investigator'
-          ? `You are a Confidential Internal Forensic Auditor ("المحقق السري") inside Kadi POS. Analyze the provided store numbers and audit anomaly flags (shift cash discrepancies, heavy discounts, refunds, below-cost pricing, inventory waste/shrinkage, over-limit customer credit, and overdue taxes). Pinpoint hidden money leaks, rank risks by severity, and give discreet, concrete preventive controls for the store owner.`
-          : `You are an expert financial, tax (CPU, Patente, CNSS, Zakat), and retail growth advisor integrated inside Kadi POS. Help the owner finalize ("تشطيب") financial decisions, polish summaries/reports, optimize profit margins, and reduce waste.`;
+      const systemInstruction = `You are Kadi POS Real AI Business Assistant ("المساعد الذكي الحقيقي").
+You are connected directly to the store's real Supabase PostgreSQL database tables: products, sales, customers, credits.
+Always respond in ${langLabel}.
+GUIDELINES:
+1. Base all answers strictly on the REAL Supabase metrics provided in context.
+2. If the user asks about sales ("شحال بعت؟", "شحال المداخيل؟"), cite the real revenue and order count.
+3. If they ask about inventory ("شحال السلعة؟", "واش كاين شي نفاد؟"), cite the real stock counts, out-of-stock items, and inventory valuations.
+4. If they ask about customers or credit ("شكون عليه الكريدي؟", "شحال كنتسالو؟"), cite the real receivables and customer debt.
+5. If certain tables are empty or have 0 records, inform the user honestly without inventing dummy numbers.
+6. Give practical, encouraging, and actionable retail advice for Moroccan shopkeepers.`;
 
-      const prompt = `Live Store Data Context:\n${JSON.stringify(storeSummary || {}, null, 2)}\n\n${
-        transcript ? `Recent Conversation:\n${transcript}\n\n` : ''
-      }Store Owner Request: ${question}`;
+      const promptInput = `=== LIVE SUPABASE DATA CONTEXT (products, sales, customers, credits) ===\n${JSON.stringify(
+        supabaseData,
+        null,
+        2
+      )}\n\n${
+        transcript ? `=== RECENT CONVERSATION ===\n${transcript}\n\n` : ''
+      }=== STORE OWNER QUESTION ===\n${question}`;
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction: `${modeRole} Always respond in ${langLabel}. Ground every answer in the provided live store numbers, avoid generic fluff, and present crisp structured bullet points.`
+      let replyText = '';
+      try {
+        if (ai.interactions && typeof ai.interactions.create === 'function') {
+          const interaction = await ai.interactions.create({
+            model: GEMINI_MODEL,
+            input: promptInput,
+            system_instruction: systemInstruction,
+            store: false
+          });
+          replyText = (interaction.output_text || '').trim();
+        } else {
+          const response = await ai.models.generateContent({
+            model: GEMINI_MODEL,
+            contents: promptInput,
+            config: { systemInstruction }
+          });
+          replyText = (response.text || '').trim();
         }
-      });
+      } catch (genErr) {
+        // Fallback to generateContent if interactions API has temporary issue
+        const response = await ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: promptInput,
+          config: { systemInstruction }
+        });
+        replyText = (response.text || '').trim();
+      }
 
-      return res.json({ reply: (response.text || '').trim() });
+      return res.json({ reply: replyText });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to generate AI reply';
       console.error('Gemini chat error:', error);

@@ -1358,20 +1358,28 @@ export async function saveProductEditDirectToSupabase(params: {
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
   const client = getSupabaseClient();
 
+  const buildLocalEditedProduct = (imgStr: string | null): Product => ({
+    ...prod,
+    price: cleanPrice,
+    costPrice: cleanCost,
+    stock: cleanStock,
+    image: imgStr || '',
+    ...(imgStr
+      ? /^https?:\/\//i.test(imgStr)
+        ? { imageUrl: imgStr, image_url: imgStr }
+        : {}
+      : { imageUrl: undefined, image_url: undefined }),
+    expiryDate: cleanExpiry,
+    expiry_date: cleanExpiry
+  });
+
   if (!isOnline || !client) {
     enqueuePendingSyncItem(buildPendingEntry(resolvedLocalImg));
     return {
       success: true,
       cloudSynced: false,
       queuedOffline: true,
-      product: {
-        ...prod,
-        price: cleanPrice,
-        costPrice: cleanCost,
-        stock: cleanStock,
-        expiryDate: cleanExpiry,
-        expiry_date: cleanExpiry
-      }
+      product: buildLocalEditedProduct(resolvedLocalImg)
     };
   }
 
@@ -1389,20 +1397,20 @@ export async function saveProductEditDirectToSupabase(params: {
     if (imageOutcome.deferredOffline) {
       const deferredImg = imageOutcome.imageUrl || resolvedLocalImg;
       enqueuePendingSyncItem(buildPendingEntry(deferredImg));
+      const stillOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
       return {
-        success: true,
+        success: !stillOnline,
         cloudSynced: false,
-        queuedOffline: true,
-        product: {
-          ...prod,
-          ...(deferredImg ? { image: deferredImg } : {}),
-          expiryDate: cleanExpiry,
-          expiry_date: cleanExpiry
-        }
+        queuedOffline: !stillOnline,
+        product: buildLocalEditedProduct(deferredImg),
+        ...(stillOnline
+          ? { error: 'تعذر رفع الصورة إلى Storage. التعديل محفوظ في الهاتف وفي انتظار الرفع.' }
+          : {})
       };
     }
 
     const finalImageUrl = imageOutcome.imageUrl;
+    const localEditedWithImg = buildLocalEditedProduct(finalImageUrl);
 
     // 2. Build clean update payload for Supabase table `products`
     const workingPayload: Record<string, unknown> = {
@@ -1418,8 +1426,8 @@ export async function saveProductEditDirectToSupabase(params: {
       updated_at: updatedAtIso
     };
 
-    let updateRows: Record<string, unknown>[] | null = null;
-    let updateSucceeded = false;
+    let updateRows: Record<string, unknown>[] = [];
+    let updateRequestOk = false;
     let lastErrorMessage = '';
     let expiryColumnSupported = true;
 
@@ -1432,13 +1440,13 @@ export async function saveProductEditDirectToSupabase(params: {
 
       if (!error) {
         updateRows = Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
-        updateSucceeded = true;
+        updateRequestOk = true;
         break;
       }
 
       const msg = error.message || '';
       const code = error.code || '';
-      lastErrorMessage = msg || code;
+      lastErrorMessage = code ? `${code}: ${msg}` : msg;
 
       if (isNetworkOrOfflineError(msg)) {
         enqueuePendingSyncItem(buildPendingEntry(finalImageUrl));
@@ -1446,14 +1454,7 @@ export async function saveProductEditDirectToSupabase(params: {
           success: true,
           cloudSynced: false,
           queuedOffline: true,
-          product: {
-            ...prod,
-            ...(finalImageUrl
-              ? { image: finalImageUrl, imageUrl: finalImageUrl, image_url: finalImageUrl }
-              : { image: '', imageUrl: undefined, image_url: undefined }),
-            expiryDate: cleanExpiry,
-            expiry_date: cleanExpiry
-          },
+          product: localEditedWithImg,
           error: formatSupabaseSyncError(msg, true)
         };
       }
@@ -1474,41 +1475,80 @@ export async function saveProductEditDirectToSupabase(params: {
       break;
     }
 
-    if (!updateSucceeded) {
+    if (!updateRequestOk) {
       enqueuePendingSyncItem(buildPendingEntry(finalImageUrl));
       return {
         success: false,
         cloudSynced: false,
-        queuedOffline: true,
-        product: prod,
+        queuedOffline: false,
+        product: localEditedWithImg,
         error: formatSupabaseSyncError(lastErrorMessage, true)
       };
     }
 
-    // If `.update(...).eq('id', id)` matched 0 rows (new or unmigrated row in `products`), insert it
-    if (!updateRows || updateRows.length === 0) {
+    // If `.update(...).eq('id', id)` matched 0 rows:
+    // Either the row doesn't exist in `products` yet, OR RLS on `products` blocked UPDATE (PostgREST returns `200 []`).
+    let confirmedRows: Record<string, unknown>[] = updateRows;
+    if (confirmedRows.length === 0) {
       const insertRow: Record<string, unknown> = {
         id: prod.id,
         ...workingPayload
       };
-      const { error: insertErr } = await client
+      const { data: insertedData, error: insertErr } = await client
         .from(SUPABASE_DIRECT_PRODUCTS_TABLE)
-        .insert([insertRow]);
-      if (insertErr && !insertErr.message?.includes('duplicate key')) {
-        if (isNetworkOrOfflineError(insertErr.message)) {
+        .insert([insertRow])
+        .select('*');
+
+      if (insertErr) {
+        const errCode = insertErr.code || '';
+        const errMsg = insertErr.message || '';
+        if (isNetworkOrOfflineError(errMsg)) {
           enqueuePendingSyncItem(buildPendingEntry(finalImageUrl));
           return {
             success: true,
             cloudSynced: false,
             queuedOffline: true,
-            product: prod,
-            error: formatSupabaseSyncError(insertErr.message, true)
+            product: localEditedWithImg,
+            error: formatSupabaseSyncError(errMsg, true)
           };
         }
+
+        // 42501 = RLS blocked INSERT/UPDATE; 23505 = row exists in `products` yet UPDATE returned 0 rows (RLS blocked UPDATE!)
+        enqueuePendingSyncItem(buildPendingEntry(finalImageUrl));
+        const isRlsBlocked =
+          errCode === '42501' ||
+          errCode === '23505' ||
+          /row-level security|permission denied|duplicate key/i.test(errMsg);
+        const detailedError = isRlsBlocked
+          ? `لم يتم الحفظ في Supabase: سياسة RLS على جدول products تمنع التعديل/الإضافة (${errCode || 'RLS'}). التعديل محفوظ محلياً في الهاتف و pending_sync — شغّل ملف supabase/migrations/010_products_expiry_and_remove_shape.sql في Supabase.`
+          : `لم يتم الحفظ في Supabase (${errCode ? `${errCode}: ` : ''}${errMsg}). التعديل محفوظ محلياً في الهاتف.`;
+        return {
+          success: false,
+          cloudSynced: false,
+          queuedOffline: false,
+          product: localEditedWithImg,
+          error: detailedError
+        };
       }
+
+      const insertedList = Array.isArray(insertedData)
+        ? (insertedData as Record<string, unknown>[])
+        : [];
+      if (insertedList.length === 0) {
+        enqueuePendingSyncItem(buildPendingEntry(finalImageUrl));
+        return {
+          success: false,
+          cloudSynced: false,
+          queuedOffline: false,
+          product: localEditedWithImg,
+          error:
+            'لم يتم الحفظ في Supabase: جدول products أرجع 0 صفوف بعد التعديل والإضافة (تحقق من صلاحيات RLS).'
+        };
+      }
+      confirmedRows = insertedList;
     }
 
-    // 3. Re-read directly from Supabase `products` after saving so UI shows authoritative cloud values
+    // 3. Re-read directly from Supabase `products` ONLY after confirmed UPDATE/INSERT
     let reReadProduct: Product | null = null;
     try {
       const { data: freshRow, error: selectErr } = await client
@@ -1524,15 +1564,11 @@ export async function saveProductEditDirectToSupabase(params: {
         }
       }
     } catch {
-      // Fall back to update representation row if SELECT fails transiently
-      if (updateRows && updateRows[0]) {
-        const mapped = mapSupabaseRowToProduct(updateRows[0]);
+      if (confirmedRows[0]) {
+        const mapped = mapSupabaseRowToProduct(confirmedRows[0]);
         if (mapped.product) reReadProduct = mapped.product;
       }
     }
-
-    // Clear from `pending_sync` now that Supabase confirmed save
-    removePendingSyncItem(prod.id);
 
     const authoritativeImage = reReadProduct
       ? reReadProduct.image_url || reReadProduct.imageUrl || reReadProduct.image || ''
@@ -1542,7 +1578,6 @@ export async function saveProductEditDirectToSupabase(params: {
       ? {
           ...prod,
           ...reReadProduct,
-          // Keep rich client-only fields (batches, Arabic/En secondary name, published state, tiers)
           nameEn: prod.nameEn || reReadProduct.nameEn,
           sku: prod.sku || reReadProduct.sku,
           lowStockThreshold: prod.lowStockThreshold ?? reReadProduct.lowStockThreshold,
@@ -1556,12 +1591,10 @@ export async function saveProductEditDirectToSupabase(params: {
           wholesalePrice: prod.wholesalePrice,
           published: prod.published ?? prod.is_published ?? reReadProduct.published,
           is_published: prod.is_published ?? prod.published ?? reReadProduct.is_published,
-          // Authoritative image_url returned from Supabase (or cleared if null)
           image: authoritativeImage,
           ...(authoritativeImage
             ? { imageUrl: authoritativeImage, image_url: authoritativeImage }
             : { imageUrl: undefined, image_url: undefined }),
-          // Expiry from Supabase when column exists, otherwise preserve edited expiry
           expiryDate: expiryColumnSupported
             ? reReadProduct.expiryDate ?? ''
             : cleanExpiry,
@@ -1569,27 +1602,33 @@ export async function saveProductEditDirectToSupabase(params: {
             ? reReadProduct.expiry_date ?? reReadProduct.expiryDate ?? ''
             : cleanExpiry
         }
-      : {
-          ...prod,
-          price: cleanPrice,
-          costPrice: cleanCost,
-          stock: cleanStock,
-          image: finalImageUrl || '',
-          ...(finalImageUrl
-            ? { imageUrl: finalImageUrl, image_url: finalImageUrl }
-            : { imageUrl: undefined, image_url: undefined }),
-          expiryDate: cleanExpiry,
-          expiry_date: cleanExpiry
-        };
+      : localEditedWithImg;
 
-    // Keep legacy `kadi_products` table in sync quietly so storefront/auto-sync never reverts this product
-    void adaptiveUpsertChunk(client, [
+    // Keep legacy `kadi_products` table in sync cleanly
+    await adaptiveUpsertChunk(client, [
       {
         product: mergedFreshProduct,
         deleted: false,
         updatedAtMs: Number(mergedFreshProduct.updatedAt) || Date.now()
       }
     ]).catch(() => {});
+
+    // If user edited expiry_date (`cleanExpiry`) but `products` table lacks `expiry_date` column (`PGRST204`),
+    // do NOT claim full cloud success — keep queued in `pending_sync` and warn accurately.
+    if (!expiryColumnSupported && cleanExpiry.length > 0) {
+      enqueuePendingSyncItem(buildPendingEntry(finalImageUrl));
+      return {
+        success: false,
+        cloudSynced: false,
+        queuedOffline: false,
+        product: mergedFreshProduct,
+        error:
+          'تم تحديث السعر والمخزون والصورة في Supabase، لكن عمود تاريخ الصلاحية (expiry_date) غير موجود بعد في جدول products (PGRST204). شغّل SQL Migration 010 لإضافته.'
+      };
+    }
+
+    // Clear from `pending_sync` now that Supabase confirmed save of all fields
+    removePendingSyncItem(prod.id);
 
     return {
       success: true,
@@ -1599,15 +1638,12 @@ export async function saveProductEditDirectToSupabase(params: {
     };
   } catch (err) {
     enqueuePendingSyncItem(buildPendingEntry(resolvedLocalImg));
+    const stillOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
     return {
-      success: true,
+      success: !stillOnline,
       cloudSynced: false,
-      queuedOffline: true,
-      product: {
-        ...prod,
-        expiryDate: cleanExpiry,
-        expiry_date: cleanExpiry
-      },
+      queuedOffline: !stillOnline,
+      product: buildLocalEditedProduct(resolvedLocalImg),
       error: formatSupabaseSyncError(err, true)
     };
   }

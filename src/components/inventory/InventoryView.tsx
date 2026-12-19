@@ -52,6 +52,7 @@ import { StocktakePanel } from './StocktakePanel';
 import { SupplyOrderInitialPreset, SupplyOrderModal } from './SupplyOrderModal';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { playSound } from '../../utils/audio';
+import { matchesProductSearch } from '../../utils/searchUtils';
 import {
   exportInventoryToExcel,
   exportInventoryToPdf,
@@ -558,7 +559,7 @@ export const InventoryView: React.FC = () => {
 
   // High-capacity memoized filtering & sorting for 2,000+ items
   const filteredProducts = React.useMemo(() => {
-    const query = deferredSearchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim();
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -584,12 +585,7 @@ export const InventoryView: React.FC = () => {
       if (!matchesCat || !matchesUnit || !matchesLow || !matchesOutOfStock || !matchesExpiring || !matchesStagnant) return false;
       if (!query) return true;
 
-      return (
-        p.name.toLowerCase().includes(query) ||
-        p.nameEn.toLowerCase().includes(query) ||
-        p.sku.toLowerCase().includes(query) ||
-        p.barcode.toLowerCase().includes(query)
-      );
+      return matchesProductSearch(p, query);
     });
 
     // Apply sorting
@@ -1332,10 +1328,15 @@ export const InventoryView: React.FC = () => {
                 <Search className="absolute right-3 rtl:right-3 rtl:left-auto left-3 rtl:right-auto top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input
                   type="text"
+                  data-barcode-allow-input="true"
+                  dir="auto"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t.search_placeholder}
-                  className="w-full py-2 ps-9 pe-10 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                  className="w-full py-2 ps-9 pe-10 text-xs select-text bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
                 <button
                   type="button"

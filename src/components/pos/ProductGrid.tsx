@@ -19,6 +19,7 @@ import { ProductGridCard } from './ProductGridCard';
 import { bluetoothScanner, ScannedBarcodePayload } from '../../utils/bluetoothScanner';
 import { playSound } from '../../utils/audio';
 import { parseScaleBarcode } from '../../utils/scaleBarcode';
+import { matchesProductSearch, findSearchSubmitTarget } from '../../utils/searchUtils';
 import {
   buildProductCostMap,
   calculateOrderSalesMetrics,
@@ -278,7 +279,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
   // Fast memoized filtering & optional sorting across thousands of products
   const filteredProducts = useMemo(() => {
-    const query = deferredSearchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim();
 
     const list = products.filter((prod) => {
       const matchesCat = selectedCategoryId === 'cat-all' || prod.categoryId === selectedCategoryId;
@@ -298,12 +299,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
 
       if (!query) return true;
 
-      return (
-        (prod?.name ?? '').toLowerCase().includes(query) ||
-        (prod?.nameEn ?? '').toLowerCase().includes(query) ||
-        (prod?.sku ?? '').toLowerCase().includes(query) ||
-        (prod?.barcode ?? '').toLowerCase().includes(query)
-      );
+      return matchesProductSearch(prod, query);
     });
 
     if (sortBy === 'default') return list;
@@ -695,6 +691,11 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
           <input
             ref={searchInputRef}
             type="text"
+            data-barcode-allow-input="true"
+            dir="auto"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -713,11 +714,8 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
                   setSearchQuery('');
                   return;
                 }
-                const q = rawQ.toLowerCase();
-                const exactMatch = products.find(
-                  (p) => p.barcode.toLowerCase() === q || p.sku.toLowerCase() === q
-                );
-                const target = exactMatch || (filteredProducts.length === 1 ? filteredProducts[0] : null);
+
+                const target = findSearchSubmitTarget(products, rawQ, filteredProducts);
                 if (target) {
                   e.preventDefault();
                   handleProductClick(target);
@@ -729,7 +727,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
               }
             }}
             placeholder={isAr ? `${t.search_placeholder} (/ أو F2)` : `${t.search_placeholder} (/ or F2)`}
-            className="w-full h-8 py-1 ps-8 pe-11 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-slate-900 dark:text-white transition-all shadow-2xs"
+            className="w-full h-8 py-1 ps-8 pe-11 text-xs select-text bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-slate-900 dark:text-white transition-all shadow-2xs"
           />
           <div className="absolute end-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
             {searchQuery && (

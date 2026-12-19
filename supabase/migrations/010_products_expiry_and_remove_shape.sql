@@ -15,6 +15,8 @@ ALTER TABLE IF EXISTS public.products
 
 -- Ensure anon / authenticated can SELECT, INSERT, UPDATE, DELETE on public.products
 DO $$
+DECLARE
+  pol RECORD;
 BEGIN
   IF EXISTS (
     SELECT 1
@@ -24,10 +26,13 @@ BEGIN
     EXECUTE 'ALTER TABLE public.products ENABLE ROW LEVEL SECURITY';
     EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.products TO anon, authenticated';
 
-    EXECUTE 'DROP POLICY IF EXISTS products_anon_select ON public.products';
-    EXECUTE 'DROP POLICY IF EXISTS products_anon_insert ON public.products';
-    EXECUTE 'DROP POLICY IF EXISTS products_anon_update ON public.products';
-    EXECUTE 'DROP POLICY IF EXISTS products_anon_delete ON public.products';
+    FOR pol IN
+      SELECT policyname
+      FROM pg_policies
+      WHERE schemaname = 'public' AND tablename = 'products'
+    LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.products', pol.policyname);
+    END LOOP;
 
     EXECUTE 'CREATE POLICY products_anon_select ON public.products FOR SELECT TO anon, authenticated USING (true)';
     EXECUTE 'CREATE POLICY products_anon_insert ON public.products FOR INSERT TO anon, authenticated WITH CHECK (true)';

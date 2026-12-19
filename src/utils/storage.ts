@@ -939,6 +939,7 @@ export async function loadCloudBackupFromIDB<T>(): Promise<T | null> {
 
 export interface ProductImageVaultEntry {
   image?: string;
+  sourceUrl?: string;
   updatedAt: number;
   deletedAt?: number;
 }
@@ -949,6 +950,7 @@ const PRODUCT_IMAGES_VAULT_KEY = 'kadi_pos_product_images_vault_v1';
 const PRODUCT_IMAGE_URL_CACHE_PREFIX = 'kadi_pos_img_url_v1:';
 
 const memoryProductImagesById = new Map<string, string>();
+const memoryProductImageSourceUrl = new Map<string, string>();
 const memoryImagesByUrl = new Map<string, string>();
 let vaultWriteQueue: Promise<boolean> = Promise.resolve(true);
 
@@ -969,11 +971,24 @@ export function primeProductImageMemoryCache(vault: ProductImagesVault): void {
     if (!productId || !entry) continue;
     if (entry.deletedAt && (!entry.updatedAt || entry.deletedAt >= entry.updatedAt)) {
       memoryProductImagesById.delete(productId);
+      memoryProductImageSourceUrl.delete(productId);
       continue;
     }
     const img = resolveProductImageUrl(entry.image);
+    if (entry.sourceUrl && isRemoteHttpImage(entry.sourceUrl)) {
+      memoryProductImageSourceUrl.set(productId, entry.sourceUrl.trim());
+    } else if (isRemoteHttpImage(img)) {
+      memoryProductImageSourceUrl.set(productId, img);
+    } else {
+      memoryProductImageSourceUrl.delete(productId);
+    }
     if (isInlineDataImage(img)) {
       memoryProductImagesById.set(productId, img);
+      if (entry.sourceUrl && isRemoteHttpImage(entry.sourceUrl)) {
+        memoryImagesByUrl.set(entry.sourceUrl.trim(), img);
+      }
+    } else {
+      memoryProductImagesById.delete(productId);
     }
   }
 }
@@ -983,13 +998,18 @@ export function getMemoryCachedProductImage(productId?: string, srcUrl?: string)
   if (cleanSrc && isInlineDataImage(cleanSrc)) {
     return cleanSrc;
   }
-  if (productId) {
-    const byId = memoryProductImagesById.get(productId);
-    if (byId && isInlineDataImage(byId)) return byId;
-  }
   if (cleanSrc) {
     const byUrl = memoryImagesByUrl.get(cleanSrc);
     if (byUrl && isInlineDataImage(byUrl)) return byUrl;
+  }
+  if (productId) {
+    const byId = memoryProductImagesById.get(productId);
+    if (byId && isInlineDataImage(byId)) {
+      const boundSourceUrl = memoryProductImageSourceUrl.get(productId);
+      if (!cleanSrc || !isRemoteHttpImage(cleanSrc) || !boundSourceUrl || boundSourceUrl === cleanSrc) {
+        return byId;
+      }
+    }
   }
   return null;
 }
@@ -1037,7 +1057,12 @@ export async function loadCachedProductImageFromIDB(
       const entry = vault[productId];
       if (entry && (!entry.deletedAt || entry.updatedAt > entry.deletedAt)) {
         const vaultImg = resolveProductImageUrl(entry.image);
-        if (isInlineDataImage(vaultImg)) {
+        const sameSourceOrLocal =
+          !cleanSrc ||
+          !isRemoteHttpImage(cleanSrc) ||
+          !entry.sourceUrl ||
+          entry.sourceUrl === cleanSrc;
+        if (isInlineDataImage(vaultImg) && sameSourceOrLocal) {
           memoryProductImagesById.set(productId, vaultImg);
           if (cleanSrc && isRemoteHttpImage(cleanSrc)) {
             memoryImagesByUrl.set(cleanSrc, vaultImg);
@@ -1046,28 +1071,27 @@ export async function loadCachedProductImageFromIDB(
         }
       }
 
-      // Direct fallback to product record in `productsDB.products`
-      const db = await getProductsDB();
-      const prodImg = await new Promise<string | null>((resolve) => {
-        try {
-          const tx = db.transaction([PRODUCTS_DB_STORES.PRODUCTS], 'readonly');
-          const req = tx.objectStore(PRODUCTS_DB_STORES.PRODUCTS).get(productId);
-          req.onsuccess = () => {
-            const prod = req.result as Product | undefined;
-            const img = resolveProductImageUrl(prod?.image);
-            resolve(isInlineDataImage(img) ? img : null);
-          };
-          req.onerror = () => resolve(null);
-        } catch {
-          resolve(null);
+      if (!cleanSrc || !isRemoteHttpImage(cleanSrc)) {
+        // Direct fallback to product record in `productsDB.products`
+        const db = await getProductsDB();
+        const prodImg = await new Promise<string | null>((resolve) => {
+          try {
+            const tx = db.transaction([PRODUCTS_DB_STORES.PRODUCTS], 'readonly');
+            const req = tx.objectStore(PRODUCTS_DB_STORES.PRODUCTS).get(productId);
+            req.onsuccess = () => {
+              const prod = req.result as Product | undefined;
+              const img = resolveProductImageUrl(prod?.image);
+              resolve(isInlineDataImage(img) ? img : null);
+            };
+            req.onerror = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        });
+        if (prodImg) {
+          memoryProductImagesById.set(productId, prodImg);
+          return prodImg;
         }
-      });
-      if (prodImg) {
-        memoryProductImagesById.set(productId, prodImg);
-        if (cleanSrc && isRemoteHttpImage(cleanSrc)) {
-          memoryImagesByUrl.set(cleanSrc, prodImg);
-        }
-        return prodImg;
       }
     } catch {
       // ignore
@@ -1132,6 +1156,7 @@ export async function saveCachedProductImageToIDB(params: {
         {
           productId: params.productId,
           image: finalDataUrl,
+          sourceUrl: cleanSrc && isRemoteHttpImage(cleanSrc) ? cleanSrc : undefined,
           updatedAt: nowTs
         }
       ]);
@@ -1282,7 +1307,7 @@ export function saveProductImagesVault(vault: ProductImagesVault): Promise<boole
 
 export function applyVaultUpsertInMemory(
   vault: ProductImagesVault,
-  entries: Array<{ productId: string; image?: string; updatedAt?: number }>
+  entries: Array<{ productId: string; image?: string; sourceUrl?: string; updatedAt?: number; forceReplace?: boolean }>
 ): { nextVault: ProductImagesVault; changed: boolean } {
   let changed = false;
   const nextVault: ProductImagesVault = { ...vault };
@@ -1292,21 +1317,41 @@ export function applyVaultUpsertInMemory(
     if (!resolved) continue;
     const ts = Number(item.updatedAt) || Date.now();
     const prev = nextVault[item.productId];
-    if (prev && prev.deletedAt && prev.deletedAt >= ts) {
+    if (!item.forceReplace && prev && prev.deletedAt && prev.deletedAt >= ts) {
       // Honor a newer intentional deletion
       continue;
     }
-    // Never overwrite an already-saved offline data:image/ copy with an uncached remote http(s) URL
-    if (prev && isInlineDataImage(prev.image) && isRemoteHttpImage(resolved)) {
+    const resolvedSourceUrl =
+      item.sourceUrl || (isRemoteHttpImage(resolved) ? resolved : undefined);
+    // Keep already-cached offline data:image copy ONLY if it corresponds to the SAME remote URL (or isn't a forced edit)
+    if (
+      !item.forceReplace &&
+      prev &&
+      isInlineDataImage(prev.image) &&
+      isRemoteHttpImage(resolved) &&
+      (!prev.sourceUrl || prev.sourceUrl === resolved)
+    ) {
       continue;
     }
-    if (!prev || prev.image !== resolved || prev.deletedAt) {
+    if (
+      !prev ||
+      prev.image !== resolved ||
+      prev.sourceUrl !== resolvedSourceUrl ||
+      prev.deletedAt ||
+      item.forceReplace
+    ) {
       nextVault[item.productId] = {
         image: resolved,
+        ...(resolvedSourceUrl ? { sourceUrl: resolvedSourceUrl } : {}),
         updatedAt: ts
       };
       if (isInlineDataImage(resolved)) {
         memoryProductImagesById.set(item.productId, resolved);
+        if (resolvedSourceUrl) {
+          memoryImagesByUrl.set(resolvedSourceUrl, resolved);
+        }
+      } else {
+        memoryProductImagesById.delete(item.productId);
       }
       changed = true;
     }
@@ -1315,7 +1360,7 @@ export function applyVaultUpsertInMemory(
 }
 
 export async function upsertProductImagesInVault(
-  entries: Array<{ productId: string; image?: string; updatedAt?: number }>,
+  entries: Array<{ productId: string; image?: string; sourceUrl?: string; updatedAt?: number; forceReplace?: boolean }>,
   existingVault?: ProductImagesVault
 ): Promise<ProductImagesVault> {
   const base = existingVault ?? (await loadProductImagesVault());
@@ -1399,8 +1444,12 @@ export function hydrateProductsWithImageVault(
         ? resolveProductImageUrl(entry.image)
         : '';
 
-    // Always prefer local offline IndexedDB data:image over an external http(s) URL
-    if (isInlineDataImage(vaultImg) && isRemoteHttpImage(resolvedOwn)) {
+    // Prefer local offline IndexedDB data:image ONLY when it corresponds to the same http(s) URL
+    if (
+      isInlineDataImage(vaultImg) &&
+      isRemoteHttpImage(resolvedOwn) &&
+      (!entry?.sourceUrl || entry.sourceUrl === resolvedOwn)
+    ) {
       anyChanged = true;
       return { ...p, image: vaultImg };
     }

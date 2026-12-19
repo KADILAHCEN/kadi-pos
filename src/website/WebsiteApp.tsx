@@ -14,8 +14,10 @@ import {
   ShoppingBag,
   Sun,
   Trash2,
-  X
+  X,
+  Bot
 } from 'lucide-react';
+import { AiAssistantView } from '../components/ai/AiAssistantView';
 import heroDisplayImg from '../assets/images/hero_storefront_display_1796573053298.jpg';
 import {
   DEFAULT_PUBLIC_CATALOG_ID,
@@ -147,6 +149,7 @@ export const WebsiteApp: React.FC = () => {
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
   const [orderCopied, setOrderCopied] = useState(false);
+  const [isAiAssistantOpen, setIsAiAssistantOpen] = useState(false);
 
   // Website Eye session & device identification (same bievmhnziumddtwmmgyz Supabase)
   const websiteSessionId = useMemo(() => {
@@ -656,8 +659,17 @@ export const WebsiteApp: React.FC = () => {
             </a>
           </nav>
 
-          {/* Zone 3: 1 primary action */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Actions */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsAiAssistantOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold transition-colors shadow-2xs whitespace-nowrap"
+              title="المساعد الذكي (قراءة أرقام المتجر من Supabase و Gemini)"
+            >
+              <Bot className="w-4 h-4 shrink-0" />
+              <span>المساعد الذكي</span>
+            </button>
             <button
               type="button"
               onClick={() => setIsCartOpen(true)}
@@ -1530,6 +1542,15 @@ export const WebsiteApp: React.FC = () => {
               </div>
             )}
           </aside>
+        </div>
+      )}
+
+      {/* AI Assistant Modal for Website */}
+      {isAiAssistantOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="w-full max-w-5xl h-[88vh] flex flex-col bg-slate-50 dark:bg-slate-950 rounded-3xl overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-800">
+            <AiAssistantView isModal onClose={() => setIsAiAssistantOpen(false)} />
+          </div>
         </div>
       )}
     </div>

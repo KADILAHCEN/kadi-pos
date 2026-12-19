@@ -304,14 +304,13 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     const parsedWsPrice = parseMoroccanNumber(wholesalePrice);
 
     const sortedBatches = batches.length > 0 ? sortBatchesFefo(batches) : [];
-    const earliestBatchExpiry = getEarliestExpiryFromBatches(sortedBatches);
-    const resolvedExpiry = (earliestBatchExpiry || expiryDate || '').trim();
+    const resolvedExpiry = (expiryDate || '').trim();
 
     const imageChanged = hasUserChangedImageRef.current;
     const keptOldImage = initialImageUrlRef.current;
     const nextImageVal = imageChanged
       ? image
-        ? getMemoryCachedProductImage(product.id, image) || resolveProductImageUrl(image)
+        ? resolveProductImageUrl(image)
         : ''
       : keptOldImage || (image ? resolveProductImageUrl(image) : '');
 
@@ -365,9 +364,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
         previousImageUrl: keptOldImage,
         pendingFile: pendingImageFileRef.current
       });
-      if (!res.success) {
+      if (!res.success || (!res.cloudSynced && !res.queuedOffline)) {
         console.error('Product edit save error:', res);
-        setEditFormError(res.error || 'تعذر حفظ التعديلات');
+        setEditFormError(res.error || 'تعذر الحفظ في Supabase');
         playSound('error');
         return;
       }
@@ -387,7 +386,11 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
         markPriceAlertFixed(targetProductId);
       }
 
-      playSound('success');
+      if (res.cloudSynced) {
+        playSound('success');
+      } else {
+        playSound('beep');
+      }
       onClose();
     } catch (err: unknown) {
       const fbErr = err as { message?: string; code?: string } | undefined;

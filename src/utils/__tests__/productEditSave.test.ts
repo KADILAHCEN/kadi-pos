@@ -10,6 +10,12 @@ import {
   savePendingSyncQueue,
   saveProductEditDirectToSupabase
 } from '../supabaseSync';
+import {
+  applyVaultUpsertInMemory,
+  getMemoryCachedProductImage,
+  hydrateProductsWithImageVault,
+  primeProductImageMemoryCache
+} from '../storage';
 import type { Product } from '../../types';
 
 vi.mock('../imageUtils', async (importOriginal) => {
@@ -382,5 +388,167 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
     expect(editModalCode).toContain('expiryDate');
     expect(migrationSql).toContain('ADD COLUMN IF NOT EXISTS expiry_date');
     expect(migrationSql).toContain('DROP COLUMN IF EXISTS shape');
+  });
+
+  it('refuses to claim cloudSynced=true and never reverts to old DB row when Supabase RLS blocks products UPDATE (200 [] + 42501)', async () => {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: true },
+      configurable: true
+    });
+
+    let selectCalled = false;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url.includes('/rest/v1/products') && method === 'PATCH') {
+        // PostgREST returns 200 [] when RLS silently filters out UPDATE rows
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/rest/v1/products') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            code: '42501',
+            message: 'new row violates row-level security policy for table "products"'
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/products') && method === 'GET') {
+        selectCalled = true;
+        return new Response(
+          JSON.stringify({ id: 'prod-101', name: 'OLD', price: 10, cost: 0, stock: 1 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const edited = makeProduct({
+      price: 145,
+      costPrice: 105,
+      stock: 33,
+      expiryDate: '2027-08-15',
+      expiry_date: '2027-08-15'
+    });
+
+    const res = await saveProductEditDirectToSupabase({
+      product: edited,
+      imageChanged: false,
+      previousImageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/old-argan.jpg'
+    });
+
+    expect(res.success).toBe(false);
+    expect(res.cloudSynced).toBe(false);
+    expect(res.queuedOffline).toBe(false);
+    expect(res.error).toContain('RLS');
+    expect(selectCalled).toBe(false);
+    // Must preserve the user's edited values instead of reverting to old DB values!
+    expect(res.product.price).toBe(145);
+    expect(res.product.costPrice).toBe(105);
+    expect(res.product.stock).toBe(33);
+    expect(res.product.expiryDate).toBe('2027-08-15');
+    expect(loadPendingSyncQueue()).toHaveLength(1);
+  });
+
+  it('flags missing expiry_date column (PGRST204) instead of claiming full cloudSynced=true when user saved an expiryDate', async () => {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: true },
+      configurable: true
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const bodyStr = typeof init?.body === 'string' ? init.body : '';
+
+      if (url.includes('/rest/v1/products') && method === 'PATCH') {
+        if (bodyStr.includes('expiry_date')) {
+          return new Response(
+            JSON.stringify({
+              code: 'PGRST204',
+              message: "Could not find the 'expiry_date' column of 'products' in the schema cache"
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'prod-101',
+              name: 'زيت أركان',
+              price: 120,
+              cost: 88,
+              stock: 19,
+              image_url: 'https://res.cloudinary.com/demo/image/upload/v1/old-argan.jpg'
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/products') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 'prod-101',
+            name: 'زيت أركان',
+            price: 120,
+            cost: 88,
+            stock: 19,
+            image_url: 'https://res.cloudinary.com/demo/image/upload/v1/old-argan.jpg'
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const res = await saveProductEditDirectToSupabase({
+      product: makeProduct({ price: 120, costPrice: 88, stock: 19, expiryDate: '2028-03-10' }),
+      imageChanged: false,
+      previousImageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/old-argan.jpg'
+    });
+
+    expect(res.cloudSynced).toBe(false);
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('PGRST204');
+    expect(res.product.expiryDate).toBe('2028-03-10');
+    expect(loadPendingSyncQueue()).toHaveLength(1);
+  });
+
+  it('never overwrites a new HTTPS product image with an older base64 image cached by productId', () => {
+    const oldBase64 = 'data:image/jpeg;base64,/9j/OLD_IMAGE_DATA';
+    const oldUrl = 'https://res.cloudinary.com/demo/image/upload/old.jpg';
+    const newUrl = 'https://res.cloudinary.com/demo/image/upload/new.jpg';
+
+    const initialVault = {
+      'prod-101': {
+        image: oldBase64,
+        sourceUrl: oldUrl,
+        updatedAt: 1000
+      }
+    };
+    primeProductImageMemoryCache(initialVault);
+
+    // Passing a NEW HTTPS URL must NOT return the old cached base64 under prod-101
+    expect(getMemoryCachedProductImage('prod-101', newUrl)).toBeNull();
+    // Passing the SAME old URL still returns the cached offline copy
+    expect(getMemoryCachedProductImage('prod-101', oldUrl)).toBe(oldBase64);
+
+    // Updating the vault with forceReplace replaces the old cached image cleanly
+    const { nextVault, changed } = applyVaultUpsertInMemory(initialVault, [
+      { productId: 'prod-101', image: newUrl, sourceUrl: newUrl, updatedAt: 2000, forceReplace: true }
+    ]);
+    expect(changed).toBe(true);
+    expect(nextVault['prod-101'].image).toBe(newUrl);
+
+    const hydrated = hydrateProductsWithImageVault(
+      [makeProduct({ image: newUrl, imageUrl: newUrl, image_url: newUrl })],
+      initialVault
+    );
+    // Even if initialVault still had oldUrl's base64, hydrate must NOT replace newUrl because sourceUrl differs!
+    expect(hydrated[0].image).toBe(newUrl);
   });
 });
