@@ -31,6 +31,7 @@ import { ProductImagePicker } from './ProductImagePicker';
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
+import { ReversePricingCalculator } from './ReversePricingCalculator';
 import { parseMoroccanNumber, recordPriceAlert, sanitizeDecimalInput } from '../../utils/priceAlerts';
 import { RetailProductSearchSelect } from './RetailProductSearchSelect';
 import { resolveProductImageUrl } from '../../utils/productImages';
@@ -122,6 +123,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   // Pricing, Cost & Wholesale Tiers
   const [priceInput, setPriceInput] = useState<string>('');
   const [costPriceInput, setCostPriceInput] = useState<string>('');
+  const [reverseCalcEnabled, setReverseCalcEnabled] = useState<boolean>(false);
+  const priceInputRef = useRef<HTMLInputElement | null>(null);
   const price = parseMoroccanNumber(priceInput);
   const costPrice = parseMoroccanNumber(costPriceInput);
   const [scalePlu, setScalePlu] = useState<string>('');
@@ -163,6 +166,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       setUnitType('piece');
       setPriceInput('');
       setCostPriceInput('');
+      setReverseCalcEnabled(false);
       setTrackStock(true);
       setStockInput('20');
       setLowStockThreshold(5);
@@ -1165,6 +1169,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 </label>
                 <div className="relative">
                   <input
+                    ref={priceInputRef}
                     type="text"
                     inputMode="decimal"
                     value={priceInput}
@@ -1216,6 +1221,24 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               onApplyChoice={(patch) => {
                 if (typeof patch.price === 'number') setPriceInput(String(patch.price));
                 if (typeof patch.costPrice === 'number') setCostPriceInput(String(patch.costPrice));
+              }}
+            />
+
+            <ReversePricingCalculator
+              isEnabled={reverseCalcEnabled}
+              onToggle={setReverseCalcEnabled}
+              initialPurchaseDh={costPrice}
+              isAr={isAr}
+              currencySymbol={currencySymbol}
+              onAcceptPrice={(sellingPriceDh, purchasePriceDh) => {
+                setPriceInput(sellingPriceDh.toFixed(2));
+                if (purchasePriceDh > 0) {
+                  setCostPriceInput(purchasePriceDh.toFixed(2));
+                }
+              }}
+              onRequestManualEdit={() => {
+                priceInputRef.current?.focus();
+                priceInputRef.current?.select();
               }}
             />
 
