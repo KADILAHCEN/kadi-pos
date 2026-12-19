@@ -94,7 +94,7 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       const calledUrl = String(fetchSpy.mock.calls[0][0]);
       expect(calledUrl).toContain('bievmhnziumddtwmmgyz.supabase.co/rest/v1/ear_requests?select=*');
-      expect(calledUrl).not.toContain('shop_ear_requests');
+      expect(calledUrl).not.toContain('_t=');
       expect(calledUrl).not.toContain('shop_id=');
       expect(calledUrl).not.toContain('status=');
       expect(rows.map((r) => r.itemName)).toEqual(['دقيق', 'ستيلو']);

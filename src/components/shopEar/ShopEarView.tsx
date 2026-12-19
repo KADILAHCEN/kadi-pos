@@ -2,6 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { exportShopEarWholesalePdf, ShopEarWholesalePdfItem } from '../../utils/exportReports';
+import {
+  fetchRawEarRequestsFromSupabase,
+  getSupabaseClient,
+  SUPABASE_SHOP_EAR_TABLE
+} from '../../utils/supabaseSync';
 import { SupplierInvoice } from '../../types';
 import {
   Ear,
@@ -191,9 +196,66 @@ export const ShopEarView: React.FC = () => {
   const currentHour = new Date().getHours();
   const isEvening = currentHour >= 18 || currentHour < 5;
 
-  // Fetch latest rows from Supabase `ear_requests` whenever this page opens
+  const [rawEarRows, setRawEarRows] = useState<
+    Array<{ id?: string | number; search_term?: string; count?: number; created_at?: string; [k: string]: unknown }>
+  >([]);
+  const [rawEarError, setRawEarError] = useState<string | null>(null);
+  const [rawEarLoading, setRawEarLoading] = useState<boolean>(true);
+  const [rawEarUrl, setRawEarUrl] = useState<string>('');
+
+  // DIRECT: SELECT * FROM ear_requests (NO date filter, NO count filter, NO localStorage fallback)
   useEffect(() => {
+    let active = true;
+
+    const loadDirect = async () => {
+      try {
+        const result = await fetchRawEarRequestsFromSupabase();
+        if (!active) return;
+        setRawEarRows(result.rows);
+        setRawEarError(result.error);
+        setRawEarUrl(result.url);
+        setRawEarLoading(false);
+      } catch (err) {
+        if (!active) return;
+        setRawEarError(err instanceof Error ? err.message : String(err));
+        setRawEarLoading(false);
+      }
+    };
+
+    void loadDirect();
     window.dispatchEvent(new Event('kadi:shop-ear-refresh'));
+
+    const interval = setInterval(() => {
+      void loadDirect();
+    }, 3000);
+
+    let channel: ReturnType<NonNullable<ReturnType<typeof getSupabaseClient>>['channel']> | null = null;
+    const client = getSupabaseClient();
+    if (client) {
+      try {
+        channel = client
+          .channel(`shop_ear_view_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: SUPABASE_SHOP_EAR_TABLE },
+            (payload) => {
+              console.log('[ear_requests] REALTIME event:', payload);
+              void loadDirect();
+            }
+          )
+          .subscribe();
+      } catch {
+        // ignore
+      }
+    }
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+      if (channel && client) {
+        void client.removeChannel(channel);
+      }
+    };
   }, []);
 
   const [copiedWholesale, setCopiedWholesale] = useState(false);
@@ -621,19 +683,9 @@ export const ShopEarView: React.FC = () => {
     [aggregatedDemand]
   );
 
-  const totalTodayRequests = useMemo(
-    () => shopEarRequests.filter((r) => r.dateKey === todayYMD).length,
-    [shopEarRequests, todayYMD]
-  );
+  const totalTodayRequests = rawEarRows.length;
 
-  const totalWeekRequests = useMemo(
-    () =>
-      shopEarRequests.filter((r) => {
-        const ms = new Date(r.requestedAt).getTime();
-        return !Number.isNaN(ms) && ms >= sevenDaysAgoMs;
-      }).length,
-    [shopEarRequests, sevenDaysAgoMs]
-  );
+  const totalWeekRequests = rawEarRows.length;
 
   const totalEstimatedLostRevenue = useMemo(
     () =>
@@ -787,6 +839,56 @@ export const ShopEarView: React.FC = () => {
           <span>{pdfFeedback}</span>
         </div>
       )}
+
+      {/* DIRECT RAW `ear_requests` ROWS (no date filter, no count filter, no localStorage) */}
+      <section className="bg-white dark:bg-slate-900 border-2 border-amber-400/70 dark:border-amber-500/60 rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+            {isAr
+              ? `طلبات ear_requests المباشرة من Supabase (${rawEarRows.length})`
+              : `Live ear_requests from Supabase (${rawEarRows.length})`}
+          </h2>
+          {rawEarUrl && (
+            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              {rawEarUrl}
+            </span>
+          )}
+        </div>
+
+        {rawEarError && (
+          <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-mono">
+            {rawEarError}
+          </div>
+        )}
+
+        {rawEarLoading ? (
+          <div className="text-xs text-slate-500 dark:text-slate-400 py-3">
+            {isAr ? 'جاري التحميل...' : 'Loading...'}
+          </div>
+        ) : rawEarRows.length === 0 ? (
+          <div className="text-xs text-slate-500 dark:text-slate-400 py-3">
+            {isAr ? 'لا توجد صفوف في ear_requests حالياً.' : 'No rows in ear_requests yet.'}
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
+            {rawEarRows.map((row, idx) => (
+              <div
+                key={String(row.id ?? idx)}
+                className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
+              >
+                <div className="font-black text-slate-900 dark:text-white">
+                  {String(row.search_term ?? row.item_name ?? row.product_name ?? JSON.stringify(row))}
+                </div>
+                <div className="flex items-center gap-3 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                  <span>id: {String(row.id ?? '-')}</span>
+                  <span>count: {String(row.count ?? 1)}</span>
+                  <span>{String(row.created_at ?? '')}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Top 4 KPI Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

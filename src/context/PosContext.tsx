@@ -168,7 +168,6 @@ import {
 } from '../utils/defaultProductsCleanup';
 
 import { calculateTradeZakatSummary, ZakatSummary } from '../utils/zakat';
-import { subscribeShopEarRequestsFromFirestore } from '../website/catalogService';
 import {
   buildProductCostMap,
   calculateSalesReport,
@@ -1244,13 +1243,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       .replace(/ى/g, 'ي')
       .replace(/\s+/g, ' ');
 
-  const [shopEarRequests, setShopEarRequests] = useState<ShopEarRequest[]>(() =>
-    safeReadStorageArray<ShopEarRequest>('kadi_pos_shop_ear_requests_v1', [])
-  );
-
-  useEffect(() => {
-    safeLocalStorageSet('kadi_pos_shop_ear_requests_v1', JSON.stringify(shopEarRequests));
-  }, [shopEarRequests]);
+  const [shopEarRequests, setShopEarRequests] = useState<ShopEarRequest[]>([]);
 
 
 
@@ -1460,7 +1453,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return settings.theme === 'dark';
   }, [settings.themeMode, settings.theme, systemPrefersDark, timeIsDark]);
 
-  // Real-time Supabase (+ Firestore fallback) subscription for website Shop Ear requests
+  // Real-time Supabase subscription for `ear_requests` on bievmhnziumddtwmmgyz
   useEffect(() => {
     const mergeIncomingRequests = (remoteRequests: ShopEarRequest[]) => {
       if (!Array.isArray(remoteRequests) || remoteRequests.length === 0) return;
@@ -1488,11 +1481,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
 
     const unsubSupabase = subscribeShopEarRequestsFromSupabase(mergeIncomingRequests);
-    const unsubFirestore = subscribeShopEarRequestsFromFirestore(mergeIncomingRequests);
 
     return () => {
       unsubSupabase();
-      unsubFirestore();
     };
   }, [settings.enableSoundEffects]);
 
@@ -9691,7 +9682,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const nextEar = data.shopEarRequests as ShopEarRequest[];
       latestShopEarRef.current = nextEar;
       setShopEarRequests(nextEar);
-      safeLocalStorageSet('kadi_pos_shop_ear_requests_v1', JSON.stringify(nextEar));
+      safeLocalStorageSet('kadi_pos_ear_requests_v1', JSON.stringify(nextEar));
     }
 
     if (data.activeBranchId && typeof data.activeBranchId === 'string') {

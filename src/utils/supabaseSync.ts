@@ -95,8 +95,9 @@ const BLOCKED_SUPABASE_PROJECT_RE = /asockx[a-z0-9]*/i;
 
 export function getSupabaseConfig(): { url: string; key: string } {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-  const rawEnvUrl = String(env?.VITE_SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-  const rawEnvKey = String(env?.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  const procEnv = typeof process !== 'undefined' && process?.env ? process.env : undefined;
+  const rawEnvUrl = String(env?.VITE_SUPABASE_URL || procEnv?.VITE_SUPABASE_URL || '').trim();
+  const rawEnvKey = String(env?.VITE_SUPABASE_ANON_KEY || procEnv?.VITE_SUPABASE_ANON_KEY || '').trim();
   const isBlockedProject = BLOCKED_SUPABASE_PROJECT_RE.test(rawEnvUrl);
   return {
     url: rawEnvUrl && /^https?:\/\//i.test(rawEnvUrl) && !isBlockedProject ? rawEnvUrl : '',
@@ -1102,7 +1103,7 @@ export async function fetchProductsFromSupabase(options?: {
   const { url, key } = getSupabaseConfig();
   if (options?.noCache && url && key) {
     try {
-      const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_PRODUCTS_TABLE}?select=*&_t=${Date.now()}`;
+      const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_PRODUCTS_TABLE}?select=*`;
       const res = await fetch(endpoint, {
         method: 'GET',
         headers: {
@@ -1183,8 +1184,7 @@ export async function fetchStoreSettingsFromSupabase(_options?: {
   }
 
   try {
-    const timestamp = Date.now();
-    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}?select=*&limit=1&_t=${timestamp}`;
+    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}?select=*&limit=1`;
     const res = await fetch(endpoint, {
       method: 'GET',
       headers: {
@@ -1314,7 +1314,7 @@ export async function pushStoreSettingsToSupabase(
   for (let attempt = 0; attempt < 12; attempt++) {
     try {
       const getRes = await fetch(
-        `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}?select=*&limit=1&_t=${Date.now()}`,
+        `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}?select=*&limit=1`,
         {
           method: 'GET',
           headers: {
@@ -1743,47 +1743,57 @@ export function mapSupabaseRowToShopEarRequest(row: Record<string, unknown>): Sh
   };
 }
 
-export async function fetchShopEarRequestsFromSupabase(): Promise<ShopEarRequest[]> {
+export async function fetchRawEarRequestsFromSupabase(): Promise<{
+  rows: Array<{ id?: string | number; search_term?: string; count?: number; created_at?: string; [k: string]: unknown }>;
+  error: string | null;
+  url: string;
+}> {
   const { url, key } = getSupabaseConfig();
-  if (!url || !key) return [];
-
-  const PAGE_SIZE = 1000;
-  const MAX_PAGES = 20;
+  if (!url || !key) {
+    console.log('[ear_requests] Missing Supabase config:', { url, hasKey: Boolean(key) });
+    return { rows: [], error: 'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY', url };
+  }
 
   try {
-    const allRows: Record<string, unknown>[] = [];
+    // Pure SELECT * FROM ear_requests — no date filter, no count filter, no status filter, no shop_id filter, no _t= param.
+    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?select=*`;
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Cache-Control': 'no-cache, no-store',
+        Pragma: 'no-cache'
+      },
+      cache: 'no-store'
+    });
 
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const offset = page * PAGE_SIZE;
-      const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?select=*&order=created_at.desc&limit=${PAGE_SIZE}&offset=${offset}&_t=${Date.now()}`;
-      const res = await fetch(endpoint, {
-        method: 'GET',
-        headers: {
-          apikey: key,
-          Authorization: `Bearer ${key}`,
-          'Cache-Control': 'no-cache, no-store',
-          Pragma: 'no-cache'
-        },
-        cache: 'no-store'
-      });
-
-      if (!res.ok) {
-        return [];
-      }
-
-      const data = await res.json().catch(() => null);
-      if (!Array.isArray(data)) break;
-      allRows.push(...(data as Record<string, unknown>[]));
-      if (data.length < PAGE_SIZE) break;
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.log('[ear_requests] SELECT * error:', { status: res.status, url: endpoint, errText });
+      return { rows: [], error: `HTTP ${res.status}: ${errText}`, url };
     }
 
-    return allRows
-      .map((row) => mapSupabaseRowToShopEarRequest(row))
-      .filter((r): r is ShopEarRequest => Boolean(r && r.itemName))
-      .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
-  } catch {
-    return [];
+    const data = await res.json().catch(() => null);
+    console.log('[ear_requests] SELECT * response:', { url: endpoint, status: res.status, data });
+
+    const rows = Array.isArray(data)
+      ? (data as Array<{ id?: string | number; search_term?: string; count?: number; created_at?: string; [k: string]: unknown }>)
+      : [];
+    return { rows, error: null, url };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.log('[ear_requests] SELECT * exception:', msg);
+    return { rows: [], error: msg, url };
   }
+}
+
+export async function fetchShopEarRequestsFromSupabase(): Promise<ShopEarRequest[]> {
+  const { rows } = await fetchRawEarRequestsFromSupabase();
+  return rows
+    .map((row) => mapSupabaseRowToShopEarRequest(row))
+    .filter((r): r is ShopEarRequest => Boolean(r && r.itemName))
+    .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
 }
 
 export async function logMissingItemSearchToSupabase(

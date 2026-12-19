@@ -52,7 +52,7 @@ export class AppErrorBoundary extends React.Component<
         'kadi_pos_branches_v1',
         'kadi_pos_branch_transfers',
         'kadi_pos_activity_logs',
-        'kadi_pos_shop_ear_requests_v1',
+        'kadi_pos_ear_requests_v1',
         'kadi_pos_stock_movements_v3',
         'kadi_pos_stocktake_history',
         'kadi_pos_theft_alerts',
