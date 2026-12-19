@@ -1,9 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Category, Product, SupplierInvoice } from '../../types';
 import { exportMarketRadarWeeklyPdf } from '../../utils/exportReports';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { parseMoroccanNumber, sanitizeDecimalInput } from '../../utils/priceAlerts';
+import {
+  ConsolidatedSearchEntry,
+  WebsiteEyeEventRow,
+  WebsiteTrafficSource,
+  fetchWebsiteEyeDataFromSupabase,
+  normalizeTrafficSource,
+  subscribeWebsiteEyeFromSupabase
+} from '../../utils/supabaseSync';
 import {
   Compass,
   Download,
@@ -15,9 +23,17 @@ import {
   PackagePlus,
   Calendar,
   ArrowUpRight,
+  ArrowRight,
+  ArrowLeft,
   Layers,
   AlertCircle,
   CheckCircle2,
+  Eye,
+  ShoppingCart,
+  Smartphone,
+  Monitor,
+  Clock,
+  Globe,
   X
 } from 'lucide-react';
 
@@ -224,6 +240,70 @@ export const MarketRadarView: React.FC = () => {
 
   const isAr = language === 'ar';
   const todayYMD = getLocalTodayYMD();
+
+  const [subView, setSubView] = useState<
+    'eye' | 'eye_visits' | 'eye_carts' | 'eye_searches' | 'radar'
+  >('eye');
+  const [eyeVisits, setEyeVisits] = useState<WebsiteEyeEventRow[]>([]);
+  const [eyeAbandonedCarts, setEyeAbandonedCarts] = useState<WebsiteEyeEventRow[]>([]);
+  const [eyeSearches, setEyeSearches] = useState<ConsolidatedSearchEntry[]>([]);
+  const [eyeLoading, setEyeLoading] = useState<boolean>(true);
+  const [eyeMissingTable, setEyeMissingTable] = useState<boolean>(false);
+  const [copiedEyeSql, setCopiedEyeSql] = useState<boolean>(false);
+
+  const WEBSITE_EYE_SQL = `CREATE TABLE IF NOT EXISTS public.website_eye_events (
+  id BIGSERIAL PRIMARY KEY,
+  event_type TEXT NOT NULL CHECK (event_type IN ('visit', 'cart', 'search')),
+  session_id TEXT NOT NULL,
+  device_type TEXT NOT NULL DEFAULT 'pc' CHECK (device_type IN ('mobile', 'pc')),
+  traffic_source TEXT NOT NULL DEFAULT 'direct',
+  search_term TEXT NOT NULL DEFAULT '',
+  cart_items JSONB NOT NULL DEFAULT '[]'::jsonb,
+  total_price NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (total_price >= 0),
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE public.website_eye_events ADD COLUMN IF NOT EXISTS traffic_source TEXT NOT NULL DEFAULT 'direct';
+ALTER TABLE public.website_eye_events ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.website_eye_events TO anon, authenticated;
+GRANT USAGE, SELECT ON SEQUENCE public.website_eye_events_id_seq TO anon, authenticated;
+CREATE POLICY website_eye_anon_read ON public.website_eye_events FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY website_eye_anon_insert ON public.website_eye_events FOR INSERT TO anon, authenticated WITH CHECK (char_length(trim(session_id)) > 0);
+CREATE POLICY website_eye_anon_update ON public.website_eye_events FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (char_length(trim(session_id)) > 0);
+CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO anon, authenticated USING (true);`;
+
+  useEffect(() => {
+    let active = true;
+    const loadEye = async () => {
+      try {
+        const res = await fetchWebsiteEyeDataFromSupabase();
+        if (!active) return;
+        setEyeVisits(res.visits);
+        setEyeAbandonedCarts(res.abandonedCarts);
+        setEyeSearches(res.searches);
+        setEyeMissingTable(res.isMissingTable);
+        setEyeLoading(false);
+      } catch {
+        if (!active) return;
+        setEyeLoading(false);
+      }
+    };
+
+    void loadEye();
+    const unsub = subscribeWebsiteEyeFromSupabase(() => {
+      void loadEye();
+    });
+    const interval = window.setInterval(() => {
+      void loadEye();
+    }, 5000);
+
+    return () => {
+      active = false;
+      unsub();
+      window.clearInterval(interval);
+    };
+  }, []);
 
   const [periodDays, setPeriodDays] = useState<7 | 14 | 0>(7);
   const [availabilityMode, setAvailabilityMode] = useState<'unavailable_only' | 'all_missing'>('unavailable_only');
@@ -585,6 +665,532 @@ export const MarketRadarView: React.FC = () => {
     }
   };
 
+  const todayVisits = useMemo(() => {
+    return eyeVisits.filter((v) => {
+      const d = new Date(v.created_at);
+      if (Number.isNaN(d.getTime())) return false;
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}` === todayYMD;
+    });
+  }, [eyeVisits, todayYMD]);
+
+  const mobileVisitsCount = useMemo(
+    () => eyeVisits.filter((v) => v.device_type === 'mobile').length,
+    [eyeVisits]
+  );
+  const pcVisitsCount = useMemo(
+    () => eyeVisits.filter((v) => v.device_type !== 'mobile').length,
+    [eyeVisits]
+  );
+
+  const trafficSourceCounts = useMemo(() => {
+    const counts: Record<WebsiteTrafficSource, number> = {
+      google: 0,
+      facebook: 0,
+      instagram: 0,
+      whatsapp: 0,
+      direct: 0
+    };
+    for (const v of eyeVisits) {
+      const src = normalizeTrafficSource(v.traffic_source);
+      counts[src] += 1;
+    }
+    return counts;
+  }, [eyeVisits]);
+
+  const trafficSourceMeta: Array<{
+    key: WebsiteTrafficSource;
+    labelAr: string;
+    labelEn: string;
+    dotClass: string;
+  }> = [
+    { key: 'google', labelAr: 'من Google', labelEn: 'Google', dotClass: 'bg-sky-500' },
+    { key: 'facebook', labelAr: 'من Facebook', labelEn: 'Facebook', dotClass: 'bg-blue-600' },
+    { key: 'instagram', labelAr: 'من Instagram', labelEn: 'Instagram', dotClass: 'bg-rose-500' },
+    { key: 'whatsapp', labelAr: 'من WhatsApp', labelEn: 'WhatsApp', dotClass: 'bg-emerald-500' },
+    { key: 'direct', labelAr: 'مباشرة من الإنترنت', labelEn: 'Direct Internet', dotClass: 'bg-slate-500' }
+  ];
+
+  const getTrafficSourceLabel = (src?: WebsiteTrafficSource): string => {
+    const normalized = normalizeTrafficSource(src);
+    const match = trafficSourceMeta.find((m) => m.key === normalized);
+    if (!match) return isAr ? 'مباشرة من الإنترنت' : 'Direct Internet';
+    return isAr ? match.labelAr : match.labelEn;
+  };
+
+  const topSearchItem = eyeSearches[0] || null;
+
+  const formatVisitDateTime = (iso: string): string => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const ymd = `${y}-${m}-${day}`;
+    return ymd === todayYMD ? `${time} · ${isAr ? 'اليوم' : 'Today'}` : `${time} · ${ymd}`;
+  };
+
+  if (subView === 'eye') {
+    return (
+      <div
+        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-8 flex flex-col justify-between gap-8"
+        dir={isAr ? 'rtl' : 'ltr'}
+      >
+        <div className="max-w-6xl w-full mx-auto space-y-8">
+          <header className="space-y-1.5">
+            <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight text-balance">
+              {isAr ? 'عين الموقع' : 'Website Eye'}
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              {isAr
+                ? 'نظرة مباشرة على زوار الموقع، السلات المتروكة، وأكثر الكلمات اللي قلبو عليها.'
+                : 'Live view of store visitors, abandoned carts, and website searches.'}
+            </p>
+          </header>
+
+          {eyeMissingTable && (
+            <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs sm:text-sm font-bold text-amber-900 dark:text-amber-200">
+                  {isAr
+                    ? 'باش يتزامن عدد الزوار والسلة المتروكة عبر جميع الأجهزة، نفّذ هاد SQL في Supabase (bievmhnziumddtwmmgyz):'
+                    : 'Run this SQL in Supabase SQL Editor to enable cross-device visits & carts sync:'}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(WEBSITE_EYE_SQL);
+                      setCopiedEyeSql(true);
+                      window.setTimeout(() => setCopiedEyeSql(false), 2500);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  {copiedEyeSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedEyeSql ? (isAr ? 'تم النسخ' : 'Copied') : isAr ? 'نسخ SQL' : 'Copy SQL'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ONLY 3 BIG CARDS */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6">
+            {/* 1. 👁️ شحال دخل */}
+            <button
+              type="button"
+              onClick={() => setSubView('eye_visits')}
+              className="group text-start bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-8 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 min-h-[220px]"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
+                  <span aria-hidden="true">👁️</span>
+                  <span>{isAr ? 'شحال دخل' : 'Visitors'}</span>
+                </span>
+                <Eye className="w-5 h-5 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white transition-colors shrink-0" />
+              </div>
+
+              <div>
+                <div className="text-4xl sm:text-5xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                  {eyeLoading ? '—' : todayVisits.length}
+                </div>
+                <div className="mt-2 text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400">
+                  {isAr ? 'عدد الزوار اليوم' : 'Visitors today'}
+                </div>
+              </div>
+
+              <div className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800">
+                <span>
+                  {isAr ? 'التيليفون / PC، الوقت ومنين دخلو' : 'Mobile / PC, time & traffic source'}
+                </span>
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+              </div>
+            </button>
+
+            {/* 2. 🛒 السلة المتروكة */}
+            <button
+              type="button"
+              onClick={() => setSubView('eye_carts')}
+              className="group text-start bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-8 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 min-h-[220px]"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
+                  <span aria-hidden="true">🛒</span>
+                  <span>{isAr ? 'السلة المتروكة' : 'Abandoned Carts'}</span>
+                </span>
+                <ShoppingCart className="w-5 h-5 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white transition-colors shrink-0" />
+              </div>
+
+              <div>
+                <div className="text-4xl sm:text-5xl font-black font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                  {eyeLoading ? '—' : eyeAbandonedCarts.length}
+                </div>
+                <div className="mt-2 text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400">
+                  {isAr ? 'عمرو السلة ومشاو بلا ما يشريو' : 'Filled cart & left without buying'}
+                </div>
+              </div>
+
+              <div className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800">
+                <span>{isAr ? 'شنو خلى في السلة وشحال الثمن' : 'View items & cart totals'}</span>
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+              </div>
+            </button>
+
+            {/* 3. 🔍 شنو قلبو عليه */}
+            <button
+              type="button"
+              onClick={() => setSubView('eye_searches')}
+              className="group text-start bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-8 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 min-h-[220px]"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
+                  <span aria-hidden="true">🔍</span>
+                  <span>{isAr ? 'شنو قلبو عليه' : 'Top Searches'}</span>
+                </span>
+                <Search className="w-5 h-5 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white transition-colors shrink-0" />
+              </div>
+
+              <div>
+                <div className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white truncate">
+                  {eyeLoading
+                    ? '—'
+                    : topSearchItem
+                    ? topSearchItem.term
+                    : isAr
+                    ? 'لا يوجد بحث بعد'
+                    : 'No searches yet'}
+                </div>
+                <div className="mt-2 text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                  {topSearchItem
+                    ? isAr
+                      ? `أكثر حاجة قلبو عليها · ${topSearchItem.count} مرة`
+                      : `Top search · ${topSearchItem.count} times`
+                    : isAr
+                    ? 'أكثر حاجة قلبو عليها في الموقع'
+                    : 'Most searched in store'}
+                </div>
+              </div>
+
+              <div className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-800">
+                <span>{isAr ? 'شوف القائمة كاملة' : 'View full search list'}</span>
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+              </div>
+            </button>
+          </div>
+
+          {/* ONE BUTTON ONLY AT THE BOTTOM */}
+          <div className="pt-2 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setSubView('radar')}
+              className="px-7 py-3.5 rounded-xl bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-sm sm:text-base font-black inline-flex items-center gap-2.5 transition-colors whitespace-nowrap"
+            >
+              <span>{isAr ? 'شوف الرادار' : 'View Market Radar'}</span>
+              <span aria-hidden="true">➡️</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (subView === 'eye_visits') {
+    return (
+      <div
+        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-6"
+        dir={isAr ? 'rtl' : 'ltr'}
+      >
+        <div className="max-w-5xl mx-auto space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setSubView('eye')}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-2 whitespace-nowrap"
+            >
+              <ArrowRight className="w-4 h-4 shrink-0" />
+              <span>{isAr ? 'الرجوع إلى عين الموقع' : 'Back to Website Eye'}</span>
+            </button>
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+              {isAr ? '👁️ تفاصيل الزوار (شحال دخل)' : 'Visitor Details'}
+            </h1>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {isAr ? 'زوار اليوم' : 'Visitors Today'}
+              </div>
+              <div className="mt-1.5 text-3xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                {todayVisits.length}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{isAr ? 'من التيليفون' : 'Mobile'}</span>
+              </div>
+              <div className="mt-1.5 text-3xl font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                {mobileVisitsCount}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <Monitor className="w-3.5 h-3.5 text-blue-600" />
+                <span>{isAr ? 'من PC / الحاسوب' : 'PC'}</span>
+              </div>
+              <div className="mt-1.5 text-3xl font-black font-mono tabular-nums text-blue-600 dark:text-blue-400">
+                {pcVisitsCount}
+              </div>
+            </div>
+          </div>
+
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <Globe className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>{isAr ? 'منين دخلو الزوار' : 'Traffic Sources'}</span>
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {eyeVisits.length} {isAr ? 'إجمالي' : 'total'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              {trafficSourceMeta.map((src) => (
+                <div
+                  key={src.key}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${src.dotClass}`} />
+                    <span className="truncate">{isAr ? src.labelAr : src.labelEn}</span>
+                  </div>
+                  <div className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                    {trafficSourceCounts[src.key]}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                {isAr ? 'سجل أوقات الدخول والأجهزة ومنين دخلو' : 'Entry Times, Devices & Sources'}
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {eyeVisits.length} {isAr ? 'زيارة' : 'visits'}
+              </span>
+            </div>
+
+            {eyeVisits.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                {isAr ? 'مازال ما تسجلات حتى زيارة فـ الموقع.' : 'No website visits recorded yet.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {eyeVisits.map((visit, idx) => (
+                  <div
+                    key={String(visit.id ?? `${visit.session_id}_${idx}`)}
+                    className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 font-bold text-slate-900 dark:text-white">
+                      {visit.device_type === 'mobile' ? (
+                        <Smartphone className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <Monitor className="w-4 h-4 text-blue-600 shrink-0" />
+                      )}
+                      <span>
+                        {visit.device_type === 'mobile'
+                          ? isAr
+                            ? 'تيليفون'
+                            : 'Mobile'
+                          : isAr
+                          ? 'PC / حاسوب'
+                          : 'PC'}
+                      </span>
+                      <span className="text-slate-400 font-normal">·</span>
+                      <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                        {getTrafficSourceLabel(visit.traffic_source)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 font-mono tabular-nums text-xs text-slate-600 dark:text-slate-300">
+                      <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>{formatVisitDateTime(visit.created_at)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  if (subView === 'eye_carts') {
+    return (
+      <div
+        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-6"
+        dir={isAr ? 'rtl' : 'ltr'}
+      >
+        <div className="max-w-5xl mx-auto space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setSubView('eye')}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-2 whitespace-nowrap"
+            >
+              <ArrowRight className="w-4 h-4 shrink-0" />
+              <span>{isAr ? 'الرجوع إلى عين الموقع' : 'Back to Website Eye'}</span>
+            </button>
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+              {isAr ? '🛒 تفاصيل السلة المتروكة' : 'Abandoned Carts Details'}
+            </h1>
+          </div>
+
+          {eyeAbandonedCarts.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+              {isAr
+                ? 'ما كاينا حتى سلة متروكة حالياً.'
+                : 'No abandoned carts recorded yet.'}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {eyeAbandonedCarts.map((cartRow, idx) => {
+                const items = Array.isArray(cartRow.cart_items) ? cartRow.cart_items : [];
+                return (
+                  <div
+                    key={String(cartRow.id ?? `${cartRow.session_id}_${idx}`)}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                      <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2">
+                        <span>
+                          {cartRow.device_type === 'mobile'
+                            ? isAr
+                              ? 'تيليفون'
+                              : 'Mobile'
+                            : 'PC'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          {formatVisitDateTime(cartRow.updated_at || cartRow.created_at)}
+                        </span>
+                      </div>
+                      <div className="text-base font-black font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                        {Number(cartRow.total_price || 0).toFixed(2)} {currencySymbol}
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {items.map((item, itemIdx) => (
+                        <div
+                          key={`${item.name}_${itemIdx}`}
+                          className="py-2 flex items-center justify-between gap-3 text-xs sm:text-sm"
+                        >
+                          <div className="font-bold text-slate-900 dark:text-white">
+                            {item.name}
+                          </div>
+                          <div className="flex items-center gap-4 font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            <span>× {item.quantity}</span>
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {Number(item.lineTotal || item.price * item.quantity).toFixed(2)}{' '}
+                              {currencySymbol}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (subView === 'eye_searches') {
+    return (
+      <div
+        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-6"
+        dir={isAr ? 'rtl' : 'ltr'}
+      >
+        <div className="max-w-5xl mx-auto space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setSubView('eye')}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-2 whitespace-nowrap"
+            >
+              <ArrowRight className="w-4 h-4 shrink-0" />
+              <span>{isAr ? 'الرجوع إلى عين الموقع' : 'Back to Website Eye'}</span>
+            </button>
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+              {isAr ? '🔍 شنو قلبو عليه — القائمة كاملة' : 'All Website Searches'}
+            </h1>
+          </div>
+
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                {isAr ? 'جميع الكلمات اللي قلبو عليها الزبناء' : 'Complete Search List'}
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {eyeSearches.length} {isAr ? 'كلمة' : 'terms'}
+              </span>
+            </div>
+
+            {eyeSearches.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                {isAr ? 'مازال ما تقلب على حتى حاجة فـ الموقع.' : 'No website searches recorded yet.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {eyeSearches.map((entry, idx) => (
+                  <div
+                    key={`${entry.term}_${idx}`}
+                    className="px-5 py-3.5 flex items-center justify-between gap-4 text-xs sm:text-sm"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="font-mono tabular-nums text-xs text-slate-400 shrink-0">
+                        #{idx + 1}
+                      </span>
+                      <span className="font-black text-slate-900 dark:text-white truncate">
+                        {entry.term}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-4 shrink-0 font-mono tabular-nums">
+                      {entry.lastSearchedAt && (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:inline">
+                          {formatVisitDateTime(entry.lastSearchedAt)}
+                        </span>
+                      )}
+                      <span className="font-black text-amber-600 dark:text-amber-400">
+                        {entry.count} {isAr ? 'مرة' : '×'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-6"
@@ -609,6 +1215,15 @@ export const MarketRadarView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSubView('eye')}
+            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <Eye className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
+            <span>{isAr ? 'عين الموقع' : 'Website Eye'}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('kadi:open-shop-ear-modal'))}

@@ -33,6 +33,7 @@ export const SUPABASE_STORE_SETTINGS_TABLE = 'store_settings';
 export const SUPABASE_SHOP_EAR_TABLE = 'ear_requests';
 export const SUPABASE_SHOP_EAR_FALLBACK_TABLE = 'ear_requests';
 export const SUPABASE_EAR_ARCHIVE_TABLE = 'ear_archive';
+export const SUPABASE_WEBSITE_EYE_TABLE = 'website_eye_events';
 
 export interface SupabaseStoreSettings {
   store_name?: string;
@@ -1798,8 +1799,15 @@ export async function fetchShopEarRequestsFromSupabase(): Promise<ShopEarRequest
 }
 
 export async function logMissingItemSearchToSupabase(
-  queryText: string
-): Promise<{ success: boolean; request?: ShopEarRequest; queuedOffline?: boolean; error?: string }> {
+  queryText: string,
+  options?: { replacePreviousTerm?: string; replaceRowId?: string | number }
+): Promise<{
+  success: boolean;
+  request?: ShopEarRequest;
+  rowId?: string | number;
+  queuedOffline?: boolean;
+  error?: string;
+}> {
   const clean = (queryText || '').trim();
   if (!clean || clean.length < 2) return { success: false, error: 'Query too short' };
 
@@ -1838,6 +1846,65 @@ export async function logMissingItemSearchToSupabase(
     return { success: true, request: localReq };
   }
 
+  const baseUrl = url.replace(/\/+$/, '');
+
+  // If the customer paused mid-word (e.g. "زنج") and then completed the full word ("زنجلان"),
+  // update/replace that partial prefix row in `ear_requests` so it stays ONE word instead of splitting!
+  const prevTerm = (options?.replacePreviousTerm || '').trim();
+  const canReplacePrefix =
+    Boolean(prevTerm) &&
+    prevTerm.length >= 2 &&
+    clean.toLowerCase().startsWith(prevTerm.toLowerCase()) &&
+    clean.length > prevTerm.length;
+
+  if (canReplacePrefix) {
+    try {
+      let targetRowId = options?.replaceRowId;
+      if (targetRowId === undefined || targetRowId === null) {
+        const lookupRes = await fetch(
+          `${baseUrl}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?search_term=eq.${encodeURIComponent(prevTerm)}&order=id.desc&limit=1`,
+          {
+            method: 'GET',
+            headers: {
+              apikey: key,
+              Authorization: `Bearer ${key}`
+            }
+          }
+        );
+        if (lookupRes.ok) {
+          const found = await lookupRes.json().catch(() => []);
+          if (Array.isArray(found) && found[0]?.id !== undefined) {
+            targetRowId = found[0].id;
+          }
+        }
+      }
+
+      if (targetRowId !== undefined && targetRowId !== null) {
+        const patchRes = await fetch(
+          `${baseUrl}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?id=eq.${encodeURIComponent(String(targetRowId))}`,
+          {
+            method: 'PATCH',
+            headers: {
+              apikey: key,
+              Authorization: `Bearer ${key}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=representation'
+            },
+            body: JSON.stringify({ search_term: clean })
+          }
+        );
+        if (patchRes.ok) {
+          const patched = await patchRes.json().catch(() => null);
+          const row = Array.isArray(patched) && patched.length > 0 ? patched[0] : { id: targetRowId, search_term: clean, count: 1 };
+          const mapped = mapSupabaseRowToShopEarRequest(row) || localReq;
+          return { success: true, request: mapped, rowId: (row as Record<string, unknown>).id as string | number | undefined };
+        }
+      }
+    } catch {
+      // fall through to normal insert
+    }
+  }
+
   // Table `ear_requests` on bievmhnziumddtwmmgyz has columns: id, search_term, count, created_at.
   // Insert ONLY { search_term, count: 1 } — no other columns.
   try {
@@ -1845,7 +1912,7 @@ export async function logMissingItemSearchToSupabase(
       search_term: clean,
       count: 1
     };
-    const res = await fetch(`${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}`, {
+    const res = await fetch(`${baseUrl}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}`, {
       method: 'POST',
       headers: {
         apikey: key,
@@ -1860,7 +1927,11 @@ export async function logMissingItemSearchToSupabase(
       const inserted = await res.json().catch(() => null);
       const row = Array.isArray(inserted) && inserted.length > 0 ? inserted[0] : payload;
       const mapped = mapSupabaseRowToShopEarRequest(row) || localReq;
-      return { success: true, request: mapped };
+      const insertedId =
+        row && typeof row === 'object' && 'id' in row
+          ? ((row as Record<string, unknown>).id as string | number | undefined)
+          : undefined;
+      return { success: true, request: mapped, rowId: insertedId };
     }
 
     const errText = await res.text().catch(() => '');
@@ -1869,7 +1940,7 @@ export async function logMissingItemSearchToSupabase(
     if (res.status === 409 || errText.includes('23505')) {
       try {
         const getRes = await fetch(
-          `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?search_term=eq.${encodeURIComponent(clean)}&limit=1`,
+          `${baseUrl}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?search_term=eq.${encodeURIComponent(clean)}&limit=1`,
           {
             method: 'GET',
             headers: {
@@ -1884,7 +1955,7 @@ export async function logMissingItemSearchToSupabase(
           if (existing && existing.id !== undefined) {
             const nextCount = (Number(existing.count) || 1) + 1;
             const patchRes = await fetch(
-              `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?id=eq.${encodeURIComponent(String(existing.id))}`,
+              `${baseUrl}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?id=eq.${encodeURIComponent(String(existing.id))}`,
               {
                 method: 'PATCH',
                 headers: {
@@ -1900,7 +1971,7 @@ export async function logMissingItemSearchToSupabase(
               const patched = await patchRes.json().catch(() => null);
               const row = Array.isArray(patched) && patched.length > 0 ? patched[0] : existing;
               const mapped = mapSupabaseRowToShopEarRequest(row) || localReq;
-              return { success: true, request: mapped };
+              return { success: true, request: mapped, rowId: existing.id };
             }
           }
         }
@@ -2389,5 +2460,744 @@ export async function autoArchivePreviousMonthEarRequestsIfNeeded(): Promise<{
     clearedCount: totalCleared
   };
 }
+
+// =========================================================================
+// Website Eye ("عين الموقع") Analytics Sync on bievmhnziumddtwmmgyz
+// Uses the exact same Supabase connection (`getSupabaseConfig` / `getSupabaseClient`)
+// =========================================================================
+
+export interface WebsiteEyeCartItem {
+  productId?: string;
+  name: string;
+  quantity: number;
+  unitType?: string;
+  price: number;
+  lineTotal: number;
+}
+
+export type WebsiteTrafficSource = 'google' | 'facebook' | 'instagram' | 'whatsapp' | 'direct';
+
+export function normalizeTrafficSource(raw?: unknown): WebsiteTrafficSource {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (val === 'google') return 'google';
+  if (val === 'facebook' || val === 'fb') return 'facebook';
+  if (val === 'instagram' || val === 'ig') return 'instagram';
+  if (val === 'whatsapp' || val === 'wa') return 'whatsapp';
+  return 'direct';
+}
+
+export function detectWebsiteTrafficSource(params?: {
+  search?: string;
+  referrer?: string;
+  userAgent?: string;
+}): WebsiteTrafficSource {
+  const searchStr =
+    params?.search ?? (typeof window !== 'undefined' ? window.location.search : '');
+  const referrerStr =
+    params?.referrer ?? (typeof document !== 'undefined' ? document.referrer : '');
+  const uaStr =
+    params?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+
+  let utmSource = '';
+  let hasFbclid = false;
+  let hasGclid = false;
+  let hasIgshid = false;
+
+  try {
+    const qs = new URLSearchParams(searchStr || '');
+    utmSource = (qs.get('utm_source') || qs.get('source') || qs.get('ref') || '')
+      .trim()
+      .toLowerCase();
+    hasFbclid = qs.has('fbclid');
+    hasGclid = qs.has('gclid') || qs.has('gad_source');
+    hasIgshid = qs.has('igshid');
+  } catch {
+    // ignore invalid query strings
+  }
+
+  const refLower = (referrerStr || '').trim().toLowerCase();
+  const uaLower = (uaStr || '').trim().toLowerCase();
+
+  if (
+    utmSource.includes('whatsapp') ||
+    utmSource === 'wa' ||
+    /wa\.me|whatsapp\.com|api\.whatsapp\.com/i.test(refLower) ||
+    uaLower.includes('whatsapp')
+  ) {
+    return 'whatsapp';
+  }
+
+  if (
+    utmSource.includes('instagram') ||
+    utmSource === 'ig' ||
+    hasIgshid ||
+    /instagram\.com|l\.instagram\.com/i.test(refLower) ||
+    uaLower.includes('instagram')
+  ) {
+    return 'instagram';
+  }
+
+  if (
+    utmSource.includes('facebook') ||
+    utmSource === 'fb' ||
+    hasFbclid ||
+    /facebook\.com|fb\.com|l\.facebook\.com|lm\.facebook\.com|m\.facebook\.com/i.test(refLower) ||
+    /fban|fbav|fb_iab|messenger/i.test(uaLower)
+  ) {
+    return 'facebook';
+  }
+
+  if (
+    utmSource.includes('google') ||
+    hasGclid ||
+    /google\.|gstatic\.|youtube\.com/i.test(refLower)
+  ) {
+    return 'google';
+  }
+
+  return 'direct';
+}
+
+export interface WebsiteEyeEventRow {
+  id?: string | number;
+  event_type: 'visit' | 'cart' | 'search';
+  session_id: string;
+  device_type: 'mobile' | 'pc';
+  traffic_source?: WebsiteTrafficSource;
+  search_term?: string;
+  cart_items?: WebsiteEyeCartItem[];
+  total_price?: number;
+  status?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ConsolidatedSearchEntry {
+  term: string;
+  count: number;
+  lastSearchedAt: string;
+}
+
+const WEBSITE_EYE_LOCAL_STORAGE_KEY = 'kadi_website_eye_events_v1';
+const WEBSITE_EYE_BROADCAST_CHANNEL = 'kadi_website_eye_channel';
+
+function readLocalWebsiteEyeEvents(): WebsiteEyeEventRow[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(WEBSITE_EYE_LOCAL_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as WebsiteEyeEventRow[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function upsertLocalWebsiteEyeEvent(event: WebsiteEyeEventRow): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const existing = readLocalWebsiteEyeEvents();
+      let updated: WebsiteEyeEventRow[];
+      if (event.event_type === 'cart') {
+        const idx = existing.findIndex(
+          (e) => e.event_type === 'cart' && e.session_id === event.session_id
+        );
+        if (idx >= 0) {
+          updated = [...existing];
+          updated[idx] = { ...existing[idx], ...event };
+        } else {
+          updated = [event, ...existing];
+        }
+      } else if (event.event_type === 'visit') {
+        const already = existing.some(
+          (e) => e.event_type === 'visit' && e.session_id === event.session_id
+        );
+        updated = already ? existing : [event, ...existing];
+      } else {
+        updated = [event, ...existing];
+      }
+      localStorage.setItem(WEBSITE_EYE_LOCAL_STORAGE_KEY, JSON.stringify(updated.slice(0, 400)));
+    }
+  } catch {
+    // ignore storage limits
+  }
+
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel(WEBSITE_EYE_BROADCAST_CHANNEL);
+      bc.postMessage({ type: 'WEBSITE_EYE_EVENT', event });
+      bc.close();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Fixes word-splitting bugs (e.g. "زنج" followed within seconds by "زنجلان")
+ * so partial typing prefixes are collapsed into the complete word ("زنجلان").
+ */
+export function consolidateSearchTerms(
+  rawEntries: Array<{ term: string; count?: number; createdAt?: string }>
+): ConsolidatedSearchEntry[] {
+  const cleaned = rawEntries
+    .map((e) => ({
+      term: String(e.term || '').trim(),
+      count: Math.max(1, Number(e.count) || 1),
+      createdAt: e.createdAt ? String(e.createdAt) : '',
+      ts: e.createdAt ? Date.parse(String(e.createdAt)) : NaN
+    }))
+    .filter((e) => e.term.length >= 2)
+    .sort((a, b) => {
+      const ta = Number.isFinite(a.ts) ? a.ts : 0;
+      const tb = Number.isFinite(b.ts) ? b.ts : 0;
+      return ta - tb;
+    });
+
+  // Drop incomplete typing-burst prefixes (when a longer string starting with the prefix
+  // appears within 45 seconds of the shorter prefix)
+  const BURST_WINDOW_MS = 45_000;
+  const nonFragmentEntries: typeof cleaned = [];
+
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const curr = cleaned[i];
+    const currLower = curr.term.toLowerCase();
+    let absorbedIntoNext = false;
+
+    for (let j = i + 1; j < cleaned.length; j += 1) {
+      const next = cleaned[j];
+      const hasValidTimestamps = Number.isFinite(curr.ts) && Number.isFinite(next.ts);
+      const timeDiff = hasValidTimestamps ? next.ts - curr.ts : 0;
+
+      if (hasValidTimestamps && timeDiff > BURST_WINDOW_MS) {
+        break;
+      }
+
+      const nextLower = next.term.toLowerCase();
+      if (nextLower.length > currLower.length && nextLower.startsWith(currLower)) {
+        absorbedIntoNext = true;
+        break;
+      }
+    }
+
+    if (!absorbedIntoNext) {
+      nonFragmentEntries.push(curr);
+    }
+  }
+
+  // Aggregate identical search terms (case-insensitive)
+  const aggregated = new Map<string, ConsolidatedSearchEntry>();
+  for (const item of nonFragmentEntries) {
+    const norm = item.term.toLowerCase();
+    const prev = aggregated.get(norm);
+    if (prev) {
+      prev.count += item.count;
+      if (
+        item.createdAt &&
+        (!prev.lastSearchedAt ||
+          Date.parse(item.createdAt) > Date.parse(prev.lastSearchedAt))
+      ) {
+        prev.lastSearchedAt = item.createdAt;
+      }
+    } else {
+      aggregated.set(norm, {
+        term: item.term,
+        count: item.count,
+        lastSearchedAt: item.createdAt
+      });
+    }
+  }
+
+  return Array.from(aggregated.values()).sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    const tb = b.lastSearchedAt ? Date.parse(b.lastSearchedAt) : 0;
+    const ta = a.lastSearchedAt ? Date.parse(a.lastSearchedAt) : 0;
+    return tb - ta;
+  });
+}
+
+export async function trackWebsiteVisitToSupabase(params: {
+  sessionId: string;
+  deviceType: 'mobile' | 'pc';
+  trafficSource?: WebsiteTrafficSource;
+}): Promise<{ success: boolean; error?: string }> {
+  const nowIso = new Date().toISOString();
+  const source = normalizeTrafficSource(params.trafficSource ?? detectWebsiteTrafficSource());
+  const payload: WebsiteEyeEventRow = {
+    event_type: 'visit',
+    session_id: params.sessionId,
+    device_type: params.deviceType,
+    traffic_source: source,
+    search_term: '',
+    cart_items: [],
+    total_price: 0,
+    status: 'active',
+    created_at: nowIso,
+    updated_at: nowIso
+  };
+
+  upsertLocalWebsiteEyeEvent(payload);
+
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) return { success: true };
+
+  try {
+    const baseUrl = url.replace(/\/+$/, '');
+    const res = await fetch(`${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation'
+      },
+      body: JSON.stringify({
+        event_type: 'visit',
+        session_id: params.sessionId,
+        device_type: params.deviceType,
+        traffic_source: source,
+        status: 'active'
+      })
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      // Fallback if the table was created before migration 009 (missing traffic_source column):
+      // store source cleanly inside `status` as `source:<value>` so zero data is lost.
+      if (
+        res.status === 400 ||
+        errText.includes('PGRST204') ||
+        errText.includes('42703') ||
+        errText.includes('traffic_source')
+      ) {
+        const fallbackRes = await fetch(`${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}`, {
+          method: 'POST',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=representation'
+          },
+          body: JSON.stringify({
+            event_type: 'visit',
+            session_id: params.sessionId,
+            device_type: params.deviceType,
+            status: `source:${source}`
+          })
+        });
+        if (fallbackRes.ok) {
+          return { success: true };
+        }
+        const fbErr = await fallbackRes.text().catch(() => '');
+        return { success: false, error: `HTTP ${fallbackRes.status}: ${fbErr}` };
+      }
+      return { success: false, error: `HTTP ${res.status}: ${errText}` };
+    }
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function syncWebsiteCartToSupabase(params: {
+  sessionId: string;
+  deviceType: 'mobile' | 'pc';
+  cartItems: WebsiteEyeCartItem[];
+  totalPrice: number;
+  status: 'active' | 'abandoned' | 'converted' | 'cleared';
+  keepalive?: boolean;
+}): Promise<{ success: boolean; error?: string }> {
+  const nowIso = new Date().toISOString();
+  const localRow: WebsiteEyeEventRow = {
+    event_type: 'cart',
+    session_id: params.sessionId,
+    device_type: params.deviceType,
+    cart_items: params.cartItems,
+    total_price: Number(params.totalPrice.toFixed(2)),
+    status: params.status,
+    created_at: nowIso,
+    updated_at: nowIso
+  };
+
+  upsertLocalWebsiteEyeEvent(localRow);
+
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) return { success: true };
+
+  const baseUrl = url.replace(/\/+$/, '');
+  const bodyObj = {
+    event_type: 'cart',
+    session_id: params.sessionId,
+    device_type: params.deviceType,
+    cart_items: params.cartItems,
+    total_price: Number(params.totalPrice.toFixed(2)),
+    status: params.status,
+    updated_at: nowIso
+  };
+
+  try {
+    // Try updating existing cart row for this session first
+    const patchRes = await fetch(
+      `${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?event_type=eq.cart&session_id=eq.${encodeURIComponent(params.sessionId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation'
+        },
+        body: JSON.stringify(bodyObj),
+        keepalive: params.keepalive
+      }
+    );
+
+    if (patchRes.ok) {
+      const patched = await patchRes.json().catch(() => []);
+      if (Array.isArray(patched) && patched.length > 0) {
+        return { success: true };
+      }
+    } else if (patchRes.status === 404) {
+      const errText = await patchRes.text().catch(() => '');
+      return { success: false, error: `HTTP 404: ${errText}` };
+    }
+
+    // No existing row -> insert new cart row (only if non-empty)
+    if (params.cartItems.length === 0) {
+      return { success: true };
+    }
+
+    const postRes = await fetch(`${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation'
+      },
+      body: JSON.stringify(bodyObj),
+      keepalive: params.keepalive
+    });
+    if (!postRes.ok) {
+      const errText = await postRes.text().catch(() => '');
+      return { success: false, error: `HTTP ${postRes.status}: ${errText}` };
+    }
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function logWebsiteSearchToSupabase(params: {
+  sessionId: string;
+  deviceType: 'mobile' | 'pc';
+  searchTerm: string;
+  replacePreviousTerm?: string;
+}): Promise<{ success: boolean; error?: string }> {
+  const clean = (params.searchTerm || '').trim();
+  if (!clean || clean.length < 2) return { success: false, error: 'Query too short' };
+
+  const nowIso = new Date().toISOString();
+  const prevTerm = (params.replacePreviousTerm || '').trim();
+  const canReplace =
+    Boolean(prevTerm) &&
+    prevTerm.length >= 2 &&
+    clean.toLowerCase().startsWith(prevTerm.toLowerCase()) &&
+    clean.length > prevTerm.length;
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const existing = readLocalWebsiteEyeEvents();
+      let updated: WebsiteEyeEventRow[];
+      if (canReplace) {
+        const idx = existing.findIndex(
+          (e) =>
+            e.event_type === 'search' &&
+            e.session_id === params.sessionId &&
+            (e.search_term || '').trim().toLowerCase() === prevTerm.toLowerCase()
+        );
+        if (idx >= 0) {
+          updated = [...existing];
+          updated[idx] = { ...existing[idx], search_term: clean, updated_at: nowIso };
+        } else {
+          updated = [
+            {
+              event_type: 'search',
+              session_id: params.sessionId,
+              device_type: params.deviceType,
+              search_term: clean,
+              created_at: nowIso,
+              updated_at: nowIso
+            },
+            ...existing
+          ];
+        }
+      } else {
+        updated = [
+          {
+            event_type: 'search',
+            session_id: params.sessionId,
+            device_type: params.deviceType,
+            search_term: clean,
+            created_at: nowIso,
+            updated_at: nowIso
+          },
+          ...existing
+        ];
+      }
+      localStorage.setItem(WEBSITE_EYE_LOCAL_STORAGE_KEY, JSON.stringify(updated.slice(0, 400)));
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel(WEBSITE_EYE_BROADCAST_CHANNEL);
+      bc.postMessage({ type: 'WEBSITE_EYE_SEARCH', searchTerm: clean });
+      bc.close();
+    }
+  } catch {
+    // ignore
+  }
+
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) return { success: true };
+
+  const baseUrl = url.replace(/\/+$/, '');
+  try {
+    if (canReplace) {
+      const patchRes = await fetch(
+        `${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?event_type=eq.search&session_id=eq.${encodeURIComponent(params.sessionId)}&search_term=eq.${encodeURIComponent(prevTerm)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=representation'
+          },
+          body: JSON.stringify({ search_term: clean, updated_at: nowIso })
+        }
+      );
+      if (patchRes.ok) {
+        const patched = await patchRes.json().catch(() => []);
+        if (Array.isArray(patched) && patched.length > 0) {
+          return { success: true };
+        }
+      }
+    }
+
+    const res = await fetch(`${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation'
+      },
+      body: JSON.stringify({
+        event_type: 'search',
+        session_id: params.sessionId,
+        device_type: params.deviceType,
+        search_term: clean,
+        status: 'active'
+      })
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { success: false, error: `HTTP ${res.status}: ${errText}` };
+    }
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function fetchWebsiteEyeDataFromSupabase(): Promise<{
+  visits: WebsiteEyeEventRow[];
+  abandonedCarts: WebsiteEyeEventRow[];
+  searches: ConsolidatedSearchEntry[];
+  isMissingTable: boolean;
+  error: string | null;
+}> {
+  const { url, key } = getSupabaseConfig();
+  const localEvents = readLocalWebsiteEyeEvents();
+
+  let remoteEyeEvents: WebsiteEyeEventRow[] = [];
+  let isMissingTable = false;
+  let eyeError: string | null = null;
+
+  if (url && key) {
+    try {
+      const baseUrl = url.replace(/\/+$/, '');
+      const res = await fetch(
+        `${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=*&order=created_at.desc&limit=500`,
+        {
+          method: 'GET',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            'Cache-Control': 'no-cache, no-store',
+            Pragma: 'no-cache'
+          },
+          cache: 'no-store'
+        }
+      );
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        isMissingTable =
+          res.status === 404 || errText.includes('PGRST205') || errText.includes('42P01');
+        eyeError = `HTTP ${res.status}: ${errText}`;
+      } else {
+        const data = await res.json().catch(() => []);
+        if (Array.isArray(data)) {
+          remoteEyeEvents = data
+            .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+            .map((r) => {
+              const rawStatus = r.status ? String(r.status) : 'active';
+              const rawTrafficSource =
+                r.traffic_source ??
+                (rawStatus.startsWith('source:') ? rawStatus.slice(7) : undefined);
+              return {
+                id: r.id as string | number | undefined,
+                event_type: (r.event_type === 'cart' || r.event_type === 'search' ? r.event_type : 'visit') as
+                  | 'visit'
+                  | 'cart'
+                  | 'search',
+                session_id: String(r.session_id || ''),
+                device_type: (r.device_type === 'mobile' ? 'mobile' : 'pc') as 'mobile' | 'pc',
+                traffic_source: normalizeTrafficSource(rawTrafficSource),
+                search_term: r.search_term ? String(r.search_term) : '',
+                cart_items: Array.isArray(r.cart_items) ? (r.cart_items as WebsiteEyeCartItem[]) : [],
+                total_price: Number(r.total_price) || 0,
+                status: rawStatus,
+                created_at: String(r.created_at || new Date().toISOString()),
+                updated_at: r.updated_at ? String(r.updated_at) : undefined
+              };
+            });
+        }
+      }
+    } catch (err) {
+      eyeError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  // Merge remote rows (authoritative across devices) with any local unsynced fallback rows
+  const mergedEvents = (
+    remoteEyeEvents.length > 0 || !isMissingTable ? remoteEyeEvents : localEvents
+  ).map((e) => ({
+    ...e,
+    traffic_source: normalizeTrafficSource(
+      e.traffic_source ?? (e.status?.startsWith('source:') ? e.status.slice(7) : undefined)
+    )
+  }));
+
+  const visits = mergedEvents
+    .filter((e) => e.event_type === 'visit')
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+
+  // Abandoned carts: any cart with items where status is 'abandoned' OR 'active' and updated > 30s ago without converting
+  const nowMs = Date.now();
+  const abandonedCarts = mergedEvents
+    .filter((e) => {
+      if (e.event_type !== 'cart') return false;
+      const items = Array.isArray(e.cart_items) ? e.cart_items : [];
+      if (items.length === 0) return false;
+      if (e.status === 'converted' || e.status === 'cleared') return false;
+      if (e.status === 'abandoned') return true;
+      const lastUpd = Date.parse(e.updated_at || e.created_at);
+      return Number.isFinite(lastUpd) && nowMs - lastUpd >= 30_000;
+    })
+    .sort(
+      (a, b) =>
+        Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at)
+    );
+
+  // Pull searches from `ear_requests` (same table used by Market Radar!) + any in-catalog searches in `website_eye_events`
+  const rawEar = await fetchRawEarRequestsFromSupabase();
+  const earSearchInputs = rawEar.rows
+    .map((r) => ({
+      term: String(r.search_term ?? r.item_name ?? r.product_name ?? '').trim(),
+      count: Math.max(1, Number(r.count) || 1),
+      createdAt: r.created_at ? String(r.created_at) : undefined
+    }))
+    .filter((e) => e.term.length >= 2);
+
+  const eyeSearchInputs = mergedEvents
+    .filter((e) => e.event_type === 'search' && (e.search_term || '').trim().length >= 2)
+    .map((e) => ({
+      term: (e.search_term || '').trim(),
+      count: 1,
+      createdAt: e.created_at
+    }));
+
+  const searches = consolidateSearchTerms([...earSearchInputs, ...eyeSearchInputs]);
+
+  return {
+    visits,
+    abandonedCarts,
+    searches,
+    isMissingTable,
+    error: eyeError
+  };
+}
+
+export function subscribeWebsiteEyeFromSupabase(onChange: () => void): () => void {
+  let active = true;
+
+  let bcEye: BroadcastChannel | null = null;
+  let bcEar: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      bcEye = new BroadcastChannel(WEBSITE_EYE_BROADCAST_CHANNEL);
+      bcEye.onmessage = () => {
+        if (active) onChange();
+      };
+      bcEar = new BroadcastChannel('kadi_shop_ear_channel');
+      bcEar.onmessage = () => {
+        if (active) onChange();
+      };
+    }
+  } catch {
+    // ignore
+  }
+
+  let channel: ReturnType<SupabaseClient['channel']> | null = null;
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      channel = client
+        .channel(`website_eye_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: SUPABASE_WEBSITE_EYE_TABLE },
+          () => {
+            if (active) onChange();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: SUPABASE_SHOP_EAR_TABLE },
+          () => {
+            if (active) onChange();
+          }
+        )
+        .subscribe();
+    } catch {
+      // ignore
+    }
+  }
+
+  return () => {
+    active = false;
+    bcEye?.close();
+    bcEar?.close();
+    if (channel && client) {
+      void client.removeChannel(channel);
+    }
+  };
+}
+
 
 

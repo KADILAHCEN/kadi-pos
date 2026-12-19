@@ -487,12 +487,23 @@ export async function removeProductFromCatalog(
  */
 export async function logMissingItemSearch(
   queryText: string,
-  _catalogId = DEFAULT_PUBLIC_CATALOG_ID
-): Promise<void> {
+  _catalogId = DEFAULT_PUBLIC_CATALOG_ID,
+  options?: { replacePreviousTerm?: string; replaceRowId?: string | number }
+): Promise<{ success: boolean; rowId?: string | number }> {
   const clean = (queryText || '').trim();
-  if (!clean || clean.length < 2) return;
-  await logMissingItemSearchToSupabase(clean);
+  if (!clean || clean.length < 2) return { success: false };
+  const res = await logMissingItemSearchToSupabase(clean, options);
+  return { success: res.success, rowId: res.rowId };
 }
 
-export { logMissingItemSearchToSupabase, subscribeShopEarRequestsFromSupabase };
+export {
+  logMissingItemSearchToSupabase,
+  subscribeShopEarRequestsFromSupabase,
+  trackWebsiteVisitToSupabase,
+  syncWebsiteCartToSupabase,
+  logWebsiteSearchToSupabase,
+  detectWebsiteTrafficSource,
+  type WebsiteTrafficSource
+} from '../utils/supabaseSync';
+
 

@@ -7,10 +7,16 @@ import {
   fetchEarArchiveFromSupabase,
   archiveAndClearEarRequests,
   autoArchivePreviousMonthEarRequestsIfNeeded,
+  consolidateSearchTerms,
+  trackWebsiteVisitToSupabase,
+  syncWebsiteCartToSupabase,
+  fetchWebsiteEyeDataFromSupabase,
+  detectWebsiteTrafficSource,
   EXPECTED_SUPABASE_PROJECT_REF,
   getSupabaseConfig,
   SUPABASE_SHOP_EAR_TABLE,
-  SUPABASE_EAR_ARCHIVE_TABLE
+  SUPABASE_EAR_ARCHIVE_TABLE,
+  SUPABASE_WEBSITE_EYE_TABLE
 } from '../supabaseSync';
 import { logMissingItemSearch } from '../../website/catalogService';
 
@@ -311,6 +317,235 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
       expect(res.rows).toHaveLength(1);
       expect(res.rows[0].month).toBe('دجنبر');
       expect(res.rows[0].total_count).toBe(15);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('consolidates split Arabic prefix words (e.g. "زنج" -> "زنجلان") into one single word', () => {
+    const result = consolidateSearchTerms([
+      { term: 'زنج', count: 1, createdAt: '2026-12-19T01:25:06.114Z' },
+      { term: 'زنجلان', count: 1, createdAt: '2026-12-19T01:25:07.880Z' },
+      { term: 'تيد ليمون', count: 2, createdAt: '2026-12-19T00:35:04.104Z' }
+    ]);
+
+    expect(result.map((r) => r.term)).toEqual(['تيد ليمون', 'زنجلان']);
+    expect(result.some((r) => r.term === 'زنج')).toBe(false);
+    expect(result.find((r) => r.term === 'زنجلان')?.count).toBe(1);
+  });
+
+  it('patches partial prefix in ear_requests when full word is completed instead of splitting', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method, body });
+
+      if (url.includes('/rest/v1/ear_requests?id=eq.5') && method === 'PATCH') {
+        return new Response(
+          JSON.stringify([{ id: 5, search_term: 'زنجلان', count: 1, created_at: '2026-12-19T01:25:07Z' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    try {
+      const res = await logMissingItemSearchToSupabase('زنجلان', {
+        replacePreviousTerm: 'زنج',
+        replaceRowId: 5
+      });
+      expect(res.success).toBe(true);
+      expect(res.request?.itemName).toBe('زنجلان');
+      expect(calls).toHaveLength(1);
+      expect(calls[0].method).toBe('PATCH');
+      expect(calls[0].body).toEqual({ search_term: 'زنجلان' });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('tracks Website Eye visits, abandoned carts, and consolidated searches via bievmhnziumddtwmmgyz', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url.includes(`/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}`) && method === 'POST') {
+        return new Response(JSON.stringify([{ id: 1 }]), { status: 201 });
+      }
+      if (url.includes(`/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}`) && method === 'PATCH') {
+        return new Response(JSON.stringify([{ id: 2 }]), { status: 200 });
+      }
+      if (url.includes(`/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=*`) && method === 'GET') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 1,
+              event_type: 'visit',
+              session_id: 's1',
+              device_type: 'mobile',
+              created_at: new Date().toISOString()
+            },
+            {
+              id: 2,
+              event_type: 'cart',
+              session_id: 's1',
+              device_type: 'mobile',
+              cart_items: [{ name: 'زيت', quantity: 1, price: 20, lineTotal: 20 }],
+              total_price: 20,
+              status: 'abandoned',
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString()
+            },
+            {
+              id: 3,
+              event_type: 'cart',
+              session_id: 's2',
+              device_type: 'pc',
+              cart_items: [{ name: 'أتاي', quantity: 1, price: 12, lineTotal: 12 }],
+              total_price: 12,
+              status: 'converted',
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString()
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/ear_requests?select=*') && method === 'GET') {
+        return new Response(
+          JSON.stringify([
+            { id: 5, search_term: 'زنج', count: 1, created_at: '2026-12-19T01:25:06.114Z' },
+            { id: 6, search_term: 'زنجلان', count: 1, created_at: '2026-12-19T01:25:07.880Z' }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    try {
+      const visitRes = await trackWebsiteVisitToSupabase({ sessionId: 's1', deviceType: 'mobile' });
+      expect(visitRes.success).toBe(true);
+
+      const cartRes = await syncWebsiteCartToSupabase({
+        sessionId: 's1',
+        deviceType: 'mobile',
+        cartItems: [{ name: 'زيت', quantity: 1, price: 20, lineTotal: 20 }],
+        totalPrice: 20,
+        status: 'abandoned'
+      });
+      expect(cartRes.success).toBe(true);
+
+      const data = await fetchWebsiteEyeDataFromSupabase();
+      expect(data.visits).toHaveLength(1);
+      expect(data.visits[0].device_type).toBe('mobile');
+      expect(data.abandonedCarts).toHaveLength(1);
+      expect(data.abandonedCarts[0].total_price).toBe(20);
+      expect(data.searches.map((s) => s.term)).toEqual(['زنجلان']);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('detects traffic source from Google, Facebook, Instagram, WhatsApp, and Direct internet', () => {
+    expect(detectWebsiteTrafficSource({ search: '?gclid=123', referrer: '' })).toBe('google');
+    expect(detectWebsiteTrafficSource({ search: '', referrer: 'https://www.google.com/' })).toBe('google');
+
+    expect(detectWebsiteTrafficSource({ search: '?fbclid=abc', referrer: '' })).toBe('facebook');
+    expect(detectWebsiteTrafficSource({ search: '', referrer: 'https://l.facebook.com/l.php' })).toBe('facebook');
+    expect(detectWebsiteTrafficSource({ search: '', referrer: '', userAgent: 'Mozilla/5.0 [FBAN/FBIOS;FBAV/400]' })).toBe('facebook');
+
+    expect(detectWebsiteTrafficSource({ search: '?igshid=xyz', referrer: '' })).toBe('instagram');
+    expect(detectWebsiteTrafficSource({ search: '', referrer: 'https://l.instagram.com/' })).toBe('instagram');
+    expect(detectWebsiteTrafficSource({ search: '', referrer: '', userAgent: 'Mozilla/5.0 Instagram 300.0' })).toBe('instagram');
+
+    expect(detectWebsiteTrafficSource({ search: '?utm_source=whatsapp', referrer: '' })).toBe('whatsapp');
+    expect(detectWebsiteTrafficSource({ search: '', referrer: 'https://wa.me/' })).toBe('whatsapp');
+
+    expect(detectWebsiteTrafficSource({ search: '', referrer: '' })).toBe('direct');
+  });
+
+  it('persists traffic_source with missing-column status fallback and parses both on fetch', async () => {
+    let postAttempt = 0;
+    const postedBodies: unknown[] = [];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url.includes(`/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}`) && method === 'POST') {
+        postAttempt += 1;
+        const parsed = JSON.parse(String(init?.body));
+        postedBodies.push(parsed);
+        if (postAttempt === 1) {
+          return new Response(
+            JSON.stringify({ code: 'PGRST204', message: "Could not find the 'traffic_source' column" }),
+            { status: 400 }
+          );
+        }
+        return new Response(JSON.stringify([{ id: 10, ...parsed }]), { status: 201 });
+      }
+
+      if (url.includes(`/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=*`) && method === 'GET') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 10,
+              event_type: 'visit',
+              session_id: 's_wa',
+              device_type: 'mobile',
+              status: 'source:whatsapp',
+              created_at: new Date().toISOString()
+            },
+            {
+              id: 11,
+              event_type: 'visit',
+              session_id: 's_ig',
+              device_type: 'mobile',
+              traffic_source: 'instagram',
+              status: 'active',
+              created_at: new Date().toISOString()
+            },
+            {
+              id: 12,
+              event_type: 'visit',
+              session_id: 's_pc',
+              device_type: 'pc',
+              traffic_source: 'google',
+              status: 'active',
+              created_at: new Date().toISOString()
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.includes('/rest/v1/ear_requests?select=*') && method === 'GET') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+
+      return new Response('[]', { status: 200 });
+    });
+
+    try {
+      const res = await trackWebsiteVisitToSupabase({
+        sessionId: 's_wa',
+        deviceType: 'mobile',
+        trafficSource: 'whatsapp'
+      });
+      expect(res.success).toBe(true);
+      expect(postAttempt).toBe(2);
+      expect(postedBodies[1]).toEqual({
+        event_type: 'visit',
+        session_id: 's_wa',
+        device_type: 'mobile',
+        status: 'source:whatsapp'
+      });
+
+      const fetched = await fetchWebsiteEyeDataFromSupabase();
+      expect(fetched.visits.map((v) => v.traffic_source)).toEqual(['whatsapp', 'instagram', 'google']);
     } finally {
       fetchSpy.mockRestore();
     }

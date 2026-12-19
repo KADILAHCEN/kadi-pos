@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
   Check,
@@ -26,7 +26,11 @@ import {
 import {
   fetchPublicStorefrontCatalog,
   subscribePublicStorefrontCatalog,
-  logMissingItemSearch
+  logMissingItemSearch,
+  trackWebsiteVisitToSupabase,
+  syncWebsiteCartToSupabase,
+  logWebsiteSearchToSupabase,
+  detectWebsiteTrafficSource
 } from './catalogService';
 import { ProductImage } from './ProductImage';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
@@ -143,6 +147,54 @@ export const WebsiteApp: React.FC = () => {
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
   const [orderCopied, setOrderCopied] = useState(false);
+
+  // Website Eye session & device identification (same bievmhnziumddtwmmgyz Supabase)
+  const websiteSessionId = useMemo(() => {
+    if (typeof window === 'undefined') return `web_${Date.now()}`;
+    try {
+      const existing = window.sessionStorage.getItem('kadi_website_session_id');
+      if (existing) return existing;
+      const fresh = `web_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      window.sessionStorage.setItem('kadi_website_session_id', fresh);
+      return fresh;
+    } catch {
+      return `web_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+  }, []);
+
+  const websiteDeviceType = useMemo<'mobile' | 'pc'>(() => {
+    if (typeof navigator === 'undefined') return 'pc';
+    const uaMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(
+      navigator.userAgent
+    );
+    const narrow = typeof window !== 'undefined' && window.innerWidth < 768;
+    return uaMobile || narrow ? 'mobile' : 'pc';
+  }, []);
+
+  const websiteTrafficSource = useMemo(() => detectWebsiteTrafficSource(), []);
+
+  const hasSyncedInitialCartRef = useRef(false);
+  const cartConvertedRef = useRef(false);
+  const lastMissingSearchRef = useRef<{ term: string; rowId?: string | number; ts: number } | null>(null);
+  const lastSiteSearchRef = useRef<{ term: string; ts: number } | null>(null);
+  const searchDebounceRef = useRef<number | null>(null);
+
+  // Log visit once per session
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const guardKey = `kadi_website_visit_logged_${websiteSessionId}`;
+    try {
+      if (window.sessionStorage.getItem(guardKey) === '1') return;
+      window.sessionStorage.setItem(guardKey, '1');
+    } catch {
+      // ignore storage errors
+    }
+    void trackWebsiteVisitToSupabase({
+      sessionId: websiteSessionId,
+      deviceType: websiteDeviceType,
+      trafficSource: websiteTrafficSource
+    });
+  }, [websiteSessionId, websiteDeviceType, websiteTrafficSource]);
 
   // Always read directly from Firestore `public_catalog > storefront > products` with real-time updates
   useEffect(() => {
@@ -268,15 +320,84 @@ export const WebsiteApp: React.FC = () => {
     return filtered;
   }, [catalog, searchQuery, selectedCategoryId, onlyInStock, sortOrder, categoryNameMap]);
 
-  // Automatically log missing searches (e.g. "ستيلو") to Supabase (+ Firestore) when no products match
+  const flushWebsiteSearchLog = useCallback(
+    async (rawQuery: string) => {
+      const q = rawQuery.trim();
+      if (q.length < 2) return;
+
+      // Also skip if we just logged this exact word within the last 10s
+      const now = Date.now();
+      if (filteredProducts.length === 0) {
+        const prev = lastMissingSearchRef.current;
+        if (prev && prev.term.toLowerCase() === q.toLowerCase() && now - prev.ts < 10_000) {
+          return;
+        }
+        const canReplace =
+          prev &&
+          now - prev.ts < 60_000 &&
+          q.toLowerCase().startsWith(prev.term.toLowerCase()) &&
+          q.length > prev.term.length;
+
+        const res = await logMissingItemSearch(
+          q,
+          requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID,
+          canReplace
+            ? { replacePreviousTerm: prev.term, replaceRowId: prev.rowId }
+            : undefined
+        );
+        lastMissingSearchRef.current = {
+          term: q,
+          rowId: res.rowId ?? (canReplace ? prev?.rowId : undefined),
+          ts: Date.now()
+        };
+      } else {
+        const prev = lastSiteSearchRef.current;
+        if (prev && prev.term.toLowerCase() === q.toLowerCase() && now - prev.ts < 10_000) {
+          return;
+        }
+        const canReplace =
+          prev &&
+          now - prev.ts < 60_000 &&
+          q.toLowerCase().startsWith(prev.term.toLowerCase()) &&
+          q.length > prev.term.length;
+
+        await logWebsiteSearchToSupabase({
+          sessionId: websiteSessionId,
+          deviceType: websiteDeviceType,
+          searchTerm: q,
+          replacePreviousTerm: canReplace ? prev.term : undefined
+        });
+        lastSiteSearchRef.current = { term: q, ts: Date.now() };
+      }
+    },
+    [filteredProducts.length, requestedStoreId, websiteSessionId, websiteDeviceType]
+  );
+
+  // Wait 2.8s after customer finishes typing before logging search so words like "زنجلان" are NOT split into "زنج" and "زنجلان"
   useEffect(() => {
     const q = searchQuery.trim();
-    if (q.length < 2 || filteredProducts.length > 0) return;
-    const timer = window.setTimeout(() => {
-      void logMissingItemSearch(q, requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID);
-    }, 1200);
-    return () => window.clearTimeout(timer);
-  }, [searchQuery, filteredProducts.length, requestedStoreId]);
+    if (q.length === 0) {
+      lastMissingSearchRef.current = null;
+      lastSiteSearchRef.current = null;
+      return;
+    }
+    if (q.length < 2) return;
+
+    if (searchDebounceRef.current !== null) {
+      window.clearTimeout(searchDebounceRef.current);
+    }
+    searchDebounceRef.current = window.setTimeout(() => {
+      searchDebounceRef.current = null;
+      void flushWebsiteSearchLog(q);
+    }, 2800);
+
+    return () => {
+      if (searchDebounceRef.current !== null) {
+        window.clearTimeout(searchDebounceRef.current);
+        searchDebounceRef.current = null;
+      }
+    };
+  }, [searchQuery, flushWebsiteSearchLog]);
 
   const storeStats = useMemo(() => {
     const all = catalog?.products || [];
@@ -307,6 +428,7 @@ export const WebsiteApp: React.FC = () => {
 
   const addToCart = (product: StorefrontProduct, qty = 1) => {
     if (product.stock <= 0 || qty <= 0) return;
+    cartConvertedRef.current = false;
     setCart((prev) => {
       const idx = prev.findIndex((item) => item.product.id === product.id);
       if (idx >= 0) {
@@ -345,6 +467,68 @@ export const WebsiteApp: React.FC = () => {
     () => cart.reduce((sum, item) => sum + (item?.product?.price ?? 0) * (item?.quantity ?? 0), 0),
     [cart]
   );
+
+  const serializedCartItems = useMemo(
+    () =>
+      cart.map((item) => {
+        const price = Number(item?.product?.price ?? 0);
+        const qty = Number(item?.quantity ?? 0);
+        return {
+          productId: item.product.id,
+          name: item?.product?.name || '',
+          quantity: qty,
+          unitType: item?.product?.unitType || 'piece',
+          price,
+          lineTotal: Number((price * qty).toFixed(2))
+        };
+      }),
+    [cart]
+  );
+
+  // Sync live cart state to Supabase so abandoned carts ("السلة المتروكة") appear in Website Eye
+  useEffect(() => {
+    if (!hasSyncedInitialCartRef.current) {
+      if (serializedCartItems.length === 0) return;
+      hasSyncedInitialCartRef.current = true;
+    }
+    if (cartConvertedRef.current) return;
+
+    void syncWebsiteCartToSupabase({
+      sessionId: websiteSessionId,
+      deviceType: websiteDeviceType,
+      cartItems: serializedCartItems,
+      totalPrice: cartTotal,
+      status: serializedCartItems.length > 0 ? 'active' : 'cleared'
+    });
+  }, [serializedCartItems, cartTotal, websiteSessionId, websiteDeviceType]);
+
+  // Mark non-empty unconverted cart as abandoned if customer switches tabs or closes page
+  useEffect(() => {
+    const flushAbandoned = () => {
+      if (serializedCartItems.length === 0 || cartConvertedRef.current) return;
+      void syncWebsiteCartToSupabase({
+        sessionId: websiteSessionId,
+        deviceType: websiteDeviceType,
+        cartItems: serializedCartItems,
+        totalPrice: cartTotal,
+        status: 'abandoned',
+        keepalive: true
+      });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushAbandoned();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', flushAbandoned);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', flushAbandoned);
+    };
+  }, [serializedCartItems, cartTotal, websiteSessionId, websiteDeviceType]);
 
   const currency = catalog?.currency || 'د.م';
   const storeName = (catalog?.storeName || '').trim() || 'kadi pos';
@@ -390,7 +574,20 @@ export const WebsiteApp: React.FC = () => {
       .join('\n');
   };
 
+  const markWebsiteCartConverted = () => {
+    cartConvertedRef.current = true;
+    void syncWebsiteCartToSupabase({
+      sessionId: websiteSessionId,
+      deviceType: websiteDeviceType,
+      cartItems: serializedCartItems,
+      totalPrice: cartTotal,
+      status: 'converted',
+      keepalive: true
+    });
+  };
+
   const handleCopyOrder = async () => {
+    markWebsiteCartConverted();
     try {
       await navigator.clipboard.writeText(buildOrderText());
       setOrderCopied(true);
@@ -613,6 +810,24 @@ export const WebsiteApp: React.FC = () => {
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      if (searchDebounceRef.current !== null) {
+                        window.clearTimeout(searchDebounceRef.current);
+                        searchDebounceRef.current = null;
+                      }
+                      void flushWebsiteSearchLog(searchQuery);
+                    }
+                  }}
+                  onBlur={() => {
+                    if (searchQuery.trim().length >= 2) {
+                      if (searchDebounceRef.current !== null) {
+                        window.clearTimeout(searchDebounceRef.current);
+                        searchDebounceRef.current = null;
+                      }
+                      void flushWebsiteSearchLog(searchQuery);
+                    }
+                  }}
                   placeholder="ابحث عن منتج..."
                   aria-label="ابحث عن منتج"
                   className="w-full pr-9 pl-3 py-2.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-stone-900 dark:text-white placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-emerald-600"
@@ -1297,6 +1512,7 @@ export const WebsiteApp: React.FC = () => {
                       href={whatsappOrderHref}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={markWebsiteCartConverted}
                       className="w-full py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold text-center transition-colors"
                     >
                       إرسال الطلب عبر واتساب
