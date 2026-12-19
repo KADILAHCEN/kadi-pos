@@ -8,7 +8,6 @@ import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
 import {
   DEFAULT_PUBLIC_CATALOG_ID,
   docToStorefrontProduct,
-  ensurePublicCatalogHeaderDoc,
   fetchPublishedProductsFromFirestore,
   fetchPublicStorefrontCatalog,
   normalizePublicCatalogId,
@@ -284,8 +283,7 @@ export function loadStoreProfileFromLocalStorage(): Record<string, string> {
 }
 
 /**
- * Fetch live storefront catalog directly from Firestore `public_catalog > storefront > products`.
- * (Kept name fetchLiveStorefrontFromSupabase for backwards compatibility).
+ * Fetch live storefront catalog exclusively from Supabase `kadi_products` (`is_published = true`).
  */
 export async function fetchLiveStorefrontFromSupabase(options?: {
   catalogId?: string | null;
@@ -311,14 +309,14 @@ export async function fetchLiveStorefrontFromSupabase(options?: {
     currency,
     categories: [],
     products: [],
-    sourceDocId: `public_catalog/${catalogId}`,
+    sourceDocId: 'supabase:kadi_products',
     sourceLastUpdated: Date.now(),
     isPublished: true
   };
 }
 
 /**
- * Publish ONE single product directly to Firestore `public_catalog > storefront > products`.
+ * Publish ONE single product directly to Supabase `kadi_products` (`is_published = true`).
  */
 export async function syncSingleProductToWebCatalog(params: {
   product: Product;
@@ -359,15 +357,15 @@ export async function syncSingleProductToWebCatalog(params: {
 
     return {
       publishedProduct: publishedProd,
-      cloudSynced: true,
-      verified: true,
+      cloudSynced: res.verified,
+      verified: res.verified,
       catalogId,
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error('Failed to sync single product to Firestore catalog:', err);
+    console.error('Failed to sync single product to Supabase kadi_products:', err);
     return {
-      publishedProduct: { ...params.product, published: true },
+      publishedProduct: { ...params.product, published: true, is_published: true },
       cloudSynced: false,
       verified: false,
       catalogId,
@@ -377,7 +375,7 @@ export async function syncSingleProductToWebCatalog(params: {
 }
 
 /**
- * Unpublish / remove ONE product from Firestore web catalog (`public_catalog > storefront > products`).
+ * Unpublish ONE product in Supabase `kadi_products` (`is_published = false`).
  */
 export async function removeProductFromWebCatalog(params: {
   productId: string;
@@ -415,8 +413,8 @@ export async function removeProductFromWebCatalog(params: {
 }
 
 /**
- * Publish batch / catalog changes directly to Firestore `public_catalog > storefront > products`.
- * After publishing, refetches from the same place to confirm and return the verified count.
+ * Publish batch / catalog changes directly to Supabase `kadi_products` (`is_published = true / false`).
+ * After publishing, refetches from Supabase `kadi_products` to confirm and return the verified count.
  */
 export async function syncPublishedWebCatalog(params: {
   allProducts: Product[];
@@ -440,18 +438,6 @@ export async function syncPublishedWebCatalog(params: {
   saveStoreProfileToLocalStorage(params.settings);
   const catalogId = normalizePublicCatalogId(params.catalogId);
 
-  // 1. Ensure header doc exists
-  await ensurePublicCatalogHeaderDoc({
-    catalogId,
-    storeName: params.settings.storeName,
-    storeAddress: params.settings.address,
-    storePhone: params.settings.whatsappBusinessPhone || params.settings.phone,
-    storeImage: params.settings.websiteImage || params.settings.storeLogo,
-    storeDescription: params.settings.storeDescription,
-    currency: params.currencySymbol || params.settings.currency || 'د.م',
-    categories: (params.categories || []).map((c) => ({ id: c.id, name: c.name }))
-  });
-
   const activeIds = params.publishedIds ?? [];
   const resolved = resolvePublishedProductsList(
     params.allProducts,
@@ -465,7 +451,7 @@ export async function syncPublishedWebCatalog(params: {
     ? resolved.filter((p) => targetIdSet.has(p.id))
     : resolved;
 
-  // 2. Publish target products
+  // 1. Publish target products to Supabase `kadi_products`
   for (const product of productsToPush) {
     if (isSyntheticOrDemoProduct(product)) continue;
     try {
@@ -475,22 +461,22 @@ export async function syncPublishedWebCatalog(params: {
         skipHeaderEnsure: true
       });
     } catch (err) {
-      console.warn(`Failed to publish product ${product.id} to Firestore catalog:`, err);
+      console.warn(`Failed to publish product ${product.id} to Supabase kadi_products:`, err);
     }
   }
 
-  // 3. Unpublish / delete products if requested
+  // 2. Unpublish products in Supabase `kadi_products` if requested
   if (Array.isArray(params.unpublishProductIds) && params.unpublishProductIds.length > 0) {
     for (const unpubId of params.unpublishProductIds) {
       try {
         await removeProductFromCatalog(unpubId, catalogId);
       } catch (err) {
-        console.warn(`Failed to unpublish product ${unpubId} from Firestore catalog:`, err);
+        console.warn(`Failed to unpublish product ${unpubId} in Supabase kadi_products:`, err);
       }
     }
   }
 
-  // 4. Refetch directly from Firestore `public_catalog > storefront > products` to verify
+  // 3. Refetch directly from Supabase `kadi_products` (`is_published = true`) to verify
   const freshCatalog = await fetchPublicStorefrontCatalog(catalogId);
   const freshStorefrontProducts = freshCatalog?.products || [];
   const freshPosProducts =

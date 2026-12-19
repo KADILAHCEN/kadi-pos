@@ -544,20 +544,54 @@ describe('imageUtils Android gallery & black-frame safeguards', () => {
     expect(MAX_WEBSITE_IMAGE_DIM).toBeLessThanOrEqual(360);
     expect(MAX_WEBSITE_IMAGE_BYTES).toBeLessThanOrEqual(48 * 1024);
 
-    const compactDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
-    const p1 = makeProduct({ id: 'p-cam-1', name: 'حليب طازج', price: 9.5, image: compactDataUrl });
-    const res = await syncPublishedWebCatalog({
-      allProducts: [p1],
-      categories: [],
-      zones: DEFAULT_DELIVERY_ZONES,
-      settings: { ...baseSettings, websiteImage: compactDataUrl },
-      currencySymbol: 'د.م',
-      publishedIds: ['p-cam-1']
-    });
+    const origFetch = globalThis.fetch;
+    const savedRows: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('/rest/v1/kadi_products') && (method === 'POST' || method === 'PATCH')) {
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+        const list = Array.isArray(body) ? body : [body];
+        savedRows.splice(0, savedRows.length, ...list.map((r) => ({ ...r, is_published: true })));
+        return new Response(JSON.stringify(savedRows), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/rest/v1/kadi_products') && method === 'GET') {
+        return new Response(JSON.stringify(savedRows), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/rest/v1/store_settings')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify({ configured: false }), { status: 404 });
+    }) as unknown as typeof fetch;
 
-    expect(res.publishedProducts).toHaveLength(1);
-    expect(res.publishedProducts[0].image).toBe(compactDataUrl);
-    expect(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)).toBeNull();
-    expect(window.localStorage.getItem(PUBLISHED_WEB_IDS_KEY)).toBeNull();
+    try {
+      const cloudinaryUrl = 'https://res.cloudinary.com/demo/image/upload/v1/kadi/p-cam-1.jpg';
+      const p1 = makeProduct({ id: 'p-cam-1', name: 'حليب طازج', price: 9.5, image: cloudinaryUrl, image_url: cloudinaryUrl });
+      const res = await syncPublishedWebCatalog({
+        allProducts: [p1],
+        categories: [],
+        zones: DEFAULT_DELIVERY_ZONES,
+        settings: { ...baseSettings, websiteImage: cloudinaryUrl },
+        currencySymbol: 'د.م',
+        publishedIds: ['p-cam-1']
+      });
+
+      expect(res.publishedProducts).toHaveLength(1);
+      expect(res.publishedProducts[0].image).toBe(cloudinaryUrl);
+      expect(res.publishedProducts[0].image_url).toBe(cloudinaryUrl);
+      expect(window.localStorage.getItem(PUBLIC_CATALOG_SNAPSHOT_KEY)).toBeNull();
+      expect(window.localStorage.getItem(PUBLISHED_WEB_IDS_KEY)).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

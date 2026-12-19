@@ -182,14 +182,8 @@ async function fetchSupabaseTable<T>(
 export async function fetchLiveSupabaseStoreMetrics(): Promise<SupabaseStoreMetrics> {
   const isOnline = typeof navigator === 'undefined' || navigator.onLine;
 
-  // 1. Fetch Products (try 'products', fallback to 'kadi_products' if missing)
-  let productsRes = await fetchSupabaseTable<SupabaseProductRow>('products', 'select=*&limit=300');
-  if (productsRes.status === 'missing' || (productsRes.status === 'error' && productsRes.data.length === 0)) {
-    const fallbackProducts = await fetchSupabaseTable<SupabaseProductRow>('kadi_products', 'select=*&limit=300');
-    if (fallbackProducts.data.length > 0) {
-      productsRes = fallbackProducts;
-    }
-  }
+  // 1. Fetch Products strictly from official Supabase table `kadi_products`
+  const productsRes = await fetchSupabaseTable<SupabaseProductRow>('kadi_products', 'select=*&limit=300');
 
   // 2. Fetch Sales
   const salesRes = await fetchSupabaseTable<SupabaseSaleRow>('sales', 'select=*&order=created_at.desc&limit=200');

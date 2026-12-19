@@ -1,22 +1,11 @@
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  onSnapshot,
-  serverTimestamp,
-  setDoc,
-  updateDoc
-} from 'firebase/firestore';
-import { db, auth, ensureFirebaseAuthSession } from '../firebase';
 import { StorefrontCatalog, StorefrontProduct } from './types';
-import { Product, ShopEarRequest } from '../types';
+import { Product } from '../types';
 import { uploadProductImageToCloudinary } from '../utils/cloudinaryUpload';
 import {
+  fetchPublishedProductsFromSupabase,
   fetchStoreSettingsFromSupabase,
   logMissingItemSearchToSupabase,
-  subscribeShopEarRequestsFromSupabase
+  pushSingleProductToSupabase
 } from '../utils/supabaseSync';
 
 export const PUBLIC_CATALOG_STORE_ID = 'storefront';
@@ -83,10 +72,10 @@ export function docToStorefrontProduct(id: string, data: Record<string, any> | u
     name: String(safeData.name ?? '').trim(),
     ...(safeData.nameEn ? { nameEn: String(safeData.nameEn).trim() } : {}),
     ...(safeData.barcode ? { barcode: String(safeData.barcode).trim() } : {}),
-    categoryId: String(safeData.categoryId || 'general').trim(),
+    categoryId: String(safeData.categoryId || safeData.category || 'general').trim(),
     price: safeData.price != null && Number.isFinite(Number(safeData.price)) ? Number(safeData.price) : 0,
     stock: safeData.stock != null && Number.isFinite(Number(safeData.stock)) ? Math.max(0, Number(safeData.stock)) : 0,
-    unitType: safeData.unitType || 'piece',
+    unitType: safeData.unitType || safeData.unit || 'piece',
     published: true,
     ...(imgUrl ? { imageUrl: imgUrl, image_url: imgUrl, image: imgUrl } : {}),
     ...(safeData.color ? { color: String(safeData.color).trim() } : {}),
@@ -95,89 +84,96 @@ export function docToStorefrontProduct(id: string, data: Record<string, any> | u
   };
 }
 
+function posProductToStorefrontProduct(p: Product): StorefrontProduct {
+  const imgUrl = [p.image_url, p.imageUrl, p.image]
+    .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
+    ?.trim() || '';
+
+  return {
+    id: p.id,
+    name: String(p.name ?? '').trim(),
+    ...(p.nameEn ? { nameEn: String(p.nameEn).trim() } : {}),
+    ...(p.barcode ? { barcode: String(p.barcode).trim() } : {}),
+    categoryId: String(p.categoryId || 'general').trim(),
+    price: Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
+    stock: Number.isFinite(Number(p.stock)) ? Math.max(0, Number(p.stock)) : 0,
+    unitType: p.unitType || 'piece',
+    published: true,
+    ...(imgUrl ? { imageUrl: imgUrl, image_url: imgUrl, image: imgUrl } : {}),
+    ...(p.color ? { color: String(p.color).trim() } : {}),
+    ...(Array.isArray(p.variants) ? { variants: p.variants } : {}),
+    updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now()
+  };
+}
+
 /**
- * Fetch all published products from Firestore `public_catalog > storefront > products`
+ * Fetch all published products exclusively from Supabase `kadi_products` (`is_published = true`).
+ * Kept function name for backward compatibility with existing imports.
  */
 export async function fetchPublishedProductsFromFirestore(
-  catalogId = DEFAULT_PUBLIC_CATALOG_ID
+  _catalogId = DEFAULT_PUBLIC_CATALOG_ID
 ): Promise<StorefrontProduct[]> {
   try {
-    const productsColRef = collection(db, 'public_catalog', catalogId, 'products');
-    const snap = await getDocs(productsColRef);
-    if (snap.empty) {
+    const res = await fetchPublishedProductsFromSupabase();
+    if (!res.success) {
+      console.error('Error fetching published products from Supabase kadi_products:', res.error);
       return [];
     }
-    return snap.docs
-      .filter((docSnap) => {
-        const raw = docSnap.data();
-        return raw && raw.price != null;
-      })
-      .map((docSnap) => docToStorefrontProduct(docSnap.id, docSnap.data()))
-      .filter((p) => p && p.price != null);
+    return res.products
+      .filter((p) => p && p.price != null)
+      .map(posProductToStorefrontProduct);
   } catch (err) {
-    console.error('Error fetching published products from Firestore:', err);
+    console.error('Error fetching published products from Supabase kadi_products:', err);
     return [];
   }
 }
 
 /**
- * Real-time subscription to published products in `public_catalog > storefront > products`
+ * Polling subscription to published products in Supabase `kadi_products` (`is_published = true`).
+ * No Firestore `public_catalog` reads.
  */
 export function subscribePublishedProductsFromFirestore(
   onProducts: (products: StorefrontProduct[]) => void,
   catalogId = DEFAULT_PUBLIC_CATALOG_ID
 ): () => void {
-  try {
-    const productsColRef = collection(db, 'public_catalog', catalogId, 'products');
-    return onSnapshot(
-      productsColRef,
-      (snapshot) => {
-        const products = snapshot.docs
-          .filter((docSnap) => {
-            const raw = docSnap.data();
-            return raw && raw.price != null;
-          })
-          .map((docSnap) => docToStorefrontProduct(docSnap.id, docSnap.data()))
-          .filter((p) => p && p.price != null);
-        onProducts(products);
-      },
-      (error) => {
-        console.warn('Firestore published products subscription error:', error);
-      }
-    );
-  } catch {
-    let active = true;
-    const poll = async () => {
-      if (!active) return;
-      try {
-        const prods = await fetchPublishedProductsFromFirestore(catalogId);
-        if (active) onProducts(prods);
-      } catch {
-        // ignore
-      }
-    };
-    void poll();
-    const interval = setInterval(poll, 15000);
-    return () => {
-      active = false;
-      clearInterval(interval);
-    };
-  }
+  let active = true;
+  const poll = async () => {
+    if (!active) return;
+    try {
+      const prods = await fetchPublishedProductsFromFirestore(catalogId);
+      if (active) onProducts(prods);
+    } catch {
+      // ignore transient network errors
+    }
+  };
+  void poll();
+  const interval = setInterval(() => void poll(), 10000);
+  return () => {
+    active = false;
+    clearInterval(interval);
+  };
 }
 
 /**
- * Fetch full storefront catalog from `public_catalog > storefront` and `public_catalog > storefront > products`
+ * Fetch full storefront catalog exclusively from Supabase:
+ * - Store profile from `store_settings`
+ * - Published products from `kadi_products` (`is_published = true`)
  */
 export async function fetchPublicStorefrontCatalog(
   catalogId = DEFAULT_PUBLIC_CATALOG_ID
 ): Promise<StorefrontCatalog | null> {
   try {
-    const [settingsRes, products] = await Promise.all([
+    const [settingsRes, prodRes] = await Promise.all([
       fetchStoreSettingsFromSupabase({ noCache: true }),
-      fetchPublishedProductsFromFirestore(catalogId)
+      fetchPublishedProductsFromSupabase()
     ]);
 
     const st = settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
+    const products: StorefrontProduct[] = prodRes.success
+      ? prodRes.products
+          .filter((p) => p && p.price != null)
+          .map(posProductToStorefrontProduct)
+      : [];
 
     return {
       catalogId,
@@ -190,12 +186,12 @@ export async function fetchPublicStorefrontCatalog(
       currency: 'د.م',
       categories: [],
       products,
-      sourceDocId: `supabase:store_settings`,
+      sourceDocId: 'supabase:kadi_products',
       sourceLastUpdated: Date.now(),
       isPublished: true
     };
   } catch (err) {
-    console.error('Error fetching storefront catalog from Supabase store_settings:', err);
+    console.error('Error fetching storefront catalog from Supabase kadi_products:', err);
     return null;
   }
 }
@@ -205,7 +201,8 @@ export async function fetchLivePublicCatalogForPos(): Promise<StorefrontCatalog 
 }
 
 /**
- * Real-time subscription to full storefront catalog
+ * Live polling subscription to full storefront catalog from Supabase `kadi_products` + `store_settings`.
+ * Zero Firestore `public_catalog` subscriptions.
  */
 export function subscribePublicStorefrontCatalog(
   catalogId = DEFAULT_PUBLIC_CATALOG_ID,
@@ -218,35 +215,31 @@ export function subscribePublicStorefrontCatalog(
     if (active && cat) onData(cat);
   };
   void poll();
-  const interval = setInterval(poll, 6000);
+  const interval = setInterval(() => void poll(), 10000);
 
-  const productsUnsub = subscribePublishedProductsFromFirestore((products) => {
-    if (!active) return;
-    void fetchStoreSettingsFromSupabase({ noCache: true }).then((settingsRes) => {
-      if (!active) return;
-      const st = settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
-      onData({
-        catalogId,
-        storeName: st?.store_name || 'متجر Kadi POS',
-        storeAddress: st?.address || '',
-        storePhone: st?.phone || '',
-        cover_image_url: st?.cover_image_url || '',
-        logo_url: st?.logo_url || '',
-        storeImage: st?.cover_image_url || st?.logo_url || '',
-        currency: 'د.م',
-        categories: [],
-        products,
-        sourceDocId: `supabase:store_settings`,
-        sourceLastUpdated: Date.now(),
-        isPublished: true
-      });
-    });
-  }, catalogId);
+  let bc: BroadcastChannel | null = null;
+  const onLocalChange = () => {
+    void poll();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('kadi:published-web-catalog-changed', onLocalChange);
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('kadi_pos_remote_catalog_v1');
+        bc.onmessage = () => void poll();
+      }
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+  }
 
   return () => {
     active = false;
     clearInterval(interval);
-    productsUnsub();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('kadi:published-web-catalog-changed', onLocalChange);
+    }
+    bc?.close();
   };
 }
 
@@ -266,7 +259,7 @@ export async function deleteLegacyPublicCatalogMain(): Promise<boolean> {
 }
 
 /**
- * Ensures `/public_catalog/storefront` doc exists prior to subcollection products creation
+ * No-op retained for caller compatibility (Firestore `public_catalog` is no longer used).
  */
 export async function ensurePublicCatalogHeaderDoc(options?: {
   catalogId?: string;
@@ -278,67 +271,13 @@ export async function ensurePublicCatalogHeaderDoc(options?: {
   currency?: string;
   categories?: Array<{ id: string; name: string; nameEn?: string; color?: string }>;
 }): Promise<string> {
-  const catalogId = normalizePublicCatalogId(options?.catalogId);
-  try {
-    const currentUser = auth.currentUser || (await ensureFirebaseAuthSession());
-    const headerRef = doc(db, 'public_catalog', catalogId);
-    const snap = await getDoc(headerRef).catch(() => null);
-
-    const cleanStoreName = (options?.storeName || 'متجر Kadi POS').slice(0, 160);
-    const cleanCurrency = (options?.currency || 'د.م').slice(0, 16);
-    const cleanCategories = Array.isArray(options?.categories)
-      ? options!.categories.slice(0, 200).map((c) => ({
-          id: String(c.id).slice(0, 128),
-          name: String(c.name).slice(0, 160),
-          ...(c.nameEn ? { nameEn: String(c.nameEn).slice(0, 160) } : {}),
-          ...(c.color ? { color: String(c.color).slice(0, 32) } : {})
-        }))
-      : [];
-
-    const storePhone = options?.storePhone ? options.storePhone.slice(0, 40) : undefined;
-    const storeAddress = options?.storeAddress ? options.storeAddress.slice(0, 240) : undefined;
-    const storeImage = options?.storeImage && options.storeImage.length <= 2048
-      ? options.storeImage
-      : undefined;
-    const storeDescription = options?.storeDescription ? options.storeDescription.slice(0, 500) : undefined;
-
-    if (!snap || !snap.exists()) {
-      await setDoc(headerRef, {
-        storeName: cleanStoreName,
-        currency: cleanCurrency,
-        categories: cleanCategories,
-        isPublished: true,
-        ownerUid: currentUser.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        ...(storeAddress ? { storeAddress } : {}),
-        ...(storePhone ? { storePhone } : {}),
-        ...(storeImage ? { storeImage } : {}),
-        ...(storeDescription ? { storeDescription } : {})
-      });
-    } else {
-      await updateDoc(headerRef, {
-        ...(options?.storeName ? { storeName: cleanStoreName } : {}),
-        ...(options?.currency ? { currency: cleanCurrency } : {}),
-        ...(options?.categories ? { categories: cleanCategories } : {}),
-        ...(storeAddress !== undefined ? { storeAddress } : {}),
-        ...(storePhone !== undefined ? { storePhone } : {}),
-        ...(storeImage !== undefined ? { storeImage } : {}),
-        ...(storeDescription !== undefined ? { storeDescription } : {}),
-        updatedAt: serverTimestamp()
-      });
-    }
-  } catch (err) {
-    // If firestore instance is mocked or offline, fallback gracefully
-    console.warn('ensurePublicCatalogHeaderDoc warning:', err);
-  }
-
-  return catalogId;
+  return normalizePublicCatalogId(options?.catalogId);
 }
 
 /**
- * Publishes a single product directly to `public_catalog > storefront > products > {productId}`.
- * Uploads image to Cloudinary if needed and saves ONLY the Cloudinary URL.
+ * Publishes a single product directly to Supabase `kadi_products` (`is_published = true`).
+ * Uploads image to Cloudinary only (if needed) and saves the HTTPS URL in `image_url`.
+ * Does NOT write to Firestore `public_catalog`.
  */
 export async function publishSingleProductToCatalog(params: {
   user?: unknown;
@@ -357,28 +296,18 @@ export async function publishSingleProductToCatalog(params: {
   skipHeaderEnsure?: boolean;
 }): Promise<{ catalogId: string; product: StorefrontProduct; verified: boolean }> {
   const catalogId = normalizePublicCatalogId(params.catalogId || params.storeId);
-  const currentUser = auth.currentUser || (await ensureFirebaseAuthSession());
-
-  if (!params.skipHeaderEnsure) {
-    await ensurePublicCatalogHeaderDoc({
-      catalogId,
-      ...(params.catalogHeader || {})
-    });
-  }
-
-  const cleanProductId = normalizePublicProductId(params.product.id);
   const p = params.product;
+  const cleanProductId = normalizePublicProductId(p.id);
 
-  // Resolve Cloudinary HTTPS image url
+  // Resolve Cloudinary HTTPS image url (Cloudinary only)
   let resolvedImageUrl = '';
-  const candidateUrl = [p.imageUrl, (p as any).image_url, p.image]
+  const candidateUrl = [p.imageUrl, (p as { image_url?: string }).image_url, p.image]
     .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
     ?.trim();
 
   if (candidateUrl) {
     resolvedImageUrl = candidateUrl.slice(0, 2048);
   } else {
-    // If image is base64 or file, upload to Cloudinary directly
     const rawImage = (p.imageBase64 || p.image || '').trim();
     if (rawImage.startsWith('data:image/')) {
       try {
@@ -396,88 +325,95 @@ export async function publishSingleProductToCatalog(params: {
     }
   }
 
-  const validUnit = ['piece', 'kg', 'gram', 'liter', 'box'].includes(p.unitType || '')
+  const validUnit = (['piece', 'kg', 'gram', 'liter', 'box'].includes(p.unitType || '')
     ? p.unitType!
-    : 'piece';
+    : 'piece') as Product['unitType'];
 
-  const productDocRef = doc(db, 'public_catalog', catalogId, 'products', cleanProductId);
-  const existingSnap = await getDoc(productDocRef).catch(() => null);
-  const isCreate = !existingSnap || !existingSnap.exists();
-
-  const productPayload: Record<string, any> = {
-    id: cleanProductId,
+  const posProductPayload: Product = {
+    id: p.id,
     name: String(p.name || '').trim().slice(0, 160),
+    nameEn: String(p.nameEn || p.name || '').trim().slice(0, 160),
+    sku: (p as Product).sku || '',
+    barcode: String(p.barcode || '').trim().slice(0, 80),
     categoryId: String(p.categoryId || 'general').trim().slice(0, 128),
     price: Math.max(0, Number(p.price || 0)),
+    costPrice: Math.max(0, Number((p as Product).costPrice || 0)),
     stock: Math.max(0, Number(p.stock || 0)),
+    lowStockThreshold: (p as Product).lowStockThreshold ?? 5,
     unitType: validUnit,
-    isPublished: true,
     published: true,
-    ownerUid: currentUser.uid,
-    ...(isCreate ? { createdAt: serverTimestamp() } : {}),
-    updatedAt: serverTimestamp(),
-    ...(p.nameEn ? { nameEn: String(p.nameEn).trim().slice(0, 160) } : {}),
-    ...(p.barcode ? { barcode: String(p.barcode).trim().slice(0, 80) } : {}),
-    ...(p.color ? { color: String(p.color).trim().slice(0, 32) } : {}),
-    ...(Array.isArray(p.variants) && p.variants.length > 0
-      ? {
-          variants: p.variants.slice(0, 20).map((v) => ({
-            id: String(v.id).slice(0, 128),
-            name: String(v.name).slice(0, 160),
-            price: Math.max(0, Number(v.price || 0)),
-            stock: Math.max(0, Number(v.stock || 0))
-          }))
-        }
-      : {}),
+    is_published: true,
     ...(resolvedImageUrl
       ? {
+          image: resolvedImageUrl,
           imageUrl: resolvedImageUrl,
-          image_url: resolvedImageUrl,
-          image: resolvedImageUrl
+          image_url: resolvedImageUrl
         }
-      : {})
+      : {}),
+    updatedAt: Date.now()
   };
 
-  await setDoc(productDocRef, productPayload, { merge: true });
+  const pushRes = await pushSingleProductToSupabase(posProductPayload);
+  const finalImg = pushRes.imageUrl || resolvedImageUrl;
 
   const publishedProduct: StorefrontProduct = {
-    id: cleanProductId,
-    name: productPayload.name,
-    ...(productPayload.nameEn ? { nameEn: productPayload.nameEn } : {}),
-    ...(productPayload.barcode ? { barcode: productPayload.barcode } : {}),
-    categoryId: productPayload.categoryId,
-    price: productPayload.price,
-    stock: productPayload.stock,
-    unitType: productPayload.unitType,
+    id: p.id,
+    name: posProductPayload.name,
+    ...(posProductPayload.nameEn ? { nameEn: posProductPayload.nameEn } : {}),
+    ...(posProductPayload.barcode ? { barcode: posProductPayload.barcode } : {}),
+    categoryId: posProductPayload.categoryId,
+    price: posProductPayload.price,
+    stock: posProductPayload.stock,
+    unitType: posProductPayload.unitType,
     published: true,
-    ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl, image_url: resolvedImageUrl, image: resolvedImageUrl } : {}),
-    ...(productPayload.color ? { color: productPayload.color } : {}),
-    ...(productPayload.variants ? { variants: productPayload.variants } : {}),
+    ...(finalImg ? { imageUrl: finalImg, image_url: finalImg, image: finalImg } : {}),
+    ...(p.color ? { color: p.color } : {}),
+    ...(Array.isArray(p.variants) && p.variants.length > 0 ? { variants: p.variants } : {}),
     updatedAt: Date.now()
   };
 
   return {
     catalogId,
     product: publishedProduct,
-    verified: true
+    verified: pushRes.cloudSynced
   };
 }
 
 /**
- * Removes a single product from `public_catalog > storefront > products > {productId}`
+ * Unpublishes a single product in Supabase `kadi_products` by setting `is_published = false`.
+ * Never deletes the product and does NOT touch Firestore `public_catalog`.
  */
 export async function removeProductFromCatalog(
   productId: string,
-  catalogId = DEFAULT_PUBLIC_CATALOG_ID
+  _catalogId = DEFAULT_PUBLIC_CATALOG_ID
 ): Promise<boolean> {
   try {
-    await ensureFirebaseAuthSession();
-    const cleanId = normalizePublicProductId(productId);
-    const productDocRef = doc(db, 'public_catalog', catalogId, 'products', cleanId);
-    await deleteDoc(productDocRef);
-    return true;
+    const cleanId = String(productId || '').trim();
+    if (!cleanId) return false;
+    const res = await fetchPublishedProductsFromSupabase();
+    const existing = res.success ? res.products.find((p) => p.id === cleanId) : undefined;
+    const payload: Product = existing
+      ? { ...existing, published: false, is_published: false, updatedAt: Date.now() }
+      : {
+          id: cleanId,
+          name: '',
+          nameEn: '',
+          sku: '',
+          barcode: '',
+          categoryId: 'general',
+          price: 0,
+          costPrice: 0,
+          stock: 0,
+          lowStockThreshold: 5,
+          unitType: 'piece',
+          published: false,
+          is_published: false,
+          updatedAt: Date.now()
+        };
+    const pushRes = await pushSingleProductToSupabase(payload);
+    return pushRes.cloudSynced;
   } catch (err) {
-    console.error('Error removing product from Firestore catalog:', err);
+    console.error('Error unpublishing product in Supabase kadi_products:', err);
     return false;
   }
 }
@@ -505,5 +441,3 @@ export {
   detectWebsiteTrafficSource,
   type WebsiteTrafficSource
 } from '../utils/supabaseSync';
-
-

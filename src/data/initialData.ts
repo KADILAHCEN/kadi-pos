@@ -42,122 +42,9 @@ export const initialCategories: Category[] = [
 
 export const initialProducts: Product[] = [];
 
-export const initialCustomers: Customer[] = [
-  {
-    id: 'cust-1',
-    name: 'الحاج التهامي الفاسي',
-    phone: '0661234567',
-    email: 'touhami.fassi@menara.ma',
-    points: 340,
-    balance: 285.50, // عليه كريدي
-    tier: 'Platinum',
-    totalSpent: 4250,
-    ordersCount: 42,
-    createdAt: '2026-01-10',
-    notes: 'زبون دائم بالدرب - يسدد كل بداية شهر'
-  },
-  {
-    id: 'cust-2',
-    name: 'السيدة فاطمة الزهراء العلمي',
-    phone: '0662894512',
-    email: 'fz.alami@gmail.com',
-    points: 190,
-    balance: 140.00, // عليها كريدي
-    tier: 'Gold',
-    totalSpent: 2180,
-    ordersCount: 26,
-    createdAt: '2026-02-15',
-    notes: 'حساب الأسرة الأسبوعي'
-  },
-  {
-    id: 'cust-3',
-    name: 'كريم التازي',
-    phone: '0663114477',
-    email: 'karim.tazi@hotmail.com',
-    points: 120,
-    balance: 0, // خالص
-    tier: 'Silver',
-    totalSpent: 1350,
-    ordersCount: 18,
-    createdAt: '2026-03-01',
-    notes: 'خالص الحساب دائماً نقدياً'
-  },
-  {
-    id: 'cust-4',
-    name: 'عبد الرحيم بنسودة (النجار)',
-    phone: '0670554433',
-    points: 85,
-    balance: 450.00, // عليه كريدي
-    tier: 'Silver',
-    totalSpent: 920,
-    ordersCount: 14,
-    createdAt: '2026-02-01',
-    notes: 'ورشة النجارة بالحي'
-  },
-  {
-    id: 'cust-5',
-    name: 'الأستاذ هشام البوعناني',
-    phone: '0664889900',
-    points: 210,
-    balance: 0, // خالص
-    tier: 'Gold',
-    totalSpent: 2800,
-    ordersCount: 31,
-    createdAt: '2026-01-20',
-    notes: 'أستاذ بالثانوية المجاورة'
-  }
-];
+export const initialCustomers: Customer[] = [];
 
-export const initialCreditTransactions: CreditTransaction[] = [
-  {
-    id: 'cred-tx-1',
-    customerId: 'cust-1',
-    customerName: 'الحاج التهامي الفاسي',
-    type: 'debt',
-    amount: 185.50,
-    date: '2026-03-28T10:15:00',
-    notes: 'زيت لوسيور 5 لتر + قالب سكر + شاي السبع',
-    previousBalance: 100.00,
-    newBalance: 285.50,
-    recordedBy: 'الحاج رشيد (المدير)'
-  },
-  {
-    id: 'cred-tx-2',
-    customerId: 'cust-1',
-    customerName: 'الحاج التهامي الفاسي',
-    type: 'payment',
-    amount: 200.00,
-    date: '2026-03-25T17:30:00',
-    notes: 'دفعة سداد نقدية من حساب الشهر السابق',
-    previousBalance: 300.00,
-    newBalance: 100.00,
-    recordedBy: 'أمين التازي (كاشير)'
-  },
-  {
-    id: 'cred-tx-3',
-    customerId: 'cust-2',
-    customerName: 'السيدة فاطمة الزهراء العلمي',
-    type: 'debt',
-    amount: 140.00,
-    date: '2026-03-29T11:45:00',
-    notes: 'دقيق الفينو 10 كلغ + حليب سليم + بيض بلدي',
-    previousBalance: 0,
-    newBalance: 140.00,
-    recordedBy: 'الحاج رشيد (المدير)'
-  },
-  {
-    id: 'cred-tx-4',
-    customerId: 'cust-4',
-    customerName: 'عبد الرحيم بنسودة (النجار)',
-    type: 'debt',
-    amount: 450.00,
-    date: '2026-03-27T19:20:00',
-    notes: 'سلعة الأسبوع: زيت، قهوة، معلبات تونة ومصبرات',
-    previousBalance: 0,
-    newBalance: 450.00,
-    recordedBy: 'الحاج رشيد (المدير)'
-  }
-];
+export const initialCreditTransactions: CreditTransaction[] = [];
 
 export const initialUsers: AppUser[] = [
   {
@@ -261,20 +148,11 @@ export const initialSettings: StoreSettings = {
 export const initialShift: Shift = {
   id: 'shift-101',
   shiftNumber: 101,
-  cashierName: 'رشيد (أمين الصندوق)',
-  openedAt: new Date(Date.now() - 4 * 3600 * 1000).toISOString(),
-  startingCash: 500.0,
+  cashierName: 'أمين الصندوق',
+  openedAt: new Date().toISOString(),
+  startingCash: 0,
   status: 'open',
-  cashTransactions: [
-    {
-      id: 'tx-1',
-      date: new Date(Date.now() - 3 * 3600 * 1000).toISOString(),
-      type: 'pay_out',
-      amount: 60.0,
-      reason: 'أداء مستحقات موزع الخبز اليومي',
-      cashierName: 'رشيد (أمين الصندوق)'
-    }
-  ]
+  cashTransactions: []
 };
 
 export const initialBranches: Branch[] = [

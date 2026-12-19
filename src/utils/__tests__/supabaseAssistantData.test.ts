@@ -87,7 +87,7 @@ describe('supabaseAssistantData', () => {
   it('aggregates live table rows into accurate store metrics', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
       const u = String(url);
-      if (u.includes('/products?')) {
+      if (u.includes('/kadi_products?')) {
         return {
           ok: true,
           status: 200,

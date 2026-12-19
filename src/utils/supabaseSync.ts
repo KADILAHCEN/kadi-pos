@@ -30,7 +30,7 @@ import {
 } from './cloudinaryUpload';
 
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
-export const SUPABASE_DIRECT_PRODUCTS_TABLE = 'products';
+export const SUPABASE_DIRECT_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_STORE_SETTINGS_TABLE = 'store_settings';
 export const SUPABASE_SHOP_EAR_TABLE = 'ear_requests';
 export const SUPABASE_SHOP_EAR_FALLBACK_TABLE = 'ear_requests';
@@ -1070,55 +1070,17 @@ export async function pushSingleProductToSupabase(product: Product): Promise<{
   }
 }
 
-let cachedSupabaseStorageBucket: string | null | undefined = undefined;
-
-async function resolveAvailableSupabaseStorageBucket(
-  client: SupabaseClient
-): Promise<string | null> {
-  if (cachedSupabaseStorageBucket !== undefined) {
-    return cachedSupabaseStorageBucket;
-  }
-  try {
-    const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-    const explicitBucket = String(env?.VITE_SUPABASE_STORAGE_BUCKET || '').trim();
-    if (explicitBucket) {
-      cachedSupabaseStorageBucket = explicitBucket;
-      return explicitBucket;
-    }
-    const storageApi = (client as unknown as { storage?: { listBuckets?: () => Promise<{ data?: Array<{ name?: string }> | null }> } }).storage;
-    if (!storageApi || typeof storageApi.listBuckets !== 'function') {
-      cachedSupabaseStorageBucket = null;
-      return null;
-    }
-    const res = await storageApi.listBuckets();
-    const buckets = Array.isArray(res?.data) ? res.data : [];
-    const preferred = ['products', 'product-images', 'images', 'public'];
-    const found =
-      preferred.find((name) => buckets.some((b) => b?.name === name)) ||
-      buckets.find((b) => Boolean(b?.name))?.name ||
-      null;
-    cachedSupabaseStorageBucket = found;
-    return found;
-  } catch {
-    cachedSupabaseStorageBucket = null;
-    return null;
-  }
-}
-
 function isManagedCloudStorageUrl(url: string): boolean {
   const clean = (url || '').trim();
   if (!/^https?:\/\//i.test(clean)) return false;
-  return (
-    clean.includes('res.cloudinary.com/') ||
-    clean.includes('/storage/v1/object/public/')
-  );
+  return clean.includes('res.cloudinary.com/');
 }
 
 /**
- * Uploads the edited product image ONLY when changed (`imageChanged = true`).
+ * Uploads the edited product image ONLY when changed (`imageChanged = true`), using Cloudinary only.
  * - If not changed: keeps the existing `previousImageUrl` untouched.
- * - If changed and online: awaits Storage upload completion (Supabase Storage bucket if available,
- *   or Cloudinary) and returns the uploaded `https://...` URL BEFORE updating Supabase `products`.
+ * - If changed and online: awaits Cloudinary upload completion and returns the uploaded `https://...` URL
+ *   BEFORE updating Supabase `kadi_products`.
  * - If changed and offline (or upload fails due to offline network): keeps a compact local JPEG DataURL
  *   and flags `deferredOffline: true` so `pending_sync` uploads it when internet returns.
  */
@@ -1166,42 +1128,7 @@ export async function uploadEditedProductImageAndWait(params: {
     };
   }
 
-  // 1. Try Supabase Storage bucket if one exists in this Supabase project
-  const client = getSupabaseClient();
-  if (client && (params.pendingFile || isInlineBase64Image(rawNext))) {
-    const bucket = await resolveAvailableSupabaseStorageBucket(client);
-    if (bucket) {
-      try {
-        let uploadBlob: Blob | null = params.pendingFile || null;
-        if (!uploadBlob && isInlineBase64Image(rawNext) && typeof fetch === 'function') {
-          const blobRes = await fetch(rawNext);
-          uploadBlob = await blobRes.blob();
-        }
-        if (uploadBlob && uploadBlob.size > 0) {
-          const safeId = params.productId.replace(/[^a-zA-Z0-9_-]/g, '_');
-          const filePath = `products/${safeId}_${Date.now()}.jpg`;
-          const storageRef = client.storage.from(bucket);
-          const { error: upErr } = await storageRef.upload(filePath, uploadBlob, {
-            contentType: uploadBlob.type || 'image/jpeg',
-            upsert: true
-          });
-          if (!upErr) {
-            const { data: pubData } = storageRef.getPublicUrl(filePath);
-            if (pubData?.publicUrl) {
-              return {
-                imageUrl: pubData.publicUrl,
-                uploadedToStorage: true
-              };
-            }
-          }
-        }
-      } catch {
-        // Fall through to Cloudinary upload
-      }
-    }
-  }
-
-  // 2. Upload via Cloudinary Storage and AWAIT completion before saving URL to Supabase `products`
+  // Upload via Cloudinary ONLY and AWAIT completion before saving URL to Supabase `kadi_products`
   const sourceInput: File | Blob | string = params.pendingFile || rawNext;
   if (getCloudinaryEnvStatus().isReady && sourceInput) {
     try {
@@ -1487,12 +1414,13 @@ export async function saveProductEditDirectToSupabase(params: {
     }
 
     // If `.update(...).eq('id', id)` matched 0 rows:
-    // Either the row doesn't exist in `products` yet, OR RLS on `products` blocked UPDATE (PostgREST returns `200 []`).
+    // Either the row doesn't exist in `kadi_products` yet, OR RLS blocked UPDATE (PostgREST returns `200 []`).
     let confirmedRows: Record<string, unknown>[] = updateRows;
     if (confirmedRows.length === 0) {
       const insertRow: Record<string, unknown> = {
         id: prod.id,
-        ...workingPayload
+        ...workingPayload,
+        is_published: Boolean(prod.is_published ?? prod.published ?? false)
       };
       const { data: insertedData, error: insertErr } = await client
         .from(SUPABASE_DIRECT_PRODUCTS_TABLE)
@@ -1513,14 +1441,14 @@ export async function saveProductEditDirectToSupabase(params: {
           };
         }
 
-        // 42501 = RLS blocked INSERT/UPDATE; 23505 = row exists in `products` yet UPDATE returned 0 rows (RLS blocked UPDATE!)
+        // 42501 = RLS blocked INSERT/UPDATE; 23505 = row exists yet UPDATE returned 0 rows (RLS blocked UPDATE!)
         enqueuePendingSyncItem(buildPendingEntry(finalImageUrl));
         const isRlsBlocked =
           errCode === '42501' ||
           errCode === '23505' ||
           /row-level security|permission denied|duplicate key/i.test(errMsg);
         const detailedError = isRlsBlocked
-          ? `لم يتم الحفظ في Supabase: سياسة RLS على جدول products تمنع التعديل/الإضافة (${errCode || 'RLS'}). التعديل محفوظ محلياً في الهاتف و pending_sync — شغّل ملف supabase/migrations/010_products_expiry_and_remove_shape.sql في Supabase.`
+          ? `لم يتم الحفظ في Supabase: سياسة RLS على جدول kadi_products تمنع التعديل/الإضافة (${errCode || 'RLS'}). التعديل محفوظ محلياً في الهاتف و pending_sync.`
           : `لم يتم الحفظ في Supabase (${errCode ? `${errCode}: ` : ''}${errMsg}). التعديل محفوظ محلياً في الهاتف.`;
         return {
           success: false,
@@ -1542,13 +1470,13 @@ export async function saveProductEditDirectToSupabase(params: {
           queuedOffline: false,
           product: localEditedWithImg,
           error:
-            'لم يتم الحفظ في Supabase: جدول products أرجع 0 صفوف بعد التعديل والإضافة (تحقق من صلاحيات RLS).'
+            'لم يتم الحفظ في Supabase: جدول kadi_products أرجع 0 صفوف بعد التعديل والإضافة (تحقق من صلاحيات RLS).'
         };
       }
       confirmedRows = insertedList;
     }
 
-    // 3. Re-read directly from Supabase `products` ONLY after confirmed UPDATE/INSERT
+    // 3. Re-read directly from Supabase `kadi_products` ONLY after confirmed UPDATE/INSERT
     let reReadProduct: Product | null = null;
     try {
       const { data: freshRow, error: selectErr } = await client
@@ -1604,16 +1532,7 @@ export async function saveProductEditDirectToSupabase(params: {
         }
       : localEditedWithImg;
 
-    // Keep legacy `kadi_products` table in sync cleanly
-    await adaptiveUpsertChunk(client, [
-      {
-        product: mergedFreshProduct,
-        deleted: false,
-        updatedAtMs: Number(mergedFreshProduct.updatedAt) || Date.now()
-      }
-    ]).catch(() => {});
-
-    // If user edited expiry_date (`cleanExpiry`) but `products` table lacks `expiry_date` column (`PGRST204`),
+    // If user edited expiry_date (`cleanExpiry`) but `kadi_products` lacks `expiry_date` column (`PGRST204`),
     // do NOT claim full cloud success — keep queued in `pending_sync` and warn accurately.
     if (!expiryColumnSupported && cleanExpiry.length > 0) {
       enqueuePendingSyncItem(buildPendingEntry(finalImageUrl));

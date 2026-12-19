@@ -200,7 +200,7 @@ export const WebsiteApp: React.FC = () => {
     });
   }, [websiteSessionId, websiteDeviceType, websiteTrafficSource]);
 
-  // Always read directly from Firestore `public_catalog > storefront > products` with real-time updates
+  // Always read directly from Supabase `kadi_products` (`is_published = true`) with live polling updates
   useEffect(() => {
     let active = true;
     const catalogId = requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID;

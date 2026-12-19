@@ -147,7 +147,7 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
       const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
       calls.push({ url, method, body: parsedBody });
 
-      if (url.includes('/rest/v1/products') && method === 'PATCH') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'PATCH') {
         expect(url).toContain('id=eq.prod-101');
         return new Response(JSON.stringify([serverUpdatedRow]), {
           status: 200,
@@ -155,7 +155,7 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
         });
       }
 
-      if (url.includes('/rest/v1/products') && method === 'GET') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'GET') {
         expect(url).toContain('id=eq.prod-101');
         return new Response(JSON.stringify(serverUpdatedRow), {
           status: 200,
@@ -187,9 +187,9 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
     expect(res.cloudSynced).toBe(true);
     expect(res.queuedOffline).toBe(false);
 
-    // Verify ONE PATCH to /rest/v1/products?id=eq.prod-101 followed by a GET re-read
-    const patchCalls = calls.filter((c) => c.url.includes('/rest/v1/products') && c.method === 'PATCH');
-    const getCalls = calls.filter((c) => c.url.includes('/rest/v1/products') && c.method === 'GET');
+    // Verify ONE PATCH to /rest/v1/kadi_products?id=eq.prod-101 followed by a GET re-read
+    const patchCalls = calls.filter((c) => c.url.includes('/rest/v1/kadi_products') && c.method === 'PATCH');
+    const getCalls = calls.filter((c) => c.url.includes('/rest/v1/kadi_products') && c.method === 'GET');
     expect(patchCalls).toHaveLength(1);
     expect(getCalls).toHaveLength(1);
 
@@ -240,7 +240,7 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
       if (url.includes('/storage/v1/bucket')) {
         return new Response(JSON.stringify([]), { status: 200 });
       }
-      if (url.includes('/rest/v1/products') && method === 'PATCH') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'PATCH') {
         timeline.push('supabase_products_patch');
         const body = JSON.parse(String(init?.body || '{}'));
         expect(body.image_url).toBe(uploadedUrl);
@@ -249,7 +249,7 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      if (url.includes('/rest/v1/products') && method === 'GET') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'GET') {
         timeline.push('supabase_products_reread');
         return new Response(
           JSON.stringify({ id: 'prod-101', name: 'زيت أركان', price: 115, cost: 80, stock: 12, image_url: uploadedUrl, expiry_date: '2027-09-01' }),
@@ -343,14 +343,14 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = (init?.method || 'GET').toUpperCase();
 
-      if (url.includes('/rest/v1/products') && method === 'PATCH') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'PATCH') {
         expect(url).toContain('id=eq.prod-101');
         return new Response(JSON.stringify([flushedRow]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         });
       }
-      if (url.includes('/rest/v1/products') && method === 'GET') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'GET') {
         return new Response(JSON.stringify(flushedRow), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
@@ -401,14 +401,14 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = (init?.method || 'GET').toUpperCase();
 
-      if (url.includes('/rest/v1/products') && method === 'PATCH') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'PATCH') {
         // PostgREST returns 200 [] when RLS silently filters out UPDATE rows
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         });
       }
-      if (url.includes('/rest/v1/products') && method === 'POST') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'POST') {
         return new Response(
           JSON.stringify({
             code: '42501',
@@ -417,7 +417,7 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
           { status: 401, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      if (url.includes('/rest/v1/products') && method === 'GET') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'GET') {
         selectCalled = true;
         return new Response(
           JSON.stringify({ id: 'prod-101', name: 'OLD', price: 10, cost: 0, stock: 1 }),
@@ -465,7 +465,7 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
       const method = (init?.method || 'GET').toUpperCase();
       const bodyStr = typeof init?.body === 'string' ? init.body : '';
 
-      if (url.includes('/rest/v1/products') && method === 'PATCH') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'PATCH') {
         if (bodyStr.includes('expiry_date')) {
           return new Response(
             JSON.stringify({
@@ -489,7 +489,7 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      if (url.includes('/rest/v1/products') && method === 'GET') {
+      if (url.includes('/rest/v1/kadi_products') && method === 'GET') {
         return new Response(
           JSON.stringify({
             id: 'prod-101',
