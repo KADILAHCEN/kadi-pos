@@ -700,9 +700,8 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
           <input
             ref={searchInputRef}
             type="text"
-            inputMode="text"
-            lang={isAr ? 'ar' : undefined}
-            dir={isAr ? 'rtl' : 'auto'}
+            inputMode="search"
+            dir="auto"
             data-barcode-allow-input="true"
             autoComplete="off"
             autoCorrect="off"

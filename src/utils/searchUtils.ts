@@ -58,6 +58,7 @@ export function matchesProductSearch(
     sku?: string | null;
     category?: string | null;
     categoryName?: string | null;
+    categoryNameEn?: string | null;
     categoryId?: string | null;
   },
   query: string,
@@ -87,11 +88,13 @@ export function matchesProductSearch(
     return true;
   }
 
-  // Combined searchable text: name, nameEn, barcode, sku, and category
+  // Combined searchable text: name, nameEn, barcode, sku, and category (Arabic + French/English)
   const normName = normalizeSearchText(product.name);
   const normNameEn = normalizeSearchText(product.nameEn);
   const normCategory = normalizeSearchText(
-    [product.category, product.categoryName, extraCategoryText].filter(Boolean).join(' ')
+    [product.category, product.categoryName, product.categoryNameEn, extraCategoryText]
+      .filter(Boolean)
+      .join(' ')
   );
   const fullHaystack = `${normName} ${normNameEn} ${normBarcode} ${normSku} ${normCategory}`.trim();
 
@@ -100,26 +103,25 @@ export function matchesProductSearch(
     return true;
   }
 
-  // Multi-term / multi-word search (all words must match)
+  const termMatches = (term: string): boolean => {
+    if (!term) return true;
+    if (fullHaystack.includes(term)) return true;
+    // Strip common Arabic definite article / prefix variants: وال، بال، لل، ال
+    for (const prefix of ['وال', 'بال', 'فال', 'كال', 'لل', 'ال']) {
+      if (term.startsWith(prefix) && term.length - prefix.length >= 2) {
+        if (fullHaystack.includes(term.slice(prefix.length))) return true;
+      }
+    }
+    return false;
+  };
+
+  // Multi-term / multi-word search (all words must match flexibly in any order)
   const terms = normQ.split(' ').filter(Boolean);
   if (terms.length <= 1) {
-    // Check Arabic definite article "ال" prefix variant (e.g. الحليب <-> حليب)
-    const single = terms[0];
-    if (single && single.length > 3 && single.startsWith('ال')) {
-      const stripped = single.slice(2);
-      if (fullHaystack.includes(stripped)) return true;
-    }
-    return false;
+    return termMatches(terms[0] || normQ);
   }
 
-  return terms.every((term) => {
-    if (fullHaystack.includes(term)) return true;
-    if (term.length > 3 && term.startsWith('ال')) {
-      const stripped = term.slice(2);
-      if (fullHaystack.includes(stripped)) return true;
-    }
-    return false;
-  });
+  return terms.every(termMatches);
 }
 
 /**

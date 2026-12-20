@@ -106,6 +106,22 @@ describe('searchUtils - matchesProductSearch', () => {
     expect(matchesProductSearch({ ...products[2], category: 'حَلْوَى وَشُوكُولَاطَةٌ' }, 'حلوي')).toBe(true);
     expect(matchesProductSearch({ ...products[2], category: 'حَلْوَى وَشُوكُولَاطَةٌ' }, 'شوكولاطه')).toBe(true);
   });
+
+  it('matches "حليب" to "الحليب", "حليب نيدو", and prefixed Arabic forms flexibly', () => {
+    const milkItems = [
+      { name: 'الحليب الطازج' },
+      { name: 'حليب نيدو 400g' },
+      { name: 'صابون بالحليب' },
+      { name: 'فرماج', categoryName: 'ألبان ومشتقات الحليب', categoryNameEn: 'Produits laitiers' }
+    ];
+    for (const item of milkItems) {
+      expect(matchesProductSearch(item, 'حليب')).toBe(true);
+    }
+    expect(matchesProductSearch(milkItems[1], 'الحليب')).toBe(true);
+    expect(matchesProductSearch(milkItems[0], 'بالحليب')).toBe(true);
+    expect(matchesProductSearch(milkItems[3], 'produits laitiers')).toBe(true);
+    expect(matchesProductSearch(milkItems[3], 'ألبان')).toBe(true);
+  });
 });
 
 describe('searchUtils - findSearchSubmitTarget', () => {

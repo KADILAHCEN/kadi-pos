@@ -1335,9 +1335,8 @@ export const InventoryView: React.FC = () => {
                 <Search className="absolute right-3 rtl:right-3 rtl:left-auto left-3 rtl:right-auto top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input
                   type="text"
-                  inputMode="text"
-                  lang={isAr ? 'ar' : undefined}
-                  dir={isAr ? 'rtl' : 'auto'}
+                  inputMode="search"
+                  dir="auto"
                   data-barcode-allow-input="true"
                   autoComplete="off"
                   autoCorrect="off"

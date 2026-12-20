@@ -448,8 +448,15 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       .filter((p) => p && p.price != null)
       .filter((p) => {
         const catId = 'categoryId' in p ? ((p as { categoryId?: string }).categoryId || '') : '';
-        const matchesSearch =
-          !q || matchesProductSearch(p, q, categoryNameById.get(catId) || catId);
+        const extraCat = [
+          categoryNameById.get(catId),
+          'categoryName' in p ? (p as { categoryName?: string }).categoryName : '',
+          'categoryNameEn' in p ? (p as { categoryNameEn?: string }).categoryNameEn : '',
+          catId
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const matchesSearch = !q || matchesProductSearch(p, q, extraCat);
         const matchesCat =
           selectedCatId === 'cat-all' ||
           !('categoryId' in p) ||
@@ -778,9 +785,8 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
               <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                inputMode="text"
-                lang={isAr ? 'ar' : undefined}
-                dir={isAr ? 'rtl' : 'auto'}
+                inputMode="search"
+                dir="auto"
                 data-barcode-allow-input="true"
                 autoComplete="off"
                 autoCorrect="off"

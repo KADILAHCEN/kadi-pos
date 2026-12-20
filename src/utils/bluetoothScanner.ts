@@ -341,10 +341,11 @@ class BluetoothScannerManager {
       this.clearAutoFlushTimer();
       if (typeof window !== 'undefined' && this.buffer.length >= 6) {
         this.autoFlushTimer = window.setTimeout(() => {
+          const isAllowedInput = this.activeInputAtBurstStart?.el?.dataset?.barcodeAllowInput === 'true';
           const code = this.buffer.trim();
           const duration = this.lastCharTime - this.firstCharTime;
           const avg = code.length > 0 ? duration / code.length : 999;
-          if (code.length >= 8 && avg <= 45 && /^[A-Za-z0-9\-_.]+$/.test(code)) {
+          if (!isAllowedInput && code.length >= 8 && avg <= 45 && /^[A-Za-z0-9\-_.]+$/.test(code)) {
             this.rollbackPollutedInput(code);
             this.resetBuffer();
             this.emitScan(code, 'bluetooth_hid', duration, avg);

@@ -1,5 +1,6 @@
-import { StorefrontCatalog, StorefrontProduct } from './types';
+import { StorefrontCatalog, StorefrontCategory, StorefrontProduct } from './types';
 import { Product } from '../types';
+import { initialCategories } from '../data/initialData';
 import { uploadProductImageToCloudinary } from '../utils/cloudinaryUpload';
 import {
   fetchPublishedProductsFromSupabase,
@@ -12,6 +13,83 @@ export const PUBLIC_CATALOG_STORE_ID = 'storefront';
 export const DEFAULT_PUBLIC_CATALOG_ID = 'storefront';
 export const LEGACY_PUBLIC_CATALOG_ID = 'main';
 export const DEFAULT_PUBLIC_CATALOG_ID_EXPORT = DEFAULT_PUBLIC_CATALOG_ID;
+export const WEBSITE_CATALOG_CACHE_KEY = 'kadi_website_last_catalog_v1';
+
+function buildCategoryLookupMap(): Map<string, StorefrontCategory> {
+  const map = new Map<string, StorefrontCategory>();
+  for (const c of initialCategories) {
+    if (c.id && c.id !== 'cat-all') {
+      map.set(c.id, {
+        id: c.id,
+        name: c.name,
+        ...(c.nameEn ? { nameEn: c.nameEn } : {}),
+        ...(c.color ? { color: c.color } : {})
+      });
+    }
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem('kadi_pos_categories_v3');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const c of parsed) {
+            if (c && typeof c.id === 'string' && c.id !== 'cat-all' && typeof c.name === 'string' && c.name.trim()) {
+              map.set(c.id, {
+                id: c.id,
+                name: c.name.trim(),
+                ...(typeof c.nameEn === 'string' && c.nameEn.trim() ? { nameEn: c.nameEn.trim() } : {}),
+                ...(typeof c.color === 'string' && c.color.trim() ? { color: c.color.trim() } : {})
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore storage read errors
+    }
+  }
+  return map;
+}
+
+function resolveCategoryEntry(
+  rawCategoryId: string | undefined,
+  lookup: Map<string, StorefrontCategory>
+): StorefrontCategory {
+  const cid = String(rawCategoryId || 'general').trim() || 'general';
+  const known = lookup.get(cid);
+  if (known) return known;
+  if (cid === 'general') {
+    return { id: 'general', name: 'عام', nameEn: 'Général' };
+  }
+  return { id: cid, name: cid };
+}
+
+export function loadSavedWebsiteCatalog(catalogId = DEFAULT_PUBLIC_CATALOG_ID): StorefrontCatalog | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(WEBSITE_CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StorefrontCatalog;
+    if (!parsed || !Array.isArray(parsed.products) || parsed.products.length === 0) return null;
+    return {
+      ...parsed,
+      catalogId: catalogId || parsed.catalogId || DEFAULT_PUBLIC_CATALOG_ID,
+      categories: Array.isArray(parsed.categories) ? parsed.categories : []
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveWebsiteCatalogSnapshot(catalog: StorefrontCatalog): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(WEBSITE_CATALOG_CACHE_KEY, JSON.stringify(catalog));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 const CURRENCY_LABELS: Record<string, string> = {
   MAD: 'د.م',
@@ -84,17 +162,23 @@ export function docToStorefrontProduct(id: string, data: Record<string, any> | u
   };
 }
 
-function posProductToStorefrontProduct(p: Product): StorefrontProduct {
+function posProductToStorefrontProduct(
+  p: Product,
+  categoryLookup: Map<string, StorefrontCategory> = buildCategoryLookupMap()
+): StorefrontProduct {
   const imgUrl = [p.image_url, p.imageUrl, p.image]
     .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
     ?.trim() || '';
+  const catEntry = resolveCategoryEntry(p.categoryId, categoryLookup);
 
   return {
     id: p.id,
     name: String(p.name ?? '').trim(),
     ...(p.nameEn ? { nameEn: String(p.nameEn).trim() } : {}),
     ...(p.barcode ? { barcode: String(p.barcode).trim() } : {}),
-    categoryId: String(p.categoryId || 'general').trim(),
+    categoryId: catEntry.id,
+    categoryName: catEntry.name,
+    ...(catEntry.nameEn ? { categoryNameEn: catEntry.nameEn } : {}),
     price: Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
     stock: Number.isFinite(Number(p.stock)) ? Math.max(0, Number(p.stock)) : 0,
     unitType: p.unitType || 'piece',
@@ -119,9 +203,10 @@ export async function fetchPublishedProductsFromFirestore(
       console.error('Error fetching published products from Supabase kadi_products:', res.error);
       return [];
     }
+    const catLookup = buildCategoryLookupMap();
     return res.products
       .filter((p) => p && p.price != null)
-      .map(posProductToStorefrontProduct);
+      .map((p) => posProductToStorefrontProduct(p, catLookup));
   } catch (err) {
     console.error('Error fetching published products from Supabase kadi_products:', err);
     return [];
@@ -168,14 +253,30 @@ export async function fetchPublicStorefrontCatalog(
       fetchPublishedProductsFromSupabase()
     ]);
 
-    const st = settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
-    const products: StorefrontProduct[] = prodRes.success
-      ? prodRes.products
-          .filter((p) => p && p.price != null)
-          .map(posProductToStorefrontProduct)
-      : [];
+    if (!prodRes.success) {
+      console.error('Error fetching published products from Supabase kadi_products:', prodRes.error);
+      return null;
+    }
 
-    return {
+    const st = settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
+    const catLookup = buildCategoryLookupMap();
+    const products: StorefrontProduct[] = prodRes.products
+      .filter((p) => p && p.price != null)
+      .map((p) => posProductToStorefrontProduct(p, catLookup));
+
+    const usedCategoriesMap = new Map<string, StorefrontCategory>();
+    for (const prod of products) {
+      if (!usedCategoriesMap.has(prod.categoryId)) {
+        usedCategoriesMap.set(prod.categoryId, {
+          id: prod.categoryId,
+          name: prod.categoryName || prod.categoryId,
+          ...(prod.categoryNameEn ? { nameEn: prod.categoryNameEn } : {}),
+          ...(catLookup.get(prod.categoryId)?.color ? { color: catLookup.get(prod.categoryId)?.color } : {})
+        });
+      }
+    }
+
+    const catalog: StorefrontCatalog = {
       catalogId,
       storeName: st?.store_name || 'متجر Kadi POS',
       storeAddress: st?.address || '',
@@ -184,12 +285,13 @@ export async function fetchPublicStorefrontCatalog(
       logo_url: st?.logo_url || '',
       storeImage: st?.cover_image_url || st?.logo_url || '',
       currency: 'د.م',
-      categories: [],
+      categories: Array.from(usedCategoriesMap.values()),
       products,
       sourceDocId: 'supabase:kadi_products',
       sourceLastUpdated: Date.now(),
       isPublished: true
     };
+    return catalog;
   } catch (err) {
     console.error('Error fetching storefront catalog from Supabase kadi_products:', err);
     return null;

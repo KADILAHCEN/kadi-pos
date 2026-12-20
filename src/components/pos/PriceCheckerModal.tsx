@@ -354,13 +354,21 @@ export const PriceCheckerModal: React.FC = () => {
     }
   };
 
+  const categoryTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
+    }
+    return map;
+  }, [categories]);
+
   const manualMatches = useMemo(() => {
     const q = searchQuery.trim();
     if (!q) return [];
     return products
-      .filter((p) => matchesProductSearch(p, q))
+      .filter((p) => matchesProductSearch(p, q, categoryTextById.get(p.categoryId)))
       .slice(0, 6);
-  }, [products, searchQuery]);
+  }, [products, searchQuery, categoryTextById]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -585,9 +593,8 @@ export const PriceCheckerModal: React.FC = () => {
                 <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
                 <input
                   type="text"
-                  inputMode="text"
-                  lang={isAr ? 'ar' : undefined}
-                  dir={isAr ? 'rtl' : 'auto'}
+                  inputMode="search"
+                  dir="auto"
                   data-barcode-allow-input="true"
                   autoComplete="off"
                   autoCorrect="off"

@@ -2726,7 +2726,7 @@ export async function logMissingItemSearchToSupabase(
             headers: {
               apikey: key,
               Authorization: `Bearer ${key}`,
-              'Content-Type': 'application/json',
+              'Content-Type': 'application/json; charset=utf-8',
               Prefer: 'return=representation'
             },
             body: JSON.stringify({ search_term: clean })
@@ -2756,7 +2756,7 @@ export async function logMissingItemSearchToSupabase(
       headers: {
         apikey: key,
         Authorization: `Bearer ${key}`,
-        'Content-Type': 'application/json',
+        'Content-Type': 'application/json; charset=utf-8',
         Prefer: 'return=representation'
       },
       body: JSON.stringify(payload)
@@ -2800,7 +2800,7 @@ export async function logMissingItemSearchToSupabase(
                 headers: {
                   apikey: key,
                   Authorization: `Bearer ${key}`,
-                  'Content-Type': 'application/json',
+                  'Content-Type': 'application/json; charset=utf-8',
                   Prefer: 'return=representation'
                 },
                 body: JSON.stringify({ count: nextCount })
@@ -3812,7 +3812,7 @@ export async function logWebsiteSearchToSupabase(params: {
           headers: {
             apikey: key,
             Authorization: `Bearer ${key}`,
-            'Content-Type': 'application/json',
+            'Content-Type': 'application/json; charset=utf-8',
             Prefer: 'return=representation'
           },
           body: JSON.stringify({ search_term: clean, updated_at: nowIso })
@@ -3831,7 +3831,7 @@ export async function logWebsiteSearchToSupabase(params: {
       headers: {
         apikey: key,
         Authorization: `Bearer ${key}`,
-        'Content-Type': 'application/json',
+        'Content-Type': 'application/json; charset=utf-8',
         Prefer: 'return=representation'
       },
       body: JSON.stringify({

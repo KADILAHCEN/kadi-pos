@@ -28,6 +28,8 @@ import {
 import {
   fetchPublicStorefrontCatalog,
   subscribePublicStorefrontCatalog,
+  loadSavedWebsiteCatalog,
+  saveWebsiteCatalogSnapshot,
   logMissingItemSearch,
   trackWebsiteVisitToSupabase,
   syncWebsiteCartToSupabase,
@@ -128,8 +130,10 @@ export const WebsiteApp: React.FC = () => {
     return params.get('store') || params.get('catalog') || null;
   }, []);
 
-  const [catalog, setCatalog] = useState<StorefrontCatalog | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [catalog, setCatalog] = useState<StorefrontCatalog | null>(() =>
+    loadSavedWebsiteCatalog(requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID)
+  );
+  const [loading, setLoading] = useState(() => !loadSavedWebsiteCatalog(requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [publishNotice, setPublishNotice] = useState<string | null>(null);
@@ -214,7 +218,10 @@ export const WebsiteApp: React.FC = () => {
       try {
         const publicData = await fetchPublicStorefrontCatalog(catalogId);
         if (!active) return;
-        setCatalog(publicData);
+        if (publicData) {
+          saveWebsiteCatalogSnapshot(publicData);
+          setCatalog(publicData);
+        }
         setLoading(false);
       } catch (err) {
         if (!active) return;
@@ -231,6 +238,7 @@ export const WebsiteApp: React.FC = () => {
 
     const unsubFirestore = subscribePublicStorefrontCatalog(catalogId, (publicData) => {
       if (active && publicData) {
+        saveWebsiteCatalogSnapshot(publicData);
         setCatalog(publicData);
         setLoading(false);
       }
@@ -274,9 +282,12 @@ export const WebsiteApp: React.FC = () => {
       const fresh = await fetchPublicStorefrontCatalog(
         requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID
       );
-      setCatalog(fresh);
-      setPublishNotice('تم تحديث المنتجات المنشورة مباشرة');
-      window.setTimeout(() => setPublishNotice(null), 4000);
+      if (fresh) {
+        saveWebsiteCatalogSnapshot(fresh);
+        setCatalog(fresh);
+        setPublishNotice('تم تحديث المنتجات المنشورة مباشرة');
+        window.setTimeout(() => setPublishNotice(null), 4000);
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'تعذر تحديث المنتجات من المتجر الإلكتروني'
@@ -290,6 +301,24 @@ export const WebsiteApp: React.FC = () => {
     const map = new Map<string, string>();
     (catalog?.categories || []).forEach((c) => {
       map.set(c.id, c.name);
+    });
+    (catalog?.products || []).forEach((p) => {
+      if (p.categoryId && p.categoryName && !map.has(p.categoryId)) {
+        map.set(p.categoryId, p.categoryName);
+      }
+    });
+    return map;
+  }, [catalog]);
+
+  const categorySearchTextMap = useMemo(() => {
+    const map = new Map<string, string>();
+    (catalog?.categories || []).forEach((c) => {
+      map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
+    });
+    (catalog?.products || []).forEach((p) => {
+      if (p.categoryId && !map.has(p.categoryId)) {
+        map.set(p.categoryId, `${p.categoryName ?? ''} ${p.categoryNameEn ?? ''}`.trim());
+      }
     });
     return map;
   }, [catalog]);
@@ -307,8 +336,10 @@ export const WebsiteApp: React.FC = () => {
         return false;
       }
       if (q) {
-        const catName = categoryNameMap.get(catId) || '';
-        return matchesProductSearch(p, q, catName);
+        const catText = [categorySearchTextMap.get(catId), p.categoryName, p.categoryNameEn]
+          .filter(Boolean)
+          .join(' ');
+        return matchesProductSearch(p, q, catText);
       }
       return true;
     });
@@ -320,7 +351,7 @@ export const WebsiteApp: React.FC = () => {
       return [...filtered].sort((a, b) => (b?.price ?? 0) - (a?.price ?? 0));
     }
     return filtered;
-  }, [catalog, searchQuery, selectedCategoryId, onlyInStock, sortOrder, categoryNameMap]);
+  }, [catalog, searchQuery, selectedCategoryId, onlyInStock, sortOrder, categorySearchTextMap]);
 
   const flushWebsiteSearchLog = useCallback(
     async (rawQuery: string) => {
@@ -819,9 +850,8 @@ export const WebsiteApp: React.FC = () => {
                 <Search className="w-4 h-4 text-stone-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  inputMode="text"
-                  lang="ar"
-                  dir="rtl"
+                  inputMode="search"
+                  dir="auto"
                   data-barcode-allow-input="true"
                   autoComplete="off"
                   autoCorrect="off"

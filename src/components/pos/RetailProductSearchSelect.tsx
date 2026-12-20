@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Search, X } from 'lucide-react';
-import { Product } from '../../types';
+import { Category, Product } from '../../types';
 import { matchesProductSearch, normalizeSearchText } from '../../utils/searchUtils';
 
 interface RetailProductSearchSelectProps {
   products: Product[];
+  categories?: Category[];
   value: string;
   onChange: (productId: string) => void;
   excludeProductId?: string;
@@ -17,6 +18,7 @@ interface RetailProductSearchSelectProps {
 
 export const RetailProductSearchSelect: React.FC<RetailProductSearchSelectProps> = ({
   products,
+  categories,
   value,
   onChange,
   excludeProductId,
@@ -61,6 +63,16 @@ export const RetailProductSearchSelect: React.FC<RetailProductSearchSelectProps>
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const categoryTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    if (Array.isArray(categories)) {
+      for (const c of categories) {
+        map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
+      }
+    }
+    return map;
+  }, [categories]);
+
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim();
     const normSelectedName = selectedProduct ? normalizeSearchText(selectedProduct.name) : '';
@@ -69,9 +81,9 @@ export const RetailProductSearchSelect: React.FC<RetailProductSearchSelectProps>
       return retailCandidates.slice(0, 25);
     }
     return retailCandidates
-      .filter((p) => matchesProductSearch(p, q))
+      .filter((p) => matchesProductSearch(p, q, categoryTextById.get(p.categoryId)))
       .slice(0, 25);
-  }, [retailCandidates, searchQuery, selectedProduct]);
+  }, [retailCandidates, searchQuery, selectedProduct, categoryTextById]);
 
   const handleSelect = (product: Product) => {
     onChange(product.id);
@@ -94,9 +106,8 @@ export const RetailProductSearchSelect: React.FC<RetailProductSearchSelectProps>
         <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 pointer-events-none" />
         <input
           type="text"
-          inputMode="text"
-          lang={isAr ? 'ar' : undefined}
-          dir={isAr ? 'rtl' : 'auto'}
+          inputMode="search"
+          dir="auto"
           data-barcode-allow-input="true"
           autoComplete="off"
           autoCorrect="off"

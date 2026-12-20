@@ -595,15 +595,23 @@ export const ScanPublishView: React.FC = () => {
     };
   }, [showBarcodeModal, activeSlotPickerIndex, handleBarcodeLookup]);
 
+  const categorySearchTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
+    }
+    return map;
+  }, [categories]);
+
   const searchResults = useMemo(() => {
     const q = searchQuery.trim();
     if (!q) {
       return products.slice(0, 12);
     }
     return products
-      .filter((p) => matchesProductSearch(p, q, categoriesById.get(p.categoryId)))
+      .filter((p) => matchesProductSearch(p, q, categorySearchTextById.get(p.categoryId)))
       .slice(0, 24);
-  }, [products, searchQuery, categoriesById]);
+  }, [products, searchQuery, categorySearchTextById]);
 
   const missingPhotoSuggestions = useMemo(
     () => products.filter((p) => !p.image).slice(0, 6),
@@ -1973,9 +1981,8 @@ export const ScanPublishView: React.FC = () => {
               <input
                 ref={searchInputRef}
                 type="text"
-                inputMode="text"
-                lang={isAr ? 'ar' : undefined}
-                dir={isAr ? 'rtl' : 'auto'}
+                inputMode="search"
+                dir="auto"
                 data-barcode-allow-input="true"
                 autoComplete="off"
                 autoCorrect="off"

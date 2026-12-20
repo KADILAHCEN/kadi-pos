@@ -13,6 +13,8 @@ export interface StorefrontProduct {
   nameEn?: string;
   barcode?: string;
   categoryId: string;
+  categoryName?: string;
+  categoryNameEn?: string;
   price: number;
   stock: number;
   unitType: StorefrontUnitType;
