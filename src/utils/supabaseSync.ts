@@ -1164,12 +1164,9 @@ export async function uploadEditedProductImageAndWait(params: {
           };
         }
       }
-    } catch {
-      return {
-        imageUrl: rawNext || null,
-        uploadedToStorage: false,
-        deferredOffline: true
-      };
+    } catch (uploadErr) {
+      console.error('Image upload failed during product edit:', uploadErr);
+      throw new Error('فشل رفع الصورة، عاود حاول');
     }
   }
 
@@ -1312,14 +1309,26 @@ export async function saveProductEditDirectToSupabase(params: {
 
   try {
     // 1. Await image upload to Storage if changed; keep old URL if unchanged
-    const imageOutcome = await uploadEditedProductImageAndWait({
-      productId: prod.id,
-      barcode: prod.barcode,
-      nextImage: prod.image_url || prod.imageUrl || prod.image || '',
-      previousImageUrl,
-      imageChanged,
-      pendingFile: params.pendingFile
-    });
+    let imageOutcome;
+    try {
+      imageOutcome = await uploadEditedProductImageAndWait({
+        productId: prod.id,
+        barcode: prod.barcode,
+        nextImage: prod.image_url || prod.imageUrl || prod.image || '',
+        previousImageUrl,
+        imageChanged,
+        pendingFile: params.pendingFile
+      });
+    } catch (uploadErr) {
+      const errMsg = uploadErr instanceof Error ? uploadErr.message : 'فشل رفع الصورة، عاود حاول';
+      return {
+        success: false,
+        cloudSynced: false,
+        queuedOffline: false,
+        product: prod,
+        error: errMsg
+      };
+    }
 
     if (imageOutcome.deferredOffline) {
       const deferredImg = imageOutcome.imageUrl || resolvedLocalImg;
@@ -1331,7 +1340,7 @@ export async function saveProductEditDirectToSupabase(params: {
         queuedOffline: !stillOnline,
         product: buildLocalEditedProduct(deferredImg),
         ...(stillOnline
-          ? { error: 'تعذر رفع الصورة إلى Storage. التعديل محفوظ في الهاتف وفي انتظار الرفع.' }
+          ? { error: 'فشل رفع الصورة، عاود حاول' }
           : {})
       };
     }

@@ -3453,7 +3453,7 @@ describe('Image Processing Standards (JPG, JPEG, PNG, WEBP, HEIC, AVIF -> 800x80
     expect(STANDARD_IMAGE_MAX_DIM).toBe(800);
     expect(STANDARD_IMAGE_JPEG_QUALITY).toBe(0.75);
     expect(MAX_PRODUCT_JPEG_UPLOAD_BYTES).toBeLessThan(200 * 1024);
-    expect(resolveCloudinaryFilename('61112345', 'prod-1')).toBe('61112345.jpg');
+    expect(resolveCloudinaryFilename('61112345', 'prod-1')).toMatch(/^61112345-\d{8}-\d{4}\.jpg$/);
   });
 
   it('detects JPG, PNG, WEBP, AVIF, and HEIC/HEIF from magic bytes and never rejects selected images', async () => {

@@ -59,16 +59,24 @@ export interface UploadProductToCloudinaryResult {
 }
 
 export function sanitizeCloudinaryPublicId(barcode?: string, productId?: string): string {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  const timeStamp = `${yyyy}${mm}${dd}-${hh}${min}`;
+
   const cleanBarcode = String(barcode || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '');
   if (cleanBarcode.length > 0) {
-    return cleanBarcode.slice(0, 80);
+    return `${cleanBarcode}-${timeStamp}`.slice(0, 110);
   }
   const cleanId = String(productId || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '');
-  return (cleanId || `product_${Date.now()}`).slice(0, 80);
+  return `${cleanId || 'product'}-${timeStamp}`.slice(0, 110);
 }
 
 export function resolveCloudinaryFilename(barcode?: string, productId?: string): string {
