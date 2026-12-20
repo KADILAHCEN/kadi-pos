@@ -31,6 +31,7 @@ import {
 import { playSound } from '../../utils/audio';
 import { matchesProductSearch } from '../../utils/searchUtils';
 import { optimizeCloudinaryThumbnailUrl } from '../../utils/productImages';
+import heroDisplayImg from '../../assets/images/hero_storefront_display_1796573053298.jpg';
 import {
   ShoppingBag,
   Search,
@@ -708,47 +709,46 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
         </div>
       </header>
 
-      {/* Storefront Intro Card when description or custom photo is set */}
-      {(storeDescription || storeImage || storeAddress) && (
-        <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-4">
-          <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center gap-4">
-            {storeImage && (
-              <div className="w-full sm:w-28 h-28 sm:h-20 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shrink-0">
-                <img
-                  src={storeImage}
-                  alt={storeName}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            )}
-            <div className="flex-1 min-w-0 space-y-1">
-              <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
-                {storeName}
-              </h2>
-              {storeDescription && (
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                  {storeDescription}
-                </p>
-              )}
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 pt-0.5">
-                {merchantWa && (
-                  <span className="inline-flex items-center gap-1 font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
-                    <Phone className="w-3.5 h-3.5" />
-                    <span dir="ltr">{merchantWa}</span>
-                  </span>
-                )}
-                {storeAddress && (
-                  <span className="inline-flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                    <span>{storeAddress}</span>
-                  </span>
+      {/* Dedicated Top Cover Banner for Official Website Photo */}
+      <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-4">
+        <div className="max-w-6xl mx-auto space-y-3.5">
+          <div className="relative w-full h-40 sm:h-52 md:h-60 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shadow-xs">
+            <img
+              src={(storeImage ? optimizeCloudinaryThumbnailUrl(storeImage, 1200) : '') || heroDisplayImg}
+              alt={storeName}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent flex items-end p-4 sm:p-5">
+              <div className="text-white min-w-0">
+                <h2 className="text-base sm:text-xl font-black truncate">{storeName}</h2>
+                {(storeAddress || storeDescription) && (
+                  <p className="text-xs sm:text-sm text-slate-200 line-clamp-1 mt-0.5">
+                    {storeDescription || storeAddress}
+                  </p>
                 )}
               </div>
             </div>
           </div>
+
+          {(storeDescription || storeAddress || merchantWa) && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+              {merchantWa && (
+                <span className="inline-flex items-center gap-1 font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
+                  <Phone className="w-3.5 h-3.5" />
+                  <span dir="ltr">{merchantWa}</span>
+                </span>
+              )}
+              {storeAddress && (
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                  <span>{storeAddress}</span>
+                </span>
+              )}
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       {/* Submitted Confirmation Banner */}
       {submittedOrderNo && (

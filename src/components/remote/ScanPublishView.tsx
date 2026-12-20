@@ -1568,132 +1568,7 @@ export const ScanPublishView: React.FC = () => {
           </div>
         )}
 
-        {/* Cloudinary Auto-Publish Cloud Bar */}
-        <section
-          className={`bg-white dark:bg-slate-900 border rounded-2xl overflow-hidden shadow-2xs ${
-            cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
-              ? 'border-rose-300 dark:border-rose-800'
-              : 'border-stone-200 dark:border-slate-800'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => setShowCloudinaryPanel((v) => !v)}
-            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-stone-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Cloud
-                className={`w-4 h-4 shrink-0 ${
-                  cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
-                    ? 'text-rose-600 dark:text-rose-400'
-                    : 'text-sky-600 dark:text-sky-400'
-                }`}
-              />
-              <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white truncate">
-                {isAr ? 'النشر التلقائي في Cloud (Cloudinary)' : 'Auto-Publish to Cloud (Cloudinary)'}
-              </span>
-              <span
-                className={`text-[11px] font-mono truncate ${
-                  cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
-                    ? 'text-rose-600 dark:text-rose-400 font-bold'
-                    : 'text-stone-500 dark:text-slate-400'
-                }`}
-              >
-                {effectiveCloudinaryCloudName
-                  ? `${effectiveCloudinaryCloudName} · ${cloudinaryEnvStatus.uploadPreset} · ${cloudinaryEnvStatus.folder}`
-                  : isAr
-                  ? '⚠️ إعدادات البيئة (.env) ناقصة'
-                  : '⚠️ Missing env config'}
-              </span>
-            </div>
-            {showCloudinaryPanel ? (
-              <ChevronUp className="w-4 h-4 text-stone-500 shrink-0" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-stone-500 shrink-0" />
-            )}
-          </button>
-
-          {cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady && (
-            <div
-              role="alert"
-              className="mx-4 mb-3 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-start gap-2.5"
-            >
-              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-              <div className="space-y-1 min-w-0 flex-1">
-                <div>{isAr ? cloudinaryEnvStatus.errorMessageAr : cloudinaryEnvStatus.errorMessageEn}</div>
-                <div className="text-[11px] font-mono opacity-85" dir="ltr">
-                  Required env: VITE_CLOUDINARY_CLOUD_NAME, CLOUDINARY_CLOUD_NAME, CLOUDINARY_UPLOAD_PRESET=kadi-pos-upload, CLOUDINARY_FOLDER=kadi-pos
-                </div>
-              </div>
-            </div>
-          )}
-
-          {showCloudinaryPanel && (
-            <div className="px-4 pb-4 pt-2 border-t border-stone-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-5 space-y-1">
-                <label
-                  htmlFor="cloudinary-cloud-name-input"
-                  className="text-[11px] font-extrabold text-slate-700 dark:text-slate-300"
-                >
-                  Cloudinary Cloud Name
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    id="cloudinary-cloud-name-input"
-                    type="text"
-                    dir="ltr"
-                    placeholder="e.g. jrrehjj6"
-                    value={cloudinaryCloudNameDraft}
-                    onChange={(e) => setCloudinaryCloudNameDraft(e.target.value)}
-                    className="flex-1 px-3 py-2 rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-hidden focus:border-sky-600"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const clean = cloudinaryCloudNameDraft.trim();
-                      updateSettings({ cloudinaryCloudName: clean });
-                      showToast(
-                        isAr
-                          ? clean
-                            ? `تم حفظ Cloud Name: ${clean}`
-                            : 'تم مسح Cloud Name'
-                          : 'Saved Cloud Name'
-                      );
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold shrink-0 cursor-pointer"
-                  >
-                    {isAr ? 'حفظ' : 'Save'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="md:col-span-4 text-[11px] text-stone-600 dark:text-slate-400 space-y-0.5 font-mono" dir="ltr">
-                <div>
-                  Upload Preset: {cloudinaryEnvStatus.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET} (Unsigned)
-                </div>
-                <div>
-                  Folder: {cloudinaryEnvStatus.folder || DEFAULT_CLOUDINARY_FOLDER} · Max: 2MB (800×800)
-                </div>
-              </div>
-
-              <div className="md:col-span-3 text-[11px] text-stone-600 dark:text-slate-300">
-                {!cloudinaryEnvStatus.isReady
-                  ? isAr
-                    ? '❌ أضف المتغيرات في .env أو أدخل Cloud Name أعلاه'
-                    : '❌ Add env variables in .env or enter Cloud Name'
-                  : cloudinaryConfig?.configured
-                  ? isAr
-                    ? '✅ مفاتيح API السرية مفعّلة في الخادم (حذف القديم + رفع تلقائي)'
-                    : '✅ Server API Key & Secret active'
-                  : isAr
-                  ? `✅ وضع Unsigned Preset جاهز (${cloudinaryEnvStatus.uploadPreset})`
-                  : `✅ Unsigned Upload Preset ready (${cloudinaryEnvStatus.uploadPreset})`}
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Top New Section: "تعديل الموقع" (Edit Website Store Info & Photo) */}
+        {/* Top Section: "تعديل الموقع" (Official Website Store Info & Photo) */}
         <section className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
           <div className="px-4 sm:px-5 py-3.5 border-b border-stone-100 dark:border-slate-800 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -1702,7 +1577,7 @@ export const ScanPublishView: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>{isAr ? 'تعديل الموقع' : 'Edit Website'}</span>
+                  <span>{isAr ? 'تعديل الموقع الرسمي' : 'Edit Official Website'}</span>
                   {isWebsiteDraftDirty && (
                     <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
                       · {isAr ? 'تعديلات مازال ما تحفظاتش' : 'Unsaved changes'}
@@ -1711,8 +1586,8 @@ export const ScanPublishView: React.FC = () => {
                 </h2>
                 <p className="text-[11px] sm:text-xs text-stone-500 dark:text-slate-400 truncate">
                   {isAr
-                    ? 'بدّل صورة المحال والسمية والنمرة والعنوان والوصف وتبان مباشرة في الموقع.'
-                    : 'Customize your website store photo, name, phone, address, and description.'}
+                    ? 'بدّل صورة الموقع الرسمي والسمية والنمرة والعنوان والوصف وتبان الفوق مباشرة في الموقع.'
+                    : 'Customize your official website top banner photo, name, phone, address, and description.'}
                 </p>
               </div>
             </div>
@@ -1736,10 +1611,10 @@ export const ScanPublishView: React.FC = () => {
           {isEditWebsiteOpen && (
             <div className="p-4 sm:p-5 space-y-5">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
-                {/* 1. صورة الموقع + أزرار صورة من الهاتف / كاميرا مع معاينة مصغّرة داخل نفس الصفحة */}
+                {/* 1. صورة الموقع الرسمي + أزرار صورة من الهاتف / كاميرا مع معاينة مصغّرة داخل نفس الصفحة */}
                 <div className="md:col-span-4 space-y-2.5">
                   <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-300">
-                    {isAr ? '1. صورة الموقع' : '1. Website Photo'}
+                    {isAr ? '1. صورة الموقع الرسمي (تبان الفوق)' : '1. Official Website Photo'}
                   </label>
 
                   <div className="p-3 rounded-2xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-800/50 flex items-center gap-3.5">
@@ -1747,7 +1622,7 @@ export const ScanPublishView: React.FC = () => {
                       {draftWebsiteImage ? (
                         <img
                           src={draftWebsiteImage}
-                          alt={draftStoreName || (isAr ? 'صورة المحال' : 'Store Photo')}
+                          alt={draftStoreName || (isAr ? 'صورة الموقع الرسمي' : 'Store Photo')}
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
@@ -1780,10 +1655,10 @@ export const ScanPublishView: React.FC = () => {
                             : 'Compressing & saving...'
                           : draftWebsiteImage
                           ? isAr
-                            ? 'تبديل صورة الموقع:'
+                            ? 'تبديل صورة الموقع الرسمي:'
                             : 'Change website photo:'
                           : isAr
-                          ? 'اختار صورة للموقع:'
+                          ? 'اختار صورة للموقع الرسمي:'
                           : 'Choose website photo:'}
                       </p>
 
@@ -1963,6 +1838,131 @@ export const ScanPublishView: React.FC = () => {
                     : 'Save Changes'}
                 </span>
               </button>
+            </div>
+          )}
+        </section>
+
+        {/* Cloudinary Auto-Publish Cloud Bar */}
+        <section
+          className={`bg-white dark:bg-slate-900 border rounded-2xl overflow-hidden shadow-2xs ${
+            cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
+              ? 'border-rose-300 dark:border-rose-800'
+              : 'border-stone-200 dark:border-slate-800'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setShowCloudinaryPanel((v) => !v)}
+            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-stone-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Cloud
+                className={`w-4 h-4 shrink-0 ${
+                  cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-sky-600 dark:text-sky-400'
+                }`}
+              />
+              <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white truncate">
+                {isAr ? 'النشر التلقائي في Cloud (Cloudinary)' : 'Auto-Publish to Cloud (Cloudinary)'}
+              </span>
+              <span
+                className={`text-[11px] font-mono truncate ${
+                  cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
+                    ? 'text-rose-600 dark:text-rose-400 font-bold'
+                    : 'text-stone-500 dark:text-slate-400'
+                }`}
+              >
+                {effectiveCloudinaryCloudName
+                  ? `${effectiveCloudinaryCloudName} · ${cloudinaryEnvStatus.uploadPreset} · ${cloudinaryEnvStatus.folder}`
+                  : isAr
+                  ? '⚠️ إعدادات البيئة (.env) ناقصة'
+                  : '⚠️ Missing env config'}
+              </span>
+            </div>
+            {showCloudinaryPanel ? (
+              <ChevronUp className="w-4 h-4 text-stone-500 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-stone-500 shrink-0" />
+            )}
+          </button>
+
+          {cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady && (
+            <div
+              role="alert"
+              className="mx-4 mb-3 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 min-w-0 flex-1">
+                <div>{isAr ? cloudinaryEnvStatus.errorMessageAr : cloudinaryEnvStatus.errorMessageEn}</div>
+                <div className="text-[11px] font-mono opacity-85" dir="ltr">
+                  Required env: VITE_CLOUDINARY_CLOUD_NAME, CLOUDINARY_CLOUD_NAME, CLOUDINARY_UPLOAD_PRESET=kadi-pos-upload, CLOUDINARY_FOLDER=kadi-pos
+                </div>
+              </div>
+            </div>
+          )}
+
+          {showCloudinaryPanel && (
+            <div className="px-4 pb-4 pt-2 border-t border-stone-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-5 space-y-1">
+                <label
+                  htmlFor="cloudinary-cloud-name-input"
+                  className="text-[11px] font-extrabold text-slate-700 dark:text-slate-300"
+                >
+                  Cloudinary Cloud Name
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="cloudinary-cloud-name-input"
+                    type="text"
+                    dir="ltr"
+                    placeholder="e.g. jrrehjj6"
+                    value={cloudinaryCloudNameDraft}
+                    onChange={(e) => setCloudinaryCloudNameDraft(e.target.value)}
+                    className="flex-1 px-3 py-2 rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-hidden focus:border-sky-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = cloudinaryCloudNameDraft.trim();
+                      updateSettings({ cloudinaryCloudName: clean });
+                      showToast(
+                        isAr
+                          ? clean
+                            ? `تم حفظ Cloud Name: ${clean}`
+                            : 'تم مسح Cloud Name'
+                          : 'Saved Cloud Name'
+                      );
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold shrink-0 cursor-pointer"
+                  >
+                    {isAr ? 'حفظ' : 'Save'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="md:col-span-4 text-[11px] text-stone-600 dark:text-slate-400 space-y-0.5 font-mono" dir="ltr">
+                <div>
+                  Upload Preset: {cloudinaryEnvStatus.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET} (Unsigned)
+                </div>
+                <div>
+                  Folder: {cloudinaryEnvStatus.folder || DEFAULT_CLOUDINARY_FOLDER} · Max: 2MB (800×800)
+                </div>
+              </div>
+
+              <div className="md:col-span-3 text-[11px] text-stone-600 dark:text-slate-300">
+                {!cloudinaryEnvStatus.isReady
+                  ? isAr
+                    ? '❌ أضف المتغيرات في .env أو أدخل Cloud Name أعلاه'
+                    : '❌ Add env variables in .env or enter Cloud Name'
+                  : cloudinaryConfig?.configured
+                  ? isAr
+                    ? '✅ مفاتيح API السرية مفعّلة في الخادم (حذف القديم + رفع تلقائي)'
+                    : '✅ Server API Key & Secret active'
+                  : isAr
+                  ? `✅ وضع Unsigned Preset جاهز (${cloudinaryEnvStatus.uploadPreset})`
+                  : `✅ Unsigned Upload Preset ready (${cloudinaryEnvStatus.uploadPreset})`}
+              </div>
             </div>
           )}
         </section>

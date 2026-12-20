@@ -40,6 +40,7 @@ import {
 import { ProductImage } from './ProductImage';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
 import { matchesProductSearch } from '../utils/searchUtils';
+import { optimizeCloudinaryThumbnailUrl } from '../utils/productImages';
 
 type SortOrder = 'default' | 'price_asc' | 'price_desc';
 
@@ -574,6 +575,8 @@ export const WebsiteApp: React.FC = () => {
   const currency = catalog?.currency || 'د.م';
   const storeName = (catalog?.storeName || '').trim() || 'kadi pos';
   const storeImage = (catalog?.storeImage || '').trim();
+  const storeAvatarSrc = storeImage ? optimizeCloudinaryThumbnailUrl(storeImage, 160) : '';
+  const storeCoverSrc = storeImage ? optimizeCloudinaryThumbnailUrl(storeImage, 1200) : '';
   const storeDescription = (catalog?.storeDescription || '').trim();
   const storeAddress = (catalog?.storeAddress || '').trim();
   const storePhone = (catalog?.storePhone || '').trim();
@@ -658,9 +661,9 @@ export const WebsiteApp: React.FC = () => {
             href="#hero"
             className="flex items-center gap-2.5 text-lg sm:text-xl font-extrabold tracking-tight text-stone-900 dark:text-white whitespace-nowrap shrink-0"
           >
-            {storeImage && (
+            {storeAvatarSrc && (
               <img
-                src={storeImage}
+                src={storeAvatarSrc}
                 alt={storeName}
                 referrerPolicy="no-referrer"
                 className="w-8 h-8 rounded-lg object-cover border border-stone-200 dark:border-slate-700 shrink-0"
@@ -725,16 +728,41 @@ export const WebsiteApp: React.FC = () => {
       <main className="flex-1">
         {/* Hero Section */}
         <section id="hero" className="border-b border-stone-200 dark:border-slate-800">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-14">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
-              <div className="lg:col-span-6 flex flex-col justify-center gap-5">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-10 lg:pt-8 lg:pb-14">
+            {/* Dedicated Top Slot for Official Website Image (Cover / Storefront Banner) */}
+            <div className="relative w-full h-48 sm:h-64 md:h-72 lg:h-80 rounded-2xl overflow-hidden border border-stone-200 dark:border-slate-800 bg-stone-100 dark:bg-slate-900 mb-6 sm:mb-8 shadow-xs">
+              <img
+                src={storeCoverSrc || heroDisplayImg}
+                alt={`صورة ${storeName}`}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent flex items-end justify-between gap-4 p-4 sm:p-6">
+                <div className="text-white min-w-0">
+                  <p className="text-xs text-stone-200 mb-0.5 truncate">
+                    {storeAddress || 'عرض مباشر من قاعدة بيانات Supabase'}
+                  </p>
+                  <p className="text-base sm:text-xl font-extrabold truncate">
+                    {storeName}
+                  </p>
+                </div>
+                <div className="text-white/95 text-xs sm:text-sm font-bold bg-black/45 backdrop-blur-xs px-3 py-1.5 rounded-xl border border-white/15 shrink-0">
+                  {storeStats.totalProducts > 0
+                    ? `${storeStats.totalProducts} منتج معروض الآن`
+                    : 'منتجات محدثة مباشرة'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+              <div className="flex flex-col justify-center gap-4 max-w-2xl">
                 <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                   كتالوج المتجر المباشر · متزامن مع Supabase
                 </p>
-                <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-tight tracking-tight text-stone-900 dark:text-white [text-wrap:balance]">
+                <h1 className="text-2xl sm:text-4xl lg:text-5xl font-extrabold leading-tight tracking-tight text-stone-900 dark:text-white [text-wrap:balance]">
                   جميع منتجات {storeName} بالصور والأثمنة
                 </h1>
-                <p className="text-base text-stone-600 dark:text-slate-300 leading-relaxed max-w-xl">
+                <p className="text-sm sm:text-base text-stone-600 dark:text-slate-300 leading-relaxed max-w-xl">
                   {storeDescription ||
                     'تصفح المنتجات المعروضة مباشرة من المتجر، وتأكد من الثمن وخيارات العبار بالكيلو في الوقت الحقيقي قبل تأكيد طلبك.'}
                 </p>
@@ -758,57 +786,34 @@ export const WebsiteApp: React.FC = () => {
                     )}
                   </div>
                 )}
-
-                <div className="flex flex-wrap items-center gap-3 pt-2">
-                  <a
-                    href="#products"
-                    className="px-6 py-3 rounded-lg bg-stone-900 hover:bg-stone-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-950 text-sm font-bold transition-colors whitespace-nowrap shrink-0"
-                  >
-                    تصفح المنتجات
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => void handleRefreshCatalog()}
-                    disabled={refreshing}
-                    className="inline-flex items-center gap-2 px-5 py-3 rounded-lg border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-                  >
-                    <RefreshCw
-                      className={`w-4 h-4 shrink-0 ${refreshing ? 'animate-spin' : ''}`}
-                    />
-                    <span>{refreshing ? 'جاري التحديث...' : 'تحديث المنتجات'}</span>
-                  </button>
-                </div>
-
-                {publishNotice && (
-                  <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
-                    {publishNotice}
-                  </p>
-                )}
               </div>
 
-              <div className="lg:col-span-6">
-                <div className="relative h-64 sm:h-80 lg:h-full min-h-[280px] rounded-xl overflow-hidden border border-stone-200 dark:border-slate-800 bg-stone-100 dark:bg-slate-900">
-                  <img
-                    src={storeImage || heroDisplayImg}
-                    alt={`عرض منتجات ${storeName}`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <a
+                  href="#products"
+                  className="px-6 py-3 rounded-lg bg-stone-900 hover:bg-stone-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-950 text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                >
+                  تصفح المنتجات
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshCatalog()}
+                  disabled={refreshing}
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-lg border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 shrink-0 ${refreshing ? 'animate-spin' : ''}`}
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent flex items-end p-6">
-                    <div className="text-white">
-                      <p className="text-xs text-stone-200 mb-1">
-                        {storeAddress || 'عرض مباشر من قاعدة بيانات Supabase'}
-                      </p>
-                      <p className="text-lg font-bold">
-                        {storeStats.totalProducts > 0
-                          ? `${storeStats.totalProducts} منتج معروض الآن`
-                          : 'منتجات محدثة من التطبيق مباشرة'}
-                      </p>
-                    </div>
-                  </div>
-                </div>
+                  <span>{refreshing ? 'جاري التحديث...' : 'تحديث المنتجات'}</span>
+                </button>
               </div>
             </div>
+
+            {publishNotice && (
+              <p className="mt-3 text-sm font-medium text-emerald-700 dark:text-emerald-400">
+                {publishNotice}
+              </p>
+            )}
 
             {/* Clean full-width KPI strip below hero split */}
             <div className="mt-10 pt-8 border-t border-stone-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-6">
