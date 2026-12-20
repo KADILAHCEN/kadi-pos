@@ -14,6 +14,7 @@ export interface StorefrontProduct {
   barcode?: string;
   categoryId: string;
   categoryName?: string;
+  categoryNameFr?: string;
   categoryNameEn?: string;
   price: number;
   stock: number;
@@ -35,6 +36,7 @@ export interface StorefrontProduct {
 export interface StorefrontCategory {
   id: string;
   name: string;
+  nameFr?: string;
   nameEn?: string;
   color?: string;
 }

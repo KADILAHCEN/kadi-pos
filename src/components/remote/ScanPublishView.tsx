@@ -67,6 +67,7 @@ import {
   publishAllProductsInSupabase,
   pushStoreSettingsToSupabase
 } from '../../utils/supabaseSync';
+import { enrichProductWithCategoryNames } from '../../utils/categoryNames';
 
 const DEFAULT_BATCH_SLOT_COUNT = 30;
 const BATCH_SLOTS_STORAGE_KEY = 'kadi_pos_scan_publish_slots_v1';
@@ -1119,8 +1120,21 @@ export const ScanPublishView: React.FC = () => {
     if (isPublishingAll) return;
     setIsPublishingAll(true);
     try {
+      const localIds = products.map((p) => p.id).filter(Boolean);
+      const enrichedProducts = products.map((p) =>
+        enrichProductWithCategoryNames(p, categories)
+      );
+      let pushedLocalOk = true;
+      if (localIds.length > 0) {
+        const pushRes = await publishProductsToWeb(localIds, {
+          mode: 'merge',
+          productsOverride: enrichedProducts
+        });
+        pushedLocalOk = pushRes.cloudSynced;
+      }
+
       const res = await publishAllProductsInSupabase();
-      if (!res.success) {
+      if (!res.success && !pushedLocalOk) {
         playSound('error');
         showToast(
           isAr
@@ -1131,13 +1145,16 @@ export const ScanPublishView: React.FC = () => {
         return;
       }
 
+      if (localIds.length > 0) {
+        markPublishedLocally(localIds);
+      }
       const freshCount = await loadLivePublishedFromSupabase();
       void refreshPublishedCatalogFromWebsite();
       playSound('beep');
       showToast(
         isAr
-          ? `✅ تم نشر جميع المنتجات في الموقع (${freshCount ?? 0} منتوج)`
-          : `✅ Published all products (${freshCount ?? 0} live)`
+          ? `✅ تم نشر جميع المنتجات في الموقع (${freshCount ?? localIds.length} منتوج)`
+          : `✅ Published all products (${freshCount ?? localIds.length} live)`
       );
     } catch {
       playSound('error');

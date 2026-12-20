@@ -46,6 +46,11 @@ import {
   getProductGallerySlides,
   optimizeCloudinaryThumbnailUrl
 } from '../utils/productImages';
+import {
+  formatCategoryDisplayParts,
+  isCategoryIdPlaceholder,
+  resolveCategoryNames
+} from '../utils/categoryNames';
 
 type SortOrder = 'default' | 'price_asc' | 'price_desc';
 
@@ -301,31 +306,96 @@ export const WebsiteApp: React.FC = () => {
     }
   }, [requestedStoreId]);
 
-  const categoryNameMap = useMemo(() => {
-    const map = new Map<string, string>();
+  const resolvedCategoryMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { id: string; primary: string; secondary?: string; combined: string; searchText: string }
+    >();
+
+    const upsertCategory = (params: {
+      id: string;
+      name?: string | null;
+      nameFr?: string | null;
+      nameEn?: string | null;
+    }) => {
+      const cid = String(params.id || 'general').trim() || 'general';
+      const resolved = resolveCategoryNames({
+        categoryId: cid,
+        explicitName: params.name,
+        explicitNameFr: params.nameFr,
+        explicitNameEn: params.nameEn
+      });
+      const existing = map.get(cid);
+      const nextName =
+        existing &&
+        !isCategoryIdPlaceholder(existing.primary, cid) &&
+        isCategoryIdPlaceholder(resolved.categoryName, cid)
+          ? existing.primary
+          : resolved.categoryName;
+      const nextFr =
+        resolved.categoryNameFr && resolved.categoryNameFr.toLowerCase() !== nextName.toLowerCase()
+          ? resolved.categoryNameFr
+          : existing?.secondary;
+      const parts = formatCategoryDisplayParts({
+        categoryId: cid,
+        categoryName: nextName,
+        categoryNameFr: nextFr,
+        categoryNameEn: nextFr
+      });
+      const searchText = [parts.primary, parts.secondary, params.name, params.nameFr, params.nameEn]
+        .filter(Boolean)
+        .join(' ');
+      map.set(cid, {
+        id: cid,
+        primary: parts.primary,
+        ...(parts.secondary ? { secondary: parts.secondary } : {}),
+        combined: parts.combined,
+        searchText
+      });
+    };
+
     (catalog?.categories || []).forEach((c) => {
-      map.set(c.id, c.name);
+      upsertCategory({
+        id: c.id,
+        name: c.name,
+        nameFr: c.nameFr,
+        nameEn: c.nameEn
+      });
     });
+
     (catalog?.products || []).forEach((p) => {
-      if (p.categoryId && p.categoryName && !map.has(p.categoryId)) {
-        map.set(p.categoryId, p.categoryName);
-      }
+      if (!p?.categoryId) return;
+      upsertCategory({
+        id: p.categoryId,
+        name: p.categoryName,
+        nameFr: p.categoryNameFr,
+        nameEn: p.categoryNameEn
+      });
     });
+
     return map;
   }, [catalog]);
 
-  const categorySearchTextMap = useMemo(() => {
+  const displayCategories = useMemo(
+    () => Array.from(resolvedCategoryMap.values()),
+    [resolvedCategoryMap]
+  );
+
+  const categoryNameMap = useMemo(() => {
     const map = new Map<string, string>();
-    (catalog?.categories || []).forEach((c) => {
-      map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
-    });
-    (catalog?.products || []).forEach((p) => {
-      if (p.categoryId && !map.has(p.categoryId)) {
-        map.set(p.categoryId, `${p.categoryName ?? ''} ${p.categoryNameEn ?? ''}`.trim());
-      }
+    resolvedCategoryMap.forEach((val, key) => {
+      map.set(key, val.primary);
     });
     return map;
-  }, [catalog]);
+  }, [resolvedCategoryMap]);
+
+  const categorySearchTextMap = useMemo(() => {
+    const map = new Map<string, string>();
+    resolvedCategoryMap.forEach((val, key) => {
+      map.set(key, val.searchText);
+    });
+    return map;
+  }, [resolvedCategoryMap]);
 
   const filteredProducts = useMemo(() => {
     const list = (catalog?.products || []).filter((p) => p && p.price != null);
@@ -941,18 +1011,21 @@ export const WebsiteApp: React.FC = () => {
               >
                 الكل
               </button>
-              {(catalog?.categories || []).map((cat) => (
+              {displayCategories.map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
                   onClick={() => setSelectedCategoryId(cat.id)}
-                  className={`px-3.5 py-2 rounded-md text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-3.5 py-2 rounded-md text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                     selectedCategoryId === cat.id
                       ? 'bg-white dark:bg-slate-800 text-stone-900 dark:text-white shadow-xs'
                       : 'text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
                   }`}
                 >
-                  {cat.name}
+                  <span>{cat.primary}</span>
+                  {cat.secondary && (
+                    <span className="text-[11px] opacity-75 font-sans">· {cat.secondary}</span>
+                  )}
                 </button>
               ))}
             </div>
@@ -1039,7 +1112,15 @@ export const WebsiteApp: React.FC = () => {
             <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-8">
               {visibleProducts.map((product) => {
-                const categoryLabel = categoryNameMap.get(product.categoryId) || 'منتجات المتجر';
+                const resolvedCatInfo = resolvedCategoryMap.get(product.categoryId);
+                const categoryLabel =
+                  resolvedCatInfo?.combined ||
+                  formatCategoryDisplayParts({
+                    categoryId: product.categoryId,
+                    categoryName: product.categoryName || categoryNameMap.get(product.categoryId),
+                    categoryNameFr: product.categoryNameFr,
+                    categoryNameEn: product.categoryNameEn
+                  }).combined;
                 const inStock = product.stock > 0;
                 const weighted = isWeightedProduct(product);
                 const unitLabel = formatUnitLabel(product.unitType);
@@ -1237,7 +1318,14 @@ export const WebsiteApp: React.FC = () => {
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <p className="text-xs text-stone-500 dark:text-slate-400">
-                      {categoryNameMap.get(activeProduct.categoryId) || 'منتجات المتجر'}
+                      {resolvedCategoryMap.get(activeProduct.categoryId)?.combined ||
+                        formatCategoryDisplayParts({
+                          categoryId: activeProduct.categoryId,
+                          categoryName:
+                            activeProduct.categoryName || categoryNameMap.get(activeProduct.categoryId),
+                          categoryNameFr: activeProduct.categoryNameFr,
+                          categoryNameEn: activeProduct.categoryNameEn
+                        }).combined}
                     </p>
                     <button
                       type="button"

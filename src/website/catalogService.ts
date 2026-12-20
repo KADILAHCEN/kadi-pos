@@ -8,6 +8,11 @@ import {
   logMissingItemSearchToSupabase,
   pushSingleProductToSupabase
 } from '../utils/supabaseSync';
+import {
+  BUILTIN_CATEGORY_FALLBACKS,
+  isCategoryIdPlaceholder,
+  resolveCategoryNames
+} from '../utils/categoryNames';
 
 export const PUBLIC_CATALOG_STORE_ID = 'storefront';
 export const DEFAULT_PUBLIC_CATALOG_ID = 'storefront';
@@ -22,7 +27,7 @@ function buildCategoryLookupMap(): Map<string, StorefrontCategory> {
       map.set(c.id, {
         id: c.id,
         name: c.name,
-        ...(c.nameEn ? { nameEn: c.nameEn } : {}),
+        ...(c.nameEn ? { nameFr: c.nameEn, nameEn: c.nameEn } : {}),
         ...(c.color ? { color: c.color } : {})
       });
     }
@@ -35,10 +40,16 @@ function buildCategoryLookupMap(): Map<string, StorefrontCategory> {
         if (Array.isArray(parsed)) {
           for (const c of parsed) {
             if (c && typeof c.id === 'string' && c.id !== 'cat-all' && typeof c.name === 'string' && c.name.trim()) {
+              const nameFr =
+                typeof c.nameFr === 'string' && c.nameFr.trim()
+                  ? c.nameFr.trim()
+                  : typeof c.nameEn === 'string' && c.nameEn.trim()
+                  ? c.nameEn.trim()
+                  : undefined;
               map.set(c.id, {
                 id: c.id,
                 name: c.name.trim(),
-                ...(typeof c.nameEn === 'string' && c.nameEn.trim() ? { nameEn: c.nameEn.trim() } : {}),
+                ...(nameFr ? { nameFr, nameEn: nameFr } : {}),
                 ...(typeof c.color === 'string' && c.color.trim() ? { color: c.color.trim() } : {})
               });
             }
@@ -52,68 +63,43 @@ function buildCategoryLookupMap(): Map<string, StorefrontCategory> {
   return map;
 }
 
-const FALLBACK_CATEGORY_LABELS: Record<string, { name: string; nameEn: string; color?: string }> = {
-  general: { name: 'عام', nameEn: 'Général' },
-  'cat-1': { name: 'مواد غذائية عامة', nameEn: 'Alimentation Générale', color: '#059669' },
-  'cat-general': { name: 'عام', nameEn: 'Général' },
-  'cat-oils-grains': { name: 'زيوت ومواد دهنية', nameEn: 'Huiles & Matières Grasses', color: '#059669' },
-  'cat-tea-sugar': { name: 'شاي، سكر ومشروبات', nameEn: 'Thé, Sucre & Boissons', color: '#0284C7' },
-  'cat-flour-couscous': { name: 'دقيق، كسكس وبقوليات', nameEn: 'Farines, Couscous & Légumes Secs', color: '#D97706' },
-  'cat-dairy': { name: 'ألبان، أجبان ومشتقاتها', nameEn: 'Produits Laitiers & Fromages', color: '#3B82F6' },
-  'cat-canned': { name: 'معلبات، صلصات وتوابل', nameEn: 'Conserves, Sauces & Épices', color: '#DC2626' }
-};
-
 function resolveCategoryEntry(
   rawCategoryId: string | undefined,
   lookup: Map<string, StorefrontCategory>,
   explicitName?: string | null,
+  explicitNameFr?: string | null,
   explicitNameEn?: string | null
 ): StorefrontCategory {
   const cid = String(rawCategoryId || 'general').trim() || 'general';
-  const cleanExplicit = typeof explicitName === 'string' ? explicitName.trim() : '';
-  const cleanExplicitEn = typeof explicitNameEn === 'string' ? explicitNameEn.trim() : '';
   const known = lookup.get(cid);
+  const resolved = resolveCategoryNames({
+    categoryId: cid,
+    categories: known ? [known] : Array.from(lookup.values()),
+    explicitName,
+    explicitNameFr,
+    explicitNameEn
+  });
+  const builtin = BUILTIN_CATEGORY_FALLBACKS[cid.toLowerCase()];
 
-  if (known) {
-    return {
-      ...known,
-      name: cleanExplicit || known.name,
-      ...(cleanExplicitEn || known.nameEn ? { nameEn: cleanExplicitEn || known.nameEn } : {})
-    };
-  }
-
-  if (cleanExplicit && cleanExplicit !== cid) {
-    return {
-      id: cid,
-      name: cleanExplicit,
-      ...(cleanExplicitEn ? { nameEn: cleanExplicitEn } : {})
-    };
-  }
-
-  const fallback = FALLBACK_CATEGORY_LABELS[cid.toLowerCase()];
-  if (fallback) {
-    return {
-      id: cid,
-      name: fallback.name,
-      nameEn: fallback.nameEn,
-      ...(fallback.color ? { color: fallback.color } : {})
-    };
-  }
-
-  return { id: cid, name: cid };
+  return {
+    id: resolved.categoryId,
+    name: resolved.categoryName,
+    nameFr: resolved.categoryNameFr,
+    nameEn: resolved.categoryNameEn,
+    ...(known?.color || builtin?.color ? { color: known?.color || builtin?.color } : {})
+  };
 }
 
 export function resolveCategoryLabelFallback(
   categoryId: string | undefined,
-  categories: Array<{ id: string; name: string; nameEn?: string }>,
+  categories: Array<{ id: string; name: string; nameEn?: string; nameFr?: string }>,
   isAr = true
 ): string {
-  const cid = String(categoryId || 'general').trim() || 'general';
-  const matched = categories.find((c) => c.id === cid);
-  if (matched) return isAr ? matched.name : matched.nameEn || matched.name;
-  const fallback = FALLBACK_CATEGORY_LABELS[cid.toLowerCase()];
-  if (fallback) return isAr ? fallback.name : fallback.nameEn || fallback.name;
-  return cid;
+  const resolved = resolveCategoryNames({
+    categoryId,
+    categories
+  });
+  return isAr ? resolved.categoryName : resolved.categoryNameFr || resolved.categoryName;
 }
 
 export function isWeightedUnit(unit?: string): boolean {
@@ -206,12 +192,23 @@ export function docToStorefrontProduct(id: string, data: Record<string, any> | u
     .find((u) => typeof u === 'string' && u.trim())
     ?.trim() || '';
 
+  const rawCategoryId = String(safeData.categoryId || safeData.category_id || safeData.category || 'general').trim();
+  const resolvedCat = resolveCategoryNames({
+    categoryId: rawCategoryId,
+    explicitName: safeData.categoryName ?? safeData.category_name,
+    explicitNameFr: safeData.categoryNameFr ?? safeData.category_name_fr,
+    explicitNameEn: safeData.categoryNameEn ?? safeData.category_name_en
+  });
+
   return {
     id,
     name: String(safeData.name ?? '').trim(),
     ...(safeData.nameEn ? { nameEn: String(safeData.nameEn).trim() } : {}),
     ...(safeData.barcode ? { barcode: String(safeData.barcode).trim() } : {}),
-    categoryId: String(safeData.categoryId || safeData.category || 'general').trim(),
+    categoryId: resolvedCat.categoryId,
+    categoryName: resolvedCat.categoryName,
+    categoryNameFr: resolvedCat.categoryNameFr,
+    categoryNameEn: resolvedCat.categoryNameEn,
     price: safeData.price != null && Number.isFinite(Number(safeData.price)) ? Number(safeData.price) : 0,
     stock: safeData.stock != null && Number.isFinite(Number(safeData.stock)) ? Math.max(0, Number(safeData.stock)) : 0,
     unitType: safeData.unitType || safeData.unit || 'piece',
@@ -234,12 +231,21 @@ function posProductToStorefrontProduct(
     ?.trim() || '';
   const imgProduct = (p.imageProduct || p.image_2 || '').trim();
   const imgUsage = (p.imageUsage || p.image_3 || '').trim();
-  const extraProd = p as Product & { categoryName?: string; categoryNameEn?: string; category?: string };
+  const extraProd = p as Product & {
+    categoryName?: string;
+    categoryNameFr?: string;
+    categoryNameEn?: string;
+    category_name?: string;
+    category_name_fr?: string;
+    category_name_en?: string;
+    category?: string;
+  };
   const catEntry = resolveCategoryEntry(
     p.categoryId || extraProd.category,
     categoryLookup,
-    extraProd.categoryName,
-    extraProd.categoryNameEn
+    extraProd.categoryName ?? extraProd.category_name,
+    extraProd.categoryNameFr ?? extraProd.category_name_fr,
+    extraProd.categoryNameEn ?? extraProd.category_name_en
   );
 
   return {
@@ -249,6 +255,7 @@ function posProductToStorefrontProduct(
     ...(p.barcode ? { barcode: String(p.barcode).trim() } : {}),
     categoryId: catEntry.id,
     categoryName: catEntry.name,
+    ...(catEntry.nameFr ? { categoryNameFr: catEntry.nameFr } : {}),
     ...(catEntry.nameEn ? { categoryNameEn: catEntry.nameEn } : {}),
     price: Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
     stock: Number.isFinite(Number(p.stock)) ? Math.max(0, Number(p.stock)) : 0,
@@ -351,12 +358,29 @@ export async function fetchPublicStorefrontCatalog(
 
     const usedCategoriesMap = new Map<string, StorefrontCategory>();
     for (const prod of products) {
-      if (!usedCategoriesMap.has(prod.categoryId)) {
-        usedCategoriesMap.set(prod.categoryId, {
-          id: prod.categoryId,
-          name: prod.categoryName || prod.categoryId,
-          ...(prod.categoryNameEn ? { nameEn: prod.categoryNameEn } : {}),
-          ...(catLookup.get(prod.categoryId)?.color ? { color: catLookup.get(prod.categoryId)?.color } : {})
+      const resolvedCat = resolveCategoryEntry(
+        prod.categoryId,
+        catLookup,
+        prod.categoryName,
+        prod.categoryNameFr,
+        prod.categoryNameEn
+      );
+      const existingCat = usedCategoriesMap.get(resolvedCat.id);
+      if (!existingCat) {
+        usedCategoriesMap.set(resolvedCat.id, resolvedCat);
+      } else {
+        const betterName =
+          isCategoryIdPlaceholder(existingCat.name, existingCat.id) &&
+          !isCategoryIdPlaceholder(resolvedCat.name, resolvedCat.id)
+            ? resolvedCat.name
+            : existingCat.name;
+        const betterFr = existingCat.nameFr || resolvedCat.nameFr;
+        const betterEn = existingCat.nameEn || resolvedCat.nameEn;
+        usedCategoriesMap.set(resolvedCat.id, {
+          ...existingCat,
+          name: betterName,
+          ...(betterFr ? { nameFr: betterFr } : {}),
+          ...(betterEn ? { nameEn: betterEn } : {})
         });
       }
     }
@@ -490,7 +514,7 @@ export async function publishSingleProductToCatalog(params: {
     storeImage?: string;
     storeDescription?: string;
     currency?: string;
-    categories?: Array<{ id: string; name: string }>;
+    categories?: Array<{ id: string; name: string; nameEn?: string; nameFr?: string }>;
   };
   skipHeaderEnsure?: boolean;
 }): Promise<{ catalogId: string; product: StorefrontProduct; verified: boolean }> {
@@ -531,13 +555,33 @@ export async function publishSingleProductToCatalog(params: {
   const resolvedImgProduct = (p.imageProduct || p.image_2 || '').trim();
   const resolvedImgUsage = (p.imageUsage || p.image_3 || '').trim();
 
+  const catLookup = buildCategoryLookupMap();
+  const headerCategories = Array.isArray(params.catalogHeader?.categories)
+    ? params.catalogHeader.categories
+    : Array.from(catLookup.values());
+  const pExtra = p as Product & StorefrontProduct & {
+    category_name?: string;
+    category_name_fr?: string;
+    category_name_en?: string;
+  };
+  const resolvedCat = resolveCategoryNames({
+    categoryId: p.categoryId || 'general',
+    categories: headerCategories,
+    explicitName: pExtra.categoryName ?? pExtra.category_name,
+    explicitNameFr: pExtra.categoryNameFr ?? pExtra.category_name_fr,
+    explicitNameEn: pExtra.categoryNameEn ?? pExtra.category_name_en
+  });
+
   const posProductPayload: Product = {
     id: p.id,
     name: String(p.name || '').trim().slice(0, 160),
     nameEn: String(p.nameEn || p.name || '').trim().slice(0, 160),
     sku: (p as Product).sku || '',
     barcode: String(p.barcode || '').trim().slice(0, 80),
-    categoryId: String(p.categoryId || 'general').trim().slice(0, 128),
+    categoryId: resolvedCat.categoryId.slice(0, 128),
+    categoryName: resolvedCat.categoryName,
+    categoryNameFr: resolvedCat.categoryNameFr,
+    categoryNameEn: resolvedCat.categoryNameEn,
     price: Math.max(0, Number(p.price || 0)),
     costPrice: Math.max(0, Number((p as Product).costPrice || 0)),
     stock: Math.max(0, Number(p.stock || 0)),
@@ -566,6 +610,9 @@ export async function publishSingleProductToCatalog(params: {
     ...(posProductPayload.nameEn ? { nameEn: posProductPayload.nameEn } : {}),
     ...(posProductPayload.barcode ? { barcode: posProductPayload.barcode } : {}),
     categoryId: posProductPayload.categoryId,
+    categoryName: resolvedCat.categoryName,
+    categoryNameFr: resolvedCat.categoryNameFr,
+    categoryNameEn: resolvedCat.categoryNameEn,
     price: posProductPayload.price,
     stock: posProductPayload.stock,
     unitType: posProductPayload.unitType,

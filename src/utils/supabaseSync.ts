@@ -22,6 +22,7 @@ import {
   MAX_PRODUCT_IMAGE_DIM
 } from './imageUtils';
 import { resolveProductImageUrl } from './productImages';
+import { isCategoryIdPlaceholder, resolveCategoryNames } from './categoryNames';
 import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
 import {
   getCloudinaryEnvStatus,
@@ -254,6 +255,9 @@ export interface PendingProductSyncItem {
   cost: number;
   stock: number;
   category: string;
+  category_name?: string;
+  category_name_fr?: string;
+  category_name_en?: string;
   unit: UnitType;
   image_url: string | null;
   image_2?: string | null;
@@ -414,6 +418,27 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
     (v) => typeof v === 'string' && v.trim().length > 0
   );
   const categoryId = rawCategory ? String(rawCategory).trim() : 'general';
+  const rawCategoryName = [rawRow.category_name, rawRow.categoryName].find(
+    (v) => typeof v === 'string' && v.trim().length > 0 && !isCategoryIdPlaceholder(v, categoryId)
+  );
+  const categoryName = rawCategoryName ? String(rawCategoryName).trim() : undefined;
+  const rawCategoryNameFr = [
+    rawRow.category_name_fr,
+    rawRow.categoryNameFr,
+    rawRow.category_name_en,
+    rawRow.categoryNameEn
+  ].find(
+    (v) => typeof v === 'string' && v.trim().length > 0 && !isCategoryIdPlaceholder(v, categoryId)
+  );
+  const categoryNameFr = rawCategoryNameFr ? String(rawCategoryNameFr).trim() : undefined;
+  const rawCategoryNameEn = [
+    rawRow.category_name_en,
+    rawRow.categoryNameEn,
+    rawCategoryNameFr
+  ].find(
+    (v) => typeof v === 'string' && v.trim().length > 0 && !isCategoryIdPlaceholder(v, categoryId)
+  );
+  const categoryNameEn = rawCategoryNameEn ? String(rawCategoryNameEn).trim() : undefined;
   const unitType = normalizeUnitType(rawRow.unit_type ?? rawRow.unitType ?? rawRow.unit);
 
   const hasIsPublished = rawRow.is_published !== undefined && rawRow.is_published !== null;
@@ -458,6 +483,9 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
     sku: '',
     barcode,
     categoryId,
+    ...(categoryName ? { categoryName } : {}),
+    ...(categoryNameFr ? { categoryNameFr } : {}),
+    ...(categoryNameEn ? { categoryNameEn } : {}),
     price,
     costPrice,
     stock,
@@ -566,6 +594,34 @@ export function mapProductToSupabaseRow(
   }
   if (!disallowed.has('category') && product.categoryId) {
     row.category = product.categoryId;
+  }
+  const extraCatInput = product as Partial<Product> & {
+    category_name?: string;
+    category_name_fr?: string;
+    category_name_en?: string;
+  };
+  const resolvedCatNames = resolveCategoryNames({
+    categoryId: product.categoryId,
+    explicitName: product.categoryName ?? extraCatInput.category_name,
+    explicitNameFr: product.categoryNameFr ?? extraCatInput.category_name_fr,
+    explicitNameEn: product.categoryNameEn ?? extraCatInput.category_name_en
+  });
+  const hasExplicitArCat =
+    typeof (product.categoryName ?? extraCatInput.category_name) === 'string' &&
+    !isCategoryIdPlaceholder(product.categoryName ?? extraCatInput.category_name, product.categoryId);
+  const shouldWriteCatNames =
+    Boolean(resolvedCatNames.categoryName) &&
+    (hasExplicitArCat || resolvedCatNames.categoryName !== 'أخرى');
+  if (shouldWriteCatNames) {
+    if (!disallowed.has('category_name')) {
+      row.category_name = resolvedCatNames.categoryName;
+    }
+    if (!disallowed.has('category_name_fr')) {
+      row.category_name_fr = resolvedCatNames.categoryNameFr;
+    }
+    if (!disallowed.has('category_name_en')) {
+      row.category_name_en = resolvedCatNames.categoryNameEn;
+    }
   }
 
   if (!disallowed.has('unit_type') && product.unitType) {
@@ -807,8 +863,25 @@ export function mergeLocalAndSupabaseProducts(params: {
       const mergedImg3 =
         winnerImg3 || (localProdTs >= remProdTs ? localImg3 || remImg3 : remImg3 || localImg3);
 
+      const mergedCatName =
+        (!isCategoryIdPlaceholder(winner.categoryName, winner.categoryId) ? winner.categoryName : undefined) ||
+        (!isCategoryIdPlaceholder(localProd.categoryName, localProd.categoryId) ? localProd.categoryName : undefined) ||
+        (!isCategoryIdPlaceholder(remProd.categoryName, remProd.categoryId) ? remProd.categoryName : undefined);
+      const mergedCatFr =
+        (!isCategoryIdPlaceholder(winner.categoryNameFr, winner.categoryId) ? winner.categoryNameFr : undefined) ||
+        (!isCategoryIdPlaceholder(localProd.categoryNameFr, localProd.categoryId) ? localProd.categoryNameFr : undefined) ||
+        (!isCategoryIdPlaceholder(remProd.categoryNameFr, remProd.categoryId) ? remProd.categoryNameFr : undefined);
+      const mergedCatEn =
+        (!isCategoryIdPlaceholder(winner.categoryNameEn, winner.categoryId) ? winner.categoryNameEn : undefined) ||
+        (!isCategoryIdPlaceholder(localProd.categoryNameEn, localProd.categoryId) ? localProd.categoryNameEn : undefined) ||
+        (!isCategoryIdPlaceholder(remProd.categoryNameEn, remProd.categoryId) ? remProd.categoryNameEn : undefined) ||
+        mergedCatFr;
+
       const mergedItem: Product = {
         ...winner,
+        ...(mergedCatName ? { categoryName: mergedCatName } : {}),
+        ...(mergedCatFr ? { categoryNameFr: mergedCatFr } : {}),
+        ...(mergedCatEn ? { categoryNameEn: mergedCatEn } : {}),
         ...(mergedImg ? { image: mergedImg } : {}),
         ...(isHttpImageUrl(mergedImg) ? { imageUrl: mergedImg, image_url: mergedImg } : {}),
         ...(mergedImg2 ? { imageProduct: mergedImg2, image_2: mergedImg2 } : {}),
@@ -824,8 +897,16 @@ export function mergeLocalAndSupabaseProducts(params: {
           remProd.image !== mergedImg) ||
         (Boolean(mergedImg2) && isHttpImageUrl(mergedImg2) && remImg2 !== mergedImg2) ||
         (Boolean(mergedImg3) && isHttpImageUrl(mergedImg3) && remImg3 !== mergedImg3);
+      const remoteNeedsCategoryUpgrade =
+        (Boolean(mergedCatName) && remProd.categoryName !== mergedCatName) ||
+        (Boolean(mergedCatFr) && remProd.categoryNameFr !== mergedCatFr);
       const remoteNeedsPublishFlag = winnerIsPublished !== remIsPublished;
-      if (localProdTs > remProdTs || remoteNeedsImageUpgrade || remoteNeedsPublishFlag) {
+      if (
+        localProdTs > remProdTs ||
+        remoteNeedsImageUpgrade ||
+        remoteNeedsCategoryUpgrade ||
+        remoteNeedsPublishFlag
+      ) {
         productsToPush.push(mergedItem);
       }
     }
@@ -1342,6 +1423,16 @@ export async function saveProductEditDirectToSupabase(params: {
 
   const resolvedLocalImg2 = resolveProductImageUrl(prod.imageProduct ?? prod.image_2) || null;
   const resolvedLocalImg3 = resolveProductImageUrl(prod.imageUsage ?? prod.image_3) || null;
+  const resolvedCatNames = resolveCategoryNames({
+    categoryId: prod.categoryId,
+    explicitName: prod.categoryName,
+    explicitNameFr: prod.categoryNameFr,
+    explicitNameEn: prod.categoryNameEn
+  });
+  const hasUsableCatName =
+    Boolean(resolvedCatNames.categoryName) &&
+    ((typeof prod.categoryName === 'string' && !isCategoryIdPlaceholder(prod.categoryName, prod.categoryId)) ||
+      resolvedCatNames.categoryName !== 'أخرى');
 
   const buildPendingEntry = (imgUrl: string | null): PendingProductSyncItem => ({
     id: prod.id,
@@ -1351,6 +1442,13 @@ export async function saveProductEditDirectToSupabase(params: {
     cost: cleanCost,
     stock: cleanStock,
     category: prod.categoryId || 'general',
+    ...(hasUsableCatName
+      ? {
+          category_name: resolvedCatNames.categoryName,
+          category_name_fr: resolvedCatNames.categoryNameFr,
+          category_name_en: resolvedCatNames.categoryNameEn
+        }
+      : {}),
     unit: prod.unitType || 'piece',
     image_url: imgUrl,
     image_2: resolvedLocalImg2,
@@ -1367,6 +1465,13 @@ export async function saveProductEditDirectToSupabase(params: {
       costPrice: cleanCost,
       stock: cleanStock,
       categoryId: prod.categoryId,
+      ...(hasUsableCatName
+        ? {
+            categoryName: resolvedCatNames.categoryName,
+            categoryNameFr: resolvedCatNames.categoryNameFr,
+            categoryNameEn: resolvedCatNames.categoryNameEn
+          }
+        : {}),
       unitType: prod.unitType,
       barcode: String(prod.barcode || '').trim(),
       expiryDate: cleanExpiry,
@@ -1388,6 +1493,13 @@ export async function saveProductEditDirectToSupabase(params: {
     img3Str: string | null = resolvedLocalImg3
   ): Product => ({
     ...prod,
+    ...(hasUsableCatName
+      ? {
+          categoryName: resolvedCatNames.categoryName,
+          categoryNameFr: resolvedCatNames.categoryNameFr,
+          categoryNameEn: resolvedCatNames.categoryNameEn
+        }
+      : {}),
     price: cleanPrice,
     costPrice: cleanCost,
     stock: cleanStock,
@@ -1477,6 +1589,15 @@ export async function saveProductEditDirectToSupabase(params: {
       cost: cleanCost,
       stock: cleanStock,
       category: prod.categoryId || null,
+      ...(hasUsableCatName && !cachedFlavor.disallowedCols.has('category_name')
+        ? { category_name: resolvedCatNames.categoryName }
+        : {}),
+      ...(hasUsableCatName && !cachedFlavor.disallowedCols.has('category_name_fr')
+        ? { category_name_fr: resolvedCatNames.categoryNameFr }
+        : {}),
+      ...(hasUsableCatName && !cachedFlavor.disallowedCols.has('category_name_en')
+        ? { category_name_en: resolvedCatNames.categoryNameEn }
+        : {}),
       unit: prod.unitType || 'piece',
       image_url: finalImageUrl,
       ...( !cachedFlavor.disallowedCols.has('image_2') ? { image_2: finalImage2 } : {} ),
@@ -1490,7 +1611,7 @@ export async function saveProductEditDirectToSupabase(params: {
     let lastErrorMessage = '';
     let expiryColumnSupported = true;
 
-    for (let attempt = 0; attempt < 8; attempt++) {
+    for (let attempt = 0; attempt < 12; attempt++) {
       const { data, error } = await client
         .from(SUPABASE_DIRECT_PRODUCTS_TABLE)
         .update(workingPayload)
@@ -1527,7 +1648,13 @@ export async function saveProductEditDirectToSupabase(params: {
         if (missingCol === 'expiry_date') {
           expiryColumnSupported = false;
         }
-        if (missingCol === 'image_2' || missingCol === 'image_3') {
+        if (
+          missingCol === 'image_2' ||
+          missingCol === 'image_3' ||
+          missingCol === 'category_name' ||
+          missingCol === 'category_name_fr' ||
+          missingCol === 'category_name_en'
+        ) {
           cachedFlavor.disallowedCols.add(missingCol);
         }
         delete workingPayload[missingCol];
@@ -1763,6 +1890,15 @@ export async function flushPendingSyncQueue(
         costPrice: item.cost,
         stock: item.stock,
         categoryId: item.category || base?.categoryId || 'general',
+        ...(item.category_name || base?.categoryName
+          ? { categoryName: item.category_name || base?.categoryName }
+          : {}),
+        ...(item.category_name_fr || base?.categoryNameFr
+          ? { categoryNameFr: item.category_name_fr || base?.categoryNameFr }
+          : {}),
+        ...(item.category_name_en || base?.categoryNameEn
+          ? { categoryNameEn: item.category_name_en || base?.categoryNameEn }
+          : {}),
         unitType: item.unit || base?.unitType || 'piece',
         expiryDate: item.expiry_date ?? '',
         expiry_date: item.expiry_date ?? '',

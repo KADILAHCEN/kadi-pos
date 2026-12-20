@@ -786,6 +786,16 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
         sku: String(prod.sku ?? '').trim().slice(0, 80),
         barcode: String(prod.barcode ?? '').trim().slice(0, 80),
         category_id: String(prod.categoryId ?? 'cat-1').trim().slice(0, 128),
+        ...(typeof prod.categoryName === 'string' && prod.categoryName.trim()
+          ? { category_name: prod.categoryName.trim().slice(0, 160) }
+          : {}),
+        ...(typeof (prod.categoryNameFr ?? prod.categoryNameEn) === 'string' &&
+        String(prod.categoryNameFr ?? prod.categoryNameEn).trim()
+          ? {
+              category_name_fr: String(prod.categoryNameFr ?? prod.categoryNameEn).trim().slice(0, 160),
+              category_name_en: String(prod.categoryNameEn ?? prod.categoryNameFr).trim().slice(0, 160)
+            }
+          : {}),
         price: Math.max(0, Number(prod.price) || 0),
         cost_price: Math.max(0, Number(prod.costPrice) || 0),
         stock: Math.max(0, Number(prod.stock) || 0),

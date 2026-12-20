@@ -190,6 +190,9 @@ service cloud.firestore {
           'sku',
           'barcode',
           'categoryId',
+          'categoryName',
+          'categoryNameFr',
+          'categoryNameEn',
           'price',
           'costPrice',
           'stock',
@@ -233,6 +236,9 @@ service cloud.firestore {
         && data.categoryId is string
         && data.categoryId.size() > 0
         && data.categoryId.size() <= 128
+        && (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 160))
+        && (!('categoryNameFr' in data) || (data.categoryNameFr is string && data.categoryNameFr.size() <= 160))
+        && (!('categoryNameEn' in data) || (data.categoryNameEn is string && data.categoryNameEn.size() <= 160))
         && data.price is number
         && data.price >= 0
         && data.costPrice is number
@@ -290,6 +296,9 @@ service cloud.firestore {
           'nameEn',
           'barcode',
           'categoryId',
+          'categoryName',
+          'categoryNameFr',
+          'categoryNameEn',
           'price',
           'stock',
           'unitType',
@@ -317,6 +326,9 @@ service cloud.firestore {
         && data.categoryId is string
         && data.categoryId.size() > 0
         && data.categoryId.size() <= 128
+        && (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 160))
+        && (!('categoryNameFr' in data) || (data.categoryNameFr is string && data.categoryNameFr.size() <= 160))
+        && (!('categoryNameEn' in data) || (data.categoryNameEn is string && data.categoryNameEn.size() <= 160))
         && data.price is number
         && data.price >= 0
         && data.stock is number
@@ -540,6 +552,9 @@ service cloud.firestore {
         && incoming().diff(existing()).addedKeys().hasOnly([
           'nameEn',
           'barcode',
+          'categoryName',
+          'categoryNameFr',
+          'categoryNameEn',
           'imageBase64',
           'imageUrl',
           'image_url',
@@ -556,6 +571,9 @@ service cloud.firestore {
           'nameEn',
           'barcode',
           'categoryId',
+          'categoryName',
+          'categoryNameFr',
+          'categoryNameEn',
           'price',
           'stock',
           'unitType',
@@ -746,6 +764,9 @@ service cloud.firestore {
             'sku',
             'barcode',
             'categoryId',
+            'categoryName',
+            'categoryNameFr',
+            'categoryNameEn',
             'price',
             'costPrice',
             'stock',
@@ -894,6 +915,9 @@ service cloud.firestore {
           'nameEn',
           'barcode',
           'categoryId',
+          'categoryName',
+          'categoryNameFr',
+          'categoryNameEn',
           'price',
           'stock',
           'unitType',
@@ -920,6 +944,9 @@ service cloud.firestore {
         && data.categoryId is string
         && data.categoryId.size() > 0
         && data.categoryId.size() <= 128
+        && (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 160))
+        && (!('categoryNameFr' in data) || (data.categoryNameFr is string && data.categoryNameFr.size() <= 160))
+        && (!('categoryNameEn' in data) || (data.categoryNameEn is string && data.categoryNameEn.size() <= 160))
         && data.price is number
         && data.price >= 0
         && data.stock is number
@@ -1085,6 +1112,9 @@ service cloud.firestore {
             'nameEn',
             'barcode',
             'categoryId',
+            'categoryName',
+            'categoryNameFr',
+            'categoryNameEn',
             'price',
             'stock',
             'unitType',
@@ -1107,6 +1137,9 @@ service cloud.firestore {
             'nameEn',
             'barcode',
             'categoryId',
+            'categoryName',
+            'categoryNameFr',
+            'categoryNameEn',
             'price',
             'stock',
             'unitType',

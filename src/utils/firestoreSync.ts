@@ -2331,6 +2331,9 @@ export function buildProductPlainFields(
   const safeName = safeStr(product.name, 200) || safeStr(product.nameEn, 200) || 'منتج';
   const safeNameEn = safeStr(product.nameEn, 200) || safeName;
   const safeCategoryId = safeStr(product.categoryId, 128) || 'cat-oils-grains';
+  const safeCategoryName = safeStr(product.categoryName, 160);
+  const safeCategoryNameFr = safeStr(product.categoryNameFr ?? product.categoryNameEn, 160);
+  const safeCategoryNameEn = safeStr(product.categoryNameEn ?? product.categoryNameFr, 160);
   const safeUnitType = VALID_UNIT_TYPES.has(product.unitType) ? product.unitType : 'piece';
 
   // Store compressed Base64 (< 300KB) in imageBase64, and optional HTTPS URL in imageUrl/image (no Firebase Storage)
@@ -2402,6 +2405,9 @@ export function buildProductPlainFields(
     sku: safeStr(product.sku, 80),
     barcode: safeStr(product.barcode, 80),
     categoryId: safeCategoryId,
+    ...(safeCategoryName ? { categoryName: safeCategoryName } : {}),
+    ...(safeCategoryNameFr ? { categoryNameFr: safeCategoryNameFr } : {}),
+    ...(safeCategoryNameEn ? { categoryNameEn: safeCategoryNameEn } : {}),
     price: safeNum(product.price, 0),
     costPrice: safeNum(product.costPrice, 0),
     stock: safeNum(product.stock, 0),
@@ -2481,6 +2487,17 @@ function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): 
     barcode: typeof raw.barcode === 'string' ? raw.barcode : '',
     categoryId:
       typeof raw.categoryId === 'string' && raw.categoryId ? raw.categoryId : 'cat-oils-grains',
+    ...(typeof raw.categoryName === 'string' && raw.categoryName.trim()
+      ? { categoryName: raw.categoryName.trim() }
+      : {}),
+    ...(typeof (raw.categoryNameFr ?? raw.categoryNameEn) === 'string' &&
+    String(raw.categoryNameFr ?? raw.categoryNameEn).trim()
+      ? { categoryNameFr: String(raw.categoryNameFr ?? raw.categoryNameEn).trim() }
+      : {}),
+    ...(typeof (raw.categoryNameEn ?? raw.categoryNameFr) === 'string' &&
+    String(raw.categoryNameEn ?? raw.categoryNameFr).trim()
+      ? { categoryNameEn: String(raw.categoryNameEn ?? raw.categoryNameFr).trim() }
+      : {}),
     price: Math.max(0, Number(raw.price) || 0),
     costPrice: Math.max(0, Number(raw.costPrice) || 0),
     stock: Math.max(0, Number(raw.stock) || 0),

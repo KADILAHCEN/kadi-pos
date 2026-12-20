@@ -25,9 +25,12 @@ import {
 } from '../../utils/webPublishSync';
 import { StorefrontCatalog } from '../../website/types';
 import {
-  formatUnitLabel as formatSharedUnitLabel,
-  resolveCategoryLabelFallback
+  formatUnitLabel as formatSharedUnitLabel
 } from '../../website/catalogService';
+import {
+  formatCategoryDisplayParts,
+  resolveCategoryNames
+} from '../../utils/categoryNames';
 import { playSound } from '../../utils/audio';
 import { matchesProductSearch } from '../../utils/searchUtils';
 import {
@@ -105,6 +108,9 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     barcode?: string;
     unitType?: string;
     categoryId?: string;
+    categoryName?: string;
+    categoryNameFr?: string;
+    categoryNameEn?: string;
     expiryDate?: string;
     expiry_date?: string;
   } | null>(null);
@@ -133,28 +139,49 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       }
 
       const st = settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
+      const catMetaMap = new Map<string, { id: string; name: string; nameFr?: string; nameEn?: string }>();
       const publishedOnly = prodRes.products
         .filter((p) => p && p.price != null)
-        .map((p) => ({
-          id: p.id,
-          name: p.name ?? '',
-          nameEn: p.nameEn,
-          barcode: p.barcode,
-          categoryId: p.categoryId || 'general',
-          price: Number(p.price ?? 0),
-          stock: Number(p.stock ?? 0),
-          unitType: p.unitType || 'piece',
-          published: true,
-          image: p.image_url || p.imageUrl || p.image,
-          imageUrl: p.image_url || p.imageUrl,
-          image_url: p.image_url || p.imageUrl,
-          imageProduct: p.imageProduct || p.image_2,
-          image_2: p.image_2 || p.imageProduct,
-          imageUsage: p.imageUsage || p.image_3,
-          image_3: p.image_3 || p.imageUsage,
-          expiryDate: p.expiryDate || p.expiry_date,
-          expiry_date: p.expiry_date || p.expiryDate
-        }));
+        .map((p) => {
+          const resolvedCat = resolveCategoryNames({
+            categoryId: p.categoryId || 'general',
+            categories,
+            explicitName: p.categoryName,
+            explicitNameFr: p.categoryNameFr,
+            explicitNameEn: p.categoryNameEn
+          });
+          if (!catMetaMap.has(resolvedCat.categoryId)) {
+            catMetaMap.set(resolvedCat.categoryId, {
+              id: resolvedCat.categoryId,
+              name: resolvedCat.categoryName,
+              nameFr: resolvedCat.categoryNameFr,
+              nameEn: resolvedCat.categoryNameEn
+            });
+          }
+          return {
+            id: p.id,
+            name: p.name ?? '',
+            nameEn: p.nameEn,
+            barcode: p.barcode,
+            categoryId: resolvedCat.categoryId,
+            categoryName: resolvedCat.categoryName,
+            categoryNameFr: resolvedCat.categoryNameFr,
+            categoryNameEn: resolvedCat.categoryNameEn,
+            price: Number(p.price ?? 0),
+            stock: Number(p.stock ?? 0),
+            unitType: p.unitType || 'piece',
+            published: true,
+            image: p.image_url || p.imageUrl || p.image,
+            imageUrl: p.image_url || p.imageUrl,
+            image_url: p.image_url || p.imageUrl,
+            imageProduct: p.imageProduct || p.image_2,
+            image_2: p.image_2 || p.imageProduct,
+            imageUsage: p.imageUsage || p.image_3,
+            image_3: p.image_3 || p.imageUsage,
+            expiryDate: p.expiryDate || p.expiry_date,
+            expiry_date: p.expiry_date || p.expiryDate
+          };
+        });
 
       return {
         catalog: {
@@ -165,7 +192,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
           storeImage: st?.cover_image_url || st?.logo_url || settings.websiteImage || settings.storeLogo || '',
           storeDescription: settings.storeDescription || '',
           currency: 'د.م',
-          categories: [],
+          categories: Array.from(catMetaMap.values()),
           products: publishedOnly,
           sourceDocId: 'supabase:kadi_products',
           sourceLastUpdated: Date.now(),
@@ -177,26 +204,47 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     const res = await fetchProductsFromSupabase();
     if (!res.success) return { catalog: null, error: res.error };
     const localProfile = loadStoreProfileFromLocalStorage();
+    const catMetaMap = new Map<string, { id: string; name: string; nameFr?: string; nameEn?: string }>();
     const publishedOnly = res.products
       .filter((p) => p && p.price != null && Boolean(p.is_published ?? p.published))
-      .map((p) => ({
-        id: p.id,
-        name: p.name ?? '',
-        nameEn: p.nameEn,
-        barcode: p.barcode,
-        categoryId: p.categoryId || 'general',
-        price: Number(p.price ?? 0),
-        stock: Number(p.stock ?? 0),
-        unitType: p.unitType || 'piece',
-        published: true,
-        image: p.image_url || p.imageUrl || p.image,
-        imageUrl: p.image_url || p.imageUrl,
-        image_url: p.image_url || p.imageUrl,
-        imageProduct: p.imageProduct || p.image_2,
-        image_2: p.image_2 || p.imageProduct,
-        imageUsage: p.imageUsage || p.image_3,
-        image_3: p.image_3 || p.imageUsage
-      }));
+      .map((p) => {
+        const resolvedCat = resolveCategoryNames({
+          categoryId: p.categoryId || 'general',
+          categories,
+          explicitName: p.categoryName,
+          explicitNameFr: p.categoryNameFr,
+          explicitNameEn: p.categoryNameEn
+        });
+        if (!catMetaMap.has(resolvedCat.categoryId)) {
+          catMetaMap.set(resolvedCat.categoryId, {
+            id: resolvedCat.categoryId,
+            name: resolvedCat.categoryName,
+            nameFr: resolvedCat.categoryNameFr,
+            nameEn: resolvedCat.categoryNameEn
+          });
+        }
+        return {
+          id: p.id,
+          name: p.name ?? '',
+          nameEn: p.nameEn,
+          barcode: p.barcode,
+          categoryId: resolvedCat.categoryId,
+          categoryName: resolvedCat.categoryName,
+          categoryNameFr: resolvedCat.categoryNameFr,
+          categoryNameEn: resolvedCat.categoryNameEn,
+          price: Number(p.price ?? 0),
+          stock: Number(p.stock ?? 0),
+          unitType: p.unitType || 'piece',
+          published: true,
+          image: p.image_url || p.imageUrl || p.image,
+          imageUrl: p.image_url || p.imageUrl,
+          image_url: p.image_url || p.imageUrl,
+          imageProduct: p.imageProduct || p.image_2,
+          image_2: p.image_2 || p.imageProduct,
+          imageUsage: p.imageUsage || p.image_3,
+          image_3: p.image_3 || p.imageUsage
+        };
+      });
 
     return {
       catalog: {
@@ -207,7 +255,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
         storeImage: localProfile.storeImage || settings.websiteImage || settings.storeLogo || '',
         storeDescription: localProfile.storeDescription || settings.storeDescription || '',
         currency: localProfile.currency || ctxCurrency || 'د.م',
-        categories: [],
+        categories: Array.from(catMetaMap.values()),
         products: publishedOnly,
         sourceDocId: 'supabase:kadi_products',
         sourceLastUpdated: Date.now(),
@@ -332,6 +380,9 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
             barcode: p.barcode,
             unitType: p.unitType,
             categoryId: p.categoryId,
+            categoryName: p.categoryName,
+            categoryNameFr: p.categoryNameFr,
+            categoryNameEn: p.categoryNameEn,
             expiryDate: extra.expiryDate || extra.expiry_date,
             expiry_date: extra.expiry_date || extra.expiryDate
           };
@@ -433,38 +484,88 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     for (const c of categories) {
       map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
     }
+    for (const c of liveCloudCatalog?.categories || []) {
+      const prev = map.get(c.id) || '';
+      map.set(c.id, `${prev} ${c.name ?? ''} ${c.nameFr ?? ''} ${c.nameEn ?? ''}`.trim());
+    }
+    for (const p of catalogProducts) {
+      const cid = 'categoryId' in p ? String(p.categoryId || '').trim() : '';
+      if (!cid) continue;
+      const pName = 'categoryName' in p ? String((p as { categoryName?: string }).categoryName || '') : '';
+      const pFr = 'categoryNameFr' in p ? String((p as { categoryNameFr?: string }).categoryNameFr || '') : '';
+      const pEn = 'categoryNameEn' in p ? String((p as { categoryNameEn?: string }).categoryNameEn || '') : '';
+      if (pName || pFr || pEn) {
+        const prev = map.get(cid) || '';
+        map.set(cid, `${prev} ${pName} ${pFr} ${pEn}`.trim());
+      }
+    }
     return map;
-  }, [categories]);
+  }, [categories, liveCloudCatalog, catalogProducts]);
 
-  const previewCategoryChips = useMemo(() => {
-    if (!isPreview) return [];
+  const categoryFilterChips = useMemo(() => {
     const seen = new Set<string>();
-    const chips: Array<{ id: string; label: string }> = [
-      { id: 'cat-all', label: isAr ? 'الكل' : 'All' }
+    const chips: Array<{ id: string; primary: string; secondary?: string }> = [
+      { id: 'cat-all', primary: isAr ? 'الكل' : 'All' }
     ];
     for (const p of catalogProducts) {
       const cid = ('categoryId' in p ? String(p.categoryId || '').trim() : '') || 'general';
-      if (!cid || seen.has(cid)) continue;
+      if (!cid || cid === 'cat-all' || seen.has(cid)) continue;
       seen.add(cid);
-      const matched = categories.find((c) => c.id === cid);
-      const label = matched
-        ? isAr
-          ? matched.name
-          : matched.nameEn || matched.name
-        : cid === 'general'
-        ? isAr
-          ? 'عام'
-          : 'General'
-        : cid;
-      chips.push({ id: cid, label });
+      const pExtra = p as {
+        categoryName?: string;
+        categoryNameFr?: string;
+        categoryNameEn?: string;
+      };
+      const cloudCat = (liveCloudCatalog?.categories || []).find((c) => c.id === cid);
+      const localCat = categories.find((c) => c.id === cid);
+      const resolved = resolveCategoryNames({
+        categoryId: cid,
+        categories: [...(localCat ? [localCat] : []), ...(cloudCat ? [cloudCat] : [])],
+        explicitName: pExtra.categoryName || cloudCat?.name,
+        explicitNameFr: pExtra.categoryNameFr || cloudCat?.nameFr,
+        explicitNameEn: pExtra.categoryNameEn || cloudCat?.nameEn
+      });
+      const parts = formatCategoryDisplayParts({
+        categoryId: cid,
+        categoryName: resolved.categoryName,
+        categoryNameFr: resolved.categoryNameFr,
+        categoryNameEn: resolved.categoryNameEn
+      });
+      chips.push({
+        id: cid,
+        primary: isAr ? parts.primary : parts.secondary || parts.primary,
+        ...(isAr && parts.secondary ? { secondary: parts.secondary } : {})
+      });
     }
     return chips;
-  }, [isPreview, catalogProducts, categories, isAr]);
+  }, [catalogProducts, categories, liveCloudCatalog, isAr]);
 
   const formatUnitLabel = (unitType?: string) => formatSharedUnitLabel(unitType, isAr);
 
-  const resolveCategoryLabel = (categoryId?: string) =>
-    resolveCategoryLabelFallback(categoryId, categories, isAr);
+  const resolveCategoryLabel = (prod?: {
+    categoryId?: string;
+    categoryName?: string;
+    categoryNameFr?: string;
+    categoryNameEn?: string;
+  }) => {
+    const cid = prod?.categoryId || 'general';
+    const cloudCat = (liveCloudCatalog?.categories || []).find((c) => c.id === cid);
+    const localCat = categories.find((c) => c.id === cid);
+    const resolved = resolveCategoryNames({
+      categoryId: cid,
+      categories: [...(localCat ? [localCat] : []), ...(cloudCat ? [cloudCat] : [])],
+      explicitName: prod?.categoryName || cloudCat?.name,
+      explicitNameFr: prod?.categoryNameFr || cloudCat?.nameFr,
+      explicitNameEn: prod?.categoryNameEn || cloudCat?.nameEn
+    });
+    const parts = formatCategoryDisplayParts({
+      categoryId: cid,
+      categoryName: resolved.categoryName,
+      categoryNameFr: resolved.categoryNameFr,
+      categoryNameEn: resolved.categoryNameEn
+    });
+    return isAr ? parts.combined : parts.secondary || parts.primary;
+  };
 
   const filteredProducts = useMemo(() => {
     const q = searchTerm.trim();
@@ -475,6 +576,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
         const extraCat = [
           categoryNameById.get(catId),
           'categoryName' in p ? (p as { categoryName?: string }).categoryName : '',
+          'categoryNameFr' in p ? (p as { categoryNameFr?: string }).categoryNameFr : '',
           'categoryNameEn' in p ? (p as { categoryNameEn?: string }).categoryNameEn : '',
           catId
         ]
@@ -822,43 +924,26 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
               />
             </div>
 
-            {isPreview && previewCategoryChips.length > 1 ? (
+            {categoryFilterChips.length > 1 && (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                {previewCategoryChips.map((chip) => (
+                {categoryFilterChips.map((chip) => (
                   <button
                     key={chip.id}
                     type="button"
                     onClick={() => setSelectedCatId(chip.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1 ${
                       selectedCatId === chip.id
                         ? 'bg-emerald-600 text-white'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                     }`}
                   >
-                    {chip.label}
+                    <span>{chip.primary}</span>
+                    {chip.secondary && (
+                      <span className="text-[10px] opacity-80 font-sans">· {chip.secondary}</span>
+                    )}
                   </button>
                 ))}
               </div>
-            ) : (
-              !isPreview &&
-              categories.length > 0 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {categories.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setSelectedCatId(cat.id)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
-                        selectedCatId === cat.id
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {isAr ? cat.name : cat.nameEn || cat.name}
-                    </button>
-                  ))}
-                </div>
-              )
             )}
           </div>
 
@@ -1361,7 +1446,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                     <span>{isAr ? 'القسم' : 'Category'}</span>
                   </div>
                   <div className="font-extrabold text-slate-900 dark:text-white truncate">
-                    {resolveCategoryLabel(selectedPreviewProduct.categoryId)}
+                    {resolveCategoryLabel(selectedPreviewProduct)}
                   </div>
                 </div>
 

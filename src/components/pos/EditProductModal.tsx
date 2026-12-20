@@ -44,6 +44,7 @@ import {
   loadCachedProductImageFromIDB
 } from '../../utils/storage';
 import { validateProductWithBackend } from '../../utils/backendSecurityClient';
+import { resolveCategoryNames } from '../../utils/categoryNames';
 
 interface EditProductModalProps {
   product: Product | null;
@@ -330,12 +331,27 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     const nextImg2Val = imageProduct ? resolveProductImageUrl(imageProduct) : '';
     const nextImg3Val = imageUsage ? resolveProductImageUrl(imageUsage) : '';
 
+    const targetCategoryId =
+      categoryId && categoryId !== 'cat-all'
+        ? categoryId
+        : categories.find((c) => c.id !== 'cat-all')?.id || 'cat-oils-grains';
+    const selectedCategoryObj = categories.find((c) => c.id === targetCategoryId);
+    const resolvedCategory = resolveCategoryNames({
+      categoryId: targetCategoryId,
+      categories,
+      explicitName: selectedCategoryObj?.name,
+      explicitNameEn: selectedCategoryObj?.nameEn
+    });
+
     const updatedPayload: Partial<Product> = {
       name: name.trim(),
       nameEn: nameEn.trim() || name.trim(),
       price: nextPrice,
       costPrice: nextCost,
-      categoryId: categoryId || 'cat-oils-grains',
+      categoryId: resolvedCategory.categoryId,
+      categoryName: resolvedCategory.categoryName,
+      categoryNameFr: resolvedCategory.categoryNameFr,
+      categoryNameEn: resolvedCategory.categoryNameEn,
       unitType,
       stock: safeStock,
       barcode: barcode.trim(),

@@ -230,6 +230,21 @@
           "maxLength": 128,
           "description": "Category document or local category ID."
         },
+        "categoryName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Resolved primary/Arabic category display name."
+        },
+        "categoryNameFr": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Resolved French category display name."
+        },
+        "categoryNameEn": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Secondary/French/English category display name."
+        },
         "price": {
           "type": "number",
           "description": "Retail selling price (>= 0)."
@@ -709,6 +724,21 @@
           "maxLength": 128,
           "description": "Category identifier."
         },
+        "categoryName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Resolved primary/Arabic category display name."
+        },
+        "categoryNameFr": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Resolved French category display name."
+        },
+        "categoryNameEn": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Secondary/French/English category display name."
+        },
         "price": {
           "type": "number",
           "description": "Public selling price (>= 0)."
@@ -828,6 +858,21 @@
           "minLength": 1,
           "maxLength": 128,
           "description": "Category identifier."
+        },
+        "categoryName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Resolved primary/Arabic category display name."
+        },
+        "categoryNameFr": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Resolved French category display name."
+        },
+        "categoryNameEn": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Secondary/French/English category display name."
         },
         "price": {
           "type": "number",

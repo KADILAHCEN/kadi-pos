@@ -44,6 +44,7 @@ import {
   getCloudinaryEnvStatus,
   uploadProductImageToCloudinary
 } from '../../utils/cloudinaryUpload';
+import { resolveCategoryNames } from '../../utils/categoryNames';
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -435,6 +436,13 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       categoryId && categoryId !== 'cat-all'
         ? categoryId
         : categories.find((c) => c.id !== 'cat-all')?.id || 'cat-oils-grains';
+    const selectedCategoryObj = categories.find((c) => c.id === finalCategoryId);
+    const resolvedCategory = resolveCategoryNames({
+      categoryId: finalCategoryId,
+      categories,
+      explicitName: selectedCategoryObj?.name,
+      explicitNameEn: selectedCategoryObj?.nameEn
+    });
 
     const parsedUnitsPerBox = parseInt(unitsPerBox, 10);
     const parsedSemiQty = parseFloat(semiWholesaleMinQty.replace(',', '.'));
@@ -447,7 +455,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       nameEn: nameEn.trim() || name.trim(),
       sku: finalSku,
       barcode: finalBarcode,
-      categoryId: finalCategoryId,
+      categoryId: resolvedCategory.categoryId,
+      categoryName: resolvedCategory.categoryName,
+      categoryNameFr: resolvedCategory.categoryNameFr,
+      categoryNameEn: resolvedCategory.categoryNameEn,
       price: Math.max(0, Number(price) || 0),
       costPrice: Math.max(0, Number(costPrice) || 0),
       stock: trackStock ? totalStock : 9999,

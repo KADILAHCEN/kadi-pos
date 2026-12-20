@@ -158,6 +158,11 @@ import {
   markStoreInitFlagSync,
   STORE_INIT_FLAG_KEYS
 } from '../utils/offlineFirst';
+import {
+  enrichProductWithCategoryNames,
+  isCategoryIdPlaceholder,
+  resolveCategoryNames
+} from '../utils/categoryNames';
 import { getProductImageFingerprint, normalizeProductImageSrc } from '../utils/productImages';
 import { estimateDataUrlBytes, MAX_PRODUCT_IMAGE_BYTES } from '../utils/imageUtils';
 import { getExpenseCategoryLabel, getLocalTodayYMD } from '../utils/expenses';
@@ -2409,12 +2414,28 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (id === 'cat-all') return false;
 
     // Remaining categories (excluding target and cat-all)
-    const remaining = categories.filter((c) => c.id !== id && c.id !== 'cat-all');
+    const activeCategories = latestCategoriesRef.current;
+    const remaining = activeCategories.filter((c) => c.id !== id && c.id !== 'cat-all');
     const fallbackCatId = remaining[0]?.id || 'cat-oils-grains';
+    const fallbackResolved = resolveCategoryNames({
+      categoryId: fallbackCatId,
+      categories: activeCategories
+    });
 
     // Reassign products from deleted category to fallback category so products are not lost
     setProducts((prev) => {
-      const next = prev.map((p) => (p.categoryId === id ? { ...p, categoryId: fallbackCatId } : p));
+      const next = prev.map((p) =>
+        p.categoryId === id
+          ? {
+              ...p,
+              categoryId: fallbackCatId,
+              categoryName: fallbackResolved.categoryName,
+              categoryNameFr: fallbackResolved.categoryNameFr,
+              categoryNameEn: fallbackResolved.categoryNameEn,
+              updatedAt: Date.now()
+            }
+          : p
+      );
       persistProductsNow(next);
       return next;
     });
@@ -2425,9 +2446,56 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const updateCategory = (id: string, updated: Partial<Category>) => {
-    setCategories((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, ...updated } : c))
+    const existingCat = latestCategoriesRef.current.find((c) => c.id === id);
+    const mergedCat = existingCat ? { ...existingCat, ...updated } : { id, name: updated.name || id, ...updated };
+    const nextCategories = latestCategoriesRef.current.map((c) =>
+      c.id === id ? { ...c, ...updated } : c
     );
+    latestCategoriesRef.current = nextCategories;
+    setCategories(nextCategories);
+
+    if (
+      updated.name !== undefined ||
+      updated.nameEn !== undefined
+    ) {
+      const resolvedCat = resolveCategoryNames({
+        categoryId: id,
+        categories: nextCategories,
+        explicitName: mergedCat.name,
+        explicitNameEn: mergedCat.nameEn
+      });
+      const nowTs = Date.now();
+      const hasAffected = latestProductsRef.current.some((p) => p.categoryId === id);
+      if (hasAffected) {
+        const nextProducts = latestProductsRef.current.map((p) =>
+          p.categoryId === id
+            ? {
+                ...p,
+                categoryName: resolvedCat.categoryName,
+                categoryNameFr: resolvedCat.categoryNameFr,
+                categoryNameEn: resolvedCat.categoryNameEn,
+                updatedAt: nowTs
+              }
+            : p
+        );
+        persistProductsNow(nextProducts);
+        setProducts(nextProducts);
+
+        const nextLive = liveWebsiteProductsRef.current.map((p) =>
+          p.categoryId === id
+            ? {
+                ...p,
+                categoryName: resolvedCat.categoryName,
+                categoryNameFr: resolvedCat.categoryNameFr,
+                categoryNameEn: resolvedCat.categoryNameEn,
+                updatedAt: nowTs
+              }
+            : p
+        );
+        liveWebsiteProductsRef.current = nextLive;
+        setLiveWebsiteProducts(nextLive);
+      }
+    }
     playSound('beep');
   };
 
@@ -2435,7 +2503,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     productData: Omit<Product, 'id'>,
     options?: { skipAutoCloudPush?: boolean }
   ) => {
-    const validation = validateProductPayload(productData);
+    const enrichedProductData = enrichProductWithCategoryNames(
+      productData,
+      latestCategoriesRef.current
+    );
+    const validation = validateProductPayload(enrichedProductData);
     if (!validation.ok) {
       playSound('error');
       return {
@@ -2445,8 +2517,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     const currentProducts = latestProductsRef.current;
-    if (productData.barcode && productData.barcode.trim()) {
-      const cleanBarcode = productData.barcode.trim().toLowerCase();
+    if (enrichedProductData.barcode && enrichedProductData.barcode.trim()) {
+      const cleanBarcode = enrichedProductData.barcode.trim().toLowerCase();
       const existing = currentProducts.find(
         (p) => p.barcode && p.barcode.trim().toLowerCase() === cleanBarcode
       );
@@ -2454,9 +2526,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const updatedExisting = updateProduct(
           existing.id,
           {
-            ...productData,
+            ...enrichedProductData,
             name: validation.sanitized.name,
             nameEn: validation.sanitized.nameEn,
+            categoryName: validation.sanitized.categoryName,
+            categoryNameFr: validation.sanitized.categoryNameFr,
+            categoryNameEn: validation.sanitized.categoryNameEn,
             price: validation.sanitized.price,
             costPrice: validation.sanitized.costPrice,
             stock: validation.sanitized.stock,
@@ -2477,25 +2552,35 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
     const nowTs = Date.now();
-    const rawNormalizedImage = normalizeProductImageSrc(productData.image);
+    const rawNormalizedImage = normalizeProductImageSrc(enrichedProductData.image);
     const cachedImmediateImage = rawNormalizedImage
       ? getMemoryCachedProductImage(undefined, rawNormalizedImage) || rawNormalizedImage
       : undefined;
     const initialRemoteUrl =
-      productData.image_url && /^https?:\/\//i.test(productData.image_url)
-        ? productData.image_url
-        : productData.imageUrl && /^https?:\/\//i.test(productData.imageUrl)
-        ? productData.imageUrl
+      enrichedProductData.image_url && /^https?:\/\//i.test(enrichedProductData.image_url)
+        ? enrichedProductData.image_url
+        : enrichedProductData.imageUrl && /^https?:\/\//i.test(enrichedProductData.imageUrl)
+        ? enrichedProductData.imageUrl
         : cachedImmediateImage && /^https?:\/\//i.test(cachedImmediateImage)
         ? cachedImmediateImage
         : undefined;
-    const normalizedImgProduct = normalizeProductImageSrc(productData.imageProduct ?? productData.image_2);
-    const normalizedImgUsage = normalizeProductImageSrc(productData.imageUsage ?? productData.image_3);
-    const initialPublished = Boolean(productData.is_published ?? productData.published ?? false);
+    const normalizedImgProduct = normalizeProductImageSrc(
+      enrichedProductData.imageProduct ?? enrichedProductData.image_2
+    );
+    const normalizedImgUsage = normalizeProductImageSrc(
+      enrichedProductData.imageUsage ?? enrichedProductData.image_3
+    );
+    const initialPublished = Boolean(
+      enrichedProductData.is_published ?? enrichedProductData.published ?? false
+    );
     const newProduct: Product = {
-      ...productData,
+      ...enrichedProductData,
       name: validation.sanitized.name,
       nameEn: validation.sanitized.nameEn,
+      categoryId: enrichedProductData.categoryId,
+      categoryName: validation.sanitized.categoryName || enrichedProductData.categoryName,
+      categoryNameFr: validation.sanitized.categoryNameFr || enrichedProductData.categoryNameFr,
+      categoryNameEn: validation.sanitized.categoryNameEn || enrichedProductData.categoryNameEn,
       price: validation.sanitized.price,
       costPrice: validation.sanitized.costPrice,
       stock: validation.sanitized.stock,
@@ -2721,12 +2806,45 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ? Boolean(prevProd.is_published ?? prevProd.published ?? false)
         : false;
 
+    const resolvedCategoryPatch = (() => {
+      const targetCatId = updated.categoryId ?? prevProd?.categoryId;
+      if (!targetCatId && !updated.categoryName && !updated.categoryNameFr && !updated.categoryNameEn) {
+        return {};
+      }
+      const resolved = resolveCategoryNames({
+        categoryId: targetCatId,
+        categories: latestCategoriesRef.current,
+        explicitName:
+          updated.categoryName ??
+          (updated.categoryId && updated.categoryId !== prevProd?.categoryId
+            ? undefined
+            : prevProd?.categoryName),
+        explicitNameFr:
+          updated.categoryNameFr ??
+          (updated.categoryId && updated.categoryId !== prevProd?.categoryId
+            ? undefined
+            : prevProd?.categoryNameFr),
+        explicitNameEn:
+          updated.categoryNameEn ??
+          (updated.categoryId && updated.categoryId !== prevProd?.categoryId
+            ? undefined
+            : prevProd?.categoryNameEn)
+      });
+      return {
+        categoryId: resolved.categoryId,
+        categoryName: resolved.categoryName,
+        categoryNameFr: resolved.categoryNameFr,
+        categoryNameEn: resolved.categoryNameEn
+      };
+    })();
+
     let updatedProductForFirestore: Product | null = null;
     const nextProducts = currentProducts.map((p) => {
       if (p.id !== id) return p;
       updatedProductForFirestore = {
         ...p,
         ...updated,
+        ...resolvedCategoryPatch,
         ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
         ...nextImageUrlPatch,
         ...(hasExplicitImg2 ? { imageProduct: normalizedImg2, image_2: normalizedImg2 } : {}),
@@ -2751,6 +2869,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ? {
             ...prevProd,
             ...updated,
+            ...resolvedCategoryPatch,
             ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
             ...nextImageUrlPatch,
             ...(hasExplicitImg2 ? { imageProduct: normalizedImg2, image_2: normalizedImg2 } : {}),
@@ -10822,9 +10941,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           }
 
           // Hydrate & save merged catalog into `kadi_db` + React state when changed
-          const cleanMergedFromSupabase = res.mergedProducts.filter(
-            (p) => !isSyntheticOrDemoProduct(p)
-          );
+          const cleanMergedFromSupabase = res.mergedProducts
+            .filter((p) => !isSyntheticOrDemoProduct(p))
+            .map((p) => {
+              const needsCat =
+                !p.categoryName ||
+                isCategoryIdPlaceholder(p.categoryName, p.categoryId) ||
+                !p.categoryNameFr;
+              return needsCat ? enrichProductWithCategoryNames(p, latestCategoriesRef.current) : p;
+            });
           const nextHydrated = hydrateProductsWithImageVault(
             cleanMergedFromSupabase,
             productImagesVaultRef.current
@@ -10841,6 +10966,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                 cur.price !== p.price ||
                 cur.stock !== p.stock ||
                 cur.name !== p.name ||
+                cur.categoryId !== p.categoryId ||
+                cur.categoryName !== p.categoryName ||
+                cur.categoryNameFr !== p.categoryNameFr ||
                 cur.image !== p.image ||
                 Boolean(cur.is_published ?? cur.published) !==
                   Boolean(p.is_published ?? p.published)
@@ -11009,7 +11137,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     let productsModifiedCount = 0;
     let firstChangedProductName = '';
     products.forEach((p) => {
-      const sig = `${p.name}|${p.price}|${p.costPrice}|${p.stock}|${p.lowStockThreshold}|${p.barcode || ''}|${p.categoryId || ''}|${p.expiryDate || ''}|${p.unitType || ''}|${p.batches?.length || 0}|${p.color || ''}|${getProductImageFingerprint(p.image)}`;
+      const sig = `${p.name}|${p.price}|${p.costPrice}|${p.stock}|${p.lowStockThreshold}|${p.barcode || ''}|${p.categoryId || ''}|${p.categoryName || ''}|${p.categoryNameFr || ''}|${p.expiryDate || ''}|${p.unitType || ''}|${p.batches?.length || 0}|${p.color || ''}|${getProductImageFingerprint(p.image)}`;
       nextProdSigs.set(p.id, sig);
       if (sigs.initialized && sigs.products.get(p.id) !== sig) {
         productsModifiedCount++;
@@ -12320,16 +12448,20 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const targetIdSet = new Set(cleanIncoming);
     const nowTs = Date.now();
+    const activeCategories = latestCategoriesRef.current;
     const productsToPublish: Product[] = [];
 
     const nextLocalProducts = sourceProducts.map((p) => {
       if (!targetIdSet.has(p.id)) return p;
-      const updatedProd: Product = {
-        ...p,
-        published: true,
-        is_published: true,
-        updatedAt: nowTs
-      };
+      const updatedProd: Product = enrichProductWithCategoryNames(
+        {
+          ...p,
+          published: true,
+          is_published: true,
+          updatedAt: nowTs
+        },
+        activeCategories
+      );
       productsToPublish.push(updatedProd);
       return updatedProd;
     });
@@ -12339,12 +12471,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (!productsToPublish.some((p) => p.id === id)) {
         const fallback = liveWebsiteProductsRef.current.find((p) => p.id === id);
         if (fallback) {
-          productsToPublish.push({
-            ...fallback,
-            published: true,
-            is_published: true,
-            updatedAt: nowTs
-          });
+          productsToPublish.push(
+            enrichProductWithCategoryNames(
+              {
+                ...fallback,
+                published: true,
+                is_published: true,
+                updatedAt: nowTs
+              },
+              activeCategories
+            )
+          );
         }
       }
     }
@@ -12450,12 +12587,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       };
     }
 
-    const hiddenProd: Product = {
-      ...existingLocal,
-      published: false,
-      is_published: false,
-      updatedAt: nowTs
-    };
+    const hiddenProd: Product = enrichProductWithCategoryNames(
+      {
+        ...existingLocal,
+        published: false,
+        is_published: false,
+        updatedAt: nowTs
+      },
+      latestCategoriesRef.current
+    );
 
     const nextLocalProducts = latestProductsRef.current.map((p) =>
       p.id === cleanId ? hiddenProd : p

@@ -16,6 +16,10 @@ import {
   removeProductFromCatalog,
   resolveCurrencyLabel
 } from '../website/catalogService';
+import {
+  enrichProductWithCategoryNames,
+  resolveCategoryNames
+} from './categoryNames';
 
 export {
   DEFAULT_PUBLIC_CATALOG_ID,
@@ -88,11 +92,20 @@ export function storefrontProductToPosProduct(sp: StorefrontProduct): Product {
   const imgUsage = (sp?.imageUsage || sp?.image_3 || '').trim();
   const safeName = (sp?.name ?? '').trim();
   const safePrice = sp?.price != null && Number.isFinite(Number(sp.price)) ? Number(sp.price) : 0;
+  const resolvedCat = resolveCategoryNames({
+    categoryId: sp?.categoryId || 'general',
+    explicitName: sp?.categoryName,
+    explicitNameFr: sp?.categoryNameFr,
+    explicitNameEn: sp?.categoryNameEn
+  });
   return {
     id: sp?.id || `prod_${Date.now()}`,
     name: safeName,
     nameEn: sp?.nameEn || safeName,
-    categoryId: sp?.categoryId || 'general',
+    categoryId: resolvedCat.categoryId,
+    categoryName: resolvedCat.categoryName,
+    categoryNameFr: resolvedCat.categoryNameFr,
+    categoryNameEn: resolvedCat.categoryNameEn,
     price: safePrice,
     costPrice: 0,
     stock: sp?.stock != null && Number.isFinite(Number(sp.stock)) ? Number(sp.stock) : 0,
@@ -127,13 +140,22 @@ export function posProductToStorefrontProduct(p: Product): StorefrontProduct {
   const displayImage = explicitHttpUrl || (p?.image || '').trim();
   const imgProduct = (p?.imageProduct || p?.image_2 || '').trim();
   const imgUsage = (p?.imageUsage || p?.image_3 || '').trim();
+  const resolvedCat = resolveCategoryNames({
+    categoryId: p?.categoryId || 'general',
+    explicitName: p?.categoryName,
+    explicitNameFr: p?.categoryNameFr,
+    explicitNameEn: p?.categoryNameEn
+  });
 
   return {
     id: normalizePublicProductId(p?.id || ''),
     name: p?.name ?? '',
     ...(p?.nameEn ? { nameEn: p.nameEn } : {}),
     ...(p?.barcode ? { barcode: p.barcode } : {}),
-    categoryId: p?.categoryId || 'general',
+    categoryId: resolvedCat.categoryId,
+    categoryName: resolvedCat.categoryName,
+    categoryNameFr: resolvedCat.categoryNameFr,
+    categoryNameEn: resolvedCat.categoryNameEn,
     price: p?.price != null && Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
     stock: p?.stock != null && Number.isFinite(Number(p.stock)) ? Math.max(0, Number(p.stock)) : 0,
     unitType: p?.unitType || 'piece',
@@ -226,20 +248,36 @@ export function writeLocalPublicCatalogSnapshot(params: {
     ...(websitePhoto ? { storeImage: websitePhoto } : {}),
     currencySymbol: params.currencySymbol || 'د.م',
     zones: safeZones,
-    products: params.publishedProducts.map((p) => ({
-      id: p.id,
-      name: p.name,
-      price: Number(p.price || 0),
-      costPrice: Number(p.costPrice || 0),
-      stock: Number(p.stock || 0),
-      image: p.image_url || p.imageUrl || p.image,
-      ...(p.image_url ? { image_url: p.image_url } : {}),
-      ...(p.imageUrl ? { imageUrl: p.imageUrl } : {}),
-      ...((p.imageProduct || p.image_2) ? { imageProduct: p.imageProduct || p.image_2, image_2: p.image_2 || p.imageProduct } : {}),
-      ...((p.imageUsage || p.image_3) ? { imageUsage: p.imageUsage || p.image_3, image_3: p.image_3 || p.imageUsage } : {}),
-      unitType: p.unitType,
-      ...(p.categoryId ? { categoryId: p.categoryId } : {})
-    })) as SharedCatalogPayload['products'],
+    products: params.publishedProducts.map((p) => {
+      const enriched = enrichProductWithCategoryNames(p, params.categories);
+      return {
+        id: enriched.id,
+        name: enriched.name,
+        price: Number(enriched.price || 0),
+        costPrice: Number(enriched.costPrice || 0),
+        stock: Number(enriched.stock || 0),
+        image: enriched.image_url || enriched.imageUrl || enriched.image,
+        ...(enriched.image_url ? { image_url: enriched.image_url } : {}),
+        ...(enriched.imageUrl ? { imageUrl: enriched.imageUrl } : {}),
+        ...((enriched.imageProduct || enriched.image_2)
+          ? {
+              imageProduct: enriched.imageProduct || enriched.image_2,
+              image_2: enriched.image_2 || enriched.imageProduct
+            }
+          : {}),
+        ...((enriched.imageUsage || enriched.image_3)
+          ? {
+              imageUsage: enriched.imageUsage || enriched.image_3,
+              image_3: enriched.image_3 || enriched.imageUsage
+            }
+          : {}),
+        unitType: enriched.unitType,
+        ...(enriched.categoryId ? { categoryId: enriched.categoryId } : {}),
+        ...(enriched.categoryName ? { categoryName: enriched.categoryName } : {}),
+        ...(enriched.categoryNameFr ? { categoryNameFr: enriched.categoryNameFr } : {}),
+        ...(enriched.categoryNameEn ? { categoryNameEn: enriched.categoryNameEn } : {})
+      };
+    }) as SharedCatalogPayload['products'],
     generatedAt: new Date().toISOString()
   };
 }
@@ -348,8 +386,9 @@ export async function syncSingleProductToWebCatalog(params: {
   const catalogId = normalizePublicCatalogId(params.catalogId);
 
   try {
+    const enrichedProduct = enrichProductWithCategoryNames(params.product, params.categories);
     const res = await publishSingleProductToCatalog({
-      product: params.product,
+      product: enrichedProduct,
       catalogId,
       catalogHeader: {
         storeName: params.settings.storeName,
@@ -358,7 +397,11 @@ export async function syncSingleProductToWebCatalog(params: {
         storeImage: params.settings.websiteImage || params.settings.storeLogo,
         storeDescription: params.settings.storeDescription,
         currency: params.currencySymbol || params.settings.currency || 'د.م',
-        categories: (params.categories || []).map((c) => ({ id: c.id, name: c.name }))
+        categories: (params.categories || []).map((c) => ({
+          id: c.id,
+          name: c.name,
+          ...(c.nameEn ? { nameEn: c.nameEn, nameFr: c.nameEn } : {})
+        }))
       }
     });
 
@@ -465,9 +508,17 @@ export async function syncPublishedWebCatalog(params: {
   for (const product of productsToPush) {
     if (isSyntheticOrDemoProduct(product)) continue;
     try {
+      const enrichedProduct = enrichProductWithCategoryNames(product, params.categories);
       await publishSingleProductToCatalog({
-        product,
+        product: enrichedProduct,
         catalogId,
+        catalogHeader: {
+          categories: (params.categories || []).map((c) => ({
+            id: c.id,
+            name: c.name,
+            ...(c.nameEn ? { nameEn: c.nameEn, nameFr: c.nameEn } : {})
+          }))
+        },
         skipHeaderEnsure: true
       });
     } catch (err) {

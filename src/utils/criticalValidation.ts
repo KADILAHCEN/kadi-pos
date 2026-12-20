@@ -44,6 +44,9 @@ export interface ProductValidationSuccess {
     lowStockThreshold: number;
     unitType: 'piece' | 'kg' | 'gram' | 'liter' | 'box';
     categoryId: string;
+    categoryName?: string;
+    categoryNameFr?: string;
+    categoryNameEn?: string;
     sku: string;
     barcode: string;
     image?: string;
@@ -211,6 +214,19 @@ export function validateProductPayload(
     typeof input.categoryId === 'string' && input.categoryId.trim()
       ? input.categoryId.trim().slice(0, 128)
       : 'cat-1';
+  const categoryName =
+    typeof input.categoryName === 'string' && input.categoryName.trim()
+      ? input.categoryName.trim().slice(0, 160)
+      : undefined;
+  const rawCategoryFr = input.categoryNameFr ?? input.categoryNameEn;
+  const categoryNameFr =
+    typeof rawCategoryFr === 'string' && rawCategoryFr.trim()
+      ? rawCategoryFr.trim().slice(0, 160)
+      : undefined;
+  const categoryNameEn =
+    typeof input.categoryNameEn === 'string' && input.categoryNameEn.trim()
+      ? input.categoryNameEn.trim().slice(0, 160)
+      : categoryNameFr;
   const sku = typeof input.sku === 'string' ? input.sku.trim().slice(0, 80) : '';
   const barcode = typeof input.barcode === 'string' ? input.barcode.trim().slice(0, 80) : '';
   const image = typeof input.image === 'string' && input.image.trim() ? input.image.trim() : undefined;
@@ -230,6 +246,9 @@ export function validateProductPayload(
       lowStockThreshold: Number(lowStockThreshold.toFixed(3)),
       unitType,
       categoryId,
+      ...(categoryName ? { categoryName } : {}),
+      ...(categoryNameFr ? { categoryNameFr } : {}),
+      ...(categoryNameEn ? { categoryNameEn } : {}),
       sku,
       barcode,
       ...(image ? { image } : {}),
