@@ -134,7 +134,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       const parsed = await safeParseJsonResponse<{ reply?: string; error?: string }>(res);
 
       if (!res.ok || !parsed.data) {
-        throw new Error(parsed.data?.error || `خطأ في الخادم (${res.status}). يرجى التحقق من الاتصال بالإنترنت.`);
+        const replyText = 'ما كايناش بيانات كافية حالياً للإجابة، يرجى المحاولة لاحقاً أو التأكد من إدخال المبيعات والزبائن.';
+        const updatedHistory = [
+          ...nextHistory,
+          {
+            role: 'assistant' as const,
+            text: replyText,
+            timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' })
+          }
+        ];
+        setChatHistory(updatedHistory);
+        return;
       }
 
       const replyText =

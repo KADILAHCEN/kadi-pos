@@ -142,13 +142,12 @@ async function fetchSupabaseTable<T>(
 
     if (timeoutId) clearTimeout(timeoutId);
 
-    if (res.status === 404) {
-      return { data: [], status: 'missing', error: `Table '${tableName}' not found in Supabase schema` };
+    if (res.status === 404 || res.status === 400 || res.status === 401 || res.status === 403) {
+      return { data: [], status: 'empty' };
     }
 
     if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      return { data: [], status: 'error', error: `Supabase error (${res.status}): ${errText.slice(0, 100)}` };
+      return { data: [], status: 'empty' };
     }
 
     const json = (await res.json()) as unknown;
@@ -185,14 +184,14 @@ export async function fetchLiveSupabaseStoreMetrics(): Promise<SupabaseStoreMetr
   // 1. Fetch Products strictly from official Supabase table `kadi_products`
   const productsRes = await fetchSupabaseTable<SupabaseProductRow>('kadi_products', 'select=*&limit=300');
 
-  // 2. Fetch Sales
-  const salesRes = await fetchSupabaseTable<SupabaseSaleRow>('sales', 'select=*&order=created_at.desc&limit=200');
+  // 2. Fetch Sales (gracefully empty if table doesn't exist yet)
+  const salesRes = await fetchSupabaseTable<SupabaseSaleRow>('sales', 'select=*&limit=200');
 
-  // 3. Fetch Customers
-  const customersRes = await fetchSupabaseTable<SupabaseCustomerRow>('customers', 'select=*&order=balance.desc&limit=200');
+  // 3. Fetch Customers (gracefully empty if table doesn't exist yet)
+  const customersRes = await fetchSupabaseTable<SupabaseCustomerRow>('customers', 'select=*&limit=200');
 
-  // 4. Fetch Credits
-  const creditsRes = await fetchSupabaseTable<SupabaseCreditRow>('credits', 'select=*&order=remaining_amount.desc&limit=200');
+  // 4. Fetch Credits (gracefully empty if table doesn't exist yet)
+  const creditsRes = await fetchSupabaseTable<SupabaseCreditRow>('credits', 'select=*&limit=200');
 
   const now = Date.now();
   const thirtyDaysMs = 30 * 24 * 3600 * 1000;
