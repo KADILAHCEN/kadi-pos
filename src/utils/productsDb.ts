@@ -157,10 +157,20 @@ export function mergeProductListsNonDestructively(
       winner.image ||
       prev.image ||
       item.image;
-    byId.set(
-      item.id,
-      preservedInlineImg ? { ...winner, image: preservedInlineImg } : winner
-    );
+    const preservedImg2 =
+      resolveProductImageUrl(winner.imageProduct ?? winner.image_2) ||
+      resolveProductImageUrl(prev.imageProduct ?? prev.image_2) ||
+      resolveProductImageUrl(item.imageProduct ?? item.image_2);
+    const preservedImg3 =
+      resolveProductImageUrl(winner.imageUsage ?? winner.image_3) ||
+      resolveProductImageUrl(prev.imageUsage ?? prev.image_3) ||
+      resolveProductImageUrl(item.imageUsage ?? item.image_3);
+    byId.set(item.id, {
+      ...winner,
+      ...(preservedInlineImg ? { image: preservedInlineImg } : {}),
+      ...(preservedImg2 ? { imageProduct: preservedImg2, image_2: preservedImg2 } : {}),
+      ...(preservedImg3 ? { imageUsage: preservedImg3, image_3: preservedImg3 } : {})
+    });
   };
 
   secondary.forEach(addOrUpdate);

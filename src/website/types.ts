@@ -22,6 +22,10 @@ export interface StorefrontProduct {
   imageUrl?: string;
   image_url?: string;
   image?: string;
+  imageProduct?: string;
+  image_2?: string;
+  imageUsage?: string;
+  image_3?: string;
   color?: string;
   variants?: StorefrontVariant[];
   published?: boolean;

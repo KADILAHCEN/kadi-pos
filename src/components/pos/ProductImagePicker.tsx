@@ -14,6 +14,11 @@ export interface ProductImagePickerProps {
   productName?: string;
   color?: string;
   isAr?: boolean;
+  slotSuffix?: string;
+  slotNumber?: number | string;
+  titleLabel?: string;
+  subtitle?: string;
+  compact?: boolean;
   onUploadingChange?: (uploading: boolean) => void;
   onImageChange: (nextImageUrl: string, meta?: SafeProductImageUploadResult) => void;
   onClearImage: () => void;
@@ -29,6 +34,11 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
   productName,
   color = '#059669',
   isAr = true,
+  slotSuffix,
+  slotNumber,
+  titleLabel,
+  subtitle,
+  compact = false,
   onUploadingChange,
   onImageChange,
   onClearImage,
@@ -53,7 +63,8 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
         fileOrDataUrl: file,
         barcode: barcode?.trim() || undefined,
         productId: productId || `prod-${Date.now()}`,
-        previousImageUrl: imageSrc || undefined
+        previousImageUrl: imageSrc || undefined,
+        slotSuffix
       });
 
       const resolvedUrl = result.cloudUrl || result.previewDataUrl || result.displayUrl;
@@ -107,9 +118,40 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
     >
+      {titleLabel && (
+        <div className="mb-2.5 flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-700/70">
+          <div className="flex items-center gap-2 min-w-0">
+            {slotNumber !== undefined && (
+              <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center shrink-0">
+                {slotNumber}
+              </span>
+            )}
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                {titleLabel}
+              </div>
+              {subtitle && (
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  {subtitle}
+                </div>
+              )}
+            </div>
+          </div>
+          {imageSrc && !isUploading && (
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 shrink-0">
+              {isAr ? 'مرفوعة' : 'Ready'}
+            </span>
+          )}
+        </div>
+      )}
+
       <div className="flex items-center gap-3">
         {/* Live Product Image Thumbnail */}
-        <div className="relative w-20 h-20 rounded-2xl overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 flex items-center justify-center">
+        <div
+          className={`relative ${
+            compact ? 'w-16 h-16' : 'w-20 h-20'
+          } rounded-2xl overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 flex items-center justify-center`}
+        >
           {isUploading ? (
             <div className="flex flex-col items-center justify-center gap-1 text-emerald-600 p-1">
               <Loader2 className="w-6 h-6 animate-spin" />
@@ -119,7 +161,7 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
             <ProductImageThumb
               src={imageSrc}
               productId={imageSrc && !imageSrc.startsWith('data:image/') ? productId : undefined}
-              alt={productName || 'Product photo'}
+              alt={productName || titleLabel || 'Product photo'}
               color={color}
               fallbackIcon={fallbackIcon || <ImageIcon className="w-6 h-6 text-slate-400" />}
               className="w-full h-full object-cover"
@@ -151,15 +193,15 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
               {isUploading ? (
                 <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span>Uploading image...</span>
+                  <span>{isAr ? 'جاري رفع الصورة...' : 'Uploading image...'}</span>
                 </span>
               ) : imageSrc ? (
-                <span>{isAr ? 'تم تجهيز صورة المنتج (JPG)' : 'Product image ready (JPG)'}</span>
+                <span>{isAr ? 'تم تجهيز الصورة (JPG)' : 'Image ready (JPG)'}</span>
               ) : (
                 <span>
                   {isAr
-                    ? 'اختر أي صورة (JPG, PNG, WEBP, HEIC, AVIF)'
-                    : 'Choose any image (JPG, PNG, WEBP, HEIC, AVIF)'}
+                    ? 'اختر أي صورة (JPG, PNG, WEBP, HEIC)'
+                    : 'Choose image (JPG, PNG, WEBP, HEIC)'}
                 </span>
               )}
             </div>
@@ -229,7 +271,7 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
           className="mt-2 py-1.5 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-2"
         >
           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-          <span>Uploading image...</span>
+          <span>{isAr ? 'جاري معالجة ورفع الصورة...' : 'Uploading image...'}</span>
         </div>
       )}
     </div>

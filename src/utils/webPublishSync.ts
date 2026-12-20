@@ -84,6 +84,8 @@ export function savePublishedWebProductIds(ids: string[]): string[] {
 
 export function storefrontProductToPosProduct(sp: StorefrontProduct): Product {
   const img = (sp?.image_url || sp?.imageUrl || sp?.image || '').trim();
+  const imgProduct = (sp?.imageProduct || sp?.image_2 || '').trim();
+  const imgUsage = (sp?.imageUsage || sp?.image_3 || '').trim();
   const safeName = (sp?.name ?? '').trim();
   const safePrice = sp?.price != null && Number.isFinite(Number(sp.price)) ? Number(sp.price) : 0;
   return {
@@ -100,6 +102,8 @@ export function storefrontProductToPosProduct(sp: StorefrontProduct): Product {
     unitType: sp?.unitType || 'piece',
     published: true,
     ...(img ? { image_url: img, imageUrl: img, image: img } : {}),
+    ...(imgProduct ? { imageProduct: imgProduct, image_2: imgProduct } : {}),
+    ...(imgUsage ? { imageUsage: imgUsage, image_3: imgUsage } : {}),
     ...(sp?.color ? { color: sp.color } : {}),
     ...(sp?.variants
       ? {
@@ -121,6 +125,8 @@ export function posProductToStorefrontProduct(p: Product): StorefrontProduct {
     .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
     ?.trim();
   const displayImage = explicitHttpUrl || (p?.image || '').trim();
+  const imgProduct = (p?.imageProduct || p?.image_2 || '').trim();
+  const imgUsage = (p?.imageUsage || p?.image_3 || '').trim();
 
   return {
     id: normalizePublicProductId(p?.id || ''),
@@ -134,6 +140,8 @@ export function posProductToStorefrontProduct(p: Product): StorefrontProduct {
     published: true,
     ...(explicitHttpUrl ? { imageUrl: explicitHttpUrl, image_url: explicitHttpUrl } : {}),
     ...(displayImage ? { image: displayImage } : {}),
+    ...(imgProduct ? { imageProduct: imgProduct, image_2: imgProduct } : {}),
+    ...(imgUsage ? { imageUsage: imgUsage, image_3: imgUsage } : {}),
     ...(p?.color ? { color: p.color } : {}),
     ...(p?.variants
       ? {
@@ -227,6 +235,8 @@ export function writeLocalPublicCatalogSnapshot(params: {
       image: p.image_url || p.imageUrl || p.image,
       ...(p.image_url ? { image_url: p.image_url } : {}),
       ...(p.imageUrl ? { imageUrl: p.imageUrl } : {}),
+      ...((p.imageProduct || p.image_2) ? { imageProduct: p.imageProduct || p.image_2, image_2: p.image_2 || p.imageProduct } : {}),
+      ...((p.imageUsage || p.image_3) ? { imageUsage: p.imageUsage || p.image_3, image_3: p.image_3 || p.imageUsage } : {}),
       unitType: p.unitType,
       ...(p.categoryId ? { categoryId: p.categoryId } : {})
     })) as SharedCatalogPayload['products'],

@@ -37,6 +37,7 @@ export interface UploadProductToCloudinaryParams {
   fileOrDataUrl: File | Blob | string;
   barcode?: string;
   productId: string;
+  slotSuffix?: string;
   previousImageUrl?: string;
   cloudNameOverride?: string;
   uploadPresetOverride?: string;
@@ -58,7 +59,11 @@ export interface UploadProductToCloudinaryResult {
   convertedFromHeic?: boolean;
 }
 
-export function sanitizeCloudinaryPublicId(barcode?: string, productId?: string): string {
+export function sanitizeCloudinaryPublicId(
+  barcode?: string,
+  productId?: string,
+  slotSuffix?: string
+): string {
   const d = new Date();
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -67,20 +72,29 @@ export function sanitizeCloudinaryPublicId(barcode?: string, productId?: string)
   const min = String(d.getMinutes()).padStart(2, '0');
   const timeStamp = `${yyyy}${mm}${dd}-${hh}${min}`;
 
+  const cleanSlot = String(slotSuffix || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  const slotPart = cleanSlot && cleanSlot !== 'box' ? `-${cleanSlot}` : '';
+
   const cleanBarcode = String(barcode || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '');
   if (cleanBarcode.length > 0) {
-    return `${cleanBarcode}-${timeStamp}`.slice(0, 110);
+    return `${cleanBarcode}${slotPart}-${timeStamp}`.slice(0, 110);
   }
   const cleanId = String(productId || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '');
-  return `${cleanId || 'product'}-${timeStamp}`.slice(0, 110);
+  return `${cleanId || 'product'}${slotPart}-${timeStamp}`.slice(0, 110);
 }
 
-export function resolveCloudinaryFilename(barcode?: string, productId?: string): string {
-  return `${sanitizeCloudinaryPublicId(barcode, productId)}.jpg`;
+export function resolveCloudinaryFilename(
+  barcode?: string,
+  productId?: string,
+  slotSuffix?: string
+): string {
+  return `${sanitizeCloudinaryPublicId(barcode, productId, slotSuffix)}.jpg`;
 }
 
 export function sanitizeCloudinaryFolder(folder?: string): string {
@@ -375,7 +389,7 @@ export async function uploadProductImageToCloudinary(
   const folder = envStatus.folder;
   const uploadPreset = envStatus.uploadPreset;
   const effectiveCloudName = envStatus.cloudName;
-  const publicId = sanitizeCloudinaryPublicId(params.barcode, params.productId);
+  const publicId = sanitizeCloudinaryPublicId(params.barcode, params.productId, params.slotSuffix);
   const fileName = `${publicId}.jpg`;
   const previousPublicId = extractCloudinaryPublicIdFromUrl(params.previousImageUrl);
 
@@ -390,6 +404,7 @@ export async function uploadProductImageToCloudinary(
           imageDataUrl: prepared.dataUrl,
           barcode: params.barcode,
           productId: params.productId,
+          slotSuffix: params.slotSuffix,
           previousPublicId,
           cloudNameOverride: effectiveCloudName,
           folderOverride: folder
@@ -533,6 +548,7 @@ export async function uploadAnyProductImageSafe(params: {
   fileOrDataUrl: File | Blob | string;
   barcode?: string;
   productId?: string;
+  slotSuffix?: string;
   previousImageUrl?: string;
 }): Promise<SafeProductImageUploadResult> {
   const prepared = await convertAndCompressAnyProductImage(
@@ -567,6 +583,7 @@ export async function uploadAnyProductImageSafe(params: {
               imageDataUrl: prepared.dataUrl,
               barcode: params.barcode,
               productId: pid,
+              slotSuffix: params.slotSuffix,
               previousPublicId: extractCloudinaryPublicIdFromUrl(params.previousImageUrl),
               cloudNameOverride: envStatus.cloudName,
               folderOverride: envStatus.folder
@@ -598,7 +615,7 @@ export async function uploadAnyProductImageSafe(params: {
         }
       }
 
-      const publicId = sanitizeCloudinaryPublicId(params.barcode, pid);
+      const publicId = sanitizeCloudinaryPublicId(params.barcode, pid, params.slotSuffix);
       const fileName = prepared.needsServerConversion
         ? params.fileOrDataUrl instanceof File && params.fileOrDataUrl.name
           ? params.fileOrDataUrl.name

@@ -79,6 +79,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const [newBatchExpiry, setNewBatchExpiry] = useState<string>('');
   const [newBatchLot, setNewBatchLot] = useState<string>('');
   const [image, setImage] = useState<string>('');
+  const [imageProduct, setImageProduct] = useState<string>('');
+  const [imageUsage, setImageUsage] = useState<string>('');
   const [scalePlu, setScalePlu] = useState('');
   const [boxChildProductId, setBoxChildProductId] = useState('');
   const [unitsPerBox, setUnitsPerBox] = useState('');
@@ -91,7 +93,12 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
   // Camera, Lookup & File Upload
   const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
-  const [isProcessingImage, setIsProcessingImage] = useState(false);
+  const [uploadingSlots, setUploadingSlots] = useState<{
+    box: boolean;
+    product: boolean;
+    usage: boolean;
+  }>({ box: false, product: false, usage: false });
+  const isProcessingImage = uploadingSlots.box || uploadingSlots.product || uploadingSlots.usage;
   const [editFormError, setEditFormError] = useState<string | null>(null);
   const [isLookingUpBarcode, setIsLookingUpBarcode] = useState(false);
   const [barcodeLookupNote, setBarcodeLookupNote] = useState<{
@@ -103,6 +110,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const pendingImageFileRef = useRef<File | null>(null);
   const initialImageUrlRef = useRef<string>('');
   const hasUserChangedImageRef = useRef<boolean>(false);
+  const hasUserChangedImg2Ref = useRef<boolean>(false);
+  const hasUserChangedImg3Ref = useRef<boolean>(false);
 
   useEffect(() => {
     if (!isOpen || !product) {
@@ -140,8 +149,12 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     ).trim();
     initialImageUrlRef.current = originalImgUrl;
     hasUserChangedImageRef.current = false;
+    hasUserChangedImg2Ref.current = false;
+    hasUserChangedImg3Ref.current = false;
     const immediateImg = getMemoryCachedProductImage(product.id, originalImgUrl) || originalImgUrl;
     setImage(immediateImg);
+    setImageProduct(resolveProductImageUrl(product.imageProduct || product.image_2) || '');
+    setImageUsage(resolveProductImageUrl(product.imageUsage || product.image_3) || '');
     setScalePlu(product.scalePlu || '');
     setBoxChildProductId(product.boxChildProductId || '');
     setUnitsPerBox(product.unitsPerBox ? String(product.unitsPerBox) : '');
@@ -150,7 +163,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     setWholesaleMinQty(product.wholesaleMinQty ? String(product.wholesaleMinQty) : '');
     setWholesalePrice(product.wholesalePrice ? String(product.wholesalePrice) : '');
     setIsPublished(Boolean(product.is_published ?? product.published ?? false));
-    setIsProcessingImage(false);
+    setUploadingSlots({ box: false, product: false, usage: false });
     pendingImageFileRef.current = null;
     setIsLookingUpBarcode(false);
     setBarcodeLookupNote(null);
@@ -314,6 +327,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
         : ''
       : keptOldImage || (image ? resolveProductImageUrl(image) : '');
 
+    const nextImg2Val = imageProduct ? resolveProductImageUrl(imageProduct) : '';
+    const nextImg3Val = imageUsage ? resolveProductImageUrl(imageUsage) : '';
+
     const updatedPayload: Partial<Product> = {
       name: name.trim(),
       nameEn: nameEn.trim() || name.trim(),
@@ -329,6 +345,12 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
         ? { imageUrl: nextImageVal, image_url: nextImageVal }
         : imageChanged && !nextImageVal
         ? { imageUrl: '', image_url: '' }
+        : {}),
+      ...(hasUserChangedImg2Ref.current || nextImg2Val
+        ? { imageProduct: nextImg2Val, image_2: nextImg2Val }
+        : {}),
+      ...(hasUserChangedImg3Ref.current || nextImg3Val
+        ? { imageUsage: nextImg3Val, image_3: nextImg3Val }
         : {}),
       batches: sortedBatches,
       expiryDate: resolvedExpiry,
@@ -373,6 +395,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
       pendingImageFileRef.current = null;
       hasUserChangedImageRef.current = false;
+      hasUserChangedImg2Ref.current = false;
+      hasUserChangedImg3Ref.current = false;
 
       if (nextCost > 0 && nextPrice <= nextCost) {
         recordPriceAlert({
@@ -1061,37 +1085,105 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
             </div>
           </div>
 
-          {/* Section 4: Photo / Image (الصورة) */}
+          {/* Section 4: 3 Product Photos (صور المنتج الثلاث) */}
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <ImageIcon className="w-4 h-4 text-emerald-600" />
-                <span>{isAr ? 'صورة المنتج' : 'Product Photo'}</span>
+                <span>{isAr ? 'صور المنتج (3 صور للعرض)' : 'Product Photos (3 Slots)'}</span>
               </div>
+              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                {[image, imageProduct, imageUsage].filter(Boolean).length} / 3
+              </span>
             </div>
 
-            <ProductImagePicker
-              imageSrc={image}
-              productId={product.id}
-              barcode={barcode}
-              productName={name}
-              isAr={isAr}
-              galleryInputId="kadi-edit-product-gallery-upload"
-              cameraInputId="kadi-edit-product-phone-snap"
-              onUploadingChange={setIsProcessingImage}
-              onImageChange={(nextImageUrl) => {
-                pendingImageFileRef.current = null;
-                hasUserChangedImageRef.current = true;
-                setImage(nextImageUrl);
-                playSound('beep');
-              }}
-              onClearImage={() => {
-                hasUserChangedImageRef.current = true;
-                setImage('');
-                pendingImageFileRef.current = null;
-              }}
-              fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
-            />
+            <div className="space-y-2.5">
+              <ProductImagePicker
+                imageSrc={image}
+                productId={product.id}
+                barcode={barcode}
+                productName={name}
+                isAr={isAr}
+                compact
+                slotSuffix="box"
+                slotNumber={1}
+                titleLabel={isAr ? '1 - التصويرة الرئيسية ديال العلبة' : '1 - Main Box / Packaging Photo'}
+                subtitle={isAr ? 'تظهر كصورة رئيسية في المتجر والكتالوج' : 'Primary storefront & catalog image'}
+                galleryInputId="kadi-edit-product-gallery-upload"
+                cameraInputId="kadi-edit-product-phone-snap"
+                onUploadingChange={(uploading) =>
+                  setUploadingSlots((prev) => ({ ...prev, box: uploading }))
+                }
+                onImageChange={(nextImageUrl) => {
+                  pendingImageFileRef.current = null;
+                  hasUserChangedImageRef.current = true;
+                  setImage(nextImageUrl);
+                  playSound('beep');
+                }}
+                onClearImage={() => {
+                  hasUserChangedImageRef.current = true;
+                  setImage('');
+                  pendingImageFileRef.current = null;
+                }}
+                fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
+              />
+
+              <ProductImagePicker
+                imageSrc={imageProduct}
+                productId={product.id}
+                barcode={barcode}
+                productName={name}
+                isAr={isAr}
+                compact
+                slotSuffix="product"
+                slotNumber={2}
+                titleLabel={isAr ? '2 - تصويرة المنتج بوحدو' : '2 - Product Alone Photo'}
+                subtitle={isAr ? 'المنتج خارج العلبة أو عن قرب (اختياري)' : 'Unboxed / standalone product view (optional)'}
+                galleryInputId="kadi-edit-product-gallery-upload-slot2"
+                cameraInputId="kadi-edit-product-phone-snap-slot2"
+                onUploadingChange={(uploading) =>
+                  setUploadingSlots((prev) => ({ ...prev, product: uploading }))
+                }
+                onImageChange={(nextImageUrl) => {
+                  hasUserChangedImg2Ref.current = true;
+                  setImageProduct(nextImageUrl);
+                  playSound('beep');
+                }}
+                onClearImage={() => {
+                  hasUserChangedImg2Ref.current = true;
+                  setImageProduct('');
+                }}
+                fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
+              />
+
+              <ProductImagePicker
+                imageSrc={imageUsage}
+                productId={product.id}
+                barcode={barcode}
+                productName={name}
+                isAr={isAr}
+                compact
+                slotSuffix="usage"
+                slotNumber={3}
+                titleLabel={isAr ? '3 - تصويرة كيفاش كتلبس / كتستعمل' : '3 - How It Is Worn / Used Photo'}
+                subtitle={isAr ? 'المنتج أثناء اللبس أو الاستعمال (اختياري)' : 'Lifestyle / usage view (optional)'}
+                galleryInputId="kadi-edit-product-gallery-upload-slot3"
+                cameraInputId="kadi-edit-product-phone-snap-slot3"
+                onUploadingChange={(uploading) =>
+                  setUploadingSlots((prev) => ({ ...prev, usage: uploading }))
+                }
+                onImageChange={(nextImageUrl) => {
+                  hasUserChangedImg3Ref.current = true;
+                  setImageUsage(nextImageUrl);
+                  playSound('beep');
+                }}
+                onClearImage={() => {
+                  hasUserChangedImg3Ref.current = true;
+                  setImageUsage('');
+                }}
+                fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
+              />
+            </div>
           </div>
 
           {/* Website Publish Control (Supabase `is_published`) */}

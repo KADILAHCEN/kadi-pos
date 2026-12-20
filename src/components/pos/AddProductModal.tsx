@@ -129,11 +129,18 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [lowStockThreshold, setLowStockThreshold] = useState<number>(5);
   const [expiryDate, setExpiryDate] = useState<string>('');
 
-  // Product Image
+  // Product Images (1: Box/Main, 2: Product alone, 3: Usage/Worn)
   const [selectedImage, setSelectedImage] = useState<string>('');
+  const [imageProduct, setImageProduct] = useState<string>('');
+  const [imageUsage, setImageUsage] = useState<string>('');
   const [showBarcodeScanner, setShowBarcodeScanner] = useState<boolean>(false);
   const [customCapturedImage, setCustomCapturedImage] = useState<string | null>(null);
-  const [isProcessingImage, setIsProcessingImage] = useState<boolean>(false);
+  const [uploadingSlots, setUploadingSlots] = useState<{
+    box: boolean;
+    product: boolean;
+    usage: boolean;
+  }>({ box: false, product: false, usage: false });
+  const isProcessingImage = uploadingSlots.box || uploadingSlots.product || uploadingSlots.usage;
   const [publishToWebsite, setPublishToWebsite] = useState<boolean>(false);
 
   // Reset form cleanly whenever modal is opened
@@ -172,6 +179,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       setBarcodeLookupNote(null);
       setCustomCapturedImage(null);
       setSelectedImage('');
+      setImageProduct('');
+      setImageUsage('');
+      setUploadingSlots({ box: false, product: false, usage: false });
       pendingImageFileRef.current = null;
       setPublishToWebsite(false);
     }
@@ -395,6 +405,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       ? getMemoryCachedProductImage(undefined, selectedImage) || resolveProductImageUrl(selectedImage)
       : '';
     const finalImage = resolvedSelectedImg || '';
+    const finalImageProduct = imageProduct ? resolveProductImageUrl(imageProduct) : '';
+    const finalImageUsage = imageUsage ? resolveProductImageUrl(imageUsage) : '';
 
     // Build ProductVariant array if hasVariants is true (never undefined)
     const parsedVariants: ProductVariant[] = hasVariants && variantsList.length > 0
@@ -451,6 +463,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           ? 'box'
           : 'piece',
       image: finalImage,
+      ...(finalImageProduct ? { imageProduct: finalImageProduct, image_2: finalImageProduct } : {}),
+      ...(finalImageUsage ? { imageUsage: finalImageUsage, image_3: finalImageUsage } : {}),
       hasVariants: Boolean(hasVariants),
       variants: parsedVariants,
       expiryDate: expiryDate ? expiryDate : '',
@@ -487,47 +501,107 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     setIsSaving(true);
     try {
       let resolvedCloudImageUrl: string | undefined;
+      let resolvedCloudProductUrl: string | undefined =
+        finalImageProduct && /^https?:\/\//i.test(finalImageProduct) ? finalImageProduct : undefined;
+      let resolvedCloudUsageUrl: string | undefined =
+        finalImageUsage && /^https?:\/\//i.test(finalImageUsage) ? finalImageUsage : undefined;
       let imageFallbackWarning: string | undefined;
+      const targetProdIdForUpload =
+        localDraftProductIdRef.current || matchedDuplicate?.id || `prod-${Date.now()}`;
+      const canCloudUpload = isOnline && getCloudinaryEnvStatus().isReady;
+
       const hasLocalImageToUpload = Boolean(
         pendingImageFileRef.current || (finalImage && finalImage.startsWith('data:image/'))
       );
+      const hasLocalProductImgToUpload = Boolean(
+        finalImageProduct && finalImageProduct.startsWith('data:image/')
+      );
+      const hasLocalUsageImgToUpload = Boolean(
+        finalImageUsage && finalImageUsage.startsWith('data:image/')
+      );
 
-      if (hasLocalImageToUpload && isOnline && getCloudinaryEnvStatus().isReady) {
-        try {
-          const uploadRes = await uploadProductImageToCloudinary({
-            fileOrDataUrl: pendingImageFileRef.current || finalImage,
-            barcode: finalBarcode,
-            productId: localDraftProductIdRef.current || matchedDuplicate?.id || `prod-${Date.now()}`
-          });
-          resolvedCloudImageUrl = uploadRes.image_url;
-        } catch (cloudErr) {
-          console.warn('Cloudinary upload failed — publishing product without blocking:', cloudErr);
-          const errMsg = cloudErr instanceof Error ? cloudErr.message : '';
+      if (canCloudUpload && (hasLocalImageToUpload || hasLocalProductImgToUpload || hasLocalUsageImgToUpload)) {
+        const [primaryRes, productRes, usageRes] = await Promise.allSettled([
+          hasLocalImageToUpload
+            ? uploadProductImageToCloudinary({
+                fileOrDataUrl: pendingImageFileRef.current || finalImage,
+                barcode: finalBarcode,
+                productId: targetProdIdForUpload,
+                slotSuffix: 'box'
+              })
+            : Promise.resolve(null),
+          hasLocalProductImgToUpload
+            ? uploadProductImageToCloudinary({
+                fileOrDataUrl: finalImageProduct,
+                barcode: finalBarcode,
+                productId: targetProdIdForUpload,
+                slotSuffix: 'product'
+              })
+            : Promise.resolve(null),
+          hasLocalUsageImgToUpload
+            ? uploadProductImageToCloudinary({
+                fileOrDataUrl: finalImageUsage,
+                barcode: finalBarcode,
+                productId: targetProdIdForUpload,
+                slotSuffix: 'usage'
+              })
+            : Promise.resolve(null)
+        ]);
+
+        if (primaryRes.status === 'fulfilled' && primaryRes.value) {
+          resolvedCloudImageUrl = primaryRes.value.image_url;
+        } else if (primaryRes.status === 'rejected') {
+          console.warn('Cloudinary upload failed — publishing product without blocking:', primaryRes.reason);
+          const errMsg = primaryRes.reason instanceof Error ? primaryRes.reason.message : '';
           imageFallbackWarning = errMsg.includes('نوع الصورة:')
             ? `${errMsg} — تم نشر السلعة بدون صورة ويمكنك تغييرها لاحقاً`
             : 'تعذر رفع الصورة — تم نشر السلعة بدون صورة ويمكنك تغييرها لاحقاً';
         }
+        if (productRes.status === 'fulfilled' && productRes.value) {
+          resolvedCloudProductUrl = productRes.value.image_url;
+        }
+        if (usageRes.status === 'fulfilled' && usageRes.value) {
+          resolvedCloudUsageUrl = usageRes.value.image_url;
+        }
       }
 
-      // Keep compact compressed offline image (< 200KB) if Cloudinary wasn't reached
+      // Keep compact compressed offline image (< 290KB) if Cloudinary wasn't reached
       const safeOfflineImage =
         finalImage &&
         finalImage.startsWith('data:image/') &&
         finalImage.length <= 290_000
           ? finalImage
           : '';
+      const safeOfflineProductImg =
+        finalImageProduct &&
+        finalImageProduct.startsWith('data:image/') &&
+        finalImageProduct.length <= 290_000
+          ? finalImageProduct
+          : '';
+      const safeOfflineUsageImg =
+        finalImageUsage &&
+        finalImageUsage.startsWith('data:image/') &&
+        finalImageUsage.length <= 290_000
+          ? finalImageUsage
+          : '';
 
-      const payloadToSave: Omit<Product, 'id'> = resolvedCloudImageUrl
-        ? {
-            ...newProductData,
-            image: resolvedCloudImageUrl,
-            imageUrl: resolvedCloudImageUrl,
-            image_url: resolvedCloudImageUrl
-          }
-        : {
-            ...newProductData,
-            image: finalImage && !finalImage.startsWith('data:') ? finalImage : safeOfflineImage
-          };
+      const finalSlot2 = resolvedCloudProductUrl || (finalImageProduct && !finalImageProduct.startsWith('data:') ? finalImageProduct : safeOfflineProductImg);
+      const finalSlot3 = resolvedCloudUsageUrl || (finalImageUsage && !finalImageUsage.startsWith('data:') ? finalImageUsage : safeOfflineUsageImg);
+
+      const payloadToSave: Omit<Product, 'id'> = {
+        ...newProductData,
+        ...(resolvedCloudImageUrl
+          ? {
+              image: resolvedCloudImageUrl,
+              imageUrl: resolvedCloudImageUrl,
+              image_url: resolvedCloudImageUrl
+            }
+          : {
+              image: finalImage && !finalImage.startsWith('data:') ? finalImage : safeOfflineImage
+            }),
+        ...(finalSlot2 ? { imageProduct: finalSlot2, image_2: finalSlot2 } : {}),
+        ...(finalSlot3 ? { imageUsage: finalSlot3, image_3: finalSlot3 } : {})
+      };
 
       const serverValidation = await validateProductWithBackend(payloadToSave);
       if (!serverValidation.ok) {
@@ -1405,36 +1479,98 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             </div>
           </div>
 
-          {/* Section 5: Product Photo (صورة المنتج) */}
+          {/* Section 5: 3 Product Photos (صور المنتج الثلاث) */}
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <ImageIcon className="w-4 h-4 text-emerald-600" />
-                <span>{isAr ? 'صورة المنتج' : 'Product Photo'}</span>
+                <span>{isAr ? 'صور المنتج (3 صور للعرض)' : 'Product Photos (3 Slots)'}</span>
               </div>
+              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                {[customCapturedImage, imageProduct, imageUsage].filter(Boolean).length} / 3
+              </span>
             </div>
 
-            <ProductImagePicker
-              imageSrc={customCapturedImage || ''}
-              productId={localDraftProductIdRef.current || undefined}
-              barcode={barcode}
-              productName={name}
-              isAr={isAr}
-              galleryInputId="kadi-add-product-gallery-upload"
-              cameraInputId="kadi-add-product-phone-snap"
-              onUploadingChange={setIsProcessingImage}
-              onImageChange={(nextImageUrl) => {
-                pendingImageFileRef.current = null;
-                setCustomCapturedImage(nextImageUrl);
-                setSelectedImage(nextImageUrl);
-                playSound('beep');
-              }}
-              onClearImage={() => {
-                setCustomCapturedImage(null);
-                setSelectedImage('');
-                pendingImageFileRef.current = null;
-              }}
-            />
+            <div className="space-y-2.5">
+              <ProductImagePicker
+                imageSrc={customCapturedImage || ''}
+                productId={localDraftProductIdRef.current || undefined}
+                barcode={barcode}
+                productName={name}
+                isAr={isAr}
+                compact
+                slotSuffix="box"
+                slotNumber={1}
+                titleLabel={isAr ? '1 - التصويرة الرئيسية ديال العلبة' : '1 - Main Box / Packaging Photo'}
+                subtitle={isAr ? 'تظهر كصورة رئيسية في المتجر والكتالوج' : 'Primary storefront & catalog image'}
+                galleryInputId="kadi-add-product-gallery-upload"
+                cameraInputId="kadi-add-product-phone-snap"
+                onUploadingChange={(uploading) =>
+                  setUploadingSlots((prev) => ({ ...prev, box: uploading }))
+                }
+                onImageChange={(nextImageUrl) => {
+                  pendingImageFileRef.current = null;
+                  setCustomCapturedImage(nextImageUrl);
+                  setSelectedImage(nextImageUrl);
+                  playSound('beep');
+                }}
+                onClearImage={() => {
+                  setCustomCapturedImage(null);
+                  setSelectedImage('');
+                  pendingImageFileRef.current = null;
+                }}
+              />
+
+              <ProductImagePicker
+                imageSrc={imageProduct}
+                productId={localDraftProductIdRef.current || undefined}
+                barcode={barcode}
+                productName={name}
+                isAr={isAr}
+                compact
+                slotSuffix="product"
+                slotNumber={2}
+                titleLabel={isAr ? '2 - تصويرة المنتج بوحدو' : '2 - Product Alone Photo'}
+                subtitle={isAr ? 'المنتج خارج العلبة أو عن قرب (اختياري)' : 'Unboxed / standalone product view (optional)'}
+                galleryInputId="kadi-add-product-gallery-upload-slot2"
+                cameraInputId="kadi-add-product-phone-snap-slot2"
+                onUploadingChange={(uploading) =>
+                  setUploadingSlots((prev) => ({ ...prev, product: uploading }))
+                }
+                onImageChange={(nextImageUrl) => {
+                  setImageProduct(nextImageUrl);
+                  playSound('beep');
+                }}
+                onClearImage={() => {
+                  setImageProduct('');
+                }}
+              />
+
+              <ProductImagePicker
+                imageSrc={imageUsage}
+                productId={localDraftProductIdRef.current || undefined}
+                barcode={barcode}
+                productName={name}
+                isAr={isAr}
+                compact
+                slotSuffix="usage"
+                slotNumber={3}
+                titleLabel={isAr ? '3 - تصويرة كيفاش كتلبس / كتستعمل' : '3 - How It Is Worn / Used Photo'}
+                subtitle={isAr ? 'المنتج أثناء اللبس أو الاستعمال (اختياري)' : 'Lifestyle / usage view (optional)'}
+                galleryInputId="kadi-add-product-gallery-upload-slot3"
+                cameraInputId="kadi-add-product-phone-snap-slot3"
+                onUploadingChange={(uploading) =>
+                  setUploadingSlots((prev) => ({ ...prev, usage: uploading }))
+                }
+                onImageChange={(nextImageUrl) => {
+                  setImageUsage(nextImageUrl);
+                  playSound('beep');
+                }}
+                onClearImage={() => {
+                  setImageUsage('');
+                }}
+              />
+            </div>
           </div>
 
 

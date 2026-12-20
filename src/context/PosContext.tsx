@@ -2489,6 +2489,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         : cachedImmediateImage && /^https?:\/\//i.test(cachedImmediateImage)
         ? cachedImmediateImage
         : undefined;
+    const normalizedImgProduct = normalizeProductImageSrc(productData.imageProduct ?? productData.image_2);
+    const normalizedImgUsage = normalizeProductImageSrc(productData.imageUsage ?? productData.image_3);
     const initialPublished = Boolean(productData.is_published ?? productData.published ?? false);
     const newProduct: Product = {
       ...productData,
@@ -2501,6 +2503,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unitType: validation.sanitized.unitType,
       image: initialRemoteUrl || cachedImmediateImage,
       ...(initialRemoteUrl ? { imageUrl: initialRemoteUrl, image_url: initialRemoteUrl } : {}),
+      ...(normalizedImgProduct
+        ? { imageProduct: normalizedImgProduct, image_2: normalizedImgProduct }
+        : {}),
+      ...(normalizedImgUsage
+        ? { imageUsage: normalizedImgUsage, image_3: normalizedImgUsage }
+        : {}),
       published: initialPublished,
       is_published: initialPublished,
       id: `prod-${nowTs}`,
@@ -2683,6 +2691,20 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         : { imageUrl: undefined, image_url: undefined }
       : {};
 
+    const hasExplicitImg2 =
+      Object.prototype.hasOwnProperty.call(updated, 'imageProduct') ||
+      Object.prototype.hasOwnProperty.call(updated, 'image_2');
+    const normalizedImg2 = hasExplicitImg2
+      ? normalizeProductImageSrc(updated.imageProduct ?? updated.image_2) || ''
+      : undefined;
+
+    const hasExplicitImg3 =
+      Object.prototype.hasOwnProperty.call(updated, 'imageUsage') ||
+      Object.prototype.hasOwnProperty.call(updated, 'image_3');
+    const normalizedImg3 = hasExplicitImg3
+      ? normalizeProductImageSrc(updated.imageUsage ?? updated.image_3) || ''
+      : undefined;
+
     const hasExplicitExpiry =
       Object.prototype.hasOwnProperty.call(updated, 'expiryDate') ||
       Object.prototype.hasOwnProperty.call(updated, 'expiry_date');
@@ -2707,6 +2729,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...updated,
         ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
         ...nextImageUrlPatch,
+        ...(hasExplicitImg2 ? { imageProduct: normalizedImg2, image_2: normalizedImg2 } : {}),
+        ...(hasExplicitImg3 ? { imageUsage: normalizedImg3, image_3: normalizedImg3 } : {}),
         ...(resolvedExpiryDate !== undefined
           ? { expiryDate: resolvedExpiryDate, expiry_date: resolvedExpiryDate }
           : {}),
@@ -2729,6 +2753,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             ...updated,
             ...(hasExplicitImageField ? { image: normalizedUpdatedImage } : {}),
             ...nextImageUrlPatch,
+            ...(hasExplicitImg2 ? { imageProduct: normalizedImg2, image_2: normalizedImg2 } : {}),
+            ...(hasExplicitImg3 ? { imageUsage: normalizedImg3, image_3: normalizedImg3 } : {}),
             ...(resolvedExpiryDate !== undefined
               ? { expiryDate: resolvedExpiryDate, expiry_date: resolvedExpiryDate }
               : {}),

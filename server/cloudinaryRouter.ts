@@ -13,17 +13,26 @@ export interface CloudinaryRouterOptions {
   fetchImpl?: typeof fetch;
 }
 
-export function sanitizeCloudinaryPublicId(barcode?: string, productId?: string): string {
+export function sanitizeCloudinaryPublicId(
+  barcode?: string,
+  productId?: string,
+  slotSuffix?: string
+): string {
+  const cleanSlot = String(slotSuffix || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  const slotPart = cleanSlot && cleanSlot !== 'box' ? `-${cleanSlot}` : '';
+
   const rawBarcode = String(barcode || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '');
   if (rawBarcode.length > 0) {
-    return rawBarcode.slice(0, 80);
+    return `${rawBarcode.slice(0, 70)}${slotPart}`.slice(0, 96);
   }
   const rawId = String(productId || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '');
-  return (rawId || `product_${Date.now()}`).slice(0, 80);
+  return `${(rawId || `product_${Date.now()}`).slice(0, 70)}${slotPart}`.slice(0, 96);
 }
 
 export function sanitizeCloudinaryFolder(folder?: string): string {
@@ -203,6 +212,7 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
         imageDataUrl?: unknown;
         barcode?: unknown;
         productId?: unknown;
+        slotSuffix?: unknown;
         previousPublicId?: unknown;
         cloudNameOverride?: unknown;
         folderOverride?: unknown;
@@ -227,7 +237,8 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
           : env.folder;
       const publicId = sanitizeCloudinaryPublicId(
         typeof body.barcode === 'string' ? body.barcode : '',
-        typeof body.productId === 'string' ? body.productId : ''
+        typeof body.productId === 'string' ? body.productId : '',
+        typeof body.slotSuffix === 'string' ? body.slotSuffix : undefined
       );
       const fullPublicId = `${folder}/${publicId}`;
 

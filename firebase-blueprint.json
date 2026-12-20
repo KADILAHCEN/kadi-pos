@@ -272,6 +272,16 @@
           "maxLength": 2048,
           "description": "Optional external HTTPS image URL mirror."
         },
+        "imageProduct": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional external HTTPS URL of unboxed product-only photo (slot 2)."
+        },
+        "imageUsage": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional external HTTPS URL of product usage/worn photo (slot 3)."
+        },
         "color": {
           "type": "string",
           "maxLength": 32,
@@ -732,6 +742,16 @@
           "maxLength": 2048,
           "description": "Optional external HTTPS URL alias of product image."
         },
+        "imageProduct": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional external HTTPS URL of unboxed product-only photo (slot 2)."
+        },
+        "imageUsage": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional external HTTPS URL of product usage/worn photo (slot 3)."
+        },
         "color": {
           "type": "string",
           "maxLength": 32,
@@ -841,6 +861,16 @@
           "type": "string",
           "maxLength": 2048,
           "description": "Optional external HTTPS image URL alias."
+        },
+        "imageProduct": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional external HTTPS URL of unboxed product-only photo (slot 2)."
+        },
+        "imageUsage": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional external HTTPS URL of product usage/worn photo (slot 3)."
         },
         "color": {
           "type": "string",

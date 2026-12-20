@@ -199,6 +199,12 @@ export function docToStorefrontProduct(id: string, data: Record<string, any> | u
   const imgUrl = [safeData.imageUrl, safeData.image_url, safeData.image]
     .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
     ?.trim() || '';
+  const imgProduct = [safeData.imageProduct, safeData.image_2]
+    .find((u) => typeof u === 'string' && u.trim())
+    ?.trim() || '';
+  const imgUsage = [safeData.imageUsage, safeData.image_3]
+    .find((u) => typeof u === 'string' && u.trim())
+    ?.trim() || '';
 
   return {
     id,
@@ -211,6 +217,8 @@ export function docToStorefrontProduct(id: string, data: Record<string, any> | u
     unitType: safeData.unitType || safeData.unit || 'piece',
     published: true,
     ...(imgUrl ? { imageUrl: imgUrl, image_url: imgUrl, image: imgUrl } : {}),
+    ...(imgProduct ? { imageProduct: imgProduct, image_2: imgProduct } : {}),
+    ...(imgUsage ? { imageUsage: imgUsage, image_3: imgUsage } : {}),
     ...(safeData.color ? { color: String(safeData.color).trim() } : {}),
     ...(Array.isArray(safeData.variants) ? { variants: safeData.variants } : {}),
     updatedAt: safeData.updatedAt?.toMillis?.() || (typeof safeData.updatedAt === 'number' ? safeData.updatedAt : Date.now())
@@ -224,6 +232,8 @@ function posProductToStorefrontProduct(
   const imgUrl = [p.image_url, p.imageUrl, p.image]
     .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
     ?.trim() || '';
+  const imgProduct = (p.imageProduct || p.image_2 || '').trim();
+  const imgUsage = (p.imageUsage || p.image_3 || '').trim();
   const extraProd = p as Product & { categoryName?: string; categoryNameEn?: string; category?: string };
   const catEntry = resolveCategoryEntry(
     p.categoryId || extraProd.category,
@@ -245,6 +255,8 @@ function posProductToStorefrontProduct(
     unitType: p.unitType || 'piece',
     published: true,
     ...(imgUrl ? { imageUrl: imgUrl, image_url: imgUrl, image: imgUrl } : {}),
+    ...(imgProduct ? { imageProduct: imgProduct, image_2: imgProduct } : {}),
+    ...(imgUsage ? { imageUsage: imgUsage, image_3: imgUsage } : {}),
     ...(p.color ? { color: String(p.color).trim() } : {}),
     ...(Array.isArray(p.variants) ? { variants: p.variants } : {}),
     updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now()
@@ -516,6 +528,9 @@ export async function publishSingleProductToCatalog(params: {
     ? p.unitType!
     : 'piece') as Product['unitType'];
 
+  const resolvedImgProduct = (p.imageProduct || p.image_2 || '').trim();
+  const resolvedImgUsage = (p.imageUsage || p.image_3 || '').trim();
+
   const posProductPayload: Product = {
     id: p.id,
     name: String(p.name || '').trim().slice(0, 160),
@@ -537,6 +552,8 @@ export async function publishSingleProductToCatalog(params: {
           image_url: resolvedImageUrl
         }
       : {}),
+    ...(resolvedImgProduct ? { imageProduct: resolvedImgProduct, image_2: resolvedImgProduct } : {}),
+    ...(resolvedImgUsage ? { imageUsage: resolvedImgUsage, image_3: resolvedImgUsage } : {}),
     updatedAt: Date.now()
   };
 
@@ -554,6 +571,8 @@ export async function publishSingleProductToCatalog(params: {
     unitType: posProductPayload.unitType,
     published: true,
     ...(finalImg ? { imageUrl: finalImg, image_url: finalImg, image: finalImg } : {}),
+    ...(resolvedImgProduct ? { imageProduct: resolvedImgProduct, image_2: resolvedImgProduct } : {}),
+    ...(resolvedImgUsage ? { imageUsage: resolvedImgUsage, image_3: resolvedImgUsage } : {}),
     ...(p.color ? { color: p.color } : {}),
     ...(Array.isArray(p.variants) && p.variants.length > 0 ? { variants: p.variants } : {}),
     updatedAt: Date.now()

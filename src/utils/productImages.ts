@@ -98,3 +98,60 @@ export function optimizeCloudinaryThumbnailUrl(src?: string | null, width = 400)
   return `${prefix}${nextSegments.join('/')}${suffix}`;
 }
 
+export type ProductImageRole = 'box' | 'product' | 'usage';
+
+export interface ProductGallerySlide {
+  role: ProductImageRole;
+  labelAr: string;
+  labelFr: string;
+  url: string;
+}
+
+export interface ProductGallerySource {
+  image?: string | null;
+  imageUrl?: string | null;
+  image_url?: string | null;
+  imageBase64?: string | null;
+  imageProduct?: string | null;
+  image_2?: string | null;
+  imageUsage?: string | null;
+  image_3?: string | null;
+}
+
+export function getProductGallerySlides(
+  product?: ProductGallerySource | null
+): ProductGallerySlide[] {
+  if (!product) return [];
+
+  const primaryRaw =
+    resolveProductImageUrl(product.image_url) ||
+    resolveProductImageUrl(product.imageUrl) ||
+    resolveProductImageUrl(product.image) ||
+    resolveProductImageUrl(product.imageBase64);
+
+  const soloRaw =
+    resolveProductImageUrl(product.imageProduct) ||
+    resolveProductImageUrl(product.image_2);
+
+  const usageRaw =
+    resolveProductImageUrl(product.imageUsage) ||
+    resolveProductImageUrl(product.image_3);
+
+  const candidates: ProductGallerySlide[] = [
+    { role: 'box', labelAr: 'العلبة', labelFr: 'Emballage', url: primaryRaw },
+    { role: 'product', labelAr: 'المنتج بوحدو', labelFr: 'Produit seul', url: soloRaw },
+    { role: 'usage', labelAr: 'طريقة الاستعمال / اللبس', labelFr: 'Porté / Utilisation', url: usageRaw }
+  ];
+
+  const seen = new Set<string>();
+  const slides: ProductGallerySlide[] = [];
+  for (const item of candidates) {
+    const clean = item.url.trim();
+    if (!clean) continue;
+    const dedupeKey = getProductImageFingerprint(clean);
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    slides.push({ ...item, url: clean });
+  }
+  return slides;
+}

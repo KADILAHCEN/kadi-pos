@@ -2411,6 +2411,12 @@ export function buildProductPlainFields(
     imageUrl: finalUrl,
     image_url: finalUrl,
     image: finalUrl,
+    imageProduct: isRemoteHttpUrl(product.imageProduct ?? product.image_2)
+      ? (product.imageProduct ?? product.image_2)!.trim().slice(0, 2048)
+      : '',
+    imageUsage: isRemoteHttpUrl(product.imageUsage ?? product.image_3)
+      ? (product.imageUsage ?? product.image_3)!.trim().slice(0, 2048)
+      : '',
     color: safeStr(product.color, 32),
     taxExempt: Boolean(product.taxExempt),
     hasVariants: Boolean(product.hasVariants),
@@ -2455,6 +2461,12 @@ function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): 
       : undefined;
 
   const displayImg = remoteImageUrl || imageBase64;
+  const remoteImgProduct = isRemoteHttpUrl((raw.imageProduct ?? raw.image_2) as string)
+    ? String(raw.imageProduct ?? raw.image_2).trim()
+    : undefined;
+  const remoteImgUsage = isRemoteHttpUrl((raw.imageUsage ?? raw.image_3) as string)
+    ? String(raw.imageUsage ?? raw.image_3).trim()
+    : undefined;
 
   const updatedMs = Math.max(
     parseTimestampMillis(raw.updatedAt, 0),
@@ -2477,6 +2489,8 @@ function parseFirestoreProductDoc(raw: Record<string, unknown>, docId: string): 
     ...(imageBase64 ? { imageBase64 } : {}),
     ...(remoteImageUrl ? { imageUrl: remoteImageUrl, image_url: remoteImageUrl } : {}),
     ...(displayImg ? { image: displayImg } : {}),
+    ...(remoteImgProduct ? { imageProduct: remoteImgProduct, image_2: remoteImgProduct } : {}),
+    ...(remoteImgUsage ? { imageUsage: remoteImgUsage, image_3: remoteImgUsage } : {}),
     ...(typeof raw.color === 'string' && raw.color ? { color: raw.color } : {}),
     ...(typeof raw.taxExempt === 'boolean' ? { taxExempt: raw.taxExempt } : {}),
     ...(typeof raw.hasVariants === 'boolean' ? { hasVariants: raw.hasVariants } : {}),

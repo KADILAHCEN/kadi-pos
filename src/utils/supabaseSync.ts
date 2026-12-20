@@ -256,6 +256,8 @@ export interface PendingProductSyncItem {
   category: string;
   unit: UnitType;
   image_url: string | null;
+  image_2?: string | null;
+  image_3?: string | null;
   imageChanged: boolean;
   previousImageUrl?: string;
   expiry_date: string | null;
@@ -438,6 +440,17 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
         : undefined)
   );
 
+  const rawImage2 = resolveProductImageUrl(
+    [rawRow.image_2, rawRow.imageProduct, rawRow.image_product, rawRow.image2].find(
+      (v) => typeof v === 'string' && v.trim().length > 0
+    ) as string | undefined
+  );
+  const rawImage3 = resolveProductImageUrl(
+    [rawRow.image_3, rawRow.imageUsage, rawRow.image_usage, rawRow.image3].find(
+      (v) => typeof v === 'string' && v.trim().length > 0
+    ) as string | undefined
+  );
+
   const product: Product = {
     id,
     name,
@@ -454,6 +467,8 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
     is_published: isPublished,
     ...(expiryDate !== undefined ? { expiryDate, expiry_date: expiryDate } : {}),
     ...(rawImage ? { image: rawImage, imageUrl: rawImage, image_url: rawImage } : {}),
+    ...(rawImage2 ? { imageProduct: rawImage2, image_2: rawImage2 } : {}),
+    ...(rawImage3 ? { imageUsage: rawImage3, image_3: rawImage3 } : {}),
     updatedAt
   };
 
@@ -469,7 +484,8 @@ export function mapProductToSupabaseRow(
   }
 ): Record<string, unknown> {
   const disallowed = _options?.flavor?.disallowedCols ?? cachedFlavor.disallowedCols;
-  const updatedAtMs = _options?.updatedAtMs ?? Number(product.updatedAt) ?? Date.now();
+  const rawUpdatedAtMs = _options?.updatedAtMs ?? Number(product.updatedAt);
+  const updatedAtMs = Number.isFinite(rawUpdatedAtMs) && rawUpdatedAtMs > 0 ? rawUpdatedAtMs : Date.now();
 
   const resolvedImage =
     product.image_url ||
@@ -525,6 +541,16 @@ export function mapProductToSupabaseRow(
   }
   if (!disallowed.has('image')) {
     row.image = resolvedImage;
+  }
+  const resolvedImage2 =
+    resolveProductImageUrl(product.imageProduct ?? product.image_2) || null;
+  const resolvedImage3 =
+    resolveProductImageUrl(product.imageUsage ?? product.image_3) || null;
+  if (!disallowed.has('image_2')) {
+    row.image_2 = resolvedImage2;
+  }
+  if (!disallowed.has('image_3')) {
+    row.image_3 = resolvedImage3;
   }
 
   if (!disallowed.has('barcode')) {
@@ -769,19 +795,35 @@ export function mergeLocalAndSupabaseProducts(params: {
         localProd.image ||
         remProd.image;
 
+      const winnerImg2 = resolveProductImageUrl(winner.imageProduct ?? winner.image_2);
+      const localImg2 = resolveProductImageUrl(localProd.imageProduct ?? localProd.image_2);
+      const remImg2 = resolveProductImageUrl(remProd.imageProduct ?? remProd.image_2);
+      const mergedImg2 =
+        winnerImg2 || (localProdTs >= remProdTs ? localImg2 || remImg2 : remImg2 || localImg2);
+
+      const winnerImg3 = resolveProductImageUrl(winner.imageUsage ?? winner.image_3);
+      const localImg3 = resolveProductImageUrl(localProd.imageUsage ?? localProd.image_3);
+      const remImg3 = resolveProductImageUrl(remProd.imageUsage ?? remProd.image_3);
+      const mergedImg3 =
+        winnerImg3 || (localProdTs >= remProdTs ? localImg3 || remImg3 : remImg3 || localImg3);
+
       const mergedItem: Product = {
         ...winner,
         ...(mergedImg ? { image: mergedImg } : {}),
         ...(isHttpImageUrl(mergedImg) ? { imageUrl: mergedImg, image_url: mergedImg } : {}),
+        ...(mergedImg2 ? { imageProduct: mergedImg2, image_2: mergedImg2 } : {}),
+        ...(mergedImg3 ? { imageUsage: mergedImg3, image_3: mergedImg3 } : {}),
         published: winnerIsPublished,
         is_published: winnerIsPublished
       };
       mergedProducts.push(mergedItem);
 
       const remoteNeedsImageUpgrade =
-        Boolean(mergedImg) &&
-        (isInlineBase64Image(mergedImg) || isHttpImageUrl(mergedImg)) &&
-        remProd.image !== mergedImg;
+        (Boolean(mergedImg) &&
+          (isInlineBase64Image(mergedImg) || isHttpImageUrl(mergedImg)) &&
+          remProd.image !== mergedImg) ||
+        (Boolean(mergedImg2) && isHttpImageUrl(mergedImg2) && remImg2 !== mergedImg2) ||
+        (Boolean(mergedImg3) && isHttpImageUrl(mergedImg3) && remImg3 !== mergedImg3);
       const remoteNeedsPublishFlag = winnerIsPublished !== remIsPublished;
       if (localProdTs > remProdTs || remoteNeedsImageUpgrade || remoteNeedsPublishFlag) {
         productsToPush.push(mergedItem);
@@ -855,13 +897,60 @@ export async function ensureProductsHaveCompressedBase64Images(
   return { products: changed ? next : products, changed };
 }
 
+async function resolveCloudinarySecondarySlot(
+  product: Product,
+  rawVal: string | undefined,
+  slotSuffix: 'product' | 'usage'
+): Promise<string | undefined> {
+  const clean = resolveProductImageUrl(rawVal);
+  if (!clean) return undefined;
+  if (isHttpImageUrl(clean)) return clean;
+  if (!isInlineBase64Image(clean)) return undefined;
+
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (isOnline && getCloudinaryEnvStatus().isReady) {
+    try {
+      const uploaded = await uploadProductImageToCloudinary({
+        fileOrDataUrl: clean,
+        barcode: product.barcode,
+        productId: product.id,
+        slotSuffix
+      });
+      if (uploaded?.image_url) {
+        return uploaded.image_url;
+      }
+    } catch {
+      // Fall back to compressed image
+    }
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      const compressed = await compressProductImageForDB(clean);
+      if (compressed && isInlineBase64Image(compressed)) return compressed;
+    } catch {
+      // ignore
+    }
+  }
+  return clean.length <= 290_000 ? clean : undefined;
+}
+
 async function resolveCloudinaryImageForProduct(product: Product): Promise<Product> {
+  const [resolvedSlot2, resolvedSlot3] = await Promise.all([
+    resolveCloudinarySecondarySlot(product, product.imageProduct ?? product.image_2, 'product'),
+    resolveCloudinarySecondarySlot(product, product.imageUsage ?? product.image_3, 'usage')
+  ]);
+  const secondaryPatch: Partial<Product> = {
+    ...(resolvedSlot2 ? { imageProduct: resolvedSlot2, image_2: resolvedSlot2 } : {}),
+    ...(resolvedSlot3 ? { imageUsage: resolvedSlot3, image_3: resolvedSlot3 } : {})
+  };
+
   const existingHttp = [product.image_url, product.imageUrl, product.image]
     .find((u) => isHttpImageUrl(u))
     ?.trim();
   if (existingHttp) {
     return {
       ...product,
+      ...secondaryPatch,
       image: existingHttp,
       imageUrl: existingHttp,
       image_url: existingHttp
@@ -870,7 +959,7 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
 
   const rawLocal = (product.image || product.imageBase64 || '').trim();
   if (!isInlineBase64Image(rawLocal)) {
-    return product;
+    return { ...product, ...secondaryPatch };
   }
 
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
@@ -884,6 +973,7 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
       if (uploaded?.image_url) {
         return {
           ...product,
+          ...secondaryPatch,
           image: uploaded.image_url,
           imageUrl: uploaded.image_url,
           image_url: uploaded.image_url
@@ -898,7 +988,7 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
     try {
       const compressed = await compressProductImageForDB(rawLocal);
       if (compressed && isInlineBase64Image(compressed)) {
-        return { ...product, image: compressed };
+        return { ...product, ...secondaryPatch, image: compressed };
       }
     } catch {
       // Fall through to strip broken image so product still publishes without image
@@ -910,13 +1000,14 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
   if (rawLocal.length > 150_000 || /^data:image\/(heic|heif)/i.test(rawLocal)) {
     return {
       ...product,
+      ...secondaryPatch,
       image: '',
       imageUrl: '',
       image_url: ''
     };
   }
 
-  return product;
+  return { ...product, ...secondaryPatch };
 }
 
 async function adaptiveUpsertChunk(
@@ -1249,6 +1340,9 @@ export async function saveProductEditDirectToSupabase(params: {
   const cleanCost = Math.max(0, Number(prod.costPrice) || 0);
   const cleanStock = Math.max(0, Number(prod.stock) || 0);
 
+  const resolvedLocalImg2 = resolveProductImageUrl(prod.imageProduct ?? prod.image_2) || null;
+  const resolvedLocalImg3 = resolveProductImageUrl(prod.imageUsage ?? prod.image_3) || null;
+
   const buildPendingEntry = (imgUrl: string | null): PendingProductSyncItem => ({
     id: prod.id,
     name: String(prod.name || '').trim(),
@@ -1259,6 +1353,8 @@ export async function saveProductEditDirectToSupabase(params: {
     category: prod.categoryId || 'general',
     unit: prod.unitType || 'piece',
     image_url: imgUrl,
+    image_2: resolvedLocalImg2,
+    image_3: resolvedLocalImg3,
     imageChanged,
     previousImageUrl: previousImageUrl || undefined,
     expiry_date: cleanExpiry || null,
@@ -1275,6 +1371,10 @@ export async function saveProductEditDirectToSupabase(params: {
       barcode: String(prod.barcode || '').trim(),
       expiryDate: cleanExpiry,
       expiry_date: cleanExpiry,
+      imageProduct: resolvedLocalImg2 || '',
+      image_2: resolvedLocalImg2 || '',
+      imageUsage: resolvedLocalImg3 || '',
+      image_3: resolvedLocalImg3 || '',
       ...(imgUrl !== null ? { image: imgUrl, imageUrl: imgUrl, image_url: imgUrl } : { image: '', imageUrl: '', image_url: '' })
     }
   });
@@ -1282,7 +1382,11 @@ export async function saveProductEditDirectToSupabase(params: {
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
   const client = getSupabaseClient();
 
-  const buildLocalEditedProduct = (imgStr: string | null): Product => ({
+  const buildLocalEditedProduct = (
+    imgStr: string | null,
+    img2Str: string | null = resolvedLocalImg2,
+    img3Str: string | null = resolvedLocalImg3
+  ): Product => ({
     ...prod,
     price: cleanPrice,
     costPrice: cleanCost,
@@ -1293,6 +1397,10 @@ export async function saveProductEditDirectToSupabase(params: {
         ? { imageUrl: imgStr, image_url: imgStr }
         : {}
       : { imageUrl: undefined, image_url: undefined }),
+    imageProduct: img2Str || '',
+    image_2: img2Str || '',
+    imageUsage: img3Str || '',
+    image_3: img3Str || '',
     expiryDate: cleanExpiry,
     expiry_date: cleanExpiry
   });
@@ -1310,15 +1418,28 @@ export async function saveProductEditDirectToSupabase(params: {
   try {
     // 1. Await image upload to Storage if changed; keep old URL if unchanged
     let imageOutcome;
+    let finalImage2 = resolvedLocalImg2;
+    let finalImage3 = resolvedLocalImg3;
     try {
-      imageOutcome = await uploadEditedProductImageAndWait({
-        productId: prod.id,
-        barcode: prod.barcode,
-        nextImage: prod.image_url || prod.imageUrl || prod.image || '',
-        previousImageUrl,
-        imageChanged,
-        pendingFile: params.pendingFile
-      });
+      const [primaryOutcome, uploaded2, uploaded3] = await Promise.all([
+        uploadEditedProductImageAndWait({
+          productId: prod.id,
+          barcode: prod.barcode,
+          nextImage: prod.image_url || prod.imageUrl || prod.image || '',
+          previousImageUrl,
+          imageChanged,
+          pendingFile: params.pendingFile
+        }),
+        resolvedLocalImg2 && isInlineBase64Image(resolvedLocalImg2)
+          ? resolveCloudinarySecondarySlot(prod, resolvedLocalImg2, 'product')
+          : Promise.resolve(resolvedLocalImg2 || undefined),
+        resolvedLocalImg3 && isInlineBase64Image(resolvedLocalImg3)
+          ? resolveCloudinarySecondarySlot(prod, resolvedLocalImg3, 'usage')
+          : Promise.resolve(resolvedLocalImg3 || undefined)
+      ]);
+      imageOutcome = primaryOutcome;
+      if (uploaded2 !== undefined) finalImage2 = uploaded2 || null;
+      if (uploaded3 !== undefined) finalImage3 = uploaded3 || null;
     } catch (uploadErr) {
       const errMsg = uploadErr instanceof Error ? uploadErr.message : 'فشل رفع الصورة، عاود حاول';
       return {
@@ -1338,7 +1459,7 @@ export async function saveProductEditDirectToSupabase(params: {
         success: !stillOnline,
         cloudSynced: false,
         queuedOffline: !stillOnline,
-        product: buildLocalEditedProduct(deferredImg),
+        product: buildLocalEditedProduct(deferredImg, finalImage2, finalImage3),
         ...(stillOnline
           ? { error: 'فشل رفع الصورة، عاود حاول' }
           : {})
@@ -1346,9 +1467,9 @@ export async function saveProductEditDirectToSupabase(params: {
     }
 
     const finalImageUrl = imageOutcome.imageUrl;
-    const localEditedWithImg = buildLocalEditedProduct(finalImageUrl);
+    const localEditedWithImg = buildLocalEditedProduct(finalImageUrl, finalImage2, finalImage3);
 
-    // 2. Build clean update payload for Supabase table `products`
+    // 2. Build clean update payload for Supabase table `kadi_products`
     const workingPayload: Record<string, unknown> = {
       name: String(prod.name || '').trim(),
       barcode: String(prod.barcode || '').trim(),
@@ -1358,6 +1479,8 @@ export async function saveProductEditDirectToSupabase(params: {
       category: prod.categoryId || null,
       unit: prod.unitType || 'piece',
       image_url: finalImageUrl,
+      ...( !cachedFlavor.disallowedCols.has('image_2') ? { image_2: finalImage2 } : {} ),
+      ...( !cachedFlavor.disallowedCols.has('image_3') ? { image_3: finalImage3 } : {} ),
       expiry_date: cleanExpiry || null,
       updated_at: updatedAtIso
     };
@@ -1367,7 +1490,7 @@ export async function saveProductEditDirectToSupabase(params: {
     let lastErrorMessage = '';
     let expiryColumnSupported = true;
 
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       const { data, error } = await client
         .from(SUPABASE_DIRECT_PRODUCTS_TABLE)
         .update(workingPayload)
@@ -1403,6 +1526,9 @@ export async function saveProductEditDirectToSupabase(params: {
         const missingCol = colMatch[1];
         if (missingCol === 'expiry_date') {
           expiryColumnSupported = false;
+        }
+        if (missingCol === 'image_2' || missingCol === 'image_3') {
+          cachedFlavor.disallowedCols.add(missingCol);
         }
         delete workingPayload[missingCol];
         continue;
@@ -1644,6 +1770,12 @@ export async function flushPendingSyncQueue(
         ...(item.image_url
           ? { imageUrl: item.image_url, image_url: item.image_url }
           : { imageUrl: undefined, image_url: undefined }),
+        ...(item.image_2 !== undefined
+          ? { imageProduct: item.image_2 || '', image_2: item.image_2 || '' }
+          : {}),
+        ...(item.image_3 !== undefined
+          ? { imageUsage: item.image_3 || '', image_3: item.image_3 || '' }
+          : {}),
         updatedAt: Date.parse(item.updated_at) || item.queuedAt || Date.now()
       };
 
@@ -1906,7 +2038,7 @@ export async function fetchPublishedProductsFromSupabase(): Promise<{
   try {
     const endpoint =
       `${baseUrl}/rest/v1/${SUPABASE_PRODUCTS_TABLE}` +
-      `?select=id,name,barcode,price,cost,stock,category,unit,image_url,expiry_date,is_published,updated_at&is_published=eq.true`;
+      `?select=*&is_published=eq.true`;
 
     const res = await fetch(endpoint, {
       method: 'GET',

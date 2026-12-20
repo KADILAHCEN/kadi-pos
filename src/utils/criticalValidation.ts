@@ -47,6 +47,8 @@ export interface ProductValidationSuccess {
     sku: string;
     barcode: string;
     image?: string;
+    imageProduct?: string;
+    imageUsage?: string;
     wholesalePrice?: number;
     semiWholesalePrice?: number;
   };
@@ -161,7 +163,11 @@ export function validateProductPayload(
     ? (rawUnit as 'piece' | 'kg' | 'gram' | 'liter' | 'box')
     : 'piece';
 
-  if (!isSafeProductImageValue(input.image)) {
+  if (
+    !isSafeProductImageValue(input.image) ||
+    !isSafeProductImageValue(input.imageProduct ?? input.image_2) ||
+    !isSafeProductImageValue(input.imageUsage ?? input.image_3)
+  ) {
     return {
       ok: false,
       code: 'INVALID_IMAGE',
@@ -208,6 +214,10 @@ export function validateProductPayload(
   const sku = typeof input.sku === 'string' ? input.sku.trim().slice(0, 80) : '';
   const barcode = typeof input.barcode === 'string' ? input.barcode.trim().slice(0, 80) : '';
   const image = typeof input.image === 'string' && input.image.trim() ? input.image.trim() : undefined;
+  const rawImg2 = input.imageProduct ?? input.image_2;
+  const imageProduct = typeof rawImg2 === 'string' && rawImg2.trim() ? rawImg2.trim() : undefined;
+  const rawImg3 = input.imageUsage ?? input.image_3;
+  const imageUsage = typeof rawImg3 === 'string' && rawImg3.trim() ? rawImg3.trim() : undefined;
 
   return {
     ok: true,
@@ -223,6 +233,8 @@ export function validateProductPayload(
       sku,
       barcode,
       ...(image ? { image } : {}),
+      ...(imageProduct ? { imageProduct } : {}),
+      ...(imageUsage ? { imageUsage } : {}),
       ...(wholesalePrice !== undefined ? { wholesalePrice } : {}),
       ...(semiWholesalePrice !== undefined ? { semiWholesalePrice } : {})
     }

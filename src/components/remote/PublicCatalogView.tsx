@@ -30,7 +30,11 @@ import {
 } from '../../website/catalogService';
 import { playSound } from '../../utils/audio';
 import { matchesProductSearch } from '../../utils/searchUtils';
-import { optimizeCloudinaryThumbnailUrl } from '../../utils/productImages';
+import {
+  getProductGallerySlides,
+  optimizeCloudinaryThumbnailUrl
+} from '../../utils/productImages';
+import { ProductGalleryViewer } from '../../website/ProductGalleryViewer';
 import heroDisplayImg from '../../assets/images/hero_storefront_display_1796573053298.jpg';
 import {
   ShoppingBag,
@@ -54,7 +58,8 @@ import {
   RefreshCw,
   Barcode,
   Calendar,
-  Layers
+  Layers,
+  Images
 } from 'lucide-react';
 
 interface PublicCatalogViewProps {
@@ -93,6 +98,10 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     image_url?: string;
     imageUrl?: string;
     imageBase64?: string;
+    imageProduct?: string;
+    image_2?: string;
+    imageUsage?: string;
+    image_3?: string;
     barcode?: string;
     unitType?: string;
     categoryId?: string;
@@ -139,6 +148,10 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
           image: p.image_url || p.imageUrl || p.image,
           imageUrl: p.image_url || p.imageUrl,
           image_url: p.image_url || p.imageUrl,
+          imageProduct: p.imageProduct || p.image_2,
+          image_2: p.image_2 || p.imageProduct,
+          imageUsage: p.imageUsage || p.image_3,
+          image_3: p.image_3 || p.imageUsage,
           expiryDate: p.expiryDate || p.expiry_date,
           expiry_date: p.expiry_date || p.expiryDate
         }));
@@ -178,7 +191,11 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
         published: true,
         image: p.image_url || p.imageUrl || p.image,
         imageUrl: p.image_url || p.imageUrl,
-        image_url: p.image_url || p.imageUrl
+        image_url: p.image_url || p.imageUrl,
+        imageProduct: p.imageProduct || p.image_2,
+        image_2: p.image_2 || p.imageProduct,
+        imageUsage: p.imageUsage || p.image_3,
+        image_3: p.image_3 || p.imageUsage
       }));
 
     return {
@@ -308,6 +325,10 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
             image_url: p.image_url,
             imageUrl: p.imageUrl,
             imageBase64: p.imageBase64,
+            imageProduct: p.imageProduct || p.image_2,
+            image_2: p.image_2 || p.imageProduct,
+            imageUsage: p.imageUsage || p.image_3,
+            image_3: p.image_3 || p.imageUsage,
             barcode: p.barcode,
             unitType: p.unitType,
             categoryId: p.categoryId,
@@ -911,6 +932,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                     ''
                 ).trim();
                 const imgSrc = rawImgSrc ? optimizeCloudinaryThumbnailUrl(rawImgSrc, 400) : '/no-image.png';
+                const slides = getProductGallerySlides(prod);
 
                 if (isPreview) {
                   return (
@@ -936,6 +958,12 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                             }
                           }}
                         />
+                        {slides.length > 1 && (
+                          <span className="absolute bottom-2 end-2 px-2 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-bold flex items-center gap-1 backdrop-blur-xs">
+                            <Images className="w-3 h-3" />
+                            <span>{slides.length} {isAr ? 'صور' : 'photos'}</span>
+                          </span>
+                        )}
                         {Number(prod.stock ?? 0) <= 0 && (
                           <span className="absolute top-2 end-2 px-2 py-0.5 rounded-lg bg-rose-600/90 text-white text-[10px] font-bold">
                             {isAr ? 'غير متوفر' : 'Out of stock'}
@@ -970,13 +998,17 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                         : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
                     }`}
                   >
-                    {/* Product Image */}
-                    <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800 relative overflow-hidden flex items-center justify-center">
+                    {/* Clickable Product Image -> opens 3-photo gallery modal */}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPreviewProduct(prod)}
+                      className="aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden flex items-center justify-center cursor-pointer group focus:outline-none"
+                    >
                       <img
                         src={imgSrc}
                         alt={prod.name}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         loading="lazy"
                         decoding="async"
                         onError={(e) => {
@@ -987,19 +1019,31 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                           }
                         }}
                       />
+                      {slides.length > 1 && (
+                        <span className="absolute bottom-2 end-2 px-2 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-bold flex items-center gap-1 backdrop-blur-xs">
+                          <Images className="w-3 h-3" />
+                          <span>{slides.length} {isAr ? 'صور' : 'photos'}</span>
+                        </span>
+                      )}
                       {qty > 0 && (
                         <span className="absolute top-2 end-2 px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-xs font-black font-mono tabular-nums shadow">
                           ×{qty}
                         </span>
                       )}
-                    </div>
+                    </button>
 
                     {/* Product Info & Action */}
                     <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
                       <div>
-                        <h3 className="text-xs font-extrabold text-slate-900 dark:text-white line-clamp-2 leading-snug">
-                          {prod?.name ?? ''}
-                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPreviewProduct(prod)}
+                          className="text-start w-full hover:underline cursor-pointer"
+                        >
+                          <h3 className="text-xs font-extrabold text-slate-900 dark:text-white line-clamp-2 leading-snug">
+                            {prod?.name ?? ''}
+                          </h3>
+                        </button>
                         <div className="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-1 font-mono tabular-nums">
                           {(prod?.price ?? 0).toFixed(2)} <span className="text-[11px] font-bold">{currencySymbol}</span>
                         </div>
@@ -1281,49 +1325,23 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
         )}
       </div>
 
-      {/* Read-Only Product Details Modal (Preview Mode Only) */}
-      {isPreview && selectedPreviewProduct && (
+      {/* Product Details & Swipeable Gallery Modal (Preview + Customer Catalog) */}
+      {selectedPreviewProduct && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setSelectedPreviewProduct(null)}
         >
           <div
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden flex items-center justify-center">
-              <img
-                src={(() => {
-                  const raw = String(
-                    selectedPreviewProduct.image_url ||
-                      selectedPreviewProduct.imageUrl ||
-                      selectedPreviewProduct.image ||
-                      selectedPreviewProduct.imageBase64 ||
-                      ''
-                  ).trim();
-                  return raw ? optimizeCloudinaryThumbnailUrl(raw, 800) : '/no-image.png';
-                })()}
-                alt={selectedPreviewProduct.name}
-                referrerPolicy="no-referrer"
-                decoding="async"
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  const target = e.currentTarget;
-                  if (!target.dataset.fallbackApplied) {
-                    target.dataset.fallbackApplied = '1';
-                    target.src = '/no-image.png';
-                  }
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => setSelectedPreviewProduct(null)}
-                aria-label={isAr ? 'إغلاق' : 'Close'}
-                className="absolute top-3 end-3 w-9 h-9 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-center justify-center shadow-sm hover:bg-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            <ProductGalleryViewer
+              slides={getProductGallerySlides(selectedPreviewProduct)}
+              alt={selectedPreviewProduct.name}
+              isAr={isAr}
+              maxWidth={800}
+              onClose={() => setSelectedPreviewProduct(null)}
+            />
 
             <div className="p-5 space-y-4">
               <div className="space-y-1.5">
@@ -1391,6 +1409,45 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {!isPreview && (
+                <div className="pt-1">
+                  {(quantities[selectedPreviewProduct.id] || 0) === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => changeQty(selectedPreviewProduct.id, 1)}
+                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{isAr ? 'أضف للطلب' : 'Add to Order'}</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-xl p-1.5">
+                      <button
+                        type="button"
+                        onClick={() => changeQty(selectedPreviewProduct.id, -1)}
+                        className="w-9 h-9 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center hover:bg-rose-50 hover:text-rose-600 transition-colors cursor-pointer"
+                      >
+                        {(quantities[selectedPreviewProduct.id] || 0) <= 1 ? (
+                          <Trash2 className="w-4 h-4" />
+                        ) : (
+                          <Minus className="w-4 h-4" />
+                        )}
+                      </button>
+                      <span className="font-mono font-black text-sm text-emerald-800 dark:text-emerald-300 tabular-nums">
+                        {quantities[selectedPreviewProduct.id] || 0}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => changeQty(selectedPreviewProduct.id, 1)}
+                        className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center hover:bg-emerald-700 transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <button
                 type="button"

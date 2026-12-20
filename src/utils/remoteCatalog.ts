@@ -29,6 +29,10 @@ export interface SharedCatalogPayload {
     costPrice: number;
     stock: number;
     image?: string;
+    imageProduct?: string;
+    image_2?: string;
+    imageUsage?: string;
+    image_3?: string;
     unitType?: string;
   }>;
   generatedAt: string;
@@ -143,6 +147,14 @@ export function buildCatalogLink(
       costPrice: p.costPrice,
       stock: p.stock,
       image: p.image && (p.image.startsWith('http') || p.image.startsWith('/')) ? p.image : undefined,
+      ...((p.imageProduct || p.image_2) &&
+      ((p.imageProduct || p.image_2)!.startsWith('http') || (p.imageProduct || p.image_2)!.startsWith('/'))
+        ? { imageProduct: p.imageProduct || p.image_2, image_2: p.image_2 || p.imageProduct }
+        : {}),
+      ...((p.imageUsage || p.image_3) &&
+      ((p.imageUsage || p.image_3)!.startsWith('http') || (p.imageUsage || p.image_3)!.startsWith('/'))
+        ? { imageUsage: p.imageUsage || p.image_3, image_3: p.image_3 || p.imageUsage }
+        : {}),
       unitType: p.unitType
     }));
 

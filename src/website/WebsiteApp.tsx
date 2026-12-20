@@ -15,7 +15,8 @@ import {
   Sun,
   Trash2,
   X,
-  Bot
+  Bot,
+  Images
 } from 'lucide-react';
 import { AiAssistantView } from '../components/ai/AiAssistantView';
 import heroDisplayImg from '../assets/images/hero_storefront_display_1796573053298.jpg';
@@ -38,9 +39,13 @@ import {
   isWeightedUnit
 } from './catalogService';
 import { ProductImage } from './ProductImage';
+import { ProductGalleryViewer } from './ProductGalleryViewer';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
 import { matchesProductSearch } from '../utils/searchUtils';
-import { optimizeCloudinaryThumbnailUrl } from '../utils/productImages';
+import {
+  getProductGallerySlides,
+  optimizeCloudinaryThumbnailUrl
+} from '../utils/productImages';
 
 type SortOrder = 'default' | 'price_asc' | 'price_desc';
 
@@ -1038,6 +1043,7 @@ export const WebsiteApp: React.FC = () => {
                 const inStock = product.stock > 0;
                 const weighted = isWeightedProduct(product);
                 const unitLabel = formatUnitLabel(product.unitType);
+                const slides = getProductGallerySlides(product);
 
                 return (
                   <article
@@ -1051,11 +1057,17 @@ export const WebsiteApp: React.FC = () => {
                       className="relative aspect-[4/3] w-full overflow-hidden bg-stone-100 dark:bg-slate-800 text-right focus:outline-none"
                     >
                       <ProductImage
-                        src={product?.image_url || product?.imageUrl || product?.image || product?.imageBase64}
+                        src={slides[0]?.url || product?.image_url || product?.imageUrl || product?.image || product?.imageBase64}
                         alt={product?.name ?? ''}
                         accentColor={product?.color}
                         className="transition-transform duration-300 group-hover:scale-[1.02]"
                       />
+                      {slides.length > 1 && (
+                        <span className="absolute bottom-2 end-2 px-2 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-bold flex items-center gap-1 backdrop-blur-xs">
+                          <Images className="w-3 h-3" />
+                          <span>{slides.length} صور</span>
+                        </span>
+                      )}
                     </button>
 
                     {/* Clean Unboxed Metadata (No Stock Quantity Shown) */}
@@ -1211,11 +1223,12 @@ export const WebsiteApp: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="grid grid-cols-1 md:grid-cols-2">
-              <div className="aspect-[4/3] md:aspect-auto md:min-h-[340px] bg-stone-100 dark:bg-slate-800">
-                <ProductImage
-                  src={activeProduct.image_url || activeProduct.imageUrl || activeProduct.image || activeProduct.imageBase64}
+              <div className="bg-stone-100 dark:bg-slate-800 flex flex-col justify-center">
+                <ProductGalleryViewer
+                  slides={getProductGallerySlides(activeProduct)}
                   alt={activeProduct.name}
                   accentColor={activeProduct.color}
+                  isAr
                   maxWidth={800}
                 />
               </div>
