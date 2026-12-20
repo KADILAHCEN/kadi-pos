@@ -617,7 +617,8 @@ export const CpuTaxView: React.FC = () => {
       taxContribChartData.reduce((sum, item) => sum + item.retirement, 0).toFixed(2)
     );
     const totalSubscriptions = Number((totalAmo + totalRet).toFixed(2));
-    const grandTotal = Number((totalTax + totalSubscriptions).toFixed(2));
+    const netProfitVal = Number(Math.max(0, pocketProfitSummary.netPocketProfit).toFixed(2));
+    const grandTotal = Number((totalTax + totalSubscriptions + netProfitVal).toFixed(2));
 
     const slices = [
       {
@@ -637,6 +638,12 @@ export const CpuTaxView: React.FC = () => {
         name: isAr ? 'اشتراك التقاعد CNSS' : 'CNSS Retirement',
         value: totalRet,
         color: '#7c3aed'
+      },
+      {
+        id: 'net_profit',
+        name: isAr ? 'الأرباح الصافية' : 'Net Profits',
+        value: netProfitVal,
+        color: '#10b981'
       }
     ].filter((s) => s.value > 0);
 
@@ -645,10 +652,11 @@ export const CpuTaxView: React.FC = () => {
       totalAmo,
       totalRet,
       totalSubscriptions,
+      netProfitVal,
       grandTotal,
       slices
     };
-  }, [taxContribChartData, isAr]);
+  }, [taxContribChartData, pocketProfitSummary.netPocketProfit, isAr]);
 
   // Normalize simulated input to quarterly turnover regardless of chosen horizon
   const effectiveSimQuarterlyTurnover = useMemo(() => {
@@ -2322,8 +2330,8 @@ export const CpuTaxView: React.FC = () => {
                 </div>
               </div>
 
-              {/* 3 Quick Comparison Summary Pills */}
-              <div className="grid grid-cols-3 gap-2.5 text-xs">
+              {/* 4 Quick Comparison Summary Pills */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
                 <div className="p-2.5 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-900/60">
                   <div className="text-[10px] font-bold text-blue-700 dark:text-blue-300">
                     {isAr ? 'إجمالي الضريبة CPU' : 'Total CPU Tax'}
@@ -2342,9 +2350,17 @@ export const CpuTaxView: React.FC = () => {
                 </div>
                 <div className="p-2.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/60">
                   <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-                    {isAr ? 'الإجمالي الكلي' : 'Grand Total'}
+                    {isAr ? 'الأرباح الصافية' : 'Net Profits'}
                   </div>
                   <div className="font-mono font-black text-sm text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
+                    {taxContribDistribution.netProfitVal.toFixed(2)} {currencySymbol}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-2xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200/70 dark:border-violet-900/60">
+                  <div className="text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                    {isAr ? 'الإجمالي الكلي' : 'Grand Total'}
+                  </div>
+                  <div className="font-mono font-black text-sm text-violet-700 dark:text-violet-400 mt-0.5 tabular-nums">
                     {taxContribDistribution.grandTotal.toFixed(2)} {currencySymbol}
                   </div>
                 </div>
@@ -2556,6 +2572,13 @@ export const CpuTaxView: React.FC = () => {
                     val: taxContribDistribution.totalRet,
                     barClass: 'bg-violet-600',
                     dotClass: 'bg-violet-600'
+                  },
+                  {
+                    id: 'net_profit',
+                    label: isAr ? 'الأرباح الصافية' : 'Net Profits',
+                    val: taxContribDistribution.netProfitVal,
+                    barClass: 'bg-emerald-500',
+                    dotClass: 'bg-emerald-500'
                   }
                 ].map((row) => {
                   const pct =
