@@ -12233,10 +12233,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     };
     void fetchCatalog();
-    const interval = setInterval(fetchCatalog, 30_000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void fetchCatalog();
+    }, 30_000);
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void fetchCatalog();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
     return () => {
       cancelled = true;
       clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
     };
   }, []);
 

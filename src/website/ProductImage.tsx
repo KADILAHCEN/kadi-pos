@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { optimizeCloudinaryThumbnailUrl } from '../utils/productImages';
 
 export const NO_IMAGE_FALLBACK_SRC = '/no-image.png';
 
@@ -15,16 +16,19 @@ interface ProductImageProps {
   alt: string;
   accentColor?: string;
   className?: string;
+  maxWidth?: number;
 }
 
 export const ProductImage: React.FC<ProductImageProps> = ({
   src,
   alt,
   accentColor,
-  className = ''
+  className = '',
+  maxWidth = 400
 }) => {
   const [hasError, setHasError] = useState(false);
-  const cleanSrc = (src || '').trim();
+  const rawSrc = (src || '').trim();
+  const cleanSrc = rawSrc ? optimizeCloudinaryThumbnailUrl(rawSrc, maxWidth) : '';
 
   useEffect(() => {
     setHasError(false);
@@ -39,6 +43,7 @@ export const ProductImage: React.FC<ProductImageProps> = ({
         alt={alt}
         referrerPolicy="no-referrer"
         loading={cleanSrc.startsWith('data:') ? 'eager' : 'lazy'}
+        decoding="async"
         onError={() => setHasError(true)}
         className={`w-full h-full object-cover ${className}`}
       />
@@ -54,8 +59,10 @@ export const ProductImage: React.FC<ProductImageProps> = ({
         src={NO_IMAGE_FALLBACK_SRC}
         alt={alt || 'no-image'}
         loading="lazy"
+        decoding="async"
         className="w-full h-full object-cover"
       />
     </div>
   );
 };
+

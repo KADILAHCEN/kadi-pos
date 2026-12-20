@@ -51,7 +51,7 @@ interface CartRegisterProps {
   onQuickCheckoutSuccess?: (order: Order) => void;
 }
 
-export const CartRegister: React.FC<CartRegisterProps> = ({
+export const CartRegister = React.memo<CartRegisterProps>(({
   onOpenCheckout,
   onOpenHeldTickets,
   onOpenAllInvoices,
@@ -1861,4 +1861,4 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
       )}
     </div>
   );
-};
+});

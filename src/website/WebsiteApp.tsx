@@ -34,7 +34,8 @@ import {
   trackWebsiteVisitToSupabase,
   syncWebsiteCartToSupabase,
   logWebsiteSearchToSupabase,
-  detectWebsiteTrafficSource
+  detectWebsiteTrafficSource,
+  isWeightedUnit
 } from './catalogService';
 import { ProductImage } from './ProductImage';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
@@ -43,11 +44,7 @@ import { matchesProductSearch } from '../utils/searchUtils';
 type SortOrder = 'default' | 'price_asc' | 'price_desc';
 
 function isWeightedProduct(product: StorefrontProduct): boolean {
-  return (
-    product.unitType === 'kg' ||
-    product.unitType === 'gram' ||
-    product.unitType === 'liter'
-  );
+  return isWeightedUnit(product.unitType);
 }
 
 interface WeightPresetOption {
@@ -143,6 +140,7 @@ export const WebsiteApp: React.FC = () => {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [onlyInStock, setOnlyInStock] = useState<boolean>(false);
   const [sortOrder, setSortOrder] = useState<SortOrder>('default');
+  const [visibleCount, setVisibleCount] = useState<number>(36);
 
   // Product Detail Modal & Cart Drawer
   const [activeProduct, setActiveProduct] = useState<StorefrontProduct | null>(null);
@@ -352,6 +350,16 @@ export const WebsiteApp: React.FC = () => {
     }
     return filtered;
   }, [catalog, searchQuery, selectedCategoryId, onlyInStock, sortOrder, categorySearchTextMap]);
+
+  useEffect(() => {
+    setVisibleCount(36);
+  }, [searchQuery, selectedCategoryId, onlyInStock, sortOrder]);
+
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, visibleCount),
+    [filteredProducts, visibleCount]
+  );
+  const remainingProductsCount = Math.max(0, filteredProducts.length - visibleProducts.length);
 
   const flushWebsiteSearchLog = useCallback(
     async (rawQuery: string) => {
@@ -1018,8 +1026,9 @@ export const WebsiteApp: React.FC = () => {
             </div>
           ) : (
             /* 3-Column Storefront Product Grid */
+            <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-8">
-              {filteredProducts.map((product) => {
+              {visibleProducts.map((product) => {
                 const categoryLabel = categoryNameMap.get(product.categoryId) || 'منتجات المتجر';
                 const inStock = product.stock > 0;
                 const weighted = isWeightedProduct(product);
@@ -1130,6 +1139,21 @@ export const WebsiteApp: React.FC = () => {
                 );
               })}
             </div>
+            {remainingProductsCount > 0 && (
+              <div className="mt-10 flex flex-col items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + 36)}
+                  className="px-8 py-3 rounded-xl bg-stone-900 hover:bg-stone-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-sm font-bold transition-colors shadow-xs"
+                >
+                  عرض المزيد ({remainingProductsCount} منتج متبقي)
+                </button>
+                <p className="text-xs text-stone-500 dark:text-slate-400">
+                  معروض {visibleProducts.length} من أصل {filteredProducts.length} منتج
+                </p>
+              </div>
+            )}
+            </>
           )}
         </section>
       </main>
@@ -1187,6 +1211,7 @@ export const WebsiteApp: React.FC = () => {
                   src={activeProduct.image_url || activeProduct.imageUrl || activeProduct.image || activeProduct.imageBase64}
                   alt={activeProduct.name}
                   accentColor={activeProduct.color}
+                  maxWidth={800}
                 />
               </div>
 
@@ -1477,6 +1502,7 @@ export const WebsiteApp: React.FC = () => {
                             <ProductImage
                               src={item?.product?.image_url || item?.product?.imageUrl || item?.product?.image || item?.product?.imageBase64}
                               alt={item?.product?.name ?? ''}
+                              maxWidth={160}
                             />
                           </div>
                           <div className="flex-1 min-w-0">

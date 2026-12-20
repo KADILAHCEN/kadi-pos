@@ -50,7 +50,7 @@ import {
 import { QuickActionFloatingMenu } from './pos/QuickActionFloatingMenu';
 import { checkPinRateLimit } from '../utils/pinSecurity';
 
-export const Navbar: React.FC = () => {
+export const Navbar = React.memo(() => {
   const {
     currentTab,
     setCurrentTab,
@@ -1245,4 +1245,4 @@ export const Navbar: React.FC = () => {
       {pinGateModalNode}
     </header>
   );
-};
+});

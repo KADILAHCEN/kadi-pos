@@ -52,17 +52,72 @@ function buildCategoryLookupMap(): Map<string, StorefrontCategory> {
   return map;
 }
 
+const FALLBACK_CATEGORY_LABELS: Record<string, { name: string; nameEn: string; color?: string }> = {
+  general: { name: 'عام', nameEn: 'Général' },
+  'cat-1': { name: 'مواد غذائية عامة', nameEn: 'Alimentation Générale', color: '#059669' },
+  'cat-general': { name: 'عام', nameEn: 'Général' },
+  'cat-oils-grains': { name: 'زيوت ومواد دهنية', nameEn: 'Huiles & Matières Grasses', color: '#059669' },
+  'cat-tea-sugar': { name: 'شاي، سكر ومشروبات', nameEn: 'Thé, Sucre & Boissons', color: '#0284C7' },
+  'cat-flour-couscous': { name: 'دقيق، كسكس وبقوليات', nameEn: 'Farines, Couscous & Légumes Secs', color: '#D97706' },
+  'cat-dairy': { name: 'ألبان، أجبان ومشتقاتها', nameEn: 'Produits Laitiers & Fromages', color: '#3B82F6' },
+  'cat-canned': { name: 'معلبات، صلصات وتوابل', nameEn: 'Conserves, Sauces & Épices', color: '#DC2626' }
+};
+
 function resolveCategoryEntry(
   rawCategoryId: string | undefined,
-  lookup: Map<string, StorefrontCategory>
+  lookup: Map<string, StorefrontCategory>,
+  explicitName?: string | null,
+  explicitNameEn?: string | null
 ): StorefrontCategory {
   const cid = String(rawCategoryId || 'general').trim() || 'general';
+  const cleanExplicit = typeof explicitName === 'string' ? explicitName.trim() : '';
+  const cleanExplicitEn = typeof explicitNameEn === 'string' ? explicitNameEn.trim() : '';
   const known = lookup.get(cid);
-  if (known) return known;
-  if (cid === 'general') {
-    return { id: 'general', name: 'عام', nameEn: 'Général' };
+
+  if (known) {
+    return {
+      ...known,
+      name: cleanExplicit || known.name,
+      ...(cleanExplicitEn || known.nameEn ? { nameEn: cleanExplicitEn || known.nameEn } : {})
+    };
   }
+
+  if (cleanExplicit && cleanExplicit !== cid) {
+    return {
+      id: cid,
+      name: cleanExplicit,
+      ...(cleanExplicitEn ? { nameEn: cleanExplicitEn } : {})
+    };
+  }
+
+  const fallback = FALLBACK_CATEGORY_LABELS[cid.toLowerCase()];
+  if (fallback) {
+    return {
+      id: cid,
+      name: fallback.name,
+      nameEn: fallback.nameEn,
+      ...(fallback.color ? { color: fallback.color } : {})
+    };
+  }
+
   return { id: cid, name: cid };
+}
+
+export function resolveCategoryLabelFallback(
+  categoryId: string | undefined,
+  categories: Array<{ id: string; name: string; nameEn?: string }>,
+  isAr = true
+): string {
+  const cid = String(categoryId || 'general').trim() || 'general';
+  const matched = categories.find((c) => c.id === cid);
+  if (matched) return isAr ? matched.name : matched.nameEn || matched.name;
+  const fallback = FALLBACK_CATEGORY_LABELS[cid.toLowerCase()];
+  if (fallback) return isAr ? fallback.name : fallback.nameEn || fallback.name;
+  return cid;
+}
+
+export function isWeightedUnit(unit?: string): boolean {
+  return unit === 'kg' || unit === 'gram' || unit === 'liter';
 }
 
 export function loadSavedWebsiteCatalog(catalogId = DEFAULT_PUBLIC_CATALOG_ID): StorefrontCatalog | null {
@@ -106,19 +161,19 @@ export function resolveCurrencyLabel(rawCurrency?: string): string {
   return CURRENCY_LABELS[code] || rawCurrency!.trim().slice(0, 16);
 }
 
-export function formatUnitLabel(unit?: string): string {
+export function formatUnitLabel(unit?: string, isAr = true): string {
   switch (unit) {
     case 'kg':
-      return 'كغ';
+      return isAr ? 'كغ' : 'kg';
     case 'gram':
-      return 'غ';
+      return isAr ? 'غ' : 'g';
     case 'liter':
-      return 'لتر';
+      return isAr ? 'لتر' : 'L';
     case 'box':
-      return 'كرتون';
+      return isAr ? 'كرتون' : 'Box';
     case 'piece':
     default:
-      return 'حبة';
+      return isAr ? 'حبة' : 'Unit';
   }
 }
 
@@ -169,7 +224,13 @@ function posProductToStorefrontProduct(
   const imgUrl = [p.image_url, p.imageUrl, p.image]
     .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
     ?.trim() || '';
-  const catEntry = resolveCategoryEntry(p.categoryId, categoryLookup);
+  const extraProd = p as Product & { categoryName?: string; categoryNameEn?: string; category?: string };
+  const catEntry = resolveCategoryEntry(
+    p.categoryId || extraProd.category,
+    categoryLookup,
+    extraProd.categoryName,
+    extraProd.categoryNameEn
+  );
 
   return {
     id: p.id,
@@ -224,6 +285,7 @@ export function subscribePublishedProductsFromFirestore(
   let active = true;
   const poll = async () => {
     if (!active) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     try {
       const prods = await fetchPublishedProductsFromFirestore(catalogId);
       if (active) onProducts(prods);
@@ -232,10 +294,21 @@ export function subscribePublishedProductsFromFirestore(
     }
   };
   void poll();
-  const interval = setInterval(() => void poll(), 10000);
+  const interval = setInterval(() => void poll(), 30_000);
+  const handleVisibility = () => {
+    if (typeof document !== 'undefined' && !document.hidden) {
+      void poll();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibility);
+  }
   return () => {
     active = false;
     clearInterval(interval);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    }
   };
 }
 
@@ -313,18 +386,27 @@ export function subscribePublicStorefrontCatalog(
   let active = true;
   const poll = async () => {
     if (!active) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     const cat = await fetchPublicStorefrontCatalog(catalogId);
     if (active && cat) onData(cat);
   };
   void poll();
-  const interval = setInterval(() => void poll(), 10000);
+  const interval = setInterval(() => void poll(), 30_000);
 
   let bc: BroadcastChannel | null = null;
   const onLocalChange = () => {
     void poll();
   };
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && !document.hidden) {
+      void poll();
+    }
+  };
   if (typeof window !== 'undefined') {
     window.addEventListener('kadi:published-web-catalog-changed', onLocalChange);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         bc = new BroadcastChannel('kadi_pos_remote_catalog_v1');
@@ -340,6 +422,9 @@ export function subscribePublicStorefrontCatalog(
     clearInterval(interval);
     if (typeof window !== 'undefined') {
       window.removeEventListener('kadi:published-web-catalog-changed', onLocalChange);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     }
     bc?.close();
   };

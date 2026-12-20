@@ -34,7 +34,7 @@ interface MobileBottomNavProps {
   onSelectProtectedTab: (tab: AppTabId) => void;
 }
 
-export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtectedTab }) => {
+export const MobileBottomNav = React.memo<MobileBottomNavProps>(({ onSelectProtectedTab }) => {
   const {
     currentTab,
     isTabProtected,
@@ -534,4 +534,4 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onSelectProtec
       )}
     </>
   );
-};
+});

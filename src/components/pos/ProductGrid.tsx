@@ -63,7 +63,7 @@ interface ProductGridProps {
   onOpenBarcodeScanner: () => void;
 }
 
-export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }) => {
+export const ProductGrid = React.memo<ProductGridProps>(({ onOpenBarcodeScanner }) => {
   const { currencySymbol, language, settings, setCurrentTab } = usePosUi();
   const {
     products,
@@ -1382,4 +1382,4 @@ export const ProductGrid: React.FC<ProductGridProps> = ({ onOpenBarcodeScanner }
       />
     </div>
   );
-};
+});

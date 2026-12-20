@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { resolveProductImageUrl } from '../../utils/productImages';
+import { optimizeCloudinaryThumbnailUrl, resolveProductImageUrl } from '../../utils/productImages';
 import {
   ensureProductImageCachedOffline,
   getMemoryCachedProductImage,
@@ -16,6 +16,7 @@ interface ProductImageThumbProps {
   className?: string;
   fallbackClassName?: string;
   lazy?: boolean;
+  maxWidth?: number;
 }
 
 /**
@@ -34,9 +35,11 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
   fallbackIcon,
   className = 'w-full h-full object-cover',
   fallbackClassName,
-  lazy = false
+  lazy = true,
+  maxWidth = 320
 }) => {
-  const resolvedSrc = resolveProductImageUrl(src);
+  const rawResolvedSrc = resolveProductImageUrl(src);
+  const resolvedSrc = rawResolvedSrc ? optimizeCloudinaryThumbnailUrl(rawResolvedSrc, maxWidth) : '';
   const initialLocalHit = getMemoryCachedProductImage(productId, resolvedSrc);
   const [cachedSrc, setCachedSrc] = useState<string | null>(initialLocalHit);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -134,6 +137,7 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
       alt={alt}
       referrerPolicy="no-referrer"
       loading={lazy ? 'lazy' : undefined}
+      decoding="async"
       onError={() => setFailedSrc(effectiveSrc)}
       className={className}
     />

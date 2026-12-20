@@ -24,8 +24,13 @@ import {
   loadStoreProfileFromLocalStorage
 } from '../../utils/webPublishSync';
 import { StorefrontCatalog } from '../../website/types';
+import {
+  formatUnitLabel as formatSharedUnitLabel,
+  resolveCategoryLabelFallback
+} from '../../website/catalogService';
 import { playSound } from '../../utils/audio';
 import { matchesProductSearch } from '../../utils/searchUtils';
+import { optimizeCloudinaryThumbnailUrl } from '../../utils/productImages';
 import {
   ShoppingBag,
   Search,
@@ -259,10 +264,26 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
         });
     };
     loadNow(true);
-    const timer = isPreview ? null : setInterval(() => loadNow(false), 15_000);
+    const timer = isPreview
+      ? null
+      : setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          loadNow(false);
+        }, 30_000);
+    const handleVisibility = () => {
+      if (!isPreview && typeof document !== 'undefined' && !document.hidden) {
+        loadNow(false);
+      }
+    };
+    if (!isPreview && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
     return () => {
       active = false;
       if (timer) clearInterval(timer);
+      if (!isPreview && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
     };
   }, [isPreview]);
 
@@ -418,29 +439,10 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     return chips;
   }, [isPreview, catalogProducts, categories, isAr]);
 
-  const formatUnitLabel = (unitType?: string) => {
-    switch (unitType) {
-      case 'kg':
-        return isAr ? 'كغ' : 'kg';
-      case 'gram':
-        return isAr ? 'غ' : 'g';
-      case 'liter':
-        return isAr ? 'لتر' : 'L';
-      case 'box':
-        return isAr ? 'كرتون' : 'Box';
-      case 'piece':
-      default:
-        return isAr ? 'حبة' : 'Unit';
-    }
-  };
+  const formatUnitLabel = (unitType?: string) => formatSharedUnitLabel(unitType, isAr);
 
-  const resolveCategoryLabel = (categoryId?: string) => {
-    const cid = (categoryId || '').trim() || 'general';
-    const matched = categories.find((c) => c.id === cid);
-    if (matched) return isAr ? matched.name : matched.nameEn || matched.name;
-    if (cid === 'general') return isAr ? 'عام' : 'General';
-    return cid;
-  };
+  const resolveCategoryLabel = (categoryId?: string) =>
+    resolveCategoryLabelFallback(categoryId, categories, isAr);
 
   const filteredProducts = useMemo(() => {
     const q = searchTerm.trim();
@@ -901,14 +903,14 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
             >
               {visibleCatalogProducts.map((prod) => {
                 const qty = quantities[prod.id] || 0;
-                const imgSrc =
-                  String(
-                    ('image_url' in prod ? prod.image_url : '') ||
-                      ('imageUrl' in prod ? prod.imageUrl : '') ||
-                      prod.image ||
-                      ('imageBase64' in prod ? prod.imageBase64 : '') ||
-                      ''
-                  ).trim() || '/no-image.png';
+                const rawImgSrc = String(
+                  ('image_url' in prod ? prod.image_url : '') ||
+                    ('imageUrl' in prod ? prod.imageUrl : '') ||
+                    prod.image ||
+                    ('imageBase64' in prod ? prod.imageBase64 : '') ||
+                    ''
+                ).trim();
+                const imgSrc = rawImgSrc ? optimizeCloudinaryThumbnailUrl(rawImgSrc, 400) : '/no-image.png';
 
                 if (isPreview) {
                   return (
@@ -925,6 +927,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                           loading="lazy"
+                          decoding="async"
                           onError={(e) => {
                             const target = e.currentTarget;
                             if (!target.dataset.fallbackApplied) {
@@ -975,6 +978,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                         loading="lazy"
+                        decoding="async"
                         onError={(e) => {
                           const target = e.currentTarget;
                           if (!target.dataset.fallbackApplied) {
@@ -1289,17 +1293,19 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
           >
             <div className="aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 relative overflow-hidden flex items-center justify-center">
               <img
-                src={
-                  String(
+                src={(() => {
+                  const raw = String(
                     selectedPreviewProduct.image_url ||
                       selectedPreviewProduct.imageUrl ||
                       selectedPreviewProduct.image ||
                       selectedPreviewProduct.imageBase64 ||
                       ''
-                  ).trim() || '/no-image.png'
-                }
+                  ).trim();
+                  return raw ? optimizeCloudinaryThumbnailUrl(raw, 800) : '/no-image.png';
+                })()}
                 alt={selectedPreviewProduct.name}
                 referrerPolicy="no-referrer"
+                decoding="async"
                 className="w-full h-full object-cover"
                 onError={(e) => {
                   const target = e.currentTarget;

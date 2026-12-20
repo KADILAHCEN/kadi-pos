@@ -59,3 +59,42 @@ export function getProductImageFingerprint(src?: string | null): string {
   if (resolved.length <= 80) return resolved;
   return `${resolved.length}:${resolved.slice(0, 32)}:${resolved.slice(-16)}`;
 }
+
+/**
+ * Rewrites Cloudinary `/image/upload/` URLs to deliver responsive, compressed WebP/AVIF thumbnails
+ * (`c_limit,w_<width>,h_<width>,q_auto,f_auto`) while preserving query params like `?v=...`
+ * and leaving non-Cloudinary, data:, blob:, and local URLs untouched.
+ */
+export function optimizeCloudinaryThumbnailUrl(src?: string | null, width = 400): string {
+  const clean = resolveProductImageUrl(src);
+  if (!clean) return '';
+  if (!/^https?:\/\/res\.cloudinary\.com\//i.test(clean)) return clean;
+
+  const marker = '/image/upload/';
+  const idx = clean.indexOf(marker);
+  if (idx === -1) return clean;
+
+  const safeW = Math.max(80, Math.min(1200, Math.round(Number(width) || 400)));
+  const targetTransform = `c_limit,w_${safeW},h_${safeW},q_auto,f_auto`;
+  const prefix = clean.slice(0, idx + marker.length);
+  const rest = clean.slice(idx + marker.length);
+
+  // Split off query string & hash so `?v=...` cache-busters remain intact
+  const qIdx = rest.search(/[?#]/);
+  const pathPart = qIdx >= 0 ? rest.slice(0, qIdx) : rest;
+  const suffix = qIdx >= 0 ? rest.slice(qIdx) : '';
+
+  const segments = pathPart.split('/');
+  const firstSeg = segments[0] || '';
+  const isTransformSegment =
+    firstSeg.length > 0 &&
+    !/^v\d+$/.test(firstSeg) &&
+    /(?:^|,)(?:c_|w_|h_|q_|f_|dpr_|g_|ar_|e_|t_)/.test(firstSeg);
+
+  const nextSegments = isTransformSegment
+    ? [targetTransform, ...segments.slice(1)]
+    : [targetTransform, ...segments];
+
+  return `${prefix}${nextSegments.join('/')}${suffix}`;
+}
+
