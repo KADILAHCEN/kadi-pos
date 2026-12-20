@@ -1988,6 +1988,13 @@ export const RemiseBoxView: React.FC = () => {
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
                   <input
                     type="text"
+                    inputMode="search"
+                    dir="auto"
+                    data-barcode-allow-input="true"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     value={custSearch}
                     onChange={(e) => setCustSearch(e.target.value)}
                     placeholder="قلب على زبون..."
@@ -2277,6 +2284,13 @@ export const RemiseBoxView: React.FC = () => {
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={historySearch}
                   onChange={(e) => setHistorySearch(e.target.value)}
                   placeholder="بحث بالشركة، الفندور، رقم الفاتورة، أو السلعة..."

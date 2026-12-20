@@ -412,6 +412,13 @@ export const QuickActionFloatingMenu: React.FC<QuickActionFloatingMenuProps> = (
                 <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={refundSearch}
                   onChange={(e) => setRefundSearch(e.target.value)}
                   placeholder={isAr ? 'ابحث برقم الفاتورة أو اسم الزبون...' : 'Search by invoice # or customer...'}

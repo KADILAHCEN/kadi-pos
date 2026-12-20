@@ -326,6 +326,13 @@ export const ActivityLogSection: React.FC = () => {
           <Search className="absolute right-3 rtl:right-3 rtl:left-auto left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
           <input
             type="text"
+            inputMode="search"
+            dir="auto"
+            data-barcode-allow-input="true"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={isAr ? 'بحث في السجل بالاسم، العملية، الفاتورة...' : 'Search logs...'}

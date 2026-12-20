@@ -1576,10 +1576,17 @@ export const RemoteSalesView: React.FC = () => {
 
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={flyerSearch}
                   onChange={(e) => setFlyerSearch(e.target.value)}
                   placeholder={isAr ? 'ابحث عن منتج لإضافته للصحيفة...' : 'Search product...'}
-                  className="w-full px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                  className="w-full px-3 py-1.5 text-xs select-text bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
                 />
 
                 <div className="max-h-56 overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
@@ -1880,10 +1887,17 @@ export const RemoteSalesView: React.FC = () => {
                   </label>
                   <input
                     type="text"
+                    inputMode="search"
+                    dir="auto"
+                    data-barcode-allow-input="true"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     value={manualProdSearch}
                     onChange={(e) => setManualProdSearch(e.target.value)}
                     placeholder={isAr ? 'بحث...' : 'Search...'}
-                    className="px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    className="px-2.5 py-1 text-xs select-text bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
                   />
                 </div>
                 <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-200 dark:border-slate-800">

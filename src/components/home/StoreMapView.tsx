@@ -32,6 +32,7 @@ import {
   X
 } from 'lucide-react';
 import { getLocalTodayYMD } from '../../utils/expenses';
+import { normalizeSearchText } from '../../utils/searchUtils';
 
 interface StoreMapViewProps {
   onSelectSection: (tab: AppTabId) => void;
@@ -449,12 +450,13 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
     [liveMetrics, currencySymbol, currentShift.status, isAr]
   );
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const normalizedQuery = normalizeSearchText(searchQuery);
   const filteredSections = useMemo(() => {
     if (!normalizedQuery) return sections;
+    const terms = normalizedQuery.split(' ').filter(Boolean);
     return sections.filter((s) => {
-      const haystack = `${s.titleAr} ${s.titleFr} ${s.titleEn} ${s.subtitleAr} ${s.keywords}`.toLowerCase();
-      return haystack.includes(normalizedQuery);
+      const haystack = normalizeSearchText(`${s.titleAr} ${s.titleFr} ${s.titleEn} ${s.subtitleAr} ${s.subtitleFr} ${s.subtitleEn} ${s.keywords}`);
+      return terms.every((term) => haystack.includes(term));
     });
   }, [sections, normalizedQuery]);
 
@@ -570,10 +572,17 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
                 <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={isAr ? 'قلب على أي قسم (كريدي، ضرائب، جرد)...' : 'Filter 21 sections...'}
-                  className="w-full min-h-[44px] ps-9 pe-9 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-orange-500"
+                  className="w-full min-h-[44px] ps-9 pe-9 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold select-text text-slate-900 dark:text-white focus:outline-none focus:border-orange-500"
                 />
                 {searchQuery && (
                   <button

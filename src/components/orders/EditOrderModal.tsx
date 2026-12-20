@@ -850,6 +850,13 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                             <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                             <input
                               type="text"
+                              inputMode="search"
+                              dir="auto"
+                              data-barcode-allow-input="true"
+                              autoComplete="off"
+                              autoCorrect="off"
+                              autoCapitalize="off"
+                              spellCheck={false}
                               value={replaceSearch}
                               onChange={(e) => setReplaceSearch(e.target.value)}
                               placeholder="ابحث عن السلعة البديلة..."
@@ -904,6 +911,13 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
+                    inputMode="search"
+                    dir="auto"
+                    data-barcode-allow-input="true"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     value={addSearch}
                     onFocus={() => setShowAddDropdown(true)}
                     onBlur={() => setTimeout(() => setShowAddDropdown(false), 180)}

@@ -1179,10 +1179,17 @@ export const BourseHanoutView: React.FC = () => {
             <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
+              inputMode="search"
+              dir="auto"
+              data-barcode-allow-input="true"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={isAr ? 'قلب على أي سهم سلعة...' : 'Search product stock...'}
-              className="w-full ps-9 pe-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl"
+              className="w-full ps-9 pe-3 py-2 text-xs select-text bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl"
             />
           </div>
         </div>

@@ -619,6 +619,13 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
                     <Search className="w-3 h-3 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
+                      inputMode="search"
+                      dir="auto"
+                      data-barcode-allow-input="true"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
                       value={custDropdownSearch}
                       onChange={(e) => setCustDropdownSearch(e.target.value)}
                       placeholder={isAr ? 'بحث بالاسم أو رقم الهاتف...' : 'Search name or phone...'}
@@ -1642,6 +1649,13 @@ export const CartRegister: React.FC<CartRegisterProps> = ({
               <div className="space-y-1.5">
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={quickCreditSearch}
                   onChange={(e) => setQuickCreditSearch(e.target.value)}
                   placeholder={isAr ? 'ابحث عن زبون مسجل...' : 'Search existing customer...'}

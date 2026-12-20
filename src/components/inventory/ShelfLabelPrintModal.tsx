@@ -24,6 +24,7 @@ import {
   PRICE_LABEL_QUEUE_EVENT,
   removePriceLabelProducts
 } from '../../utils/priceLabelQueue';
+import { matchesProductSearch } from '../../utils/searchUtils';
 
 interface ShelfLabelPrintModalProps {
   isOpen: boolean;
@@ -36,7 +37,7 @@ export const ShelfLabelPrintModal: React.FC<ShelfLabelPrintModalProps> = ({
   onClose,
   initialProducts
 }) => {
-  const { products, settings, currencySymbol, language } = usePos();
+  const { products, categories, settings, currencySymbol, language } = usePos();
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
@@ -83,20 +84,20 @@ export const ShelfLabelPrintModal: React.FC<ShelfLabelPrintModalProps> = ({
     return s;
   }, [selectedItems]);
 
+  const categoryTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
+    }
+    return map;
+  }, [categories]);
+
   const filteredCatalog = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     return products
-      .filter((p) => {
-        if (!q) return true;
-        return (
-          p.name.toLowerCase().includes(q) ||
-          (p.nameEn || '').toLowerCase().includes(q) ||
-          (p.barcode || '').toLowerCase().includes(q) ||
-          (p.sku || '').toLowerCase().includes(q)
-        );
-      })
+      .filter((p) => !q || matchesProductSearch(p, q, categoryTextById.get(p.categoryId)))
       .slice(0, 40);
-  }, [products, searchQuery]);
+  }, [products, searchQuery, categoryTextById]);
 
   const totalLabelsCount = useMemo(
     () => selectedItems.reduce((sum, it) => sum + Math.max(1, it.copies), 0),
@@ -206,12 +207,19 @@ export const ShelfLabelPrintModal: React.FC<ShelfLabelPrintModalProps> = ({
                 <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={
                     isAr ? 'ابحث باسم السلعة، الباركود أو SKU...' : 'Rechercher produit, code-barres...'
                   }
-                  className="w-full ps-9 pe-3 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                  className="w-full ps-9 pe-3 py-2 text-xs sm:text-sm select-text bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
                 />
               </div>
               <button

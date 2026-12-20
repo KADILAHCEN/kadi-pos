@@ -1365,18 +1365,12 @@ export const ScanPublishView: React.FC = () => {
   }, [liveWebsiteProducts, productsById]);
 
   const slotPickerCandidates = useMemo(() => {
-    const q = slotPickerQuery.trim().toLowerCase();
+    const q = slotPickerQuery.trim();
     if (!q) return products.slice(0, 30);
     return products
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          (p.nameEn && p.nameEn.toLowerCase().includes(q)) ||
-          (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-          (p.sku && p.sku.toLowerCase().includes(q))
-      )
+      .filter((p) => matchesProductSearch(p, q, categorySearchTextById.get(p.categoryId)))
       .slice(0, 40);
-  }, [products, slotPickerQuery]);
+  }, [products, slotPickerQuery, categorySearchTextById]);
 
   const activePhotoToShow = activeProduct
     ? pendingPhoto || activeProduct.image_url || activeProduct.imageUrl || activeProduct.image || ''
@@ -2815,11 +2809,18 @@ export const ScanPublishView: React.FC = () => {
                 <Search className="w-4 h-4 text-stone-400 absolute start-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   autoFocus
                   value={slotPickerQuery}
                   onChange={(e) => setSlotPickerQuery(e.target.value)}
                   placeholder={isAr ? 'ابحث بالاسم أو الباركود...' : 'Search product...'}
-                  className="w-full ps-9 pe-3 py-2 rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-xs font-semibold focus:outline-hidden focus:border-emerald-600"
+                  className="w-full ps-9 pe-3 py-2 rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-xs font-semibold select-text focus:outline-hidden focus:border-emerald-600"
                 />
               </div>
               <button

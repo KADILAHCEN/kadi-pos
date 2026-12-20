@@ -1171,6 +1171,13 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
               <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
+                inputMode="search"
+                dir="auto"
+                data-barcode-allow-input="true"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
                 value={txSearch}
                 onChange={(e) => setTxSearch(e.target.value)}
                 placeholder={isAr ? 'بحث في الملاحظات أو رقم الفاتورة...' : 'Search notes or #invoice...'}

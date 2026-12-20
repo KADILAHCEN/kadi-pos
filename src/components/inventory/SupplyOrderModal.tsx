@@ -271,6 +271,13 @@ export const SupplyOrderModal: React.FC<SupplyOrderModalProps> = ({
           <div className="flex items-center gap-2">
             <input
               type="text"
+              inputMode="search"
+              dir="auto"
+              data-barcode-allow-input="true"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               list="kadi-supply-products-list"
               value={productNameInput}
               onChange={(e) => setProductNameInput(e.target.value)}

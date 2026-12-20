@@ -189,13 +189,23 @@ class BluetoothScannerManager {
     }
   }
 
+  private isAllowedSearchInput(el: Element | null | undefined): boolean {
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
+    if (el.dataset.barcodeAllowInput === 'true') return true;
+    if (el instanceof HTMLInputElement) {
+      if (el.type === 'search') return true;
+      if (el.getAttribute('inputmode') === 'search') return true;
+    }
+    return false;
+  }
+
   private rollbackPollutedInput(code: string) {
     if (!this.config.preventInputPollution || !this.activeInputAtBurstStart) return;
     const { el, initialValue } = this.activeInputAtBurstStart;
     this.activeInputAtBurstStart = null;
 
     if (!el || !document.contains(el)) return;
-    if (el.dataset.barcodeAllowInput === 'true') return;
+    if (this.isAllowedSearchInput(el)) return;
 
     // Only rollback if the current value picked up the barcode burst
     if (el.value !== initialValue && (el.value.endsWith(code) || el.value.includes(code))) {
@@ -260,8 +270,14 @@ class BluetoothScannerManager {
 
   private handleKeyDown(e: KeyboardEvent) {
     if (!this.config.enabled) return;
-    // Never interfere with Arabic / IME composition typing
-    if (e.isComposing || e.key === 'Process') {
+    // Never interfere with Arabic / IME composition typing (including Android Gboard keyCode 229)
+    if (e.isComposing || e.key === 'Process' || e.key === 'Unidentified' || e.keyCode === 229) {
+      this.resetBuffer();
+      return;
+    }
+
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    if (this.isAllowedSearchInput(activeEl)) {
       this.resetBuffer();
       return;
     }
@@ -276,7 +292,7 @@ class BluetoothScannerManager {
       (this.config.suffixKey === 'Any' && (e.key === 'Enter' || e.key === 'Tab'));
 
     if (isSuffix) {
-      const isAllowedInput = this.activeInputAtBurstStart?.el?.dataset?.barcodeAllowInput === 'true';
+      const isAllowedInput = this.isAllowedSearchInput(this.activeInputAtBurstStart?.el);
       if (this.buffer.length >= this.config.minBarcodeLength) {
         const totalDuration = now - this.firstCharTime;
         const avgSpeed = this.buffer.length > 0 ? totalDuration / this.buffer.length : 0;
@@ -341,7 +357,7 @@ class BluetoothScannerManager {
       this.clearAutoFlushTimer();
       if (typeof window !== 'undefined' && this.buffer.length >= 6) {
         this.autoFlushTimer = window.setTimeout(() => {
-          const isAllowedInput = this.activeInputAtBurstStart?.el?.dataset?.barcodeAllowInput === 'true';
+          const isAllowedInput = this.isAllowedSearchInput(this.activeInputAtBurstStart?.el);
           const code = this.buffer.trim();
           const duration = this.lastCharTime - this.firstCharTime;
           const avg = code.length > 0 ? duration / code.length : 999;

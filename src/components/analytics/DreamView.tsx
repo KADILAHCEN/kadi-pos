@@ -751,6 +751,13 @@ export const DreamView: React.FC = () => {
               <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
+                inputMode="search"
+                dir="auto"
+                data-barcode-allow-input="true"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
                 value={marginSearch}
                 onChange={(e) => setMarginSearch(e.target.value)}
                 placeholder="قلب على سلعة..."

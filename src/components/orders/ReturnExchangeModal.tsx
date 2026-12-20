@@ -288,6 +288,13 @@ export const ReturnExchangeModal: React.FC<ReturnExchangeModalProps> = ({
                 <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={replacementSearch}
                   onChange={(e) => setReplacementSearch(e.target.value)}
                   placeholder={isAr ? 'أضف سلعة بديلة بالاسم أو الباركود...' : 'Ajouter article de remplacement...'}

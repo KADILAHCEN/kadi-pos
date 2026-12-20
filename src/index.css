@@ -26,6 +26,14 @@ html.dark {
     font-family: var(--font-arabic);
   }
 
+  input,
+  textarea,
+  [contenteditable="true"] {
+    -webkit-user-select: text;
+    user-select: text;
+    touch-action: manipulation;
+  }
+
   html[data-palette='epicerie_gold']:not(.dark) {
     --color-slate-50: #f6f1e7;
   }

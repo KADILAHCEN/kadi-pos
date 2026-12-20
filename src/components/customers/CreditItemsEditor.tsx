@@ -210,6 +210,13 @@ export const CreditItemsEditor: React.FC<CreditItemsEditorProps> = ({
             <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
+              inputMode="search"
+              dir="auto"
+              data-barcode-allow-input="true"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               value={searchTerm}
               onFocus={() => setShowDropdown(true)}
               onBlur={() => setTimeout(() => setShowDropdown(false), 180)}
@@ -387,6 +394,13 @@ export const CreditItemsEditor: React.FC<CreditItemsEditorProps> = ({
                   <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800 border border-blue-200 dark:border-blue-800 space-y-1.5">
                     <input
                       type="text"
+                      inputMode="search"
+                      dir="auto"
+                      data-barcode-allow-input="true"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
                       value={replaceQuery}
                       onChange={(e) => setReplaceQuery(e.target.value)}
                       placeholder={isAr ? 'ابحث عن البديل...' : isFr ? 'Remplacer par...' : 'Replace with...'}

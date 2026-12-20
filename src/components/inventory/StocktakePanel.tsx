@@ -20,6 +20,7 @@ import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
 import { StocktakeSessionRecord } from '../../types';
 import { safeLocalStorageSet } from '../../utils/storage';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
+import { matchesProductSearch } from '../../utils/searchUtils';
 
 const DRAFT_STORAGE_KEY = 'kadi_pos_stocktake_draft_v1';
 
@@ -202,17 +203,20 @@ export const StocktakePanel: React.FC = () => {
     };
   }, [products, countsDraft]);
 
+  const categoryTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of categories) {
+      map.set(c.id, `${c.name ?? ''} ${c.nameEn ?? ''}`.trim());
+    }
+    return map;
+  }, [categories]);
+
   const filteredProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     return products.filter((p) => {
       if (selectedCat !== 'all' && p.categoryId !== selectedCat) return false;
-      if (q) {
-        const hit =
-          p.name.toLowerCase().includes(q) ||
-          (p.nameEn || '').toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q) ||
-          p.barcode.toLowerCase().includes(q);
-        if (!hit) return false;
+      if (q && !matchesProductSearch(p, q, categoryTextById.get(p.categoryId))) {
+        return false;
       }
 
       const counted = countsDraft[p.id];
@@ -221,7 +225,7 @@ export const StocktakePanel: React.FC = () => {
       if (filterMode === 'variance') return counted !== undefined && counted !== p.stock;
       return true;
     });
-  }, [products, searchQuery, selectedCat, filterMode, countsDraft]);
+  }, [products, searchQuery, selectedCat, filterMode, countsDraft, categoryTextById]);
 
   const handleConfirmApply = () => {
     const entries = Object.entries(countsDraft).map(([productId, countedStock]) => ({
@@ -420,6 +424,13 @@ export const StocktakePanel: React.FC = () => {
             <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
+              inputMode="search"
+              dir="auto"
+              data-barcode-allow-input="true"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={
@@ -427,7 +438,7 @@ export const StocktakePanel: React.FC = () => {
                   ? 'ابحث باسم السلعة أو الباركود للعدّ السريع...'
                   : 'Search product or barcode to count...'
               }
-              className="w-full ps-9 pe-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+              className="w-full ps-9 pe-3 py-2 text-xs select-text rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 

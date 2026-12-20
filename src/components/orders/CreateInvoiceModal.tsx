@@ -673,6 +673,13 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                   <input
                     ref={searchInputRef}
                     type="text"
+                    inputMode="search"
+                    dir="auto"
+                    data-barcode-allow-input="true"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     value={itemSearch}
                     onFocus={() => setShowProdDropdown(true)}
                     onBlur={() => setTimeout(() => setShowProdDropdown(false), 180)}

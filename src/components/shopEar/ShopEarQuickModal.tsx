@@ -515,6 +515,13 @@ export const ShopEarQuickModal: React.FC = () => {
                 <User className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none" />
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={customerSearch}
                   onChange={(e) => {
                     setCustomerSearch(e.target.value);

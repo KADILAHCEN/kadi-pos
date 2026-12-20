@@ -420,10 +420,17 @@ export const OrdersView: React.FC = () => {
           <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
+            inputMode="search"
+            dir="auto"
+            data-barcode-allow-input="true"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="ابحث برقم الفاتورة (#KD-...)، اسم الزبون، أو التاريخ مثل 03/12/2026 أو Wednesday 03/12/2026..."
-            className="w-full ps-10 pe-10 py-3 text-xs sm:text-sm bg-slate-950 border border-slate-700/80 rounded-2xl text-white placeholder:text-slate-500 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+            className="w-full ps-10 pe-10 py-3 text-xs sm:text-sm select-text bg-slate-950 border border-slate-700/80 rounded-2xl text-white placeholder:text-slate-500 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
           />
           {searchQuery && (
             <button

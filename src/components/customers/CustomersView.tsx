@@ -810,6 +810,13 @@ export const CustomersView: React.FC = () => {
           <Search className="absolute start-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
           <input
             type="text"
+            inputMode="search"
+            dir="auto"
+            data-barcode-allow-input="true"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={
@@ -817,7 +824,7 @@ export const CustomersView: React.FC = () => {
                 ? 'ابحث بالاسم، رقم الهاتف، أو الملاحظات...'
                 : 'Search ledger by name, phone, or notes...'
             }
-            className="w-full py-2.5 ps-10 pe-10 text-xs sm:text-sm font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden focus:border-emerald-500 text-slate-900 dark:text-white transition-colors"
+            className="w-full py-2.5 ps-10 pe-10 text-xs sm:text-sm font-medium select-text bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden focus:border-emerald-500 text-slate-900 dark:text-white transition-colors"
           />
           {searchQuery && (
             <button

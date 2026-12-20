@@ -118,6 +118,13 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
                 <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={customerQuery}
                   onChange={(e) => setCustomerQuery(e.target.value)}
                   autoFocus

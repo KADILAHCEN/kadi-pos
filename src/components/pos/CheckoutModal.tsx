@@ -411,6 +411,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                       <Search className="absolute right-3 rtl:right-3 rtl:left-auto left-3 rtl:right-auto top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
                       <input
                         type="text"
+                        inputMode="search"
+                        dir="auto"
+                        data-barcode-allow-input="true"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
                         value={custSearchQuery}
                         onChange={(e) => setCustSearchQuery(e.target.value)}
                         placeholder={isAr ? 'ابحث بالاسم أو رقم الهاتف...' : 'Search name or phone...'}
@@ -748,6 +755,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
                     <Search className="absolute right-3 rtl:right-3 rtl:left-auto left-3 rtl:right-auto top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
                     <input
                       type="text"
+                      inputMode="search"
+                      dir="auto"
+                      data-barcode-allow-input="true"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
                       value={custSearchQuery}
                       onChange={(e) => setCustSearchQuery(e.target.value)}
                       placeholder={isAr ? 'ابحث بالاسم أو رقم الهاتف...' : 'Search customer...'}

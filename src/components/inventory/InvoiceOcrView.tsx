@@ -1763,6 +1763,13 @@ export const InvoiceOcrView: React.FC = () => {
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
                 <input
                   type="text"
+                  inputMode="search"
+                  dir="auto"
+                  data-barcode-allow-input="true"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={stockSearchQuery}
                   onChange={(e) => {
                     setStockSearchQuery(e.target.value);
