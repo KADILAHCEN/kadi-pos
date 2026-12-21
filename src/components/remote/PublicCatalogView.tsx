@@ -37,6 +37,10 @@ import {
   getProductGallerySlides,
   optimizeCloudinaryThumbnailUrl
 } from '../../utils/productImages';
+import {
+  filterAndSortBestsellers,
+  getProductSoldCount
+} from '../../utils/bestsellers';
 import { ProductGalleryViewer } from '../../website/ProductGalleryViewer';
 import heroDisplayImg from '../../assets/images/hero_storefront_display_1796573053298.jpg';
 import {
@@ -62,7 +66,8 @@ import {
   Barcode,
   Calendar,
   Layers,
-  Images
+  Images,
+  Star
 } from 'lucide-react';
 
 interface PublicCatalogViewProps {
@@ -105,6 +110,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     image_2?: string;
     imageUsage?: string;
     image_3?: string;
+    additionalImages?: string[];
     barcode?: string;
     unitType?: string;
     categoryId?: string;
@@ -178,8 +184,13 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
             image_2: p.image_2 || p.imageProduct,
             imageUsage: p.imageUsage || p.image_3,
             image_3: p.image_3 || p.imageUsage,
+            ...(Array.isArray(p.additionalImages) ? { additionalImages: p.additionalImages } : {}),
             expiryDate: p.expiryDate || p.expiry_date,
-            expiry_date: p.expiry_date || p.expiryDate
+            expiry_date: p.expiry_date || p.expiryDate,
+            soldCount: p.soldCount ?? p.sold_count ?? 0,
+            sold_count: p.sold_count ?? p.soldCount ?? 0,
+            isBestseller: Boolean(p.isBestseller ?? p.is_bestseller),
+            is_bestseller: Boolean(p.is_bestseller ?? p.isBestseller)
           };
         });
 
@@ -242,7 +253,12 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
           imageProduct: p.imageProduct || p.image_2,
           image_2: p.image_2 || p.imageProduct,
           imageUsage: p.imageUsage || p.image_3,
-          image_3: p.image_3 || p.imageUsage
+          image_3: p.image_3 || p.imageUsage,
+          ...(Array.isArray(p.additionalImages) ? { additionalImages: p.additionalImages } : {}),
+          soldCount: p.soldCount ?? p.sold_count ?? 0,
+          sold_count: p.sold_count ?? p.soldCount ?? 0,
+          isBestseller: Boolean(p.isBestseller ?? p.is_bestseller),
+          is_bestseller: Boolean(p.is_bestseller ?? p.isBestseller)
         };
       });
 
@@ -377,6 +393,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
             image_2: p.image_2 || p.imageProduct,
             imageUsage: p.imageUsage || p.image_3,
             image_3: p.image_3 || p.imageUsage,
+            ...(Array.isArray(p.additionalImages) ? { additionalImages: p.additionalImages } : {}),
             barcode: p.barcode,
             unitType: p.unitType,
             categoryId: p.categoryId,
@@ -384,7 +401,11 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
             categoryNameFr: p.categoryNameFr,
             categoryNameEn: p.categoryNameEn,
             expiryDate: extra.expiryDate || extra.expiry_date,
-            expiry_date: extra.expiry_date || extra.expiryDate
+            expiry_date: extra.expiry_date || extra.expiryDate,
+            soldCount: p.soldCount ?? p.sold_count ?? 0,
+            sold_count: p.sold_count ?? p.soldCount ?? 0,
+            isBestseller: Boolean(p.isBestseller ?? p.is_bestseller),
+            is_bestseller: Boolean(p.is_bestseller ?? p.isBestseller)
           };
         });
     }
@@ -407,6 +428,22 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     liveWebsiteProducts,
     externalPayload
   ]);
+
+  const bestsellerProducts = useMemo(
+    () =>
+      filterAndSortBestsellers(
+        catalogProducts as Array<
+          (typeof catalogProducts)[number] & {
+            sold_count?: number | null;
+            soldCount?: number | null;
+            is_bestseller?: boolean | null;
+            isBestseller?: boolean | null;
+            updatedAt?: number | null;
+          }
+        >
+      ),
+    [catalogProducts]
+  );
 
   const activeZones: DeliveryZone[] = useMemo(() => {
     const src =
@@ -946,6 +983,72 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Bestsellers Section: strictly sold_count > 0 or is_bestseller = true, sorted by sold_count DESC */}
+          {bestsellerProducts.length > 0 && (
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/50 space-y-3 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Star className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0" />
+                  <span>{isAr ? 'الأكثر مبيعاً' : 'Bestsellers'}</span>
+                </h2>
+                <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 font-mono tabular-nums">
+                  {bestsellerProducts.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {bestsellerProducts.slice(0, 8).map((prod) => {
+                  const soldCount = getProductSoldCount(prod);
+                  const rawImgSrc = String(
+                    ('image_url' in prod ? prod.image_url : '') ||
+                      ('imageUrl' in prod ? prod.imageUrl : '') ||
+                      prod.image ||
+                      ('imageBase64' in prod ? prod.imageBase64 : '') ||
+                      ''
+                  ).trim();
+                  const imgSrc = rawImgSrc ? optimizeCloudinaryThumbnailUrl(rawImgSrc, 320) : '/no-image.png';
+                  return (
+                    <button
+                      key={`best-${prod.id}`}
+                      type="button"
+                      onClick={() => isPreview && setSelectedPreviewProduct(prod)}
+                      className="text-start rounded-xl bg-amber-50/40 dark:bg-slate-800/70 border border-amber-200/80 dark:border-amber-900/40 overflow-hidden hover:border-amber-400 transition-colors cursor-pointer"
+                    >
+                      <div className="aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden relative">
+                        <img
+                          src={imgSrc}
+                          alt={prod.name}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          className="w-full h-full object-cover"
+                          onError={(e) => {
+                            const target = e.currentTarget;
+                            if (!target.dataset.fallbackApplied) {
+                              target.dataset.fallbackApplied = '1';
+                              target.src = '/no-image.png';
+                            }
+                          }}
+                        />
+                        {soldCount > 0 && (
+                          <span className="absolute bottom-1.5 end-1.5 px-1.5 py-0.5 rounded bg-amber-500/95 text-white text-[10px] font-bold font-mono tabular-nums">
+                            {soldCount} {isAr ? 'مبيع' : 'sold'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2">
+                        <div className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                          {prod.name}
+                        </div>
+                        <div className="text-[11px] font-mono font-black tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
+                          {Number(prod.price || 0).toFixed(2)} {currencySymbol}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Product Grid */}
           {isPreview && isLoadingPreview ? (

@@ -137,14 +137,17 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [selectedImage, setSelectedImage] = useState<string>('');
   const [imageProduct, setImageProduct] = useState<string>('');
   const [imageUsage, setImageUsage] = useState<string>('');
+  const [additionalImages, setAdditionalImages] = useState<string[]>([]);
   const [showBarcodeScanner, setShowBarcodeScanner] = useState<boolean>(false);
   const [customCapturedImage, setCustomCapturedImage] = useState<string | null>(null);
   const [uploadingSlots, setUploadingSlots] = useState<{
     box: boolean;
     product: boolean;
     usage: boolean;
+    extra?: boolean;
   }>({ box: false, product: false, usage: false });
-  const isProcessingImage = uploadingSlots.box || uploadingSlots.product || uploadingSlots.usage;
+  const isProcessingImage =
+    uploadingSlots.box || uploadingSlots.product || uploadingSlots.usage || Boolean(uploadingSlots.extra);
   const [publishToWebsite, setPublishToWebsite] = useState<boolean>(false);
 
   // Reset form cleanly whenever modal is opened
@@ -185,6 +188,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       setSelectedImage('');
       setImageProduct('');
       setImageUsage('');
+      setAdditionalImages([]);
       setUploadingSlots({ box: false, product: false, usage: false });
       pendingImageFileRef.current = null;
       setPublishToWebsite(false);
@@ -411,6 +415,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     const finalImage = resolvedSelectedImg || '';
     const finalImageProduct = imageProduct ? resolveProductImageUrl(imageProduct) : '';
     const finalImageUsage = imageUsage ? resolveProductImageUrl(imageUsage) : '';
+    const finalAdditionalImages = additionalImages
+      .map((u) => resolveProductImageUrl(u))
+      .filter(Boolean);
 
     // Build ProductVariant array if hasVariants is true (never undefined)
     const parsedVariants: ProductVariant[] = hasVariants && variantsList.length > 0
@@ -479,6 +486,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       image: finalImage,
       ...(finalImageProduct ? { imageProduct: finalImageProduct, image_2: finalImageProduct } : {}),
       ...(finalImageUsage ? { imageUsage: finalImageUsage, image_3: finalImageUsage } : {}),
+      ...(finalAdditionalImages.length > 0 ? { additionalImages: finalAdditionalImages } : {}),
       hasVariants: Boolean(hasVariants),
       variants: parsedVariants,
       expiryDate: expiryDate ? expiryDate : '',
@@ -602,6 +610,34 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       const finalSlot2 = resolvedCloudProductUrl || (finalImageProduct && !finalImageProduct.startsWith('data:') ? finalImageProduct : safeOfflineProductImg);
       const finalSlot3 = resolvedCloudUsageUrl || (finalImageUsage && !finalImageUsage.startsWith('data:') ? finalImageUsage : safeOfflineUsageImg);
 
+      let finalExtras: string[] = [];
+      if (finalAdditionalImages.length > 0) {
+        if (canCloudUpload) {
+          const uploadedExtras = await Promise.all(
+            finalAdditionalImages.map(async (extraUrl, idx) => {
+              if (!extraUrl.startsWith('data:image/')) return extraUrl;
+              try {
+                const res = await uploadProductImageToCloudinary({
+                  fileOrDataUrl: extraUrl,
+                  barcode: finalBarcode,
+                  productId: targetProdIdForUpload,
+                  slotSuffix: `extra_${idx + 4}`
+                });
+                if (res?.image_url) return res.image_url;
+              } catch {
+                // fall back to compact offline image
+              }
+              return extraUrl.length <= 290_000 ? extraUrl : '';
+            })
+          );
+          finalExtras = uploadedExtras.filter(Boolean);
+        } else {
+          finalExtras = finalAdditionalImages.filter(
+            (u) => !u.startsWith('data:') || u.length <= 290_000
+          );
+        }
+      }
+
       const payloadToSave: Omit<Product, 'id'> = {
         ...newProductData,
         ...(resolvedCloudImageUrl
@@ -614,7 +650,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               image: finalImage && !finalImage.startsWith('data:') ? finalImage : safeOfflineImage
             }),
         ...(finalSlot2 ? { imageProduct: finalSlot2, image_2: finalSlot2 } : {}),
-        ...(finalSlot3 ? { imageUsage: finalSlot3, image_3: finalSlot3 } : {})
+        ...(finalSlot3 ? { imageUsage: finalSlot3, image_3: finalSlot3 } : {}),
+        ...(finalExtras.length > 0 ? { additionalImages: finalExtras } : {})
       };
 
       const serverValidation = await validateProductWithBackend(payloadToSave);
@@ -1512,7 +1549,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 <span>{isAr ? 'صور المنتج (3 صور للعرض)' : 'Product Photos (3 Slots)'}</span>
               </div>
               <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
-                {[customCapturedImage, imageProduct, imageUsage].filter(Boolean).length} / 3
+                {[customCapturedImage, imageProduct, imageUsage, ...additionalImages].filter(Boolean).length} / {3 + additionalImages.length}
               </span>
             </div>
 
@@ -1595,6 +1632,45 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   setImageUsage('');
                 }}
               />
+
+              {additionalImages.map((extraUrl, idx) => (
+                <ProductImagePicker
+                  key={`add-extra-photo-${idx}`}
+                  imageSrc={extraUrl}
+                  productId={localDraftProductIdRef.current || undefined}
+                  barcode={barcode}
+                  productName={name}
+                  isAr={isAr}
+                  compact
+                  slotSuffix={`extra_${idx + 4}`}
+                  slotNumber={idx + 4}
+                  titleLabel={isAr ? `${idx + 4} - صورة إضافية` : `${idx + 4} - Extra Photo`}
+                  subtitle={isAr ? 'تُسجل مباشرة في قاعدة البيانات مع المنتج' : 'Saved directly with the product'}
+                  galleryInputId={`kadi-add-product-gallery-upload-extra-${idx}`}
+                  cameraInputId={`kadi-add-product-phone-snap-extra-${idx}`}
+                  onUploadingChange={(uploading) =>
+                    setUploadingSlots((prev) => ({ ...prev, extra: uploading }))
+                  }
+                  onImageChange={(nextImageUrl) => {
+                    setAdditionalImages((prev) =>
+                      prev.map((item, i) => (i === idx ? nextImageUrl : item))
+                    );
+                    playSound('beep');
+                  }}
+                  onClearImage={() => {
+                    setAdditionalImages((prev) => prev.filter((_, i) => i !== idx));
+                  }}
+                />
+              ))}
+
+              <button
+                type="button"
+                onClick={() => setAdditionalImages((prev) => [...prev, ''])}
+                className="w-full py-2 px-3 rounded-xl border border-dashed border-emerald-400 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isAr ? 'إضافة صورة أخرى' : 'Add Another Photo'}</span>
+              </button>
             </div>
           </div>
 

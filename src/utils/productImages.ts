@@ -98,7 +98,7 @@ export function optimizeCloudinaryThumbnailUrl(src?: string | null, width = 400)
   return `${prefix}${nextSegments.join('/')}${suffix}`;
 }
 
-export type ProductImageRole = 'box' | 'product' | 'usage';
+export type ProductImageRole = 'box' | 'product' | 'usage' | 'extra';
 
 export interface ProductGallerySlide {
   role: ProductImageRole;
@@ -116,6 +116,67 @@ export interface ProductGallerySource {
   image_2?: string | null;
   imageUsage?: string | null;
   image_3?: string | null;
+  additionalImages?: Array<string | null | undefined> | null;
+}
+
+export interface ProductAdditionalImageRecord {
+  image_url: string;
+  sort_order: number;
+  slot: Exclude<ProductImageRole, 'box'>;
+}
+
+/**
+ * Returns ordered, deduplicated additional image records (everything except primary `image_url` slot 1)
+ * suitable for storing in Supabase `kadi_product_images`.
+ */
+export function getProductAdditionalImageRecords(
+  product?: ProductGallerySource | null
+): ProductAdditionalImageRecord[] {
+  if (!product) return [];
+
+  const primaryRaw =
+    resolveProductImageUrl(product.image_url) ||
+    resolveProductImageUrl(product.imageUrl) ||
+    resolveProductImageUrl(product.image) ||
+    resolveProductImageUrl(product.imageBase64);
+  const seen = new Set<string>();
+  if (primaryRaw) {
+    seen.add(getProductImageFingerprint(primaryRaw));
+  }
+
+  const records: ProductAdditionalImageRecord[] = [];
+  const pushUnique = (raw: string | null | undefined, slot: Exclude<ProductImageRole, 'box'>, sortOrder: number) => {
+    const clean = resolveProductImageUrl(raw);
+    if (!clean) return;
+    const key = getProductImageFingerprint(clean);
+    if (seen.has(key)) return;
+    seen.add(key);
+    records.push({
+      image_url: clean,
+      sort_order: sortOrder,
+      slot
+    });
+  };
+
+  pushUnique(product.imageProduct || product.image_2, 'product', 1);
+  pushUnique(product.imageUsage || product.image_3, 'usage', 2);
+
+  if (Array.isArray(product.additionalImages)) {
+    let extraOrder = 3;
+    for (const extraUrl of product.additionalImages) {
+      const before = records.length;
+      pushUnique(extraUrl, 'extra', extraOrder);
+      if (records.length > before) {
+        extraOrder += 1;
+      }
+    }
+  }
+
+  return records;
+}
+
+export function extractAdditionalImageUrls(product?: ProductGallerySource | null): string[] {
+  return getProductAdditionalImageRecords(product).map((rec) => rec.image_url);
 }
 
 export function getProductGallerySlides(
@@ -142,6 +203,21 @@ export function getProductGallerySlides(
     { role: 'product', labelAr: 'المنتج بوحدو', labelFr: 'Produit seul', url: soloRaw },
     { role: 'usage', labelAr: 'طريقة الاستعمال / اللبس', labelFr: 'Porté / Utilisation', url: usageRaw }
   ];
+
+  if (Array.isArray(product.additionalImages)) {
+    product.additionalImages.forEach((rawUrl, idx) => {
+      const clean = resolveProductImageUrl(rawUrl);
+      if (clean) {
+        const photoNum = idx + 4;
+        candidates.push({
+          role: 'extra',
+          labelAr: `صورة ${photoNum}`,
+          labelFr: `Photo ${photoNum}`,
+          url: clean
+        });
+      }
+    });
+  }
 
   const seen = new Set<string>();
   const slides: ProductGallerySlide[] = [];

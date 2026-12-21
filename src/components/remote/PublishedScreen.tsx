@@ -28,9 +28,15 @@ import {
   Globe,
   Loader2,
   RefreshCw,
+  Star,
   Trash2,
   Upload
 } from 'lucide-react';
+import {
+  getProductSoldCount,
+  isProductManualBestseller
+} from '../../utils/bestsellers';
+import { setProductBestsellerInSupabase } from '../../utils/supabaseSync';
 
 export interface PublishedScreenProps {
   mode?: 'section' | 'page';
@@ -70,6 +76,7 @@ export function PublishedScreen({
   const [compressingProductId, setCompressingProductId] = useState<string | null>(null);
   const [pendingUnpublishProduct, setPendingUnpublishProduct] = useState<Product | null>(null);
   const [isUnpublishingProduct, setIsUnpublishingProduct] = useState(false);
+  const [togglingBestsellerId, setTogglingBestsellerId] = useState<string | null>(null);
   const [cloudinaryConfig, setCloudinaryConfig] = useState<CloudinaryPublicConfig | null>(null);
   const [cloudinaryConfigLoaded, setCloudinaryConfigLoaded] = useState(false);
 
@@ -138,12 +145,21 @@ export function PublishedScreen({
     return liveWebsiteProducts.map((wp) => {
       const localMatch = productsById.get(wp.id);
       if (!localMatch) return wp;
+      const mergedSoldCount = Math.max(getProductSoldCount(localMatch), getProductSoldCount(wp));
+      const mergedIsBestseller =
+        localMatch.isBestseller !== undefined || localMatch.is_bestseller !== undefined
+          ? isProductManualBestseller(localMatch)
+          : isProductManualBestseller(wp);
       return {
         ...localMatch,
         image: localMatch.image || wp.image,
         price: Number.isFinite(Number(localMatch.price)) ? localMatch.price : wp.price,
         name: localMatch.name || wp.name,
-        published: true
+        published: true,
+        soldCount: mergedSoldCount,
+        sold_count: mergedSoldCount,
+        isBestseller: mergedIsBestseller,
+        is_bestseller: mergedIsBestseller
       };
     });
   }, [liveWebsiteProducts, productsById]);
@@ -446,8 +462,13 @@ export function PublishedScreen({
                     <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
                       {prod.name}
                     </div>
-                    <div className="text-xs font-mono font-black tabular-nums text-orange-600 dark:text-orange-400 mt-0.5">
-                      {Number(prod.price || 0).toFixed(2)} {currencySymbol}
+                    <div className="text-xs font-mono font-black tabular-nums text-orange-600 dark:text-orange-400 mt-0.5 flex items-center gap-2">
+                      <span>{Number(prod.price || 0).toFixed(2)} {currencySymbol}</span>
+                      {getProductSoldCount(prod) > 0 && (
+                        <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400">
+                          · {getProductSoldCount(prod)} {isAr ? 'مبيع' : 'sold'}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </button>
@@ -490,6 +511,70 @@ export function PublishedScreen({
                       />
                     </div>
                   </div>
+
+                  {(() => {
+                    const isBest = isProductManualBestseller(prod);
+                    const isBusy = togglingBestsellerId === prod.id;
+                    return (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          const nextVal = !isBest;
+                          setTogglingBestsellerId(prod.id);
+                          try {
+                            await updateProductAndSync(prod.id, {
+                              isBestseller: nextVal,
+                              is_bestseller: nextVal
+                            });
+                            const sbRes = await setProductBestsellerInSupabase(prod.id, nextVal);
+                            if (sbRes.success) {
+                              playSound('click');
+                              notify(
+                                nextVal
+                                  ? isAr
+                                    ? `تمت إضافة "${prod.name}" للأكثر مبيعاً`
+                                    : `Added "${prod.name}" to Bestsellers`
+                                  : isAr
+                                  ? `تم حذف "${prod.name}" من الأكثر مبيعاً`
+                                  : `Removed "${prod.name}" from Bestsellers`,
+                                true
+                              );
+                            } else {
+                              notify(
+                                isAr
+                                  ? `تعذر تحديث الأكثر مبيعاً في Supabase: ${sbRes.error || 'خطأ'}`
+                                  : `Failed to update bestseller in Supabase: ${sbRes.error || 'Error'}`,
+                                false
+                              );
+                            }
+                          } finally {
+                            setTogglingBestsellerId(null);
+                          }
+                        }}
+                        className={`w-full py-1.5 px-2.5 rounded-lg border text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                          isBest
+                            ? 'bg-amber-500 hover:bg-amber-600 border-amber-500 text-white'
+                            : 'bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/60 border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <Star className={`w-3.5 h-3.5 shrink-0 ${isBest ? 'fill-white' : 'text-amber-500'}`} />
+                        )}
+                        <span>
+                          {isBest
+                            ? isAr
+                              ? 'حذف من الأكثر مبيعاً'
+                              : 'Remove from Bestsellers'
+                            : isAr
+                            ? 'إضافة للأكثر مبيعاً'
+                            : 'Add to Bestsellers'}
+                        </span>
+                      </button>
+                    );
+                  })()}
 
                   <button
                     type="button"

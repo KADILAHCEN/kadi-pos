@@ -47,6 +47,7 @@ import {
   ScanLine,
   Search,
   Sparkles,
+  Star,
   Store,
   Trash2,
   Upload,
@@ -65,8 +66,13 @@ import {
 import {
   fetchPublishedProductsFromSupabase,
   publishAllProductsInSupabase,
-  pushStoreSettingsToSupabase
+  pushStoreSettingsToSupabase,
+  setProductBestsellerInSupabase
 } from '../../utils/supabaseSync';
+import {
+  getProductSoldCount,
+  isProductManualBestseller
+} from '../../utils/bestsellers';
 import { enrichProductWithCategoryNames } from '../../utils/categoryNames';
 
 const DEFAULT_BATCH_SLOT_COUNT = 30;
@@ -277,6 +283,7 @@ export const ScanPublishView: React.FC = () => {
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
   const [compressingSlotProductId, setCompressingSlotProductId] = useState<string | null>(null);
   const [isPublishingSingle, setIsPublishingSingle] = useState(false);
+  const [isTogglingBestseller, setIsTogglingBestseller] = useState(false);
   const [isSavingPhoto, setIsSavingPhoto] = useState(false);
   const [publishResultStatus, setPublishResultStatus] = useState<{
     ok: boolean;
@@ -2315,6 +2322,9 @@ export const ScanPublishView: React.FC = () => {
                     {isActiveAlreadyPublished
                       ? ` · ${isAr ? 'منشورة حالياً في الموقع' : 'Live on website'}`
                       : ''}
+                    {getProductSoldCount(activeProduct) > 0
+                      ? ` · ${isAr ? 'المبيعات:' : 'Sold:'} ${getProductSoldCount(activeProduct)}`
+                      : ''}
                   </p>
                 </div>
 
@@ -2481,6 +2491,74 @@ export const ScanPublishView: React.FC = () => {
                         {isAr ? 'زيدها فبلاصة للنشر الجماعي (30+)' : 'Add to Batch Queue'}
                       </span>
                     </button>
+
+                    {(() => {
+                      const activeIsManualBest = isProductManualBestseller(activeProduct);
+                      return (
+                        <button
+                          type="button"
+                          disabled={isTogglingBestseller}
+                          onClick={async () => {
+                            const nextVal = !activeIsManualBest;
+                            setIsTogglingBestseller(true);
+                            try {
+                              await updateProductAndSync(activeProduct.id, {
+                                isBestseller: nextVal,
+                                is_bestseller: nextVal
+                              });
+                              const sbRes = await setProductBestsellerInSupabase(
+                                activeProduct.id,
+                                nextVal
+                              );
+                              if (sbRes.success) {
+                                playSound('click');
+                                showToast(
+                                  nextVal
+                                    ? isAr
+                                      ? `تمت إضافة "${activeProduct.name}" للأكثر مبيعاً`
+                                      : `Added "${activeProduct.name}" to Bestsellers`
+                                    : isAr
+                                    ? `تم حذف "${activeProduct.name}" من الأكثر مبيعاً`
+                                    : `Removed "${activeProduct.name}" from Bestsellers`,
+                                  true
+                                );
+                              } else {
+                                showToast(
+                                  isAr
+                                    ? `تم التحديث محلياً — تعذر التحديث في Supabase: ${sbRes.error || 'خطأ'}`
+                                    : `Updated locally — Supabase error: ${sbRes.error || 'Error'}`,
+                                  false
+                                );
+                              }
+                            } finally {
+                              setIsTogglingBestseller(false);
+                            }
+                          }}
+                          className={`py-2.5 px-4 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                            activeIsManualBest
+                              ? 'bg-amber-500 hover:bg-amber-600 border-amber-500 text-white'
+                              : 'bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          {isTogglingBestseller ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Star
+                              className={`w-4 h-4 ${activeIsManualBest ? 'fill-white' : 'text-amber-500'}`}
+                            />
+                          )}
+                          <span>
+                            {activeIsManualBest
+                              ? isAr
+                                ? 'حذف من الأكثر مبيعاً'
+                                : 'Remove from Bestsellers'
+                              : isAr
+                              ? 'إضافة للأكثر مبيعاً'
+                              : 'Add to Bestsellers'}
+                          </span>
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>

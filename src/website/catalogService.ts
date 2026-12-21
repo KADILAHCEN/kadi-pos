@@ -3,11 +3,17 @@ import { Product } from '../types';
 import { initialCategories } from '../data/initialData';
 import { uploadProductImageToCloudinary } from '../utils/cloudinaryUpload';
 import {
+  fetchBestsellerProductsFromSupabase,
   fetchPublishedProductsFromSupabase,
   fetchStoreSettingsFromSupabase,
   logMissingItemSearchToSupabase,
   pushSingleProductToSupabase
 } from '../utils/supabaseSync';
+import {
+  filterAndSortBestsellers,
+  getProductSoldCount,
+  isProductManualBestseller
+} from '../utils/bestsellers';
 import {
   BUILTIN_CATEGORY_FALLBACKS,
   isCategoryIdPlaceholder,
@@ -216,8 +222,15 @@ export function docToStorefrontProduct(id: string, data: Record<string, any> | u
     ...(imgUrl ? { imageUrl: imgUrl, image_url: imgUrl, image: imgUrl } : {}),
     ...(imgProduct ? { imageProduct: imgProduct, image_2: imgProduct } : {}),
     ...(imgUsage ? { imageUsage: imgUsage, image_3: imgUsage } : {}),
+    ...(Array.isArray(safeData.additionalImages) && safeData.additionalImages.length > 0
+      ? { additionalImages: safeData.additionalImages.filter((u: unknown): u is string => typeof u === 'string' && Boolean(u.trim())) }
+      : {}),
     ...(safeData.color ? { color: String(safeData.color).trim() } : {}),
     ...(Array.isArray(safeData.variants) ? { variants: safeData.variants } : {}),
+    soldCount: getProductSoldCount(safeData),
+    sold_count: getProductSoldCount(safeData),
+    isBestseller: isProductManualBestseller(safeData),
+    is_bestseller: isProductManualBestseller(safeData),
     updatedAt: safeData.updatedAt?.toMillis?.() || (typeof safeData.updatedAt === 'number' ? safeData.updatedAt : Date.now())
   };
 }
@@ -264,8 +277,15 @@ function posProductToStorefrontProduct(
     ...(imgUrl ? { imageUrl: imgUrl, image_url: imgUrl, image: imgUrl } : {}),
     ...(imgProduct ? { imageProduct: imgProduct, image_2: imgProduct } : {}),
     ...(imgUsage ? { imageUsage: imgUsage, image_3: imgUsage } : {}),
+    ...(Array.isArray(p.additionalImages) && p.additionalImages.length > 0
+      ? { additionalImages: p.additionalImages.filter((u): u is string => typeof u === 'string' && Boolean(u.trim())) }
+      : {}),
     ...(p.color ? { color: String(p.color).trim() } : {}),
     ...(Array.isArray(p.variants) ? { variants: p.variants } : {}),
+    soldCount: getProductSoldCount(p),
+    sold_count: getProductSoldCount(p),
+    isBestseller: isProductManualBestseller(p),
+    is_bestseller: isProductManualBestseller(p),
     updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now()
   };
 }
@@ -289,6 +309,28 @@ export async function fetchPublishedProductsFromFirestore(
       .map((p) => posProductToStorefrontProduct(p, catLookup));
   } catch (err) {
     console.error('Error fetching published products from Supabase kadi_products:', err);
+    return [];
+  }
+}
+
+/**
+ * Fetch bestseller products directly from Supabase `kadi_products`:
+ * `is_published = true` AND (`sold_count > 0` OR `is_bestseller = true`), ordered by `sold_count DESC`.
+ */
+export async function fetchBestsellerProductsForWebsite(): Promise<StorefrontProduct[]> {
+  try {
+    const res = await fetchBestsellerProductsFromSupabase();
+    if (!res.success) {
+      return [];
+    }
+    const catLookup = buildCategoryLookupMap();
+    return filterAndSortBestsellers(
+      res.products
+        .filter((p) => p && p.price != null)
+        .map((p) => posProductToStorefrontProduct(p, catLookup))
+    );
+  } catch (err) {
+    console.error('Error fetching bestseller products from Supabase kadi_products:', err);
     return [];
   }
 }
@@ -572,6 +614,9 @@ export async function publishSingleProductToCatalog(params: {
     explicitNameEn: pExtra.categoryNameEn ?? pExtra.category_name_en
   });
 
+  const preservedSoldCount = getProductSoldCount(p);
+  const preservedIsBestseller = isProductManualBestseller(p);
+
   const posProductPayload: Product = {
     id: p.id,
     name: String(p.name || '').trim().slice(0, 160),
@@ -589,6 +634,10 @@ export async function publishSingleProductToCatalog(params: {
     unitType: validUnit,
     published: true,
     is_published: true,
+    soldCount: preservedSoldCount,
+    sold_count: preservedSoldCount,
+    isBestseller: preservedIsBestseller,
+    is_bestseller: preservedIsBestseller,
     ...(resolvedImageUrl
       ? {
           image: resolvedImageUrl,
@@ -598,6 +647,9 @@ export async function publishSingleProductToCatalog(params: {
       : {}),
     ...(resolvedImgProduct ? { imageProduct: resolvedImgProduct, image_2: resolvedImgProduct } : {}),
     ...(resolvedImgUsage ? { imageUsage: resolvedImgUsage, image_3: resolvedImgUsage } : {}),
+    ...(Array.isArray((p as Product).additionalImages) && (p as Product).additionalImages!.length > 0
+      ? { additionalImages: (p as Product).additionalImages!.filter((u) => typeof u === 'string' && Boolean(u.trim())) }
+      : {}),
     updatedAt: Date.now()
   };
 
@@ -617,9 +669,16 @@ export async function publishSingleProductToCatalog(params: {
     stock: posProductPayload.stock,
     unitType: posProductPayload.unitType,
     published: true,
+    soldCount: preservedSoldCount,
+    sold_count: preservedSoldCount,
+    isBestseller: preservedIsBestseller,
+    is_bestseller: preservedIsBestseller,
     ...(finalImg ? { imageUrl: finalImg, image_url: finalImg, image: finalImg } : {}),
     ...(resolvedImgProduct ? { imageProduct: resolvedImgProduct, image_2: resolvedImgProduct } : {}),
     ...(resolvedImgUsage ? { imageUsage: resolvedImgUsage, image_3: resolvedImgUsage } : {}),
+    ...(Array.isArray(posProductPayload.additionalImages) && posProductPayload.additionalImages.length > 0
+      ? { additionalImages: posProductPayload.additionalImages }
+      : {}),
     ...(p.color ? { color: p.color } : {}),
     ...(Array.isArray(p.variants) && p.variants.length > 0 ? { variants: p.variants } : {}),
     updatedAt: Date.now()

@@ -13,6 +13,7 @@ import {
   StoreSettings
 } from '../types';
 import { computeCumulativeLoyaltyPoints } from './customerInsights';
+import { computeNextSoldCount } from './bestsellers';
 import { deductStockFefo } from './fefoBatches';
 import { generateZatcaTlvBase64 } from './zatca';
 
@@ -419,9 +420,12 @@ export function computeCheckoutStockDeductions(params: {
         ? deductStockFefo(prod.batches, totalDeduction)
         : null;
 
+    const nextSoldCount = computeNextSoldCount(prod.sold_count ?? prod.soldCount, totalDeduction);
     const updatedSoldProd: Product = {
       ...prod,
       stock: newStock,
+      soldCount: nextSoldCount,
+      sold_count: nextSoldCount,
       variants: updatedVariants,
       branchStocks: currentBranchStocks,
       updatedAt: params.nowMs,

@@ -131,7 +131,11 @@ export const ProductGalleryViewer: React.FC<ProductGalleryViewerProps> = ({
 
       {/* Clickable Slot Thumbnail Strip */}
       {hasMultiple && (
-        <div className="p-2.5 bg-white dark:bg-slate-900 border-t border-stone-200 dark:border-slate-800 grid grid-cols-3 gap-2">
+        <div
+          className={`p-2.5 bg-white dark:bg-slate-900 border-t border-stone-200 dark:border-slate-800 grid gap-2 ${
+            slides.length > 3 ? 'grid-cols-4' : 'grid-cols-3'
+          }`}
+        >
           {slides.map((slide, idx) => {
             const isSelected = idx === safeIndex;
             const roleTitle = isAr ? slide.labelAr : slide.labelFr;

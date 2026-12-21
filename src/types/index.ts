@@ -66,6 +66,7 @@ export interface Product {
   image_2?: string;
   imageUsage?: string;
   image_3?: string;
+  additionalImages?: string[];
   color?: string;
   taxExempt?: boolean;
   hasVariants?: boolean;
@@ -85,6 +86,10 @@ export interface Product {
   needsPriceSetup?: boolean; // منتج أُضيف بسرعة أثناء البيع ويحتاج تحديد الثمن
   published?: boolean; // محفوظ في جدول kadi_products في Supabase (is_published)
   is_published?: boolean; // حالة النشر في الموقع (true = منشور، false = مخفي)
+  soldCount?: number; // عدد المبيعات التراكمي للسلعة
+  sold_count?: number; // عدد المبيعات في Supabase (`sold_count INT DEFAULT 0`)
+  isBestseller?: boolean; // مضاف يدوياً للأكثر مبيعاً
+  is_bestseller?: boolean; // عمود Supabase (`is_bestseller BOOLEAN DEFAULT false`)
   updatedAt?: number; // Timestamp ms for conflict merge
 }
 

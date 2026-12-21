@@ -27,9 +27,14 @@ export interface StorefrontProduct {
   image_2?: string;
   imageUsage?: string;
   image_3?: string;
+  additionalImages?: string[];
   color?: string;
   variants?: StorefrontVariant[];
   published?: boolean;
+  soldCount?: number;
+  sold_count?: number;
+  isBestseller?: boolean;
+  is_bestseller?: boolean;
   updatedAt?: number;
 }
 

@@ -84,6 +84,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const [image, setImage] = useState<string>('');
   const [imageProduct, setImageProduct] = useState<string>('');
   const [imageUsage, setImageUsage] = useState<string>('');
+  const [additionalImages, setAdditionalImages] = useState<string[]>([]);
   const [scalePlu, setScalePlu] = useState('');
   const [boxChildProductId, setBoxChildProductId] = useState('');
   const [unitsPerBox, setUnitsPerBox] = useState('');
@@ -100,8 +101,10 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     box: boolean;
     product: boolean;
     usage: boolean;
+    extra?: boolean;
   }>({ box: false, product: false, usage: false });
-  const isProcessingImage = uploadingSlots.box || uploadingSlots.product || uploadingSlots.usage;
+  const isProcessingImage =
+    uploadingSlots.box || uploadingSlots.product || uploadingSlots.usage || Boolean(uploadingSlots.extra);
   const [editFormError, setEditFormError] = useState<string | null>(null);
   const [isLookingUpBarcode, setIsLookingUpBarcode] = useState(false);
   const [barcodeLookupNote, setBarcodeLookupNote] = useState<{
@@ -115,6 +118,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const hasUserChangedImageRef = useRef<boolean>(false);
   const hasUserChangedImg2Ref = useRef<boolean>(false);
   const hasUserChangedImg3Ref = useRef<boolean>(false);
+  const hasUserChangedExtrasRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!isOpen || !product) {
@@ -154,10 +158,16 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     hasUserChangedImageRef.current = false;
     hasUserChangedImg2Ref.current = false;
     hasUserChangedImg3Ref.current = false;
+    hasUserChangedExtrasRef.current = false;
     const immediateImg = getMemoryCachedProductImage(product.id, originalImgUrl) || originalImgUrl;
     setImage(immediateImg);
     setImageProduct(resolveProductImageUrl(product.imageProduct || product.image_2) || '');
     setImageUsage(resolveProductImageUrl(product.imageUsage || product.image_3) || '');
+    setAdditionalImages(
+      Array.isArray(product.additionalImages)
+        ? product.additionalImages.map((u) => resolveProductImageUrl(u)).filter(Boolean)
+        : []
+    );
     setScalePlu(product.scalePlu || '');
     setBoxChildProductId(product.boxChildProductId || '');
     setUnitsPerBox(product.unitsPerBox ? String(product.unitsPerBox) : '');
@@ -332,6 +342,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
     const nextImg2Val = imageProduct ? resolveProductImageUrl(imageProduct) : '';
     const nextImg3Val = imageUsage ? resolveProductImageUrl(imageUsage) : '';
+    const nextAdditionalImages = additionalImages
+      .map((u) => resolveProductImageUrl(u))
+      .filter(Boolean);
 
     const targetCategoryId =
       categoryId && categoryId !== 'cat-all'
@@ -369,6 +382,9 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
         : {}),
       ...(hasUserChangedImg3Ref.current || nextImg3Val
         ? { imageUsage: nextImg3Val, image_3: nextImg3Val }
+        : {}),
+      ...(hasUserChangedExtrasRef.current || nextAdditionalImages.length > 0
+        ? { additionalImages: nextAdditionalImages }
         : {}),
       batches: sortedBatches,
       expiryDate: resolvedExpiry,
@@ -1122,7 +1138,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 <span>{isAr ? 'صور المنتج (3 صور للعرض)' : 'Product Photos (3 Slots)'}</span>
               </div>
               <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
-                {[image, imageProduct, imageUsage].filter(Boolean).length} / 3
+                {[image, imageProduct, imageUsage, ...additionalImages].filter(Boolean).length} / {3 + additionalImages.length}
               </span>
             </div>
 
@@ -1212,6 +1228,51 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 }}
                 fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
               />
+
+              {additionalImages.map((extraUrl, idx) => (
+                <ProductImagePicker
+                  key={`edit-extra-photo-${idx}`}
+                  imageSrc={extraUrl}
+                  productId={product.id}
+                  barcode={barcode}
+                  productName={name}
+                  isAr={isAr}
+                  compact
+                  slotSuffix={`extra_${idx + 4}`}
+                  slotNumber={idx + 4}
+                  titleLabel={isAr ? `${idx + 4} - صورة إضافية` : `${idx + 4} - Extra Photo`}
+                  subtitle={isAr ? 'تُسجل وتُحدث مباشرة في Supabase' : 'Synced directly with Supabase'}
+                  galleryInputId={`kadi-edit-product-gallery-upload-extra-${idx}`}
+                  cameraInputId={`kadi-edit-product-phone-snap-extra-${idx}`}
+                  onUploadingChange={(uploading) =>
+                    setUploadingSlots((prev) => ({ ...prev, extra: uploading }))
+                  }
+                  onImageChange={(nextImageUrl) => {
+                    hasUserChangedExtrasRef.current = true;
+                    setAdditionalImages((prev) =>
+                      prev.map((item, i) => (i === idx ? nextImageUrl : item))
+                    );
+                    playSound('beep');
+                  }}
+                  onClearImage={() => {
+                    hasUserChangedExtrasRef.current = true;
+                    setAdditionalImages((prev) => prev.filter((_, i) => i !== idx));
+                  }}
+                  fallbackIcon={<Tag className="w-8 h-8 opacity-80" />}
+                />
+              ))}
+
+              <button
+                type="button"
+                onClick={() => {
+                  hasUserChangedExtrasRef.current = true;
+                  setAdditionalImages((prev) => [...prev, '']);
+                }}
+                className="w-full py-2 px-3 rounded-xl border border-dashed border-emerald-400 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isAr ? 'إضافة صورة أخرى' : 'Add Another Photo'}</span>
+              </button>
             </div>
           </div>
 

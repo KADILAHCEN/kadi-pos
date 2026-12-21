@@ -12,6 +12,7 @@ import {
   Scale,
   Search,
   ShoppingBag,
+  Star,
   Sun,
   Trash2,
   X,
@@ -27,6 +28,7 @@ import {
   formatUnitLabel
 } from '../utils/webPublishSync';
 import {
+  fetchBestsellerProductsForWebsite,
   fetchPublicStorefrontCatalog,
   subscribePublicStorefrontCatalog,
   loadSavedWebsiteCatalog,
@@ -42,6 +44,10 @@ import { ProductImage } from './ProductImage';
 import { ProductGalleryViewer } from './ProductGalleryViewer';
 import { CartSelectionItem, StorefrontCatalog, StorefrontProduct } from './types';
 import { matchesProductSearch } from '../utils/searchUtils';
+import {
+  filterAndSortBestsellers,
+  getProductSoldCount
+} from '../utils/bestsellers';
 import {
   getProductGallerySlides,
   optimizeCloudinaryThumbnailUrl
@@ -164,6 +170,7 @@ export const WebsiteApp: React.FC = () => {
   const [customerAddress, setCustomerAddress] = useState('');
   const [orderCopied, setOrderCopied] = useState(false);
   const [isAiAssistantOpen, setIsAiAssistantOpen] = useState(false);
+  const [remoteBestsellers, setRemoteBestsellers] = useState<StorefrontProduct[] | null>(null);
 
   // Website Eye session & device identification (same bievmhnziumddtwmmgyz Supabase)
   const websiteSessionId = useMemo(() => {
@@ -225,12 +232,16 @@ export const WebsiteApp: React.FC = () => {
       setErrorMessage(null);
 
       try {
-        const publicData = await fetchPublicStorefrontCatalog(catalogId);
+        const [publicData, bestsellersData] = await Promise.all([
+          fetchPublicStorefrontCatalog(catalogId),
+          fetchBestsellerProductsForWebsite()
+        ]);
         if (!active) return;
         if (publicData) {
           saveWebsiteCatalogSnapshot(publicData);
           setCatalog(publicData);
         }
+        setRemoteBestsellers(bestsellersData);
         setLoading(false);
       } catch (err) {
         if (!active) return;
@@ -288,12 +299,14 @@ export const WebsiteApp: React.FC = () => {
     setRefreshing(true);
     setErrorMessage(null);
     try {
-      const fresh = await fetchPublicStorefrontCatalog(
-        requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID
-      );
+      const [fresh, freshBestsellers] = await Promise.all([
+        fetchPublicStorefrontCatalog(requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID),
+        fetchBestsellerProductsForWebsite()
+      ]);
       if (fresh) {
         saveWebsiteCatalogSnapshot(fresh);
         setCatalog(fresh);
+        setRemoteBestsellers(freshBestsellers);
         setPublishNotice('تم تحديث المنتجات المنشورة مباشرة');
         window.setTimeout(() => setPublishNotice(null), 4000);
       }
@@ -426,6 +439,11 @@ export const WebsiteApp: React.FC = () => {
     }
     return filtered;
   }, [catalog, searchQuery, selectedCategoryId, onlyInStock, sortOrder, categorySearchTextMap]);
+
+  const bestsellerProducts = useMemo(() => {
+    const source = remoteBestsellers !== null ? remoteBestsellers : catalog?.products || [];
+    return filterAndSortBestsellers(source.filter((p) => p && p.price != null));
+  }, [remoteBestsellers, catalog]);
 
   useEffect(() => {
     setVisibleCount(36);
@@ -919,6 +937,83 @@ export const WebsiteApp: React.FC = () => {
             </div>
           </div>
         </section>
+
+        {/* Bestsellers Section: strictly sold_count > 0 or is_bestseller = true, sorted by sold_count DESC */}
+        {bestsellerProducts.length > 0 && (
+          <section id="bestsellers" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-2">
+            <div className="flex items-end justify-between gap-4 mb-5">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-extrabold text-stone-900 dark:text-white flex items-center gap-2">
+                  <Star className="w-5 h-5 text-amber-500 fill-amber-500 shrink-0" />
+                  <span>الأكثر مبيعاً</span>
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-stone-600 dark:text-slate-400">
+                  المنتجات الأكثر طلباً في المتجر مرتبة حسب المبيعات.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
+              {bestsellerProducts.slice(0, 8).map((product) => {
+                const soldCount = getProductSoldCount(product);
+                const weighted = isWeightedProduct(product);
+                const unitLabel = formatUnitLabel(product.unitType);
+                const slides = getProductGallerySlides(product);
+
+                return (
+                  <article
+                    key={`best-${product.id}`}
+                    className="group flex flex-col rounded-xl border border-amber-200 dark:border-amber-900/50 bg-white dark:bg-slate-900 overflow-hidden transition-transform duration-200 hover:-translate-y-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => openProductModal(product)}
+                      className="relative aspect-[4/3] w-full overflow-hidden bg-stone-100 dark:bg-slate-800 text-right focus:outline-none"
+                    >
+                      <ProductImage
+                        src={slides[0]?.url || product?.image_url || product?.imageUrl || product?.image || product?.imageBase64}
+                        alt={product?.name ?? ''}
+                        accentColor={product?.color}
+                        className="transition-transform duration-300 group-hover:scale-[1.02]"
+                      />
+                      <span className="absolute top-2 start-2 px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-bold flex items-center gap-1 shadow-xs">
+                        <Star className="w-3 h-3 fill-white" />
+                        <span>الأكثر مبيعاً</span>
+                      </span>
+                    </button>
+
+                    <div className="flex-1 p-3.5 sm:p-4 flex flex-col justify-between gap-2.5">
+                      <h3 className="text-sm sm:text-base font-semibold text-stone-900 dark:text-white line-clamp-2">
+                        <button
+                          type="button"
+                          onClick={() => openProductModal(product)}
+                          className="text-right hover:underline"
+                        >
+                          {product?.name ?? ''}
+                        </button>
+                      </h3>
+
+                      <div className="flex items-end justify-between gap-2 pt-2 border-t border-stone-100 dark:border-slate-800">
+                        <p className="text-sm sm:text-base font-bold font-mono tabular-nums text-stone-900 dark:text-white">
+                          {(product?.price ?? 0).toFixed(2)}{' '}
+                          <span className="text-[11px] font-sans font-semibold text-stone-500 dark:text-slate-400">
+                            {currency}
+                            {weighted ? ` / ${unitLabel}` : ''}
+                          </span>
+                        </p>
+                        {soldCount > 0 && (
+                          <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400 font-mono tabular-nums whitespace-nowrap">
+                            {soldCount} مبيع
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Products & Category Filter Section */}
         <section id="products" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">

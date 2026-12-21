@@ -166,10 +166,15 @@ export function validateProductPayload(
     ? (rawUnit as 'piece' | 'kg' | 'gram' | 'liter' | 'box')
     : 'piece';
 
+  const rawAdditional = Array.isArray(input.additionalImages) ? input.additionalImages : undefined;
+  const allAdditionalSafe =
+    !rawAdditional || rawAdditional.every((img) => isSafeProductImageValue(img));
+
   if (
     !isSafeProductImageValue(input.image) ||
     !isSafeProductImageValue(input.imageProduct ?? input.image_2) ||
-    !isSafeProductImageValue(input.imageUsage ?? input.image_3)
+    !isSafeProductImageValue(input.imageUsage ?? input.image_3) ||
+    !allAdditionalSafe
   ) {
     return {
       ok: false,
@@ -234,6 +239,11 @@ export function validateProductPayload(
   const imageProduct = typeof rawImg2 === 'string' && rawImg2.trim() ? rawImg2.trim() : undefined;
   const rawImg3 = input.imageUsage ?? input.image_3;
   const imageUsage = typeof rawImg3 === 'string' && rawImg3.trim() ? rawImg3.trim() : undefined;
+  const additionalImages = rawAdditional
+    ? rawAdditional
+        .filter((img): img is string => typeof img === 'string' && Boolean(img.trim()))
+        .map((img) => img.trim())
+    : undefined;
 
   return {
     ok: true,
@@ -254,6 +264,7 @@ export function validateProductPayload(
       ...(image ? { image } : {}),
       ...(imageProduct ? { imageProduct } : {}),
       ...(imageUsage ? { imageUsage } : {}),
+      ...(additionalImages ? { additionalImages } : {}),
       ...(wholesalePrice !== undefined ? { wholesalePrice } : {}),
       ...(semiWholesalePrice !== undefined ? { semiWholesalePrice } : {})
     }

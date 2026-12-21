@@ -62,6 +62,7 @@ import {
 } from '../data/initialData';
 import { playSound, startSecuritySiren, stopSecuritySiren } from '../utils/audio';
 import { generateZatcaTlvBase64 } from '../utils/zatca';
+import { computeNextSoldCount } from '../utils/bestsellers';
 import { enqueuePriceLabelProducts } from '../utils/priceLabelQueue';
 import { clearOpenInvoiceTimer, syncOpenInvoiceTimer } from '../utils/openInvoiceTimer';
 import {
@@ -2594,8 +2595,19 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ...(normalizedImgUsage
         ? { imageUsage: normalizedImgUsage, image_3: normalizedImgUsage }
         : {}),
+      ...(Array.isArray(enrichedProductData.additionalImages)
+        ? {
+            additionalImages: enrichedProductData.additionalImages
+              .map((u) => normalizeProductImageSrc(u))
+              .filter((u): u is string => Boolean(u))
+          }
+        : {}),
       published: initialPublished,
       is_published: initialPublished,
+      soldCount: 0,
+      sold_count: 0,
+      isBestseller: false,
+      is_bestseller: false,
       id: `prod-${nowTs}`,
       updatedAt: nowTs
     };
@@ -2790,6 +2802,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ? normalizeProductImageSrc(updated.imageUsage ?? updated.image_3) || ''
       : undefined;
 
+    const hasExplicitAdditionalImages = Object.prototype.hasOwnProperty.call(
+      updated,
+      'additionalImages'
+    );
+    const normalizedAdditionalImages = hasExplicitAdditionalImages
+      ? Array.isArray(updated.additionalImages)
+        ? updated.additionalImages
+            .map((u) => normalizeProductImageSrc(u))
+            .filter((u): u is string => Boolean(u))
+        : []
+      : undefined;
+
     const hasExplicitExpiry =
       Object.prototype.hasOwnProperty.call(updated, 'expiryDate') ||
       Object.prototype.hasOwnProperty.call(updated, 'expiry_date');
@@ -2849,6 +2873,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ...nextImageUrlPatch,
         ...(hasExplicitImg2 ? { imageProduct: normalizedImg2, image_2: normalizedImg2 } : {}),
         ...(hasExplicitImg3 ? { imageUsage: normalizedImg3, image_3: normalizedImg3 } : {}),
+        ...(hasExplicitAdditionalImages
+          ? { additionalImages: normalizedAdditionalImages }
+          : {}),
         ...(resolvedExpiryDate !== undefined
           ? { expiryDate: resolvedExpiryDate, expiry_date: resolvedExpiryDate }
           : {}),
@@ -2874,6 +2901,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             ...nextImageUrlPatch,
             ...(hasExplicitImg2 ? { imageProduct: normalizedImg2, image_2: normalizedImg2 } : {}),
             ...(hasExplicitImg3 ? { imageUsage: normalizedImg3, image_3: normalizedImg3 } : {}),
+            ...(hasExplicitAdditionalImages
+              ? { additionalImages: normalizedAdditionalImages }
+              : {}),
             ...(resolvedExpiryDate !== undefined
               ? { expiryDate: resolvedExpiryDate, expiry_date: resolvedExpiryDate }
               : {}),
@@ -3118,7 +3148,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           costPrice: 0,
           stock: Math.max(0, Number((20 - qty).toFixed(2))),
           lowStockThreshold: 5,
-          unitType: 'piece'
+          unitType: 'piece',
+          soldCount: computeNextSoldCount(0, qty),
+          sold_count: computeNextSoldCount(0, qty),
+          isBestseller: false,
+          is_bestseller: false
         };
         workingProducts = [newProd, ...workingProducts];
         resolvedItems.push({
@@ -3132,9 +3166,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       } else {
         const prevStock = matched.stock;
         const nextStock = Math.max(0, Number((matched.stock - qty).toFixed(2)));
+        const nextSoldCount = computeNextSoldCount(matched.sold_count ?? matched.soldCount, qty);
         const updatedProd: Product = {
           ...matched,
           stock: nextStock,
+          soldCount: nextSoldCount,
+          sold_count: nextSoldCount,
           price: unitPrice > 0 ? unitPrice : matched.price
         };
         workingProducts = workingProducts.map((p) => (p.id === matched.id ? updatedProd : p));
@@ -3425,11 +3462,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           0,
           Number((currentBranchStock - it.quantity).toFixed(2))
         );
+        const nextSoldCount = computeNextSoldCount(matched.sold_count ?? matched.soldCount, it.quantity);
         workingProducts = workingProducts.map((p) =>
           p.id === matched.id
             ? {
                 ...p,
                 stock: nextStock,
+                soldCount: nextSoldCount,
+                sold_count: nextSoldCount,
                 branchStocks: currentBranchStocks,
                 updatedAt: Date.now()
               }
@@ -3763,9 +3803,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         0,
         Number((currentBranchStock - qty).toFixed(3))
       );
+      const nextSoldCount = computeNextSoldCount(
+        matchedExisting.sold_count ?? matchedExisting.soldCount,
+        qty
+      );
       const updatedProd: Product = {
         ...matchedExisting,
         stock: nextStock,
+        soldCount: nextSoldCount,
+        sold_count: nextSoldCount,
         branchStocks: currentBranchStocks,
         updatedAt: mahaliNowMs
       };
@@ -3774,6 +3820,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         void saveProductsToIndexedDB(next);
         return next;
       });
+      pushMultipleProductsToFirestorePrimaryRef.current([updatedProd]);
       targetProduct = updatedProd;
     } else {
       createdProduct = true;
@@ -3782,6 +3829,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ? Number(params.unitPriceOverride.toFixed(2))
           : 0;
       const defaultThreshold = params.unitType === 'gram' ? 500 : params.unitType === 'liter' || params.unitType === 'kg' ? 2 : 5;
+      const initialSoldCount = computeNextSoldCount(0, qty);
       targetProduct = {
         id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         name: cleanNewName || 'سلعة جديدة',
@@ -3794,6 +3842,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         stock: 0,
         lowStockThreshold: defaultThreshold,
         unitType: params.unitType,
+        soldCount: initialSoldCount,
+        sold_count: initialSoldCount,
+        isBestseller: false,
+        is_bestseller: false,
         needsPriceSetup: enteredPrice <= 0,
         updatedAt: mahaliNowMs
       };
@@ -3803,6 +3855,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         void saveProductsToIndexedDB(next);
         return next;
       });
+      pushMultipleProductsToFirestorePrimaryRef.current([targetProduct]);
     }
 
     const effectiveUnitPrice =
@@ -7298,15 +7351,19 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     setOrders((prev) => [newOrder, ...prev]);
 
-    // Deduct product stock and record stock movements
-    setProducts((prev) =>
-      prev.map((prod) => {
+    // Deduct product stock, increment sold_count, and record stock movements
+    const remoteSoldUpdated: Product[] = [];
+    const remoteMovements: StockMovement[] = [];
+    const remoteNowMs = Date.now();
+    setProducts((prev) => {
+      const next = prev.map((prod) => {
         const line = orderItems.find((li) => li.productId === prod.id);
         if (!line) return prod;
         const prevStock = prod.stock;
         const newStock = Math.max(0, Number((prod.stock - line.quantity).toFixed(2)));
-        const movement: StockMovement = {
-          id: `mov-${Date.now()}-${prod.id}`,
+        const nextSoldCount = computeNextSoldCount(prod.sold_count ?? prod.soldCount, line.quantity);
+        remoteMovements.push({
+          id: `mov-${remoteNowMs}-${prod.id}`,
           productId: prod.id,
           productName: prod.name,
           date: orderDate,
@@ -7318,11 +7375,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           costPerUnit: prod.costPrice,
           orderNumber: orderNum,
           reason: `تحويل طلب عن بعد ${target.orderNumber} إلى فاتورة ${orderNum}`
+        });
+        const updatedProd: Product = {
+          ...prod,
+          stock: newStock,
+          soldCount: nextSoldCount,
+          sold_count: nextSoldCount,
+          updatedAt: remoteNowMs
         };
-        setStockMovements((mPrev) => [movement, ...mPrev]);
-        return { ...prod, stock: newStock };
-      })
-    );
+        remoteSoldUpdated.push(updatedProd);
+        return updatedProd;
+      });
+      void saveProductsToIndexedDB(next);
+      return next;
+    });
+    if (remoteMovements.length > 0) {
+      setStockMovements((mPrev) => [...remoteMovements, ...mPrev]);
+    }
+    if (remoteSoldUpdated.length > 0) {
+      pushMultipleProductsToFirestorePrimaryRef.current(remoteSoldUpdated);
+    }
 
     // Update remote order to link the invoice and move status to on_the_way
     setRemoteOrders((prev) =>
@@ -9041,8 +9113,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           });
           curStock = nextAfterRet;
         }
+        let nextSoldCount = p.sold_count ?? p.soldCount ?? 0;
         if (repQ > 0) {
           const nextAfterRep = Math.max(0, Number((curStock - repQ).toFixed(3)));
+          nextSoldCount = computeNextSoldCount(nextSoldCount, repQ);
           newMovements.push({
             id: `mov-exch-${nowMs}-${p.id}`,
             productId: p.id,
@@ -9059,7 +9133,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           });
           curStock = nextAfterRep;
         }
-        return { ...p, stock: curStock, updatedAt: nowMs };
+        const updatedExchProd: Product = {
+          ...p,
+          stock: curStock,
+          ...(repQ > 0 ? { soldCount: nextSoldCount, sold_count: nextSoldCount } : {}),
+          updatedAt: nowMs
+        };
+        if (repQ > 0 || retQ > 0) {
+          pushMultipleProductsToFirestorePrimaryRef.current([updatedExchProd]);
+        }
+        return updatedExchProd;
       });
       void saveProductsToIndexedDB(next);
       return next;
