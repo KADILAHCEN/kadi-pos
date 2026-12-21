@@ -1276,9 +1276,21 @@ export interface SupabaseProductImageRow {
   product_id: string;
   image_url: string;
   sort_order: number;
+  position?: number;
   slot?: string | null;
   created_at?: string;
   updated_at?: string;
+}
+
+type ProductImagesSchemaMode = 'full' | 'position' | 'minimal';
+let cachedProductImagesSchemaMode: ProductImagesSchemaMode | null = null;
+
+function isMissingColumnErrorText(errText: string): boolean {
+  return /42703|PGRST204|does not exist|schema cache/i.test(errText);
+}
+
+export function resetProductImagesSchemaModeCache(): void {
+  cachedProductImagesSchemaMode = null;
 }
 
 /**
@@ -1377,32 +1389,66 @@ export async function fetchProductImagesFromSupabase(
     ? Array.from(new Set(productIds.map((id) => String(id || '').trim()).filter(Boolean)))
     : null;
 
-  try {
-    let query = `select=product_id,image_url,sort_order,slot&order=sort_order.asc`;
-    if (cleanIds && cleanIds.length > 0 && cleanIds.length <= 100) {
-      const encoded = cleanIds.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
-      query += `&product_id=in.(${encodeURIComponent(encoded)})`;
+  const tryModes: ProductImagesSchemaMode[] = cachedProductImagesSchemaMode
+    ? [cachedProductImagesSchemaMode]
+    : ['full', 'position', 'minimal'];
+
+  const filterSuffix =
+    cleanIds && cleanIds.length > 0 && cleanIds.length <= 100
+      ? `&product_id=in.(${encodeURIComponent(cleanIds.map((id) => `"${id.replace(/"/g, '')}"`).join(','))})`
+      : '';
+
+  const headers: Record<string, string> = {
+    apikey: key,
+    Authorization: `Bearer ${key}`,
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    Pragma: 'no-cache'
+  };
+
+  for (const mode of tryModes) {
+    const query =
+      mode === 'full'
+        ? `select=product_id,image_url,sort_order,slot&order=sort_order.asc${filterSuffix}`
+        : mode === 'position'
+        ? `select=product_id,image_url,position,created_at&order=position.asc,created_at.asc${filterSuffix}`
+        : `select=product_id,image_url,created_at&order=created_at.asc${filterSuffix}`;
+
+    try {
+      const endpoint = `${baseUrl}/rest/v1/${SUPABASE_PRODUCT_IMAGES_TABLE}?${query}`;
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        headers,
+        cache: 'no-store'
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (isMissingColumnErrorText(errText) && mode !== 'minimal') {
+          continue;
+        }
+        return [];
+      }
+      const data = await res.json().catch(() => []);
+      if (!Array.isArray(data)) return [];
+      cachedProductImagesSchemaMode = mode;
+      return (data as Array<Record<string, unknown>>)
+        .filter((r) => r && typeof r.product_id === 'string' && typeof r.image_url === 'string')
+        .map((r, idx) => {
+          const rawOrder = r.sort_order ?? r.position;
+          const numericOrder = Number(rawOrder);
+          return {
+            product_id: String(r.product_id),
+            image_url: String(r.image_url),
+            sort_order: Number.isFinite(numericOrder) ? numericOrder : idx + 1,
+            ...(typeof r.position === 'number' ? { position: r.position } : {}),
+            ...(typeof r.slot === 'string' ? { slot: r.slot } : {}),
+            ...(typeof r.created_at === 'string' ? { created_at: r.created_at } : {})
+          };
+        });
+    } catch {
+      return [];
     }
-    const endpoint = `${baseUrl}/rest/v1/${SUPABASE_PRODUCT_IMAGES_TABLE}?${query}`;
-    const res = await fetch(endpoint, {
-      method: 'GET',
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        Pragma: 'no-cache'
-      },
-      cache: 'no-store'
-    });
-    if (!res.ok) return [];
-    const data = await res.json().catch(() => []);
-    if (!Array.isArray(data)) return [];
-    return (data as SupabaseProductImageRow[]).filter(
-      (r) => r && typeof r.product_id === 'string' && typeof r.image_url === 'string'
-    );
-  } catch {
-    return [];
   }
+  return [];
 }
 
 export interface SupabaseCategoryRow {
@@ -1518,6 +1564,11 @@ export async function pushCategoryToSupabase(
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
+      if (/PGRST205|404|Could not find the table/i.test(errText) || res.status === 404) {
+        console.warn(
+          '[kadi_categories] Table not found in Supabase. Run supabase/migrations/017_kadi_categories.sql in Supabase SQL Editor.'
+        );
+      }
       return { synced: false, error: errText || `HTTP ${res.status}` };
     }
     return { synced: true, imageUrl: resolvedImg };
@@ -1615,31 +1666,60 @@ export async function syncProductAdditionalImagesToSupabase(
     }
 
     const nowIso = new Date().toISOString();
-    const insertBody = desiredRows.map((row) => ({
-      product_id: row.product_id,
-      image_url: row.image_url,
-      sort_order: row.sort_order,
-      slot: row.slot || null,
-      updated_at: nowIso
-    }));
+    const tryModes: ProductImagesSchemaMode[] = cachedProductImagesSchemaMode
+      ? [cachedProductImagesSchemaMode]
+      : ['full', 'position', 'minimal'];
 
-    const insRes = await fetch(`${baseUrl}/rest/v1/${SUPABASE_PRODUCT_IMAGES_TABLE}`, {
-      method: 'POST',
-      headers: { ...headers, Prefer: 'return=minimal' },
-      body: JSON.stringify(insertBody),
-      cache: 'no-store'
-    });
+    let lastErrText = '';
+    for (const mode of tryModes) {
+      const insertBody = desiredRows.map((row) => {
+        if (mode === 'full') {
+          return {
+            product_id: row.product_id,
+            image_url: row.image_url,
+            sort_order: row.sort_order,
+            slot: row.slot || null,
+            updated_at: nowIso
+          };
+        }
+        if (mode === 'position') {
+          return {
+            product_id: row.product_id,
+            image_url: row.image_url,
+            position: row.sort_order
+          };
+        }
+        return {
+          product_id: row.product_id,
+          image_url: row.image_url
+        };
+      });
 
-    if (!insRes.ok) {
-      const errText = await insRes.text().catch(() => '');
-      return {
-        synced: false,
-        count: 0,
-        error: formatSupabaseSyncError(errText || `HTTP ${insRes.status}`, true)
-      };
+      const insRes = await fetch(`${baseUrl}/rest/v1/${SUPABASE_PRODUCT_IMAGES_TABLE}`, {
+        method: 'POST',
+        headers: { ...headers, Prefer: 'return=minimal' },
+        body: JSON.stringify(insertBody),
+        cache: 'no-store'
+      });
+
+      if (insRes.ok) {
+        cachedProductImagesSchemaMode = mode;
+        return { synced: true, count: desiredRows.length };
+      }
+
+      lastErrText = await insRes.text().catch(() => `HTTP ${insRes.status}`);
+      if (isMissingColumnErrorText(lastErrText) && mode !== 'minimal') {
+        continue;
+      }
+      break;
     }
 
-    return { synced: true, count: desiredRows.length };
+    console.warn('[kadi_product_images] INSERT failed:', lastErrText);
+    return {
+      synced: false,
+      count: 0,
+      error: formatSupabaseSyncError(lastErrText || 'Insert failed', true)
+    };
   } catch (err) {
     return { synced: false, count: 0, error: formatSupabaseSyncError(err, true) };
   }
@@ -1726,7 +1806,10 @@ export async function pushSingleProductToSupabase(product: Product): Promise<{
     }
 
     // Sync all additional product photos (slots 2, 3, 4+) into `kadi_product_images`
-    void syncProductAdditionalImagesToSupabase(readyProduct.id, readyProduct);
+    const extraRes = await syncProductAdditionalImagesToSupabase(readyProduct.id, readyProduct);
+    if (!extraRes.synced && extraRes.error) {
+      console.warn('[kadi_product_images] sync warning on pushSingleProduct:', extraRes.error);
+    }
 
     clearSupabasePendingSyncId(product.id);
     const resolvedHttp =
@@ -2575,7 +2658,10 @@ export async function pushProductsBatchToSupabase(products: Product[]): Promise<
           p.image_3 !== undefined ||
           (Array.isArray(p.additionalImages) && p.additionalImages.length > 0)
         ) {
-          void syncProductAdditionalImagesToSupabase(p.id, p);
+          const extraRes = await syncProductAdditionalImagesToSupabase(p.id, p);
+          if (!extraRes.synced && extraRes.error) {
+            console.warn('[kadi_product_images] sync warning on batch push:', extraRes.error);
+          }
         }
       }
       savedCount += chunk.length;
@@ -3512,6 +3598,18 @@ export async function syncProductsWithSupabase(params: {
         syncedAt,
         error: pushRes.error
       };
+    }
+  }
+
+  for (const p of preparedToPush) {
+    if (
+      p.imageProduct !== undefined ||
+      p.image_2 !== undefined ||
+      p.imageUsage !== undefined ||
+      p.image_3 !== undefined ||
+      (Array.isArray(p.additionalImages) && p.additionalImages.length > 0)
+    ) {
+      await syncProductAdditionalImagesToSupabase(p.id, p);
     }
   }
 

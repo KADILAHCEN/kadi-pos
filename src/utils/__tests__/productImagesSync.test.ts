@@ -10,6 +10,7 @@ import {
   deleteProductAdditionalImagesFromSupabase,
   fetchProductImagesFromSupabase,
   mergeLocalAndSupabaseProducts,
+  resetProductImagesSchemaModeCache,
   syncProductAdditionalImagesToSupabase
 } from '../supabaseSync';
 
@@ -33,6 +34,7 @@ function makeProduct(overrides: Partial<Product> = {}): Product {
 }
 
 afterEach(() => {
+  resetProductImagesSchemaModeCache();
   vi.restoreAllMocks();
 });
 
@@ -249,5 +251,68 @@ describe('Supabase kadi_product_images CRUD sync', () => {
     expect(res.synced).toBe(true);
     expect(calledMethod).toBe('DELETE');
     expect(calledUrl).toContain('/rest/v1/kadi_product_images?product_id=eq.p-del-1');
+  });
+
+  it('falls back to position schema on INSERT and SELECT when sort_order/slot columns do not exist', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, body });
+      if (method === 'DELETE') return new Response(null, { status: 204 });
+      if (method === 'POST' && Array.isArray(body) && 'sort_order' in body[0]) {
+        return new Response(
+          JSON.stringify({ code: '42703', message: 'column kadi_product_images.sort_order does not exist' }),
+          { status: 400 }
+        );
+      }
+      if (method === 'POST') return new Response('', { status: 201 });
+      if (method === 'GET' && url.includes('select=product_id,image_url,position')) {
+        return new Response(
+          JSON.stringify([
+            {
+              product_id: 'p-live-1',
+              image_url: 'https://res.cloudinary.com/demo/image/upload/2.jpg',
+              position: 1,
+              created_at: '2026-12-21T10:00:00Z'
+            }
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ code: '42703', message: 'column kadi_product_images.sort_order does not exist' }),
+        { status: 400 }
+      );
+    });
+
+    const writeRes = await syncProductAdditionalImagesToSupabase(
+      'p-live-1',
+      makeProduct({
+        id: 'p-live-1',
+        image_url: 'https://res.cloudinary.com/demo/image/upload/1.jpg',
+        imageProduct: 'https://res.cloudinary.com/demo/image/upload/2.jpg'
+      })
+    );
+    expect(writeRes).toEqual({ synced: true, count: 1 });
+    expect(calls[2].body).toEqual([
+      {
+        product_id: 'p-live-1',
+        image_url: 'https://res.cloudinary.com/demo/image/upload/2.jpg',
+        position: 1
+      }
+    ]);
+
+    const fetched = await fetchProductImagesFromSupabase(['p-live-1']);
+    expect(fetched).toEqual([
+      {
+        product_id: 'p-live-1',
+        image_url: 'https://res.cloudinary.com/demo/image/upload/2.jpg',
+        sort_order: 1,
+        position: 1,
+        created_at: '2026-12-21T10:00:00Z'
+      }
+    ]);
   });
 });
