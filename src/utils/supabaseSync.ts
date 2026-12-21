@@ -10,7 +10,7 @@
  */
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Product, StoreSettings, UnitType, ShopEarRequest } from '../types';
+import type { Category, Product, StoreSettings, UnitType, ShopEarRequest } from '../types';
 import {
   compressProductImageForDB,
   type DeletedProductSnapshot
@@ -41,6 +41,7 @@ import {
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_DIRECT_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_PRODUCT_IMAGES_TABLE = 'kadi_product_images';
+export const SUPABASE_CATEGORIES_TABLE = 'kadi_categories';
 export const SUPABASE_STORE_SETTINGS_TABLE = 'store_settings';
 export const SUPABASE_SHOP_EAR_TABLE = 'ear_requests';
 export const SUPABASE_SHOP_EAR_FALLBACK_TABLE = 'ear_requests';
@@ -1401,6 +1402,164 @@ export async function fetchProductImagesFromSupabase(
     );
   } catch {
     return [];
+  }
+}
+
+export interface SupabaseCategoryRow {
+  id: string;
+  name: string;
+  name_fr?: string | null;
+  name_en?: string | null;
+  color?: string | null;
+  image_url?: string | null;
+  updated_at?: string | null;
+}
+
+/**
+ * Fetches categories (including image_url, color, AR/FR names) from Supabase `kadi_categories`.
+ * Returns an empty array safely if the table has not been created yet or offline.
+ */
+export async function fetchCategoriesFromSupabase(): Promise<SupabaseCategoryRow[]> {
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) return [];
+  const baseUrl = url.replace(/\/+$/, '');
+  try {
+    const endpoint = `${baseUrl}/rest/v1/${SUPABASE_CATEGORIES_TABLE}?select=id,name,name_fr,name_en,color,image_url,updated_at`;
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache'
+      },
+      cache: 'no-store'
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => []);
+    if (!Array.isArray(data)) return [];
+    return (data as SupabaseCategoryRow[]).filter(
+      (r) => r && typeof r.id === 'string' && r.id.trim().length > 0 && typeof r.name === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function resolveCloudinaryCategoryImage(
+  categoryId: string,
+  rawImage?: string
+): Promise<string | null> {
+  const clean = resolveProductImageUrl(rawImage);
+  if (!clean) return null;
+  if (isHttpImageUrl(clean)) return clean;
+  if (!isInlineBase64Image(clean)) return null;
+
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (isOnline && getCloudinaryEnvStatus().isReady) {
+    try {
+      const uploaded = await uploadProductImageToCloudinary({
+        fileOrDataUrl: clean,
+        barcode: `cat_${categoryId}`,
+        productId: `cat_${categoryId}`
+      });
+      if (uploaded?.image_url) {
+        return uploaded.image_url;
+      }
+    } catch {
+      // Fall back to compact data URL below
+    }
+  }
+  return clean.length <= 290_000 ? clean : null;
+}
+
+/**
+ * Upserts a category (including its photo uploaded to Cloudinary when available)
+ * into Supabase `kadi_categories`. Safe no-op if the table does not exist yet.
+ */
+export async function pushCategoryToSupabase(
+  category: Category
+): Promise<{ synced: boolean; imageUrl?: string | null; error?: string }> {
+  const cleanId = String(category?.id || '').trim();
+  const cleanName = String(category?.name || '').trim();
+  if (!cleanId || cleanId === 'cat-all' || !cleanName) {
+    return { synced: false, error: 'Invalid category' };
+  }
+
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) {
+    return { synced: false, error: 'Supabase not configured' };
+  }
+
+  const baseUrl = url.replace(/\/+$/, '');
+  try {
+    const resolvedImg = await resolveCloudinaryCategoryImage(cleanId, category.image);
+    const body = {
+      id: cleanId,
+      name: cleanName,
+      name_fr: (category.nameFr || category.nameEn || '').trim() || null,
+      name_en: (category.nameEn || category.nameFr || '').trim() || null,
+      color: (category.color || '').trim() || null,
+      image_url: resolvedImg,
+      updated_at: new Date().toISOString()
+    };
+
+    const res = await fetch(`${baseUrl}/rest/v1/${SUPABASE_CATEGORIES_TABLE}?on_conflict=id`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+        'Cache-Control': 'no-cache, no-store, must-revalidate'
+      },
+      body: JSON.stringify(body),
+      cache: 'no-store'
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { synced: false, error: errText || `HTTP ${res.status}` };
+    }
+    return { synced: true, imageUrl: resolvedImg };
+  } catch (err) {
+    return { synced: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Deletes a category row from Supabase `kadi_categories`. Safe no-op if missing.
+ */
+export async function deleteCategoryFromSupabase(
+  categoryId: string
+): Promise<{ synced: boolean; error?: string }> {
+  const cleanId = String(categoryId || '').trim();
+  if (!cleanId || cleanId === 'cat-all') return { synced: false };
+
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) return { synced: false };
+
+  const baseUrl = url.replace(/\/+$/, '');
+  try {
+    const res = await fetch(
+      `${baseUrl}/rest/v1/${SUPABASE_CATEGORIES_TABLE}?id=eq.${encodeURIComponent(cleanId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          Prefer: 'return=minimal',
+          'Cache-Control': 'no-cache, no-store, must-revalidate'
+        },
+        cache: 'no-store'
+      }
+    );
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { synced: false, error: errText || `HTTP ${res.status}` };
+    }
+    return { synced: true };
+  } catch (err) {
+    return { synced: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

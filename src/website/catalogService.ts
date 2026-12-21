@@ -4,6 +4,7 @@ import { initialCategories } from '../data/initialData';
 import { uploadProductImageToCloudinary } from '../utils/cloudinaryUpload';
 import {
   fetchBestsellerProductsFromSupabase,
+  fetchCategoriesFromSupabase,
   fetchPublishedProductsFromSupabase,
   fetchStoreSettingsFromSupabase,
   logMissingItemSearchToSupabase,
@@ -52,11 +53,18 @@ function buildCategoryLookupMap(): Map<string, StorefrontCategory> {
                   : typeof c.nameEn === 'string' && c.nameEn.trim()
                   ? c.nameEn.trim()
                   : undefined;
+              const catImg =
+                typeof c.image === 'string' && c.image.trim()
+                  ? c.image.trim()
+                  : typeof c.image_url === 'string' && c.image_url.trim()
+                  ? c.image_url.trim()
+                  : undefined;
               map.set(c.id, {
                 id: c.id,
                 name: c.name.trim(),
                 ...(nameFr ? { nameFr, nameEn: nameFr } : {}),
-                ...(typeof c.color === 'string' && c.color.trim() ? { color: c.color.trim() } : {})
+                ...(typeof c.color === 'string' && c.color.trim() ? { color: c.color.trim() } : {}),
+                ...(catImg ? { image: catImg, image_url: catImg } : {})
               });
             }
           }
@@ -87,12 +95,14 @@ function resolveCategoryEntry(
   });
   const builtin = BUILTIN_CATEGORY_FALLBACKS[cid.toLowerCase()];
 
+  const knownImg = known?.image || known?.image_url;
   return {
     id: resolved.categoryId,
     name: resolved.categoryName,
     nameFr: resolved.categoryNameFr,
     nameEn: resolved.categoryNameEn,
-    ...(known?.color || builtin?.color ? { color: known?.color || builtin?.color } : {})
+    ...(known?.color || builtin?.color ? { color: known?.color || builtin?.color } : {}),
+    ...(knownImg ? { image: knownImg, image_url: knownImg } : {})
   };
 }
 
@@ -382,9 +392,10 @@ export async function fetchPublicStorefrontCatalog(
   catalogId = DEFAULT_PUBLIC_CATALOG_ID
 ): Promise<StorefrontCatalog | null> {
   try {
-    const [settingsRes, prodRes] = await Promise.all([
+    const [settingsRes, prodRes, remoteCategories] = await Promise.all([
       fetchStoreSettingsFromSupabase({ noCache: true }),
-      fetchPublishedProductsFromSupabase()
+      fetchPublishedProductsFromSupabase(),
+      fetchCategoriesFromSupabase()
     ]);
 
     if (!prodRes.success) {
@@ -394,6 +405,24 @@ export async function fetchPublicStorefrontCatalog(
 
     const st = settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
     const catLookup = buildCategoryLookupMap();
+    for (const rc of remoteCategories) {
+      if (!rc?.id || rc.id === 'cat-all') continue;
+      const existing = catLookup.get(rc.id);
+      const rcName = rc.name?.trim() || existing?.name || rc.id;
+      const rcFr = (rc.name_fr || rc.name_en || '').trim() || existing?.nameFr;
+      const rcEn = (rc.name_en || rc.name_fr || '').trim() || existing?.nameEn;
+      const rcColor = (rc.color || '').trim() || existing?.color;
+      const rcImg = (rc.image_url || '').trim() || existing?.image || existing?.image_url;
+      catLookup.set(rc.id, {
+        id: rc.id,
+        name: rcName,
+        ...(rcFr ? { nameFr: rcFr } : {}),
+        ...(rcEn ? { nameEn: rcEn } : {}),
+        ...(rcColor ? { color: rcColor } : {}),
+        ...(rcImg ? { image: rcImg, image_url: rcImg } : {})
+      });
+    }
+
     const products: StorefrontProduct[] = prodRes.products
       .filter((p) => p && p.price != null)
       .map((p) => posProductToStorefrontProduct(p, catLookup));
@@ -418,11 +447,13 @@ export async function fetchPublicStorefrontCatalog(
             : existingCat.name;
         const betterFr = existingCat.nameFr || resolvedCat.nameFr;
         const betterEn = existingCat.nameEn || resolvedCat.nameEn;
+        const betterImg = existingCat.image || resolvedCat.image || existingCat.image_url || resolvedCat.image_url;
         usedCategoriesMap.set(resolvedCat.id, {
           ...existingCat,
           name: betterName,
           ...(betterFr ? { nameFr: betterFr } : {}),
-          ...(betterEn ? { nameEn: betterEn } : {})
+          ...(betterEn ? { nameEn: betterEn } : {}),
+          ...(betterImg ? { image: betterImg, image_url: betterImg } : {})
         });
       }
     }

@@ -322,7 +322,7 @@ export const WebsiteApp: React.FC = () => {
   const resolvedCategoryMap = useMemo(() => {
     const map = new Map<
       string,
-      { id: string; primary: string; secondary?: string; combined: string; searchText: string }
+      { id: string; primary: string; secondary?: string; combined: string; searchText: string; image?: string }
     >();
 
     const upsertCategory = (params: {
@@ -330,6 +330,7 @@ export const WebsiteApp: React.FC = () => {
       name?: string | null;
       nameFr?: string | null;
       nameEn?: string | null;
+      image?: string | null;
     }) => {
       const cid = String(params.id || 'general').trim() || 'general';
       const resolved = resolveCategoryNames({
@@ -349,6 +350,7 @@ export const WebsiteApp: React.FC = () => {
         resolved.categoryNameFr && resolved.categoryNameFr.toLowerCase() !== nextName.toLowerCase()
           ? resolved.categoryNameFr
           : existing?.secondary;
+      const nextImage = (params.image || '').trim() || existing?.image;
       const parts = formatCategoryDisplayParts({
         categoryId: cid,
         categoryName: nextName,
@@ -363,7 +365,8 @@ export const WebsiteApp: React.FC = () => {
         primary: parts.primary,
         ...(parts.secondary ? { secondary: parts.secondary } : {}),
         combined: parts.combined,
-        searchText
+        searchText,
+        ...(nextImage ? { image: nextImage } : {})
       });
     };
 
@@ -372,7 +375,8 @@ export const WebsiteApp: React.FC = () => {
         id: c.id,
         name: c.name,
         nameFr: c.nameFr,
-        nameEn: c.nameEn
+        nameEn: c.nameEn,
+        image: c.image || c.image_url
       });
     });
 
@@ -1117,6 +1121,13 @@ export const WebsiteApp: React.FC = () => {
                       : 'text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
                   }`}
                 >
+                  {cat.image && (
+                    <img
+                      src={cat.image}
+                      alt={cat.primary}
+                      className="w-5 h-5 rounded-full object-cover shrink-0 border border-stone-200 dark:border-slate-700"
+                    />
+                  )}
                   <span>{cat.primary}</span>
                   {cat.secondary && (
                     <span className="text-[11px] opacity-75 font-sans">· {cat.secondary}</span>

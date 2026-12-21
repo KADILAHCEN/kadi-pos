@@ -24,9 +24,17 @@ import {
   Loader2,
   Search,
   Globe,
-  Pencil
+  Pencil,
+  Upload
 } from 'lucide-react';
 import { AddCategoryModal } from '../inventory/AddCategoryModal';
+import { ProductImageThumb } from './ProductImageThumb';
+import {
+  compressImageFile,
+  detectImageFormatLabel,
+  formatImageTypeLabelMessage,
+  SAFE_RASTER_IMAGE_ACCEPT
+} from '../../utils/imageUtils';
 import { playSound } from '../../utils/audio';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ProductImagePicker } from './ProductImagePicker';
@@ -107,6 +115,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       : categories.find((c) => c.id !== 'cat-all')?.id || categories[0]?.id || ''
   );
   const [showCategoryEditModal, setShowCategoryEditModal] = useState(false);
+  const [categoryModalMode, setCategoryModalMode] = useState<'create' | 'edit'>('edit');
 
   // Loyverse "Sold by" (طريقة البيع: بالحبة / بالوزن)
   const [soldBy, setSoldBy] = useState<'each' | 'weight'>('each');
@@ -192,6 +201,12 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       setUploadingSlots({ box: false, product: false, usage: false });
       pendingImageFileRef.current = null;
       setPublishToWebsite(false);
+      setShowNewCatInput(false);
+      setNewCatName('');
+      setNewCatNameEn('');
+      setNewCatImage('');
+      setNewCatImageError(null);
+      setIsProcessingNewCatImage(false);
     }
   }, [isOpen, defaultCategoryId]);
 
@@ -242,6 +257,9 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const [showNewCatInput, setShowNewCatInput] = useState(false);
   const [newCatName, setNewCatName] = useState('');
   const [newCatNameEn, setNewCatNameEn] = useState('');
+  const [newCatImage, setNewCatImage] = useState('');
+  const [isProcessingNewCatImage, setIsProcessingNewCatImage] = useState(false);
+  const [newCatImageError, setNewCatImageError] = useState<string | null>(null);
 
   // Cart option
   const [addToCartNow, setAddToCartNow] = useState(false);
@@ -347,6 +365,32 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     });
   };
 
+  const handleNewCatImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const detectedType = await detectImageFormatLabel(file);
+    try {
+      setIsProcessingNewCatImage(true);
+      setNewCatImageError(null);
+      const dataUrl = await compressImageFile(file, 300, 300, 0.7);
+      setNewCatImage(dataUrl);
+      if (settings.enableSoundEffects) playSound('beep');
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      setNewCatImageError(
+        rawMsg.includes('نوع الصورة:')
+          ? rawMsg
+          : formatImageTypeLabelMessage(
+              detectedType,
+              isAr ? 'تعذر قراءة الصورة المختارة' : 'Failed to load selected image'
+            )
+      );
+    } finally {
+      setIsProcessingNewCatImage(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
   const handleCreateCategory = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCatName.trim()) return;
@@ -355,13 +399,16 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     const createdCat = addCategory({
       name: catName,
       nameEn: catEn,
-      color: '#10B981'
+      color: '#10B981',
+      ...(newCatImage.trim() ? { image: newCatImage } : {})
     });
     if (createdCat?.id) {
       setCategoryId(createdCat.id);
     }
     setNewCatName('');
     setNewCatNameEn('');
+    setNewCatImage('');
+    setNewCatImageError(null);
     setShowNewCatInput(false);
     if (settings.enableSoundEffects) playSound('click');
   };
@@ -1029,7 +1076,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               </div>
 
               {showNewCatInput ? (
-                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 space-y-2">
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 space-y-2.5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
                       type="text"
@@ -1042,14 +1089,97 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                       type="text"
                       value={newCatNameEn}
                       onChange={(e) => setNewCatNameEn(e.target.value)}
-                      placeholder="Category Name (EN)..."
+                      placeholder={isAr ? 'الاسم بالفرنسية / الإنجليزية...' : 'Category Name (FR / EN)...'}
                       className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
                     />
                   </div>
+
+                  {/* Category Photo Upload (Gallery or Camera) */}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <div className="relative w-12 h-12 rounded-xl overflow-hidden border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-800 flex items-center justify-center shrink-0">
+                      {newCatImage ? (
+                        <>
+                          <ProductImageThumb
+                            src={newCatImage}
+                            alt={newCatName || (isAr ? 'صورة الصنف' : 'Category')}
+                            className="w-full h-full object-cover"
+                            fallbackIcon={<ImageIcon className="w-5 h-5 text-emerald-500" />}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewCatImage('');
+                              setNewCatImageError(null);
+                            }}
+                            className="absolute top-0.5 end-0.5 p-0.5 rounded-full bg-rose-600 text-white hover:bg-rose-700"
+                            title={isAr ? 'حذف صورة الصنف' : 'Remove photo'}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </>
+                      ) : isProcessingNewCatImage ? (
+                        <Loader2 className="w-5 h-5 text-emerald-600 animate-spin" />
+                      ) : (
+                        <ImageIcon className="w-5 h-5 text-emerald-500/70" />
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0">
+                      <label className="cursor-pointer px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 transition-colors">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'صورة من الهاتف' : 'Gallery'}</span>
+                        <input
+                          type="file"
+                          accept={SAFE_RASTER_IMAGE_ACCEPT}
+                          onChange={handleNewCatImageChange}
+                          disabled={isProcessingNewCatImage}
+                          className="sr-only"
+                        />
+                      </label>
+
+                      <label className="cursor-pointer px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 transition-colors">
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'تصوير' : 'Camera'}</span>
+                        <input
+                          type="file"
+                          accept={SAFE_RASTER_IMAGE_ACCEPT}
+                          capture="environment"
+                          onChange={handleNewCatImageChange}
+                          disabled={isProcessingNewCatImage}
+                          className="sr-only"
+                        />
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCategoryModalMode('create');
+                          setShowCategoryEditModal(true);
+                        }}
+                        className="px-2 py-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1"
+                      >
+                        <Palette className="w-3 h-3" />
+                        <span>{isAr ? 'خيارات أكثر (لون / إدارة)' : 'More options'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {newCatImageError && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                      {newCatImageError}
+                    </p>
+                  )}
+
                   <div className="flex gap-2 justify-end">
                     <button
                       type="button"
-                      onClick={() => setShowNewCatInput(false)}
+                      onClick={() => {
+                        setShowNewCatInput(false);
+                        setNewCatName('');
+                        setNewCatNameEn('');
+                        setNewCatImage('');
+                        setNewCatImageError(null);
+                      }}
                       className="px-3 py-1 text-slate-500 hover:text-slate-700 text-xs"
                     >
                       {isAr ? 'إلغاء' : 'Cancel'}
@@ -1057,7 +1187,8 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     <button
                       type="button"
                       onClick={handleCreateCategory}
-                      className="px-3 py-1 bg-emerald-600 text-white rounded-lg text-xs font-bold"
+                      disabled={isProcessingNewCatImage || !newCatName.trim()}
+                      className="px-3 py-1 bg-emerald-600 disabled:opacity-50 text-white rounded-lg text-xs font-bold"
                     >
                       {isAr ? 'إضافة الفئة' : 'Add Category'}
                     </button>
@@ -1080,7 +1211,10 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   </select>
                   <button
                     type="button"
-                    onClick={() => setShowCategoryEditModal(true)}
+                    onClick={() => {
+                      setCategoryModalMode('edit');
+                      setShowCategoryEditModal(true);
+                    }}
                     className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-emerald-600 hover:border-emerald-500 text-xs font-bold transition-colors flex items-center gap-1 shrink-0 shadow-2xs"
                     title={isAr ? 'تعديل هذا الصنف (الصورة والاسم واللون والحذف)' : 'Edit selected category'}
                   >
@@ -1865,12 +1999,22 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
         />
       )}
 
-      {/* Quick Edit Selected Category Modal */}
+      {/* Quick Create / Edit Category Modal */}
       <AddCategoryModal
         isOpen={showCategoryEditModal}
         onClose={() => setShowCategoryEditModal(false)}
-        initialCategoryId={categoryId}
+        initialCategoryId={categoryModalMode === 'edit' ? categoryId : null}
         initialTab="create"
+        onCategoryCreated={(created) => {
+          if (created?.id) {
+            setCategoryId(created.id);
+            setShowNewCatInput(false);
+            setNewCatName('');
+            setNewCatNameEn('');
+            setNewCatImage('');
+            setNewCatImageError(null);
+          }
+        }}
       />
     </div>
   );

@@ -145,7 +145,9 @@ import {
   setSupabaseAutoSyncEnabled,
   SUPABASE_AUTO_SYNC_INTERVAL_MS,
   syncProductsWithSupabase,
-  subscribeShopEarRequestsFromSupabase
+  subscribeShopEarRequestsFromSupabase,
+  pushCategoryToSupabase,
+  deleteCategoryFromSupabase
 } from '../utils/supabaseSync';
 import {
   CLOUD_SYNC_ENABLED_KEY,
@@ -2407,6 +2409,13 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       id: `cat-${Date.now()}`
     };
     setCategories((prev) => [...prev, newCategory]);
+    void pushCategoryToSupabase(newCategory).then((res) => {
+      if (res.synced && res.imageUrl && res.imageUrl !== newCategory.image) {
+        setCategories((prev) =>
+          prev.map((c) => (c.id === newCategory.id ? { ...c, image: res.imageUrl! } : c))
+        );
+      }
+    });
     playSound('beep');
     return newCategory;
   };
@@ -2442,6 +2451,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
 
     setCategories((prev) => prev.filter((c) => c.id !== id));
+    void deleteCategoryFromSupabase(id);
     playSound('click');
     return true;
   };
@@ -2497,6 +2507,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setLiveWebsiteProducts(nextLive);
       }
     }
+    void pushCategoryToSupabase({
+      ...mergedCat,
+      nameEn: mergedCat.nameEn || mergedCat.name
+    }).then((res) => {
+      if (res.synced && res.imageUrl && res.imageUrl !== mergedCat.image) {
+        setCategories((prev) =>
+          prev.map((c) => (c.id === id ? { ...c, image: res.imageUrl! } : c))
+        );
+      }
+    });
     playSound('beep');
   };
 
