@@ -675,23 +675,21 @@ If audio is provided, transcribe what was said verbatim into "transcript" in Ara
       const visionInvoiceInstruction = `You are a world-class multimodal document Vision AI specialized in reading ANY Moroccan invoice (photo or PDF), wholesale receipt, dairy delivery slip, thermal supermarket ticket, or handwritten hanout carnet/bon.
 Understand the FULL document visually:
 1. AUTO-CORRECT SCENE & GEOMETRY:
-   - The paper may be tilted, rotated sideways/upside-down, crumpled, wrinkled, creased, poorly lit, a multi-page PDF, or photographed on a patterned Moroccan carpet (زربية), wooden table, tiled floor, or counter.
-   - Ignore the carpet/background completely, mentally straighten and un-wrinkle the invoice, and read the whole document with full visual layout comprehension.
-2. SUPPORT ANY MOROCCAN HANOUT & WHOLESALE INVOICE FORMAT:
-   - ATACADAO, Marjane, Carrefour, Bim, Metro, Supeco, Asswak Assalam.
-   - Dairy / الحليبة delivery slips & invoices: Centrale Danone (سنطرال / دانون), Jibal (جبال), Colainor (كولينور), Jaouda (جودة), Chergui (شرقي), Copag.
-   - Wholesale grocery A4/A5 invoices, PDF invoices, thermal POS receipts, and handwritten paper slips in French, Arabic, or Darija (زيت، سكر، دقيق، أتاي، صابون، بيسكوي، مشروبات).
-   - Thermal receipts (e.g. ATACADAO/Marjane) often wrap product descriptions across two lines, place "2 x 14,50  29,00" beneath the item name, or print an EAN barcode / article code (8–13 digits) next to or above the product name — extract that barcode into "barcode" when clearly visible, and NEVER mistake barcodes, line numbers, TVA %, or dates for quantity or price.
-   - Understand column alignments even when skewed/wrinkled: CODE BARRE/EAN -> "barcode", DESIGNATION/ARTICLE -> "nom", QTE/COLIS -> "quantite", PU/P.U./PRIX -> "prix", MONTANT/PT/TOTAL -> "total".
-   - Convert European commas ("14,50" -> 14.5).
-3. MATH & RECONCILIATION PER ITEM:
-   - If "quantite" is missing or unclear on a single line item, use 1.
-   - If "prix" (unit price) is missing but "total" and "quantite" are visible, compute prix = total / quantite.
-   - If "total" is missing but "quantite" and "prix" are visible, compute total = quantite * prix.
-   - If no barcode/EAN is printed on that line, return "" for "barcode".
-   - Skip footer/summary/payment rows (TOTAL, TOTAL TTC, TOTAL HT, TVA, SOUS-TOTAL, NET A PAYER, ESPECE, RENDU, TIMBRE, ICE, IF, RC) from "items", and put document totals & supplier header in "invoice".
-4. HEADER METADATA ("invoice"):
-   - Extract supplierName, supplierIce (exact 15 digits only if printed, else ""), supplierPhone, invoiceNumber, invoiceDate (YYYY-MM-DD if present else ""), hasOfficialMarkers, isHandwritten, totalHt, tvaAmount, totalTtc, totalAmount.`;
+   - The paper may be tilted, skewed, upside-down, crumpled, wrinkled, blurry, dark, cut off, folded, a multi-page PDF, or photographed on a patterned Moroccan carpet (زربية), wooden counter, or tiled floor.
+   - Mentally straighten, crop, sharpen, and normalize contrast. Read the full document regardless of visual imperfections.
+2. ROBUST MULTILINGUAL SUPPORT (ARABIC, FRENCH & DARIJA):
+   - Flawlessly read Arabic (العربية), French, or mixed Darija terms (e.g. سنطرال، جبال، دانون، كولينور، جودة، شرقي، لوسيور، سكر، زيت، أتاي، فرينة، بيم، أسواق السلام، مرجان، أتاكاداو).
+   - Read printed text, dot-matrix receipts, thermal paper, and handwritten scripts.
+3. RESILIENT EXTRACTION & NO-FAIL BEHAVIOR:
+   - If any cell, product name, or price is torn, smudged, or partially illegible, DO NOT ABORT OR HALT the reading process.
+   - Leave the unreadable field as empty string or 0, and set "unreadableNotice" to "ما تقراتش - عمرها يدوي" so the merchant can easily fill it manually.
+4. ITEM MATH & RECONCILIATION:
+   - Extract every purchased product line: barcode (digits or empty if not printed), nom, quantite (>0, default 1), unitType ('piece' | 'kg' | 'liter' | 'box'), prix (unit cost MAD), total (line total MAD), tva (% or MAD if printed, else 0).
+   - If "prix" is missing but "total" and "quantite" are visible, calculate prix = total / quantite.
+   - If "total" is missing but "quantite" and "prix" are visible, calculate total = quantite * prix.
+   - Skip summary/footer rows (TOTAL, TVA, SOUS-TOTAL, TIMBRE, ICE, NET A PAYER) from "items", placing them in "invoice".
+5. HEADER & SUPPLIER METADATA ("invoice"):
+   - Extract supplierName, supplierIce (15 digits if printed), supplierPhone, supplierAddress, supplierCity, invoiceNumber, invoiceDate (YYYY-MM-DD), paymentMethod ('cash' | 'cheque' | 'transfer' | 'credit'), discountAmount (remise), hasOfficialMarkers, isHandwritten, totalHt, tvaAmount, totalTtc, totalAmount.`;
 
       const callUnifiedVision = () =>
         ai.models.generateContent({
@@ -705,7 +703,7 @@ Understand the FULL document visually:
                 }
               },
               {
-                text: 'Read the full Moroccan invoice document (photo or PDF: ATACADAO, dairy/الحليبة like Centrale/Danone/Jibal/Colainor, wholesale, or handwritten bon; auto-correct tilt, wrinkles, rotation, or carpet background). Extract header metadata into "invoice" and every purchased product line into "items" with barcode (digits if printed else ""), nom, quantite, prix (unit cost MAD), and total (line total MAD).'
+                text: 'Read the full Moroccan invoice document (photo or PDF: ATACADAO, dairy/الحليبة, wholesale, or handwritten bon; auto-correct tilt, blur, darkness, or wrinkles). Extract supplier/invoice details into "invoice" and all purchased lines into "items" with barcode, nom, quantite, unitType, prix, total, tva, and unreadableNotice if any field is unreadable.'
               }
             ]
           },
@@ -722,8 +720,12 @@ Understand the FULL document visually:
                     supplierName: { type: Type.STRING },
                     supplierIce: { type: Type.STRING },
                     supplierPhone: { type: Type.STRING },
+                    supplierAddress: { type: Type.STRING },
+                    supplierCity: { type: Type.STRING },
                     invoiceNumber: { type: Type.STRING },
                     invoiceDate: { type: Type.STRING },
+                    paymentMethod: { type: Type.STRING, description: 'cash, cheque, transfer, or credit' },
+                    discountAmount: { type: Type.NUMBER, description: 'Remise or discount in MAD' },
                     hasOfficialMarkers: { type: Type.BOOLEAN },
                     isHandwritten: { type: Type.BOOLEAN },
                     totalHt: { type: Type.NUMBER },
@@ -749,6 +751,10 @@ Understand the FULL document visually:
                         type: Type.NUMBER,
                         description: 'Purchased quantity (> 0)'
                       },
+                      unitType: {
+                        type: Type.STRING,
+                        description: 'One of: piece, kg, liter, box'
+                      },
                       prix: {
                         type: Type.NUMBER,
                         description: 'Unit price in MAD'
@@ -756,6 +762,14 @@ Understand the FULL document visually:
                       total: {
                         type: Type.NUMBER,
                         description: 'Total line price in MAD'
+                      },
+                      tva: {
+                        type: Type.NUMBER,
+                        description: 'TVA percentage or line amount in MAD, or 0'
+                      },
+                      unreadableNotice: {
+                        type: Type.STRING,
+                        description: 'Set to "ما تقراتش - عمرها يدوي" if any field on this line could not be determined, else empty string'
                       }
                     },
                     required: ['nom', 'quantite', 'prix', 'total']
@@ -785,14 +799,21 @@ Understand the FULL document visually:
         quantite?: unknown;
         prix?: unknown;
         total?: unknown;
+        unitType?: unknown;
+        tva?: unknown;
+        unreadableNotice?: unknown;
       };
 
       type RawMeta = {
         supplierName?: unknown;
         supplierIce?: unknown;
         supplierPhone?: unknown;
+        supplierAddress?: unknown;
+        supplierCity?: unknown;
         invoiceNumber?: unknown;
         invoiceDate?: unknown;
+        paymentMethod?: unknown;
+        discountAmount?: unknown;
         hasOfficialMarkers?: unknown;
         isHandwritten?: unknown;
         totalHt?: unknown;
@@ -834,7 +855,20 @@ Understand the FULL document visually:
             total = Number(total.toFixed(2));
           }
 
-          return { barcode, nom, quantite, prix, total };
+          const rawUnit = String(it?.unitType || '').toLowerCase().trim();
+          const unitType =
+            rawUnit === 'kg' || rawUnit === 'كيلو'
+              ? 'kg'
+              : rawUnit === 'liter' || rawUnit === 'litre' || rawUnit === 'l' || rawUnit === 'لتر'
+              ? 'liter'
+              : rawUnit === 'box' || rawUnit === 'carton' || rawUnit === 'كرتون' || rawUnit === 'صندوق'
+              ? 'box'
+              : 'piece';
+
+          const tva = Number.isFinite(Number(it?.tva)) && Number(it?.tva) >= 0 ? Number(it?.tva) : 0;
+          const unreadableNotice = String(it?.unreadableNotice || '').trim();
+
+          return { barcode, nom, quantite, prix, total, unitType, tva, unreadableNotice };
         })
         .filter((it) => it.nom.length > 0);
 
@@ -850,6 +884,7 @@ Understand the FULL document visually:
 
       const totalHt = Number(meta.totalHt) > 0 ? Number(Number(meta.totalHt).toFixed(2)) : 0;
       const tvaAmount = Number(meta.tvaAmount) >= 0 ? Number(Number(meta.tvaAmount).toFixed(2)) : 0;
+      const discountAmount = Number(meta.discountAmount) > 0 ? Number(Number(meta.discountAmount).toFixed(2)) : 0;
       const rawTtc =
         Number(meta.totalTtc) > 0 ? Number(meta.totalTtc) : Number(meta.totalAmount);
       const resolvedTotal =
@@ -858,14 +893,30 @@ Understand the FULL document visually:
         .replace(/[^0-9]/g, '')
         .slice(0, 15);
 
+      const rawPayMethod = String(meta.paymentMethod || '').toLowerCase().trim();
+      const paymentMethod =
+        rawPayMethod.includes('espece') || rawPayMethod.includes('cash') || rawPayMethod.includes('كاش')
+          ? 'cash'
+          : rawPayMethod.includes('cheque') || rawPayMethod.includes('شيك')
+          ? 'cheque'
+          : rawPayMethod.includes('virement') || rawPayMethod.includes('transfer') || rawPayMethod.includes('تحويل')
+          ? 'transfer'
+          : rawPayMethod.includes('credit') || rawPayMethod.includes('كريدي') || rawPayMethod.includes('dette')
+          ? 'credit'
+          : 'cash';
+
       return res.json({
         items: normalizedItems,
         invoice: {
           supplierName: String(meta.supplierName || '').trim(),
           supplierIce: cleanedIce,
           supplierPhone: String(meta.supplierPhone || '').trim(),
+          supplierAddress: String(meta.supplierAddress || '').trim(),
+          supplierCity: String(meta.supplierCity || '').trim(),
           invoiceNumber: String(meta.invoiceNumber || '').trim(),
           invoiceDate: String(meta.invoiceDate || '').trim(),
+          paymentMethod,
+          discountAmount,
           hasOfficialMarkers: Boolean(meta.hasOfficialMarkers),
           isHandwritten: Boolean(meta.isHandwritten),
           totalHt,
