@@ -56,7 +56,8 @@ import {
   BookOpen,
   Ear,
   PackageCheck,
-  ArrowUpDown
+  ArrowUpDown,
+  Pencil
 } from 'lucide-react';
 
 interface ProductGridProps {
@@ -115,6 +116,8 @@ export const ProductGrid = React.memo<ProductGridProps>(({ onOpenBarcodeScanner 
   const [deletingCategory, setDeletingCategory] = useState<Category | null>(null);
   const [showAddProductModal, setShowAddProductModal] = useState(false);
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false);
+  const [categoryModalTab, setCategoryModalTab] = useState<'create' | 'manage'>('manage');
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [showMonthlySummary, setShowMonthlySummary] = useState(false);
   const [mahaliModalTarget, setMahaliModalTarget] = useState<{
     product?: Product | null;
@@ -866,21 +869,51 @@ export const ProductGrid = React.memo<ProductGridProps>(({ onOpenBarcodeScanner 
                 </span>
 
                 {isSelected && cat.id !== 'cat-all' && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setDeletingCategory(cat);
-                    }}
-                    className="ms-0.5 p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors"
-                    title={isAr ? `إلغاء وحذف فئة ${cat.name}` : `Delete category ${cat.name}`}
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
+                  <div className="flex items-center gap-0.5 ms-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingCategoryId(cat.id);
+                        setCategoryModalTab('create');
+                        setShowAddCategoryModal(true);
+                      }}
+                      className="p-1 rounded text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors"
+                      title={isAr ? `تعديل صنف ${cat.name} (الصورة والاسم واللون)` : `Edit category ${cat.name}`}
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeletingCategory(cat);
+                      }}
+                      className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors"
+                      title={isAr ? `إلغاء وحذف صنف ${cat.name}` : `Delete category ${cat.name}`}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
                 )}
               </div>
             );
           })}
+
+          {/* Quick Add / Manage Categories Chip */}
+          <button
+            type="button"
+            onClick={() => {
+              setEditingCategoryId(null);
+              setCategoryModalTab('manage');
+              setShowAddCategoryModal(true);
+            }}
+            className="h-8 flex items-center gap-1 px-2.5 rounded-lg border border-dashed border-emerald-300 dark:border-emerald-700 bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 transition-all shrink-0 select-none text-[11px] font-bold whitespace-nowrap shadow-2xs"
+            title={isAr ? 'إدارة وتعديل وإضافة الأصناف' : 'Manage & edit categories'}
+          >
+            <Plus className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+            <span>{isAr ? 'الأصناف' : 'Categories'}</span>
+          </button>
 
           {/* Quick In-Stock Filter Chip */}
           <button
@@ -1302,11 +1335,15 @@ export const ProductGrid = React.memo<ProductGridProps>(({ onOpenBarcodeScanner 
         onConfirm={(id) => deleteProduct(id)}
       />
 
-      {/* Add Category Modal (إضافة وإدارة الأصناف) */}
+      {/* Add & Edit Category Modal (إضافة وإدارة وتعديل الأصناف) */}
       <AddCategoryModal
         isOpen={showAddCategoryModal}
-        onClose={() => setShowAddCategoryModal(false)}
-        initialTab="create"
+        onClose={() => {
+          setShowAddCategoryModal(false);
+          setEditingCategoryId(null);
+        }}
+        initialTab={categoryModalTab}
+        initialCategoryId={editingCategoryId}
         onCategoryCreated={(cat) => {
           setSelectedCategoryId(cat.id);
           setBarcodeToast(

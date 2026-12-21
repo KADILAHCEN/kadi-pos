@@ -125,6 +125,7 @@ export interface Category {
   id: string;
   name: string;
   nameEn: string;
+  nameFr?: string;
   image?: string;
   iconName?: string;
   color?: string;

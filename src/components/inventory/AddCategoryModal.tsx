@@ -33,13 +33,15 @@ interface AddCategoryModalProps {
   onClose: () => void;
   onCategoryCreated?: (cat: Category) => void;
   initialTab?: 'create' | 'manage';
+  initialCategoryId?: string | null;
 }
 
 export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
   isOpen,
   onClose,
   onCategoryCreated,
-  initialTab = 'create'
+  initialTab = 'create',
+  initialCategoryId = null
 }) => {
   const { categories, products, addCategory, updateCategory, deleteCategory, language, settings } = usePos();
   const isAr = language === 'ar';
@@ -51,6 +53,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
   // Form Fields
   const [name, setName] = useState('');
   const [nameEn, setNameEn] = useState('');
+  const [nameFr, setNameFr] = useState('');
   const [selectedColor, setSelectedColor] = useState('#059669');
   const [selectedImage, setSelectedImage] = useState<string>('');
 
@@ -61,17 +64,34 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      if (initialCategoryId) {
+        const found = categories.find((c) => c.id === initialCategoryId);
+        if (found && found.id !== 'cat-all') {
+          setEditingCategoryId(found.id);
+          setName(found.name);
+          setNameEn(found.nameEn || found.name);
+          setNameFr(found.nameFr || found.nameEn || '');
+          setSelectedColor(found.color || '#059669');
+          setSelectedImage(found.image ? resolveProductImageUrl(found.image) : '');
+          setActiveTab('create');
+          setPendingDeleteCategory(null);
+          setIsProcessingImage(false);
+          setImageToast(null);
+          return;
+        }
+      }
       setActiveTab(initialTab);
       setEditingCategoryId(null);
       setPendingDeleteCategory(null);
       setName('');
       setNameEn('');
+      setNameFr('');
       setSelectedColor('#059669');
       setSelectedImage('');
       setIsProcessingImage(false);
       setImageToast(null);
     }
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, initialCategoryId, categories]);
 
 
   const categoryColors = [
@@ -99,7 +119,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
       const dataUrl = await compressImageFile(file, 300, 300, 0.7);
       setSelectedImage(dataUrl);
       playSound('beep');
-      setImageToast(isAr ? 'تم تحميل صورة الصنف من الهاتف بنجاح' : 'Photo uploaded from phone');
+      setImageToast(isAr ? 'تم تحميل وتحديث صورة الصنف من الهاتف بنجاح' : 'Category photo updated from phone');
       setTimeout(() => setImageToast(null), 3000);
     } catch (err) {
       console.warn('Image compression error:', err);
@@ -121,8 +141,9 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
     setEditingCategoryId(cat.id);
     setName(cat.name);
     setNameEn(cat.nameEn || cat.name);
+    setNameFr(cat.nameFr || cat.nameEn || '');
     setSelectedColor(cat.color || '#059669');
-    setSelectedImage(resolveProductImageUrl(cat.image));
+    setSelectedImage(cat.image ? resolveProductImageUrl(cat.image) : '');
     setActiveTab('create');
   };
 
@@ -130,8 +151,10 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
     setEditingCategoryId(null);
     setName('');
     setNameEn('');
+    setNameFr('');
     setSelectedColor('#059669');
     setSelectedImage('');
+    setPendingDeleteCategory(null);
   };
 
   // Form submit for new category or update
@@ -139,29 +162,42 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
     e.preventDefault();
     if (!name.trim()) return;
 
-    const finalCatImage = selectedImage ? resolveProductImageUrl(selectedImage) || undefined : undefined;
+    const trimmedName = name.trim();
+    const trimmedEn = nameEn.trim() || trimmedName;
+    const trimmedFr = nameFr.trim() || trimmedEn;
+    const finalCatImage = selectedImage.trim() ? (resolveProductImageUrl(selectedImage) || selectedImage) : '';
 
     if (editingCategoryId) {
       // Update existing category
       updateCategory(editingCategoryId, {
-        name: name.trim(),
-        nameEn: nameEn.trim() || name.trim(),
+        name: trimmedName,
+        nameEn: trimmedEn,
+        nameFr: trimmedFr,
         color: selectedColor,
         image: finalCatImage
       });
 
       if (settings.enableSoundEffects) playSound('success');
-      setEditingCategoryId(null);
-      setActiveTab('manage');
+      setImageToast(isAr ? '✅ تم حفظ تعديلات الصنف بنجاح!' : 'Category updated successfully!');
+      setTimeout(() => {
+        setImageToast(null);
+        if (initialCategoryId) {
+          onClose();
+        } else {
+          setEditingCategoryId(null);
+          setActiveTab('manage');
+        }
+      }, 700);
       return;
     }
 
     // Create new category
     const newCatData: Omit<Category, 'id'> = {
-      name: name.trim(),
-      nameEn: nameEn.trim() || name.trim(),
+      name: trimmedName,
+      nameEn: trimmedEn,
+      nameFr: trimmedFr,
       color: selectedColor,
-      image: finalCatImage
+      image: finalCatImage || undefined
     };
 
     const created = addCategory(newCatData);
@@ -173,6 +209,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
 
     setName('');
     setNameEn('');
+    setNameFr('');
     onClose();
   };
 
@@ -182,9 +219,18 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
 
   const confirmDeleteCategoryNow = () => {
     if (!pendingDeleteCategory) return;
-    deleteCategory(pendingDeleteCategory.id);
+    const deletedId = pendingDeleteCategory.id;
+    deleteCategory(deletedId);
     if (settings.enableSoundEffects) playSound('click');
     setPendingDeleteCategory(null);
+    if (editingCategoryId === deletedId) {
+      cancelEditMode();
+      if (initialCategoryId === deletedId) {
+        onClose();
+      } else {
+        setActiveTab('manage');
+      }
+    }
   };
 
   const customCategories = categories.filter((c) => c.id !== 'cat-all');
@@ -201,13 +247,13 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
             <div>
               <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white">
                 {editingCategoryId
-                  ? (isAr ? 'تعديل صورة وبيانات الصنف' : 'Edit Category & Photo')
-                  : (isAr ? 'إدارة وإضافة وإلغاء الأصناف / الفئات' : 'Category Management & Photos')}
+                  ? (isAr ? 'تعديل صورة وبيانات واسم الصنف' : 'Edit Category, Name & Photo')
+                  : (isAr ? 'إدارة وإضافة وتعديل وحذف الأصناف' : 'Category Management & Photos')}
               </h3>
               <p className="text-[11px] text-slate-400">
                 {isAr
-                  ? 'إضافة الصور من الكاميرا ومكتبة الهاتف أو إلغاء وتعديل الأصناف'
-                  : 'Add pictures from camera & phone or manage categories'}
+                  ? 'التقاط الصورة من الكاميرا أو الهاتف وتعديل الاسم واللون أو الحذف بأمان'
+                  : 'Snap photo from phone camera, edit name, or delete safely'}
               </p>
             </div>
           </div>
@@ -269,6 +315,39 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
           </div>
         )}
 
+        {/* Global Pending Delete Category Banner */}
+        {pendingDeleteCategory && (
+          <div
+            role="alert"
+            className="m-4 p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 space-y-2.5 animate-in fade-in duration-150"
+          >
+            <div className="flex items-start gap-2 text-xs font-bold text-rose-900 dark:text-rose-200">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>
+                {isAr
+                  ? `هل أنت متأكد من حذف صنف "${pendingDeleteCategory.name}"؟ سيتم نقل كافة منتجاته (${products.filter((p) => p.categoryId === pendingDeleteCategory.id).length} منتج) تلقائياً إلى صنف آخر حتى لا تضيع.`
+                  : `Delete category "${pendingDeleteCategory.name}"? Its ${products.filter((p) => p.categoryId === pendingDeleteCategory.id).length} products will be safely moved.`}
+              </span>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteCategory(null)}
+                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteCategoryNow}
+                className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-2xs"
+              >
+                {isAr ? 'تأكيد الحذف' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Body content based on activeTab */}
         {activeTab === 'create' ? (
           <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4 overflow-y-auto">
@@ -301,7 +380,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                     {name || (isAr ? 'اسم الصنف الجديد...' : 'New Category...')}
                   </div>
                   <div className="text-xs text-slate-500 truncate font-sans">
-                    {nameEn || (isAr ? 'الاسم بالفرنسية / الإنجليزية' : 'English name')}
+                    {nameFr || nameEn || (isAr ? 'الاسم بالفرنسية / الإنجليزية' : 'English name')}
                   </div>
                 </div>
               </div>
@@ -310,10 +389,11 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedImage('')}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-xs"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-xs flex items-center gap-1"
                   title={isAr ? 'حذف الصورة' : 'Remove photo'}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="text-[11px] font-bold">{isAr ? 'إزالة الصورة' : 'Remove'}</span>
                 </button>
               )}
             </div>
@@ -336,12 +416,15 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {isAr ? 'الاسم بالفرنسية / الإنجليزية (اختياري)' : 'Name in French / English (Optional)'}
+                  {isAr ? 'الاسم بالفرنسية / الإنجليزية (Nom en Français)' : 'Name in French / English (Optional)'}
                 </label>
                 <input
                   type="text"
-                  value={nameEn}
-                  onChange={(e) => setNameEn(e.target.value)}
+                  value={nameFr || nameEn}
+                  onChange={(e) => {
+                    setNameFr(e.target.value);
+                    setNameEn(e.target.value);
+                  }}
                   placeholder="e.g. Produits Laitiers & Fromages"
                   className="w-full px-3.5 py-2.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-emerald-500 font-sans text-slate-900 dark:text-white"
                 />
@@ -353,7 +436,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
               <div className="flex items-center justify-between">
                 <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                   <Camera className="w-4 h-4 text-emerald-600" />
-                  <span>{isAr ? 'إضافة صورة الصنف من الكاميرا والهاتف:' : 'Add Photo from Camera & Phone:'}</span>
+                  <span>{isAr ? 'تعديل أو إضافة صورة الصنف من الكاميرا أو الهاتف:' : 'Add/Update Photo from Camera or Phone:'}</span>
                 </label>
                 {isProcessingImage && (
                   <span className="text-[10px] text-emerald-600 font-bold animate-pulse">
@@ -426,25 +509,41 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
             </div>
 
             {/* Actions */}
-            <div className="flex gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => {
-                  if (editingCategoryId) cancelEditMode();
-                  onClose();
-                }}
-                className="flex-1 py-2.5 text-xs font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-xl transition-colors"
-              >
-                {isAr ? 'إلغاء' : 'Cancel'}
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors shadow-sm"
-              >
-                {editingCategoryId
-                  ? (isAr ? 'حفظ تعديلات الصنف' : 'Save Changes')
-                  : (isAr ? 'حفظ الصنف الجديد' : 'Save Category')}
-              </button>
+            <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editingCategoryId) cancelEditMode();
+                    onClose();
+                  }}
+                  className="flex-1 py-2.5 text-xs font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-xl transition-colors"
+                >
+                  {isAr ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors shadow-sm"
+                >
+                  {editingCategoryId
+                    ? (isAr ? 'حفظ تعديلات الصنف' : 'Save Changes')
+                    : (isAr ? 'حفظ الصنف الجديد' : 'Save Category')}
+                </button>
+              </div>
+
+              {editingCategoryId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cat = categories.find((c) => c.id === editingCategoryId);
+                    if (cat) handleDeleteCategory(cat);
+                  }}
+                  className="w-full py-2 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-900/60"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'حذف هذا الصنف نهائياً' : 'Delete Category'}</span>
+                </button>
+              )}
             </div>
           </form>
         ) : (
@@ -472,38 +571,6 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                 <span>{isAr ? '+ إضافة صنف' : '+ Add Category'}</span>
               </button>
             </div>
-
-            {pendingDeleteCategory && (
-              <div
-                role="alert"
-                className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 space-y-2.5 animate-in fade-in duration-150"
-              >
-                <div className="flex items-start gap-2 text-xs font-bold text-rose-900 dark:text-rose-200">
-                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  <span>
-                    {isAr
-                      ? `هل أنت متأكد من حذف صنف "${pendingDeleteCategory.name}"؟ سيتم نقل كافة منتجاته (${products.filter((p) => p.categoryId === pendingDeleteCategory.id).length} منتج) تلقائياً إلى صنف آخر حتى لا تضيع.`
-                      : `Delete category "${pendingDeleteCategory.name}"? Its ${products.filter((p) => p.categoryId === pendingDeleteCategory.id).length} products will be safely moved.`}
-                  </span>
-                </div>
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPendingDeleteCategory(null)}
-                    className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300"
-                  >
-                    {isAr ? 'إلغاء' : 'Cancel'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={confirmDeleteCategoryNow}
-                    className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-2xs"
-                  >
-                    {isAr ? 'تأكيد الحذف' : 'Confirm Delete'}
-                  </button>
-                </div>
-              </div>
-            )}
 
             <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />

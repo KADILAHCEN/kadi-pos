@@ -45,6 +45,7 @@ import {
 } from '../../utils/storage';
 import { validateProductWithBackend } from '../../utils/backendSecurityClient';
 import { resolveCategoryNames } from '../../utils/categoryNames';
+import { AddCategoryModal } from '../inventory/AddCategoryModal';
 
 interface EditProductModalProps {
   product: Product | null;
@@ -70,6 +71,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   const price = parseMoroccanNumber(priceInput);
   const costPrice = parseMoroccanNumber(costPriceInput);
   const [categoryId, setCategoryId] = useState('');
+  const [showCategoryEditModal, setShowCategoryEditModal] = useState(false);
   const [unitType, setUnitType] = useState<UnitType>('piece');
   const [stockInput, setStockInput] = useState<string>('0');
   const [barcode, setBarcode] = useState('');
@@ -859,19 +861,30 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   {isAr ? 'الفئة / الصنف *' : 'Category *'}
                 </label>
-                <select
-                  value={categoryId}
-                  onChange={(e) => setCategoryId(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-semibold"
-                >
-                  {categories
-                    .filter((c) => c.id !== 'cat-all')
-                    .map((cat) => (
-                      <option key={cat.id} value={cat.id}>
-                        {isAr ? cat.name : cat.nameEn}
-                      </option>
-                    ))}
-                </select>
+                <div className="flex gap-1.5 items-center">
+                  <select
+                    value={categoryId}
+                    onChange={(e) => setCategoryId(e.target.value)}
+                    className="flex-1 px-3 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-semibold"
+                  >
+                    {categories
+                      .filter((c) => c.id !== 'cat-all')
+                      .map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {isAr ? cat.name : cat.nameEn}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setShowCategoryEditModal(true)}
+                    className="px-2.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-emerald-600 hover:border-emerald-500 text-xs font-bold transition-colors flex items-center gap-1 shrink-0 shadow-2xs"
+                    title={isAr ? 'تعديل هذا الصنف (الصورة والاسم واللون والحذف)' : 'Edit selected category'}
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-emerald-600" />
+                    <span className="hidden sm:inline">{isAr ? 'تعديل الصنف' : 'Edit'}</span>
+                  </button>
+                </div>
 
                 <div className="mt-3">
                   <div className="flex items-center justify-between mb-1">
@@ -1311,6 +1324,14 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
           isOpen={showLabelPrintModal}
           onClose={() => setShowLabelPrintModal(false)}
           initialProducts={product ? [product] : []}
+        />
+
+        {/* Quick Edit Selected Category Modal */}
+        <AddCategoryModal
+          isOpen={showCategoryEditModal}
+          onClose={() => setShowCategoryEditModal(false)}
+          initialCategoryId={categoryId}
+          initialTab="create"
         />
       </div>
     </div>

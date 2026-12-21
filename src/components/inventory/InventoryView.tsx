@@ -233,6 +233,7 @@ export const InventoryView: React.FC = () => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false);
   const [categoryModalTab, setCategoryModalTab] = useState<'create' | 'manage'>('manage');
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showAdjustModal, setShowAdjustModal] = useState(false);
@@ -788,6 +789,20 @@ export const InventoryView: React.FC = () => {
           >
             <MessageCircle className="w-3.5 h-3.5 shrink-0" />
             <span>{isAr ? 'طلب توريد' : 'Supply Order'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setEditingCategoryId(null);
+              setCategoryModalTab('manage');
+              setShowAddCategoryModal(true);
+            }}
+            className="flex-1 sm:flex-none min-h-[38px] px-2.5 py-1.5 text-xs leading-tight font-extrabold rounded-[10px] border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 transition-colors flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap"
+            title={isAr ? 'إدارة وتعديل وإلغاء الأصناف مع الصور' : 'Manage & edit categories with photos'}
+          >
+            <Layers className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>{isAr ? 'إدارة الأصناف' : 'Categories'}</span>
           </button>
         </div>
       </div>
@@ -1415,19 +1430,51 @@ export const InventoryView: React.FC = () => {
                 </span>
               </button>
 
-              {/* Category filter */}
-              <select
-                value={selectedCat}
-                onChange={(e) => setSelectedCat(e.target.value)}
-                className="py-2 px-3 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-700 dark:text-slate-300"
-              >
-                <option value="all">{t.all_categories}</option>
-                {categories.filter((c) => c.id !== 'cat-all').map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {isAr ? c.name : c.nameEn}
-                  </option>
-                ))}
-              </select>
+              {/* Category filter & Edit/Manage Buttons */}
+              <div className="flex items-center gap-1">
+                <select
+                  value={selectedCat}
+                  onChange={(e) => setSelectedCat(e.target.value)}
+                  className="py-2 px-3 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-700 dark:text-slate-300"
+                >
+                  <option value="all">{t.all_categories}</option>
+                  {categories.filter((c) => c.id !== 'cat-all').map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {isAr ? c.name : c.nameEn}
+                    </option>
+                  ))}
+                </select>
+
+                {selectedCat !== 'all' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingCategoryId(selectedCat);
+                      setCategoryModalTab('create');
+                      setShowAddCategoryModal(true);
+                    }}
+                    className="p-2 text-xs font-bold rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 transition-colors flex items-center gap-1 shadow-2xs"
+                    title={isAr ? 'تعديل هذا الصنف (الصورة والاسم واللون والحذف)' : 'Edit selected category'}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{isAr ? 'تعديل الصنف' : 'Edit'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingCategoryId(null);
+                      setCategoryModalTab('manage');
+                      setShowAddCategoryModal(true);
+                    }}
+                    className="p-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-emerald-600 hover:border-emerald-500 transition-colors flex items-center gap-1 shadow-2xs"
+                    title={isAr ? 'إدارة الأصناف وتعديلها' : 'Manage categories'}
+                  >
+                    <Layers className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span className="hidden sm:inline">{isAr ? 'الأصناف' : 'Categories'}</span>
+                  </button>
+                )}
+              </div>
 
               {/* Unit Type filter: حبة، كيلو، لتر */}
               <select
@@ -3592,8 +3639,12 @@ export const InventoryView: React.FC = () => {
       {/* Category Modal with Camera, Phone Upload, and Category Deletion/Management */}
       <AddCategoryModal
         isOpen={showAddCategoryModal}
-        onClose={() => setShowAddCategoryModal(false)}
+        onClose={() => {
+          setShowAddCategoryModal(false);
+          setEditingCategoryId(null);
+        }}
         initialTab={categoryModalTab}
+        initialCategoryId={editingCategoryId}
       />
 
       {/* Multi-Product Bulk Update Modal (Prices & Stock) */}

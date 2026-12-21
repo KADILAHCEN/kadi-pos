@@ -23,8 +23,10 @@ import {
   Calendar,
   Loader2,
   Search,
-  Globe
+  Globe,
+  Pencil
 } from 'lucide-react';
+import { AddCategoryModal } from '../inventory/AddCategoryModal';
 import { playSound } from '../../utils/audio';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ProductImagePicker } from './ProductImagePicker';
@@ -104,6 +106,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       ? defaultCategoryId
       : categories.find((c) => c.id !== 'cat-all')?.id || categories[0]?.id || ''
   );
+  const [showCategoryEditModal, setShowCategoryEditModal] = useState(false);
 
   // Loyverse "Sold by" (طريقة البيع: بالحبة / بالوزن)
   const [soldBy, setSoldBy] = useState<'each' | 'weight'>('each');
@@ -1024,19 +1027,30 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <select
-                  value={categoryId}
-                  onChange={(e) => setCategoryId(e.target.value)}
-                  className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-semibold focus:border-emerald-500"
-                >
-                  {categories
-                    .filter((c) => c.id !== 'cat-all')
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {isAr ? c.name : c.nameEn}
-                      </option>
-                    ))}
-                </select>
+                <div className="flex gap-1.5 items-center">
+                  <select
+                    value={categoryId}
+                    onChange={(e) => setCategoryId(e.target.value)}
+                    className="flex-1 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-semibold focus:border-emerald-500"
+                  >
+                    {categories
+                      .filter((c) => c.id !== 'cat-all')
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {isAr ? c.name : c.nameEn}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setShowCategoryEditModal(true)}
+                    className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-emerald-600 hover:border-emerald-500 text-xs font-bold transition-colors flex items-center gap-1 shrink-0 shadow-2xs"
+                    title={isAr ? 'تعديل هذا الصنف (الصورة والاسم واللون والحذف)' : 'Edit selected category'}
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-emerald-600" />
+                    <span className="hidden sm:inline">{isAr ? 'تعديل الصنف' : 'Edit'}</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -1774,6 +1788,14 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           }}
         />
       )}
+
+      {/* Quick Edit Selected Category Modal */}
+      <AddCategoryModal
+        isOpen={showCategoryEditModal}
+        onClose={() => setShowCategoryEditModal(false)}
+        initialCategoryId={categoryId}
+        initialTab="create"
+      />
     </div>
   );
 };
