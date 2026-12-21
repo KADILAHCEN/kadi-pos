@@ -1097,8 +1097,8 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
     ? product.additionalImages.filter((u): u is string => typeof u === 'string' && Boolean(u.trim()))
     : [];
   const [resolvedSlot2, resolvedSlot3, resolvedExtrasRaw] = await Promise.all([
-    resolveCloudinarySecondarySlot(product, product.imageProduct ?? product.image_2, 'product'),
-    resolveCloudinarySecondarySlot(product, product.imageUsage ?? product.image_3, 'usage'),
+    resolveCloudinarySecondarySlot(product, product.imageProduct ?? product.image_2, 'slot_2'),
+    resolveCloudinarySecondarySlot(product, product.imageUsage ?? product.image_3, 'slot_3'),
     Promise.all(
       rawExtras.map((extraUrl, idx) =>
         resolveCloudinarySecondarySlot(product, extraUrl, `extra_${idx + 4}`)
@@ -1138,7 +1138,8 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
       const uploaded = await uploadProductImageToCloudinary({
         fileOrDataUrl: rawLocal,
         barcode: product.barcode,
-        productId: product.id
+        productId: product.id,
+        slotSuffix: 'slot_1'
       });
       if (uploaded?.image_url) {
         return {
@@ -1507,7 +1508,8 @@ async function resolveCloudinaryCategoryImage(
       const uploaded = await uploadProductImageToCloudinary({
         fileOrDataUrl: clean,
         barcode: `cat_${categoryId}`,
-        productId: `cat_${categoryId}`
+        productId: categoryId,
+        slotSuffix: 'category_thumb'
       });
       if (uploaded?.image_url) {
         return uploaded.image_url;
