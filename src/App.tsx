@@ -64,8 +64,10 @@ const AllInvoicesModal = lazy(() =>
 const InventoryView = lazy(() =>
   import('./components/inventory/InventoryView').then((m) => ({ default: m.InventoryView }))
 );
-const InvoiceOcrView = lazy(() =>
-  import('./components/inventory/InvoiceOcrView').then((m) => ({ default: m.InvoiceOcrView }))
+const SmartInvoiceImportView = lazy(() =>
+  import('./components/invoices/SmartInvoiceImportView').then((m) => ({
+    default: m.SmartInvoiceImportView
+  }))
 );
 const OrdersView = lazy(() =>
   import('./components/orders/OrdersView').then((m) => ({ default: m.OrdersView }))
@@ -807,7 +809,7 @@ const PosMainContent: React.FC = () => {
             {currentTab === 'branch_stock' && <BranchInventoryView />}
             {currentTab === 'bourse' && <BourseHanoutView />}
             {currentTab === 'inventory' && <InventoryView />}
-            {currentTab === 'invoice_ocr' && <InvoiceOcrView />}
+            {currentTab === 'invoice_ocr' && <SmartInvoiceImportView />}
             {currentTab === 'orders' && <OrdersView />}
             {currentTab === 'shifts' && <ShiftsView />}
             {currentTab === 'customers' && <CustomersView />}

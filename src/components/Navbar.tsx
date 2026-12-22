@@ -1049,15 +1049,15 @@ export const Navbar = React.memo(() => {
             setShowBranchDropdown(false);
             setShowUserDropdown(false);
             setShowKPanel(false);
-            window.dispatchEvent(new CustomEvent('kadi:open-purchase-invoice-scanner'));
+            setCurrentTab('invoice_ocr');
           }}
-          aria-label={isAr ? 'صور الفاتورة بالذكاء الاصطناعي' : 'Scan Purchase Invoice'}
-          title={isAr ? 'صور الفاتورة (أتقداو، الحليبة، جملة) ودخلها للستوك' : 'Snap invoice to add stock'}
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-500 text-slate-950 text-[11px] font-black transition-colors shadow-2xs shrink-0 whitespace-nowrap"
+          aria-label={isAr ? 'استيراد فاتورة ذكي' : 'Smart Invoice Import'}
+          title={isAr ? 'استيراد فاتورة ذكي (صورة، PDF، أو نص واتساب)' : 'Smart invoice import'}
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black transition-colors shadow-2xs shrink-0 whitespace-nowrap"
         >
           <Camera className="w-3.5 h-3.5 shrink-0" />
-          <span className="sm:hidden">{isAr ? 'فاتورة' : 'Invoice'}</span>
-          <span className="hidden sm:inline">{isAr ? 'صور الفاتورة' : 'Scan Invoice'}</span>
+          <span className="sm:hidden">{isAr ? 'استيراد' : 'Import'}</span>
+          <span className="hidden sm:inline">{isAr ? 'استيراد فاتورة ذكي' : 'Smart Import'}</span>
         </button>
 
         {/* Quick 1-Tap Price Checker ("شحال الثمن") */}

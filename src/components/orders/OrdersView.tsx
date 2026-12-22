@@ -29,7 +29,6 @@ import {
 import { exportOrdersToExcel, exportOrdersToPdf } from '../../utils/exportReports';
 import { ReturnExchangeModal } from './ReturnExchangeModal';
 import { EditOrderModal } from './EditOrderModal';
-import { CreateInvoiceModal } from './CreateInvoiceModal';
 import { ClearAllInvoicesModal } from './ClearAllInvoicesModal';
 import { InvoicesTrashModal } from './InvoicesTrashModal';
 import { AccountingTvaExportModal } from '../cpu/AccountingTvaExportModal';
@@ -86,7 +85,8 @@ export const OrdersView: React.FC = () => {
     offlineSalesQueue,
     isSyncingOfflineSales,
     syncPendingOfflineSales,
-    invoicesTrashState
+    invoicesTrashState,
+    setCurrentTab
   } = usePos();
 
   const todayYmd = toLocalDateYMD();
@@ -108,8 +108,6 @@ export const OrdersView: React.FC = () => {
   const [refundConfirmOrder, setRefundConfirmOrder] = useState<Order | null>(null);
   const [exchangeOrder, setExchangeOrder] = useState<Order | null>(null);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [createInitialDayYmd, setCreateInitialDayYmd] = useState<string | undefined>(undefined);
   const [showAccountingExportModal, setShowAccountingExportModal] = useState(false);
   const [showClearAllInvoicesModal, setShowClearAllInvoicesModal] = useState(false);
   const [showTrashModal, setShowTrashModal] = useState(false);
@@ -403,14 +401,11 @@ export const OrdersView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => {
-                setCreateInitialDayYmd(viewLevel === 'day' ? selectedDayYmd : todayYmd);
-                setShowCreateModal(true);
-              }}
+              onClick={() => setCurrentTab('invoice_ocr')}
               className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm transition-colors"
             >
               <Plus className="w-4 h-4" />
-              <span>+ فاتورة جديدة</span>
+              <span>استيراد فاتورة ذكي</span>
             </button>
           </div>
         </div>
@@ -876,14 +871,11 @@ export const OrdersView: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setCreateInitialDayYmd(selectedDayYmd);
-                    setShowCreateModal(true);
-                  }}
+                  onClick={() => setCurrentTab('invoice_ocr')}
                   className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>+ فاتورة جديدة</span>
+                  <span>استيراد فاتورة ذكي</span>
                 </button>
               </div>
             </div>
@@ -963,14 +955,11 @@ export const OrdersView: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setCreateInitialDayYmd(selectedDayYmd);
-                  setShowCreateModal(true);
-                }}
+                onClick={() => setCurrentTab('invoice_ocr')}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black"
               >
                 <Plus className="w-4 h-4" />
-                <span>+ إنشاء فاتورة لهذا اليوم</span>
+                <span>استيراد فاتورة ذكي</span>
               </button>
             </div>
           ) : (
@@ -1212,19 +1201,6 @@ export const OrdersView: React.FC = () => {
       )}
 
       {/* Modals */}
-      <CreateInvoiceModal
-        isOpen={showCreateModal}
-        initialDateYmd={createInitialDayYmd}
-        onClose={() => setShowCreateModal(false)}
-        onCreated={(created) => {
-          const targetDay = extractInvoiceLocalDateYMD(created.date) || todayYmd;
-          navigateToDay(targetDay, created.id);
-          showToast(
-            true,
-            `تم حفظ الفاتورة ${created.orderNumber} في ${formatYMDWithArabicDay(targetDay)}`
-          );
-        }}
-      />
 
       <EditOrderModal
         order={editingOrder}

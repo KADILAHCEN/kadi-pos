@@ -1033,7 +1033,7 @@ ${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}`
     const ai = createGeminiClient();
     if (!ai) {
       return res.status(503).json({
-        error: 'خدمة الذكاء الاصطناعي غير مفعلة على السيرفر حالياً.',
+        error: 'خدمة Gemini Vision غير مفعلة على السيرفر حالياً.',
         code: 'MISSING_API_KEY'
       });
     }
@@ -1047,7 +1047,7 @@ ${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}`
         knownSupplierNames?: unknown[];
       };
 
-      const rawText = typeof body.rawText === 'string' ? body.rawText.trim().slice(0, 24_000) : '';
+      const rawText = typeof body.rawText === 'string' ? body.rawText.trim().slice(0, 30_000) : '';
       const fileBase64 = typeof body.fileBase64 === 'string' ? body.fileBase64 : '';
       const mimeType = typeof body.mimeType === 'string' ? body.mimeType : 'image/jpeg';
 
@@ -1065,23 +1065,43 @@ ${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}`
         ? body.knownSupplierNames.slice(0, 60).map((n) => String(n || '').trim()).filter(Boolean)
         : [];
 
-      const systemInstruction = `You are a strict invoice parser for a Moroccan shop POS (Kadi POS).
-Your #1 critical rule: NEVER put a person's name, customer name, or supplier name inside "items".
-- Put the customer OR supplier name (e.g., الزبون, المورد, السيد, الحاج, Client, Fournisseur, Nom, company/person name in the header) ONLY in "partyName".
-- Put phone numbers in "partyPhone".
-- Put invoice number in "invoiceNumber" and date (YYYY-MM-DD) in "invoiceDate".
-- Put grand total / TTC in "detectedTotal".
-- Put ONLY real purchased/sold products in "items".
-- For every item:
-  - "name": clean product name in its original Arabic/French wording (NO person/customer/supplier name, NO "سلعة جديدة" placeholder, NO numbers/prices mixed into the name unless part of the brand size like "1L" or "5kg").
-  - "quantity": positive number (default 1).
-  - "unit": strictly one of "pcs", "bag", "box", "kg", "liter", "gram" (map كيس/خنشة/sac -> "bag", كرتون/صندوق/carton/caisse -> "box", قطعة/حبة/pcs -> "pcs", كغ/كيلو/kg -> "kg", لتر/L -> "liter", غ/g -> "gram").
-  - "unitPrice": numeric unit price (> 0 if available). If only line total and quantity are given, compute unitPrice = total / quantity.
-  - "total": quantity * unitPrice.
-- Skip header lines, summary/footer lines (TOTAL, TTC, HT, TVA, REMISE, المجموع, الصافي, الباقي), and empty/unreadable placeholder rows.
-- Support Arabic, French, Darija, and mixed text, handwritten images, receipts, and PDFs.
+      const systemInstruction = `You are a universal, company-agnostic invoice analyzer for Kadi POS using Gemini Vision.
+It must work for ANY supplier/company, ANY language (Arabic, French, English, Darija, mixed), and ANY format (photo, dark/tilted/handwritten scan, PDF, or WhatsApp text).
+
+Return STRICT JSON ONLY with this exact schema:
+{
+  "supplierName": "اسم الشركة الموجود في أعلى الفاتورة",
+  "customerName": "اسم الزبون الموجود في الفاتورة",
+  "deliveryPerson": "اسم عميل التوصيل إن وجد، لا تحفظه كمنتوج",
+  "invoiceNumber": "",
+  "date": "YYYY-MM-DD",
+  "items": [
+    {
+      "barcode": "",
+      "productName": "",
+      "qty": 1,
+      "unit": "كرتونة | حبات | كيلو | لتر",
+      "priceWithVAT": 0
+    }
+  ]
+}
+
+STRICT UNIVERSAL RULES (for ANY company):
+1. supplierName: MUST come from the TOP header / logo / issuer block of the invoice (company/store name issuing the bill). NEVER take it from the items table, and NEVER use the delivery person's name.
+2. customerName: MUST come from the Client / الزبون / Destinataire / Facturé à / Billed To section ONLY. NEVER put it inside items. Leave "" if absent.
+3. deliveryPerson: MUST capture any delivery driver / courier / livreur / chauffeur / الموزع / عميل التوصيل / السائق mentioned on the invoice or WhatsApp message. NEVER save deliveryPerson inside items and NEVER use it as supplierName. Leave "" if absent.
+4. invoiceNumber: invoice / BL / bon / facture number only ("" if absent).
+5. date: ISO format YYYY-MM-DD ("" if absent).
+6. items: ONLY real commercial products/merchandise rows from the line-item table or message:
+   - barcode: the long numeric barcode (8-14 digits, EAN/UPC/code-barres) next to the product if present; otherwise "".
+   - productName: clean product name ONLY. STRICTLY FORBIDDEN to put a person's name, customer name, supplier name, delivery driver name, phone number, address, ICE/RC, header label, footer label, or placeholder like "سلعة جديدة".
+   - qty: positive numeric quantity (default 1).
+   - unit: infer from the invoice and return strictly one of these exact Arabic values: "كرتونة", "حبات", "كيلو", "لتر". (carton/crt/caisse/box/كرطونة/صندوق -> "كرتونة"; kg/kilo/كلغ/كغ -> "كيلو"; L/ltr/litre/لتر -> "لتر"; pcs/piece/unite/قطعة/حبة/باكي/كيس -> "حبات").
+   - priceWithVAT: numeric UNIT price WITH VAT (TTC). If the invoice shows unit price HT + TVA rate, compute priceWithVAT = unitPriceHT * (1 + tvaRate/100). If only line total TTC and qty are shown, compute priceWithVAT = lineTotalTTC / qty.
+7. Skip all subtotal/total/VAT/discount/header/footer/signature/bank/thank-you rows.
+8. If the image is tilted, blurry, dark, or handwritten, do your best to read it accurately. Omit completely unreadable non-product noise instead of inventing placeholders.
 ${knownCustomers.length ? `Known customers (NEVER place in items): ${knownCustomers.join(' | ')}` : ''}
-${knownSuppliers.length ? `Known suppliers (NEVER place in items): ${knownSuppliers.join(' | ')}` : ''}`;
+${knownSuppliers.length ? `Known suppliers (belong in supplierName, NEVER in items): ${knownSuppliers.join(' | ')}` : ''}`;
 
       const inputBlocks: Array<
         | { type: 'text'; text: string }
@@ -1109,8 +1129,8 @@ ${knownSuppliers.length ? `Known suppliers (NEVER place in items): ${knownSuppli
       inputBlocks.push({
         type: 'text',
         text: rawText
-          ? `Parse this invoice strictly separating partyName (customer/supplier) from product items:\n\n${rawText}`
-          : 'Parse this invoice file strictly separating partyName (customer/supplier) from product items.'
+          ? `Analyze this invoice/WhatsApp text and return strict JSON only:\n\n${rawText}`
+          : 'Analyze this invoice image/PDF with Gemini Vision and return strict JSON only.'
       });
 
       const interaction = await ai.interactions.create({
@@ -1125,91 +1145,148 @@ ${knownSuppliers.length ? `Known suppliers (NEVER place in items): ${knownSuppli
           schema: {
             type: 'object',
             properties: {
-              partyName: { type: 'string' },
-              partyPhone: { type: 'string' },
+              supplierName: { type: 'string' },
+              customerName: { type: 'string' },
+              deliveryPerson: { type: 'string' },
               invoiceNumber: { type: 'string' },
-              invoiceDate: { type: 'string' },
-              detectedTotal: { type: 'number' },
+              date: { type: 'string' },
               items: {
                 type: 'array',
                 items: {
                   type: 'object',
                   properties: {
-                    name: { type: 'string' },
-                    quantity: { type: 'number' },
-                    unit: { type: 'string', description: 'One of: pcs, bag, box, kg, liter, gram' },
-                    unitPrice: { type: 'number' },
-                    total: { type: 'number' }
+                    barcode: { type: 'string' },
+                    productName: { type: 'string' },
+                    qty: { type: 'number' },
+                    unit: {
+                      type: 'string',
+                      description: 'Strictly one of: كرتونة, حبات, كيلو, لتر'
+                    },
+                    priceWithVAT: { type: 'number' }
                   },
-                  required: ['name', 'quantity', 'unit', 'unitPrice']
+                  required: ['barcode', 'productName', 'qty', 'unit', 'priceWithVAT']
                 }
               }
             },
-            required: ['partyName', 'items']
+            required: ['supplierName', 'customerName', 'deliveryPerson', 'invoiceNumber', 'date', 'items']
           }
         }
       });
 
       const rawJson = interaction.output_text?.trim() || '{}';
       const parsed = safeParseGeminiJson<{
-        partyName?: unknown;
-        partyPhone?: unknown;
+        supplierName?: unknown;
+        customerName?: unknown;
+        deliveryPerson?: unknown;
         invoiceNumber?: unknown;
-        invoiceDate?: unknown;
-        detectedTotal?: unknown;
+        date?: unknown;
         items?: Array<{
-          name?: unknown;
-          quantity?: unknown;
+          barcode?: unknown;
+          productName?: unknown;
+          qty?: unknown;
           unit?: unknown;
-          unitPrice?: unknown;
-          total?: unknown;
+          priceWithVAT?: unknown;
         }>;
-      }>(rawJson, { partyName: '', items: [] });
+      }>(rawJson, {
+        supplierName: '',
+        customerName: '',
+        deliveryPerson: '',
+        invoiceNumber: '',
+        date: '',
+        items: []
+      });
+
+      const normToken = (v: string) =>
+        String(v || '')
+          .toLowerCase()
+          .replace(/[\u064B-\u065F\u0670]/g, '')
+          .replace(/[أإآ]/g, 'ا')
+          .replace(/ة/g, 'ه')
+          .replace(/ى/g, 'ي')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+      const deliveryPerson = String(parsed.deliveryPerson || '').trim().slice(0, 100);
+      let supplierName = String(parsed.supplierName || '').trim().slice(0, 120);
+      const customerName = String(parsed.customerName || '').trim().slice(0, 120);
+
+      if (
+        supplierName &&
+        deliveryPerson &&
+        normToken(supplierName) === normToken(deliveryPerson)
+      ) {
+        supplierName = '';
+      }
+
+      const normSupplier = normToken(supplierName);
+      const normCustomer = normToken(customerName);
+      const normDelivery = normToken(deliveryPerson);
+
+      const normalizeUnit = (u: string): 'كرتونة' | 'حبات' | 'كيلو' | 'لتر' => {
+        const s = normToken(u);
+        if (/(?:كرتون|كرطون|صندوق|carton|crt|ctn|caisse|box|pack|fardeau)/i.test(s)) return 'كرتونة';
+        if (/(?:كيلو|كلغ|كغ|kg|kilo)/i.test(s)) return 'كيلو';
+        if (/(?:لتر|ليتر|ltr|lt|litre|liter)/i.test(s) || /(?:^|\s)l(?:\s|$)/i.test(s)) return 'لتر';
+        return 'حبات';
+      };
 
       const cleanItems = (Array.isArray(parsed.items) ? parsed.items : [])
         .map((it) => {
-          const name = String(it?.name || '').trim();
-          const qtyRaw = Number(it?.quantity);
-          const quantity = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Number(qtyRaw.toFixed(3)) : 1;
-          let unitPrice = Number(it?.unitPrice);
-          const totalRaw = Number(it?.total);
-          unitPrice = Number.isFinite(unitPrice) && unitPrice >= 0 ? unitPrice : 0;
-          if (unitPrice === 0 && Number.isFinite(totalRaw) && totalRaw > 0 && quantity > 0) {
-            unitPrice = totalRaw / quantity;
+          let barcode = String(it?.barcode || '').replace(/\D/g, '');
+          if (barcode.length < 6 || barcode.length > 18) barcode = '';
+          let productName = String(it?.productName || '').trim();
+
+          if (!barcode && productName) {
+            const m = productName.match(/(?:^|[\s|;,\-])(\d{8,14})(?=[\s|;,\-]|$)/);
+            if (m) {
+              barcode = m[1];
+              productName = productName.replace(m[1], ' ').replace(/\s+/g, ' ').trim();
+            }
           }
-          const rawUnit = String(it?.unit || 'pcs').toLowerCase().trim();
-          const unit =
-            rawUnit === 'bag' || rawUnit === 'كيس' || rawUnit === 'sac'
-              ? 'bag'
-              : rawUnit === 'box' || rawUnit === 'carton' || rawUnit === 'كرتون'
-              ? 'box'
-              : rawUnit === 'kg' || rawUnit === 'كغ' || rawUnit === 'كيلو'
-              ? 'kg'
-              : rawUnit === 'liter' || rawUnit === 'l' || rawUnit === 'لتر'
-              ? 'liter'
-              : rawUnit === 'gram' || rawUnit === 'g' || rawUnit === 'غرام'
-              ? 'gram'
-              : 'pcs';
+
+          const qtyRaw = Number(it?.qty);
+          const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Number(qtyRaw.toFixed(3)) : 1;
+          const priceRaw = Number(it?.priceWithVAT);
+          const priceWithVAT =
+            Number.isFinite(priceRaw) && priceRaw >= 0 ? Number(priceRaw.toFixed(2)) : 0;
+
           return {
-            name,
-            quantity,
-            unit,
-            unitPrice: Number(unitPrice.toFixed(2)),
-            total: Number((quantity * unitPrice).toFixed(2))
+            barcode,
+            productName: productName.slice(0, 180),
+            qty,
+            unit: normalizeUnit(String(it?.unit || 'حبات')),
+            priceWithVAT
           };
         })
-        .filter((it) => it.name.length >= 2);
+        .filter((it) => {
+          const n = normToken(it.productName);
+          if (!n || n.length < 2) return false;
+          if (/^[\d\s]+$/.test(n)) return false;
+          if (/^(?:سلعه جديده|سلعه|منتوج جديد|منتج جديد|new item|produit)\s*\d*$/i.test(n)) {
+            return false;
+          }
+          if (normDelivery && (n === normDelivery || (normDelivery.length >= 4 && n.includes(normDelivery)))) {
+            return false;
+          }
+          if (normSupplier && (n === normSupplier || (normSupplier.length >= 4 && n.includes(normSupplier)))) {
+            return false;
+          }
+          if (normCustomer && (n === normCustomer || (normCustomer.length >= 4 && n.includes(normCustomer)))) {
+            return false;
+          }
+          return true;
+        });
 
-      const detectedTotalNum = Number(parsed.detectedTotal);
+      const rawDate = String(parsed.date || '').trim();
+      const dateMatch = rawDate.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+      const date = dateMatch ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}` : '';
+
       return res.json({
-        partyName: String(parsed.partyName || '').trim(),
-        partyPhone: String(parsed.partyPhone || '').trim() || undefined,
-        invoiceNumber: String(parsed.invoiceNumber || '').trim() || undefined,
-        invoiceDate: String(parsed.invoiceDate || '').trim() || undefined,
-        detectedTotal:
-          Number.isFinite(detectedTotalNum) && detectedTotalNum > 0
-            ? Number(detectedTotalNum.toFixed(2))
-            : undefined,
+        supplierName,
+        customerName,
+        deliveryPerson,
+        invoiceNumber: String(parsed.invoiceNumber || '').trim().slice(0, 64),
+        date,
         items: cleanItems
       });
     } catch (error) {

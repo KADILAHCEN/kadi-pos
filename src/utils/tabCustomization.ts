@@ -435,12 +435,12 @@ export const POS_TAB_CATALOG: PosTabDefinition[] = [
   },
   {
     id: 'invoice_ocr',
-    labelAr: 'تصوير الفاتورة للمخزون (OCR)',
-    labelFr: 'Scan Facture OCR',
-    labelEn: 'Invoice OCR',
-    shortLabelAr: 'فاتورة OCR',
-    shortLabelFr: 'Facture OCR',
-    shortLabelEn: 'Invoice OCR',
+    labelAr: 'استيراد فاتورة ذكي',
+    labelFr: 'Import Facture IA',
+    labelEn: 'Smart Invoice Import',
+    shortLabelAr: 'استيراد ذكي',
+    shortLabelFr: 'Import IA',
+    shortLabelEn: 'Smart Import',
     defaultIcon: 'file_text',
     defaultColor: 'emerald',
     showInTopNav: true

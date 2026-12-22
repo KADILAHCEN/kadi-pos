@@ -339,7 +339,7 @@ export const MobileBottomNav = React.memo<MobileBottomNavProps>(({ onSelectProte
                   >
                     <Camera className="w-4 h-4 shrink-0" />
                     <span className="truncate">
-                      {isAr ? 'فاتورة من الهاتف' : isFr ? 'Facture Téléphone' : 'Phone Invoice'}
+                      {isAr ? 'استيراد فاتورة ذكي' : isFr ? 'Import Facture' : 'Smart Import'}
                     </span>
                   </button>
                 </div>

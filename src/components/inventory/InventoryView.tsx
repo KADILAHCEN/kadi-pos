@@ -1073,57 +1073,19 @@ export const InventoryView: React.FC = () => {
               showMobileTools ? 'grid' : 'hidden'
             } sm:flex w-full sm:w-auto grid-cols-2 gap-2 sm:flex-wrap sm:items-center sm:gap-1.5`}
           >
-            {/* Open Dedicated Phone Invoice OCR View */}
+            {/* Unified Smart Invoice Import ("استيراد فاتورة ذكي") */}
             <button
               type="button"
               onClick={() => setCurrentTab('invoice_ocr')}
-              className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] bg-teal-600 hover:bg-teal-700 text-white transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-xs shrink-0 whitespace-nowrap"
+              className="px-2 py-2.5 min-h-[40px] sm:px-3 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-xs shrink-0 whitespace-nowrap"
               title={
                 isAr
-                  ? 'إدخال صورة الفاتورة من الهاتف أو الألبوم وقراءتها مباشرة'
-                  : 'Upload or snap invoice photo from phone (OCR)'
-              }
-            >
-              <Smartphone className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{isAr ? 'فاتورة من الهاتف (OCR)' : 'Phone Invoice OCR'}</span>
-            </button>
-
-            {/* Scan Purchase Invoice via Phone Camera (تصوير فاتورة الشراء) */}
-            <button
-              type="button"
-              onClick={() =>
-                window.dispatchEvent(new CustomEvent('kadi:open-purchase-invoice-scanner'))
-              }
-              className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] bg-amber-400 hover:bg-amber-500 text-slate-950 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-xs shrink-0 whitespace-nowrap"
-              title={
-                isAr
-                  ? 'صور فاتورة الشراء بالهاتف (رسمية ICE للأرشيف أو نوار للمخزون فقط)'
-                  : 'Scan purchase invoice photo (Official ICE or Stock-Only)'
-              }
-            >
-              <Camera className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{isAr ? 'تصوير فاتورة شراء' : 'Scan Purchase Invoice'}</span>
-            </button>
-
-            {/* Manual Invoice Entry & Save (إدخال معلومات الفاتورة وتسجيلها يدوياً) */}
-            <button
-              type="button"
-              onClick={() =>
-                window.dispatchEvent(
-                  new CustomEvent('kadi:open-purchase-invoice-scanner', {
-                    detail: { defaultMode: 'official_ice', manualEntry: true }
-                  })
-                )
-              }
-              className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-xs shrink-0 whitespace-nowrap"
-              title={
-                isAr
-                  ? 'إدخال معلومات الفاتورة والمورد والسلع وتسجيلها يدوياً'
-                  : 'Enter & save purchase invoice details manually'
+                  ? 'استيراد فاتورة ذكي من صورة أو PDF أو نص واتساب'
+                  : 'Smart invoice import from image, PDF, or WhatsApp text'
               }
             >
               <FileText className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{isAr ? 'إدخال فاتورة وتسجيلها' : 'Enter & Save Invoice'}</span>
+              <span className="truncate">{isAr ? 'استيراد فاتورة ذكي' : 'Smart Invoice Import'}</span>
             </button>
 
             {/* Add Product (إضافة منتوج) */}

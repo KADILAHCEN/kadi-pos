@@ -714,15 +714,21 @@ export interface RemoteOrder {
 // Supplier Purchase Invoices (فواتير الموردين ومشتريات السلعة)
 // =========================
 export interface SupplierInvoiceItemSnapshot {
+  barcode?: string;
   productName: string;
   quantity: number;
   unitCost: number;
   unitType?: UnitType;
+  unitLabel?: string;
 }
 
 export interface SupplierInvoice {
   id: string;
+  supplierId?: string;
   supplierName: string;
+  customerId?: string;
+  customerName?: string;
+  deliveryPerson?: string; // Metadata only — NEVER saved as product or supplier
   supplierPhone?: string;
   supplierIce?: string;
   supplierAddress?: string;
@@ -761,6 +767,59 @@ export interface SupplierProfile {
   notes?: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+// =========================
+// Normalized Universal Smart Invoice Data Model
+// Supplier { id, name }
+// Customer { id, name } (reuses Customer interface above)
+// Invoice { id, supplierId, customerId, invoiceNumber, date, total }
+// InvoiceLine { invoiceId, barcode, productName, qty, unit, price }
+// =========================
+export type SmartInvoiceUnit = 'كرتونة' | 'حبات' | 'كيلو' | 'لتر';
+
+export interface Supplier {
+  id: string;
+  name: string;
+}
+
+export interface Invoice {
+  id: string;
+  supplierId: string;
+  customerId?: string;
+  deliveryPerson?: string; // Metadata only — never saved as product or supplier
+  invoiceNumber: string;
+  date: string; // YYYY-MM-DD
+  total: number;
+  createdAt: string;
+}
+
+export interface InvoiceLine {
+  id: string;
+  invoiceId: string;
+  barcode: string;
+  productName: string;
+  qty: number;
+  unit: SmartInvoiceUnit;
+  price: number; // Unit price WITH VAT (TTC)
+  total: number; // qty * price
+}
+
+export interface GeminiSmartInvoiceItem {
+  barcode: string;
+  productName: string;
+  qty: number;
+  unit: SmartInvoiceUnit;
+  priceWithVAT: number;
+}
+
+export interface GeminiSmartInvoiceResult {
+  supplierName: string;
+  customerName: string;
+  deliveryPerson: string;
+  invoiceNumber: string;
+  date: string;
+  items: GeminiSmartInvoiceItem[];
 }
 
 // =========================

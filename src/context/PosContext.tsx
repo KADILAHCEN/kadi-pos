@@ -2541,9 +2541,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const currentProducts = latestProductsRef.current;
     if (enrichedProductData.barcode && enrichedProductData.barcode.trim()) {
-      const cleanBarcode = enrichedProductData.barcode.trim().toLowerCase();
+      const cleanBarcode = enrichedProductData.barcode.trim().replace(/[\s\-_]+/g, '').toLowerCase();
       const existing = currentProducts.find(
-        (p) => p.barcode && p.barcode.trim().toLowerCase() === cleanBarcode
+        (p) => p.barcode && p.barcode.trim().replace(/[\s\-_]+/g, '').toLowerCase() === cleanBarcode
       );
       if (existing) {
         const updatedExisting = updateProduct(

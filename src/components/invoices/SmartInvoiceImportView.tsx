@@ -1,0 +1,1575 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  Camera,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  PackageCheck,
+  PackagePlus,
+  Plus,
+  RotateCcw,
+  Save,
+  ScanBarcode,
+  Trash2,
+  Truck,
+  Upload,
+  User,
+  X
+} from 'lucide-react';
+import { usePos } from '../../context/PosContext';
+import {
+  Customer,
+  GeminiSmartInvoiceResult,
+  Invoice,
+  InvoiceLine,
+  Product,
+  SmartInvoiceUnit
+} from '../../types';
+import {
+  SMART_INVOICE_UNITS,
+  buildNormalizedInvoiceRecord,
+  loadNormalizedInvoicesFromStorage,
+  matchExistingCustomer,
+  matchExistingSupplier,
+  normalizeBarcodeKey,
+  normalizeSmartUnit,
+  resolveInvoiceProductMatch,
+  sanitizeGeminiSmartInvoiceResult,
+  saveNormalizedInvoiceToStorage,
+  smartUnitToPosUnitType,
+  validateSmartInvoiceLine
+} from '../../utils/invoiceDataModel';
+import { parsePastedInvoiceText } from '../../utils/invoiceImportParser';
+import { compressInvoiceOcrImage, SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
+import { getLocalTodayYMD } from '../../utils/expenses';
+import { playSound } from '../../utils/audio';
+
+type InputSourceTab = 'file' | 'text';
+
+interface EditableSmartLine {
+  id: string;
+  barcode: string;
+  productName: string;
+  qty: number;
+  unit: SmartInvoiceUnit;
+  price: number;
+  /** User confirmed to rename the existing matched product's saved name to the invoice name (default false). */
+  confirmRenameExisting?: boolean;
+  /** User explicit decision when fuzzy match (>85%) asks "هل هذه نفس السلعة؟". */
+  fuzzyDecision?: 'same' | 'create_new';
+  /** Existing product ID chosen by user when fuzzyDecision === 'same'. */
+  linkedProductId?: string;
+}
+
+interface SaveSummaryState {
+  invoiceId: string;
+  invoiceNumber: string;
+  supplierName: string;
+  supplierCreated: boolean;
+  customerName?: string;
+  customerCreated?: boolean;
+  deliveryPerson?: string;
+  updatedProductsCount: number;
+  createdProductsCount: number;
+  linesCount: number;
+  total: number;
+}
+
+const makeRowId = (idx: number) =>
+  `sline-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+
+const fileToBase64 = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('تعذر قراءة الملف المختار.'));
+    reader.readAsDataURL(file);
+  });
+
+export const SmartInvoiceImportView: React.FC = () => {
+  const {
+    products,
+    categories,
+    suppliers,
+    customers,
+    currencySymbol,
+    settings,
+    addSupplier,
+    addCustomer,
+    addProduct,
+    updateProduct,
+    addSupplierInvoice
+  } = usePos();
+
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [sourceTab, setSourceTab] = useState<InputSourceTab>('file');
+  const [rawText, setRawText] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [filePreviewUrl, setFilePreviewUrl] = useState<string>('');
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisError, setAnalysisError] = useState('');
+  const [analysisHint, setAnalysisHint] = useState('');
+  const [canOfferOfflineTextFallback, setCanOfferOfflineTextFallback] = useState(false);
+
+  // Separated editable preview state
+  const [hasPreview, setHasPreview] = useState(false);
+  const [supplierName, setSupplierName] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [deliveryPerson, setDeliveryPerson] = useState('');
+  const [invoiceNumber, setInvoiceNumber] = useState('');
+  const [invoiceDate, setInvoiceDate] = useState(getLocalTodayYMD());
+  const [lines, setLines] = useState<EditableSmartLine[]>([]);
+
+  const [saveError, setSaveError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveSummary, setSaveSummary] = useState<SaveSummaryState | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyData, setHistoryData] = useState<{
+    invoices: Invoice[];
+    lines: InvoiceLine[];
+  }>(() => loadNormalizedInvoicesFromStorage());
+
+  const defaultCategoryId = categories[0]?.id || 'cat-general';
+
+  const knownSupplierNames = useMemo(
+    () => suppliers.map((s) => s.name).filter(Boolean),
+    [suppliers]
+  );
+  const knownCustomerNames = useMemo(
+    () => customers.map((c) => c.name).filter(Boolean),
+    [customers]
+  );
+  const catalogProductNames = useMemo(
+    () => products.map((p) => p.name).filter(Boolean),
+    [products]
+  );
+
+  const matchedSupplier = useMemo(
+    () => matchExistingSupplier(supplierName, suppliers),
+    [supplierName, suppliers]
+  );
+  const matchedCustomer = useMemo(
+    () => matchExistingCustomer(customerName, customers),
+    [customerName, customers]
+  );
+
+  const barcodeOccurrences = useMemo(() => {
+    const counts = new Map<string, number>();
+    lines.forEach((l) => {
+      const key = normalizeBarcodeKey(l.barcode);
+      if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    return counts;
+  }, [lines]);
+
+  const lineDiagnostics = useMemo(() => {
+    return lines.map((line) => {
+      const validation = validateSmartInvoiceLine(
+        {
+          productName: line.productName,
+          qty: line.qty,
+          price: line.price
+        },
+        {
+          supplierName,
+          customerName,
+          deliveryPerson,
+          knownCustomerNames,
+          knownSupplierNames,
+          catalogProductNames
+        }
+      );
+
+      const resolution = resolveInvoiceProductMatch(
+        line.barcode,
+        line.productName,
+        products
+      );
+
+      const barcodeKey = normalizeBarcodeKey(line.barcode);
+      const isDuplicateBarcodeInInvoice = Boolean(
+        barcodeKey && (barcodeOccurrences.get(barcodeKey) || 0) > 1
+      );
+
+      // Step 1 (barcode exact) ALWAYS takes priority and overrides any old fuzzy decision
+      let resolvedProduct: Product | undefined;
+      let needsFuzzyDecision = false;
+
+      if (resolution.mode === 'barcode_exact') {
+        resolvedProduct = resolution.product;
+      } else if (resolution.mode === 'fuzzy_suggestion') {
+        if (line.fuzzyDecision === 'same') {
+          resolvedProduct =
+            products.find((p) => p.id === line.linkedProductId) || resolution.product;
+        } else if (line.fuzzyDecision === 'create_new') {
+          resolvedProduct = undefined;
+        } else {
+          needsFuzzyDecision = true;
+        }
+      }
+
+      return {
+        id: line.id,
+        validation,
+        resolution,
+        resolvedProduct,
+        needsFuzzyDecision,
+        isDuplicateBarcodeInInvoice
+      };
+    });
+  }, [
+    lines,
+    supplierName,
+    customerName,
+    deliveryPerson,
+    knownCustomerNames,
+    knownSupplierNames,
+    catalogProductNames,
+    products,
+    barcodeOccurrences
+  ]);
+
+  const totalAmount = useMemo(
+    () =>
+      Number(
+        lines
+          .reduce(
+            (sum, l) =>
+              sum + Math.max(0, Number(l.qty) || 0) * Math.max(0, Number(l.price) || 0),
+            0
+          )
+          .toFixed(2)
+      ),
+    [lines]
+  );
+
+  const invalidCount = useMemo(
+    () => lineDiagnostics.filter((d) => !d.validation.isValid).length,
+    [lineDiagnostics]
+  );
+
+  const pendingFuzzyCount = useMemo(
+    () => lineDiagnostics.filter((d) => d.validation.isValid && d.needsFuzzyDecision).length,
+    [lineDiagnostics]
+  );
+
+  const supplierMatchesDelivery = useMemo(() => {
+    const s = supplierName.trim().toLowerCase();
+    const d = deliveryPerson.trim().toLowerCase();
+    return Boolean(s && d && s === d);
+  }, [supplierName, deliveryPerson]);
+
+  const resetAll = () => {
+    setHasPreview(false);
+    setSupplierName('');
+    setCustomerName('');
+    setDeliveryPerson('');
+    setInvoiceNumber('');
+    setInvoiceDate(getLocalTodayYMD());
+    setLines([]);
+    setRawText('');
+    setSelectedFile(null);
+    if (filePreviewUrl) {
+      URL.revokeObjectURL(filePreviewUrl);
+      setFilePreviewUrl('');
+    }
+    setAnalysisError('');
+    setAnalysisHint('');
+    setCanOfferOfflineTextFallback(false);
+    setSaveError('');
+    setSaveSummary(null);
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const applyParsedResult = (parsed: GeminiSmartInvoiceResult, hint: string) => {
+    setSupplierName(parsed.supplierName || '');
+    setCustomerName(parsed.customerName || '');
+    setDeliveryPerson(parsed.deliveryPerson || '');
+    setInvoiceNumber(parsed.invoiceNumber || '');
+    setInvoiceDate(parsed.date || getLocalTodayYMD());
+    setLines(
+      parsed.items.map((it, idx) => ({
+        id: makeRowId(idx),
+        barcode: it.barcode || '',
+        productName: it.productName || '',
+        qty: it.qty > 0 ? it.qty : 1,
+        unit: normalizeSmartUnit(it.unit),
+        price: Number.isFinite(it.priceWithVAT) && it.priceWithVAT >= 0 ? it.priceWithVAT : 0
+      }))
+    );
+    setAnalysisHint(hint);
+    setHasPreview(true);
+    setSaveSummary(null);
+    setSaveError('');
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAnalysisError('');
+    setCanOfferOfflineTextFallback(false);
+    setSelectedFile(file);
+    if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
+    if (file.type.startsWith('image/')) {
+      setFilePreviewUrl(URL.createObjectURL(file));
+    } else {
+      setFilePreviewUrl('');
+    }
+  };
+
+  const handlePasteFromClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text && text.trim()) {
+        setRawText(text);
+        setAnalysisError('');
+      }
+    } catch {
+      setAnalysisError('اضغط مطولاً داخل خانة النص واختر لصق (Paste).');
+    }
+  };
+
+  const handleAnalyzeWithGemini = async () => {
+    setAnalysisError('');
+    setAnalysisHint('');
+    setCanOfferOfflineTextFallback(false);
+    setSaveError('');
+    setSaveSummary(null);
+
+    const isTextMode = sourceTab === 'text';
+    if (isTextMode && !rawText.trim()) {
+      setAnalysisError('الصق نص الفاتورة أو رسالة واتساب أولاً.');
+      return;
+    }
+    if (!isTextMode && !selectedFile) {
+      setAnalysisError('اختر صورة الفاتورة أو ملف PDF أولاً.');
+      return;
+    }
+
+    setIsAnalyzing(true);
+    try {
+      const payload: {
+        rawText?: string;
+        fileBase64?: string;
+        mimeType?: string;
+        knownCustomerNames: string[];
+        knownSupplierNames: string[];
+      } = {
+        knownCustomerNames: knownCustomerNames.slice(0, 60),
+        knownSupplierNames: knownSupplierNames.slice(0, 60)
+      };
+
+      if (isTextMode) {
+        payload.rawText = rawText.trim();
+      } else if (selectedFile) {
+        if (selectedFile.type === 'application/pdf') {
+          payload.fileBase64 = await fileToBase64(selectedFile);
+          payload.mimeType = 'application/pdf';
+        } else {
+          // Normalize lighting/orientation/size for crisp Gemini Vision parsing on mobile photos
+          try {
+            const compressed = await compressInvoiceOcrImage(selectedFile);
+            payload.fileBase64 = compressed.dataUrl;
+            const mimeMatch = compressed.dataUrl.match(/^data:([^;]+);/);
+            payload.mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+          } catch {
+            payload.fileBase64 = await fileToBase64(selectedFile);
+            payload.mimeType = selectedFile.type || 'image/jpeg';
+          }
+        }
+      }
+
+      const response = await fetch('/api/ai/parse-invoice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const msg =
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error
+            : `تعذر تحليل الفاتورة عبر Gemini Vision (${response.status}).`;
+        setAnalysisError(msg);
+        if (isTextMode) setCanOfferOfflineTextFallback(true);
+        return;
+      }
+
+      const sanitized = sanitizeGeminiSmartInvoiceResult(data, {
+        knownCustomerNames,
+        knownSupplierNames,
+        catalogProductNames
+      });
+
+      applyParsedResult(
+        sanitized,
+        sanitized.items.length > 0
+          ? `تم تحليل الفاتورة وفصل المورد والزبون وعميل التوصيل عن ${sanitized.items.length} منتوج عبر Gemini Vision.`
+          : 'لم يتم العثور على أسطر سلع واضحة — راجع المعطيات أو أضف الأسطر يدوياً في جدول المعاينة.'
+      );
+      if (settings.enableSoundEffects) playSound('success');
+    } catch {
+      setAnalysisError('تعذر الاتصال بخادم Gemini Vision. تحقق من الشبكة وحاول مجدداً.');
+      if (isTextMode) setCanOfferOfflineTextFallback(true);
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleOfflineTextFallback = () => {
+    const parsed = parsePastedInvoiceText(rawText, {
+      knownCustomerNames,
+      knownSupplierNames,
+      catalogProductNames
+    });
+    const converted: GeminiSmartInvoiceResult = sanitizeGeminiSmartInvoiceResult(
+      {
+        supplierName: parsed.partyName || '',
+        customerName: '',
+        deliveryPerson: '',
+        invoiceNumber: parsed.invoiceNumber || '',
+        date: parsed.invoiceDate || getLocalTodayYMD(),
+        items: parsed.items.map((it) => ({
+          barcode: '',
+          productName: it.name,
+          qty: it.quantity,
+          unit: normalizeSmartUnit(it.unitLabel),
+          priceWithVAT: it.unitPrice
+        }))
+      },
+      {
+        knownCustomerNames,
+        knownSupplierNames,
+        catalogProductNames
+      }
+    );
+    applyParsedResult(
+      converted,
+      'تم التحليل محلياً بدون إنترنت — راجع اسم المورد والزبون والأسطر قبل الحفظ.'
+    );
+  };
+
+  const updateLine = (id: string, patch: Partial<EditableSmartLine>) => {
+    setLines((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)));
+    setSaveError('');
+  };
+
+  const removeLine = (id: string) => {
+    setLines((prev) => prev.filter((l) => l.id !== id));
+    setSaveError('');
+  };
+
+  const addEmptyLine = () => {
+    setLines((prev) => [
+      ...prev,
+      {
+        id: makeRowId(prev.length),
+        barcode: '',
+        productName: '',
+        qty: 1,
+        unit: 'حبات',
+        price: 0
+      }
+    ]);
+    setSaveError('');
+  };
+
+  const handleSaveAll = () => {
+    setSaveError('');
+
+    const cleanSupplierName = supplierName.trim();
+    const cleanCustomerName = customerName.trim();
+    const cleanDelivery = deliveryPerson.trim();
+    const cleanInvoiceNo = invoiceNumber.trim() || `INV-${Date.now().toString().slice(-6)}`;
+    const cleanDate = invoiceDate || getLocalTodayYMD();
+
+    if (!cleanSupplierName) {
+      setSaveError('أدخل اسم المورد (الشركة الموجودة في أعلى الفاتورة) قبل الحفظ.');
+      return;
+    }
+    if (supplierMatchesDelivery) {
+      setSaveError('اسم المورد لا يمكن أن يكون نفسه اسم عميل التوصيل.');
+      return;
+    }
+    if (lines.length === 0) {
+      setSaveError('لا توجد منتوجات في الفاتورة للحفظ.');
+      return;
+    }
+    if (invalidCount > 0) {
+      const firstErr = lineDiagnostics.find((d) => !d.validation.isValid)?.validation.error;
+      setSaveError(
+        firstErr || 'توجد أسطر غير صالحة أو تحتوي على اسم شخص — صحّحها أو احذفها قبل الحفظ.'
+      );
+      return;
+    }
+    if (pendingFuzzyCount > 0) {
+      setSaveError(
+        `يوجد ${pendingFuzzyCount} منتوج مشابه بنسبة تفوق 85% — أكد أولاً «هل هذه نفس السلعة؟» قبل الحفظ لمنع التكرار.`
+      );
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      // 1. Auto-resolve or create Supplier { id, name }
+      let resolvedSupplier = matchExistingSupplier(cleanSupplierName, suppliers);
+      let supplierCreated = false;
+      if (!resolvedSupplier) {
+        resolvedSupplier = addSupplier({
+          name: cleanSupplierName,
+          notes: 'أُنشئ تلقائياً من استيراد فاتورة ذكي'
+        });
+        supplierCreated = true;
+      }
+
+      // 2. Auto-resolve or create Customer { id, name } (only if distinct from supplier & delivery person)
+      let resolvedCustomer: Customer | undefined;
+      let customerCreated = false;
+      if (
+        cleanCustomerName &&
+        cleanCustomerName.toLowerCase() !== cleanSupplierName.toLowerCase() &&
+        cleanCustomerName.toLowerCase() !== cleanDelivery.toLowerCase()
+      ) {
+        resolvedCustomer = matchExistingCustomer(cleanCustomerName, customers);
+        if (!resolvedCustomer) {
+          resolvedCustomer = addCustomer({
+            name: cleanCustomerName,
+            phone: ''
+          });
+          customerCreated = true;
+        }
+      }
+
+      // 3. Strict 3-step anti-duplication loop (barcode = ONE single product, never duplicated)
+      // Maintain workingCatalog so repeated barcodes/items inside the SAME invoice update ONE record!
+      const workingCatalog: Product[] = products.map((p) => ({ ...p }));
+      let updatedProductsCount = 0;
+      let createdProductsCount = 0;
+
+      for (const line of lines) {
+        const cleanName = line.productName.trim();
+        const rawBarcode = line.barcode.trim().replace(/[\s\-_]+/g, '');
+        const cleanBarcode = rawBarcode;
+        const qty = Number(Math.max(0.01, Number(line.qty) || 1).toFixed(3));
+        const priceWithVat = Number(Math.max(0, Number(line.price) || 0).toFixed(2));
+        const posUnitType = smartUnitToPosUnitType(line.unit);
+
+        const stepResolution = resolveInvoiceProductMatch(
+          cleanBarcode,
+          cleanName,
+          workingCatalog
+        );
+
+        let targetExisting: Product | undefined;
+
+        if (stepResolution.mode === 'barcode_exact') {
+          // Rule 1: Barcode matches -> ALWAYS use existing product (never create new!)
+          targetExisting = stepResolution.product;
+        } else if (stepResolution.mode === 'fuzzy_suggestion') {
+          if (line.fuzzyDecision === 'same') {
+            targetExisting =
+              workingCatalog.find((p) => p.id === line.linkedProductId) ||
+              stepResolution.product;
+          } else if (line.fuzzyDecision !== 'create_new') {
+            // Hard safety block: never auto-create unresolved >85% fuzzy match
+            throw new Error(`المرجو تأكيد ما إذا كان "${cleanName}" هو نفسه "${stepResolution.product.name}".`);
+          }
+        }
+
+        if (targetExisting) {
+          const prevStock = Math.max(0, Number(targetExisting.stock) || 0);
+          const prevCost = Math.max(0, Number(targetExisting.costPrice) || priceWithVat);
+          const nextStock = Number((prevStock + qty).toFixed(3));
+          const weightedCost =
+            nextStock > 0
+              ? Number(((prevStock * prevCost + qty * priceWithVat) / nextStock).toFixed(2))
+              : priceWithVat;
+
+          // Rule 1: Update ONLY quantity & cost price (and fill missing barcode if empty).
+          // Keep original saved name UNLESS user explicitly confirmed renaming!
+          const shouldRename = Boolean(line.confirmRenameExisting && cleanName.length >= 2);
+          const nextPatch: Partial<Product> = {
+            stock: nextStock,
+            costPrice: priceWithVat > 0 ? weightedCost : targetExisting.costPrice,
+            ...(!targetExisting.barcode && cleanBarcode ? { barcode: cleanBarcode } : {}),
+            ...(shouldRename ? { name: cleanName, nameEn: cleanName } : {})
+          };
+
+          updateProduct(targetExisting.id, nextPatch);
+
+          // Keep workingCatalog synchronized for subsequent lines in the same invoice
+          const idxInWorking = workingCatalog.findIndex((p) => p.id === targetExisting!.id);
+          if (idxInWorking !== -1) {
+            workingCatalog[idxInWorking] = { ...workingCatalog[idxInWorking], ...nextPatch };
+          }
+          updatedProductsCount += 1;
+        } else {
+          // Rule 3: No barcode match and no unresolved >85% fuzzy match -> create ONE new product
+          const suggestedSellPrice =
+            priceWithVat > 0 ? Number((priceWithVat * 1.25).toFixed(2)) : 0;
+          const createRes = addProduct({
+            name: cleanName,
+            nameEn: cleanName,
+            sku:
+              cleanBarcode ||
+              `SKU-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 4).toUpperCase()}`,
+            barcode: cleanBarcode,
+            categoryId: defaultCategoryId,
+            price: suggestedSellPrice,
+            costPrice: priceWithVat,
+            stock: qty,
+            lowStockThreshold: 5,
+            unitType: posUnitType,
+            needsPriceSetup: suggestedSellPrice <= 0
+          });
+
+          if (createRes.product) {
+            const idxInWorking = workingCatalog.findIndex(
+              (p) => p.id === createRes.product!.id
+            );
+            if (idxInWorking !== -1) {
+              workingCatalog[idxInWorking] = { ...createRes.product };
+            } else {
+              workingCatalog.push({ ...createRes.product });
+            }
+          }
+          createdProductsCount += 1;
+        }
+      }
+
+      // 4. Persist normalized relational Invoice + InvoiceLine[]
+      const invoiceId = `ninv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const { invoice, lines: normalizedLines } = buildNormalizedInvoiceRecord({
+        id: invoiceId,
+        supplier: { id: resolvedSupplier.id, name: resolvedSupplier.name },
+        customer: resolvedCustomer || null,
+        deliveryPerson: cleanDelivery || undefined,
+        invoiceNumber: cleanInvoiceNo,
+        date: cleanDate,
+        lines: lines.map((l) => ({
+          barcode: l.barcode,
+          productName: l.productName,
+          qty: l.qty,
+          unit: l.unit,
+          price: l.price
+        }))
+      });
+      saveNormalizedInvoiceToStorage(invoice, normalizedLines);
+
+      // 5. Persist linked SupplierInvoice record in Kadi POS (Firestore + IndexedDB synced)
+      addSupplierInvoice({
+        supplierId: resolvedSupplier.id,
+        supplierName: resolvedSupplier.name,
+        customerId: resolvedCustomer?.id,
+        customerName: resolvedCustomer?.name,
+        deliveryPerson: cleanDelivery || undefined,
+        invoiceNumber: cleanInvoiceNo,
+        date: cleanDate,
+        totalAmount: invoice.total,
+        paidAmount: 0,
+        itemsCount: normalizedLines.length,
+        itemsSummary: normalizedLines.map((l) => ({
+          barcode: l.barcode || undefined,
+          productName: l.productName,
+          quantity: l.qty,
+          unitCost: l.price,
+          unitType: smartUnitToPosUnitType(l.unit),
+          unitLabel: l.unit
+        })),
+        scannedViaCamera: sourceTab === 'file',
+        notes: cleanDelivery ? `عميل التوصيل: ${cleanDelivery}` : undefined
+      });
+
+      setHistoryData(loadNormalizedInvoicesFromStorage());
+      setSaveSummary({
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        supplierName: resolvedSupplier.name,
+        supplierCreated,
+        customerName: resolvedCustomer?.name,
+        customerCreated,
+        deliveryPerson: cleanDelivery || undefined,
+        updatedProductsCount,
+        createdProductsCount,
+        linesCount: normalizedLines.length,
+        total: invoice.total
+      });
+      setHasPreview(false);
+      if (settings.enableSoundEffects) playSound('success');
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'حدث خطأ أثناء حفظ الفاتورة والمنتوجات.'
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const supplierNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    suppliers.forEach((s) => map.set(s.id, s.name));
+    return map;
+  }, [suppliers]);
+
+  const customerNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    customers.forEach((c) => map.set(c.id, c.name));
+    return map;
+  }, [customers]);
+
+  return (
+    <div dir="rtl" className="max-w-6xl mx-auto p-3 sm:p-5 space-y-4 pb-24">
+      {/* Header */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-11 h-11 rounded-xl bg-emerald-600/10 border border-emerald-600/25 flex items-center justify-center shrink-0">
+            <FileSpreadsheet className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+          </div>
+          <div>
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+              استيراد فاتورة ذكي
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              يدعم أي شركة وأي شكل فاتورة: صورة، PDF، أو نص منسوخ من واتساب عبر Gemini Vision.
+            </p>
+          </div>
+        </div>
+
+        {(hasPreview || saveSummary || selectedFile || rawText) && (
+          <button
+            type="button"
+            onClick={resetAll}
+            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>فاتورة جديدة</span>
+          </button>
+        )}
+      </div>
+
+      {/* Save Success Summary */}
+      {saveSummary && (
+        <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-700/60 p-4 sm:p-5 space-y-3">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <div className="space-y-1 flex-1">
+              <h2 className="text-sm font-black text-emerald-900 dark:text-emerald-200">
+                تم حفظ الفاتورة رقم {saveSummary.invoiceNumber} بنجاح
+              </h2>
+              <p className="text-xs text-emerald-800 dark:text-emerald-300">
+                المورد: <span className="font-black">{saveSummary.supplierName}</span>
+                {saveSummary.supplierCreated ? ' (أُنشئ تلقائياً)' : ''}
+                {saveSummary.customerName
+                  ? ` · الزبون: ${saveSummary.customerName}${saveSummary.customerCreated ? ' (أُنشئ تلقائياً)' : ''}`
+                  : ''}
+                {saveSummary.deliveryPerson
+                  ? ` · عميل التوصيل: ${saveSummary.deliveryPerson} (كمعلومة فقط)`
+                  : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
+              <div className="text-slate-500 dark:text-slate-400 font-bold">عدد السطور</div>
+              <div className="font-black font-mono text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                {saveSummary.linesCount}
+              </div>
+            </div>
+            <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
+              <div className="text-slate-500 dark:text-slate-400 font-bold">منتوجات محدّثة</div>
+              <div className="font-black font-mono text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
+                {saveSummary.updatedProductsCount}
+              </div>
+            </div>
+            <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
+              <div className="text-slate-500 dark:text-slate-400 font-bold">منتوجات جديدة</div>
+              <div className="font-black font-mono text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                {saveSummary.createdProductsCount}
+              </div>
+            </div>
+            <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
+              <div className="text-slate-500 dark:text-slate-400 font-bold">المجموع الكلي</div>
+              <div className="font-black font-mono text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
+                {saveSummary.total.toFixed(2)} {currencySymbol}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Step 1: Input Area (Image / PDF / WhatsApp Text) */}
+      {!hasPreview && (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                setSourceTab('file');
+                setAnalysisError('');
+                setCanOfferOfflineTextFallback(false);
+              }}
+              className={`min-h-[42px] rounded-lg text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors ${
+                sourceTab === 'file'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+              }`}
+            >
+              <Upload className="w-4 h-4 shrink-0" />
+              <span>صورة أو ملف PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSourceTab('text');
+                setAnalysisError('');
+                setCanOfferOfflineTextFallback(false);
+              }}
+              className={`min-h-[42px] rounded-lg text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors ${
+                sourceTab === 'text'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+              }`}
+            >
+              <ClipboardPaste className="w-4 h-4 shrink-0" />
+              <span>نص منسوخ (واتساب)</span>
+            </button>
+          </div>
+
+          {sourceTab === 'file' ? (
+            <div className="space-y-3">
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={handleFileChange}
+              />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept={`${SAFE_RASTER_IMAGE_ACCEPT},application/pdf`}
+                className="hidden"
+                onChange={handleFileChange}
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="min-h-[96px] p-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50 dark:bg-slate-950/60 flex flex-col items-center justify-center gap-2 transition-colors"
+                >
+                  <Camera className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+                  <span className="text-sm font-black text-slate-900 dark:text-white">
+                    التقاط صورة بالكاميرا
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    فاتورة ورقية، تيكي، أو بون مكتوب باليد
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-h-[96px] p-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50 dark:bg-slate-950/60 flex flex-col items-center justify-center gap-2 transition-colors"
+                >
+                  <FileText className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+                  <span className="text-sm font-black text-slate-900 dark:text-white">
+                    رفع صورة أو PDF
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    من الهاتف أو الحاسوب (JPG, PNG, WEBP, PDF)
+                  </span>
+                </button>
+              </div>
+
+              {selectedFile && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 flex items-center gap-3">
+                  {filePreviewUrl ? (
+                    <img
+                      src={filePreviewUrl}
+                      alt="معاينة الفاتورة"
+                      className="w-16 h-16 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-16 h-16 rounded-lg bg-slate-200 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                      <FileText className="w-7 h-7 text-slate-600 dark:text-slate-300" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                      {selectedFile.name}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                      {(selectedFile.size / 1024).toFixed(0)} KB · {selectedFile.type || 'file'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedFile(null);
+                      if (filePreviewUrl) {
+                        URL.revokeObjectURL(filePreviewUrl);
+                        setFilePreviewUrl('');
+                      }
+                    }}
+                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800"
+                    title="إزالة الملف"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                  الصق نص الفاتورة أو رسالة واتساب كما هي
+                </label>
+                <button
+                  type="button"
+                  onClick={handlePasteFromClipboard}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <span>لصق</span>
+                </button>
+              </div>
+              <textarea
+                rows={7}
+                value={rawText}
+                data-barcode-allow-input="true"
+                onChange={(e) => {
+                  setRawText(e.target.value);
+                  setAnalysisError('');
+                }}
+                placeholder="مثال:\nشركة الأطلس للتوزيع\nالزبون: محل الكادي\nعميل التوصيل: كريم بنعلي\n6111245678901 حليب 2 كرطونة 110\nزيت المائدة 5 لتر 92.50"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+          )}
+
+          {analysisError && (
+            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200">
+              <div className="flex items-center gap-2 font-bold">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <span>{analysisError}</span>
+              </div>
+              {canOfferOfflineTextFallback && (
+                <button
+                  type="button"
+                  onClick={handleOfflineTextFallback}
+                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 font-black"
+                >
+                  تحليل النص محلياً بدون إنترنت
+                </button>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={isAnalyzing || (sourceTab === 'file' ? !selectedFile : !rawText.trim())}
+            onClick={handleAnalyzeWithGemini}
+            className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white text-sm font-black flex items-center justify-center gap-2 transition-colors"
+          >
+            {isAnalyzing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>جاري تحليل الفاتورة بـ Gemini Vision...</span>
+              </>
+            ) : (
+              <>
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>تحليل الفاتورة واستخراج البيانات</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Step 2: Editable Preview Table with Separated Identities */}
+      {hasPreview && (
+        <div className="space-y-4">
+          {analysisHint && (
+            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 px-4 py-2.5 text-xs font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>{analysisHint}</span>
+            </div>
+          )}
+
+          {/* Separated Entity Header Cards: Supplier | Customer | Delivery Person */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* Supplier */}
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <Building2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>المورد (الشركة بأعلى الفاتورة) *</span>
+                </label>
+                {supplierName.trim() && (
+                  <span
+                    className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                      matchedSupplier
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300'
+                    }`}
+                  >
+                    {matchedSupplier ? 'مورد موجود' : 'سيُنشأ تلقائياً'}
+                  </span>
+                )}
+              </div>
+              <input
+                type="text"
+                dir="auto"
+                data-barcode-allow-input="true"
+                value={supplierName}
+                onChange={(e) => {
+                  setSupplierName(e.target.value);
+                  setSaveError('');
+                }}
+                placeholder="اسم الشركة / المورد"
+                className={`w-full min-h-[42px] px-3 rounded-xl border bg-slate-50 dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                  supplierMatchesDelivery
+                    ? 'border-rose-500 focus:ring-rose-500'
+                    : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-500'
+                }`}
+              />
+            </div>
+
+            {/* Customer */}
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <User className="w-4 h-4 text-slate-600 dark:text-slate-400" />
+                  <span>الزبون (إن وجد)</span>
+                </label>
+                {customerName.trim() && (
+                  <span
+                    className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                      matchedCustomer
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300'
+                        : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    {matchedCustomer ? 'زبون موجود' : 'سيُنشأ تلقائياً'}
+                  </span>
+                )}
+              </div>
+              <input
+                type="text"
+                dir="auto"
+                data-barcode-allow-input="true"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="اختياري — من خانة الزبون فقط"
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            {/* Delivery Person (strictly metadata only) */}
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <Truck className="w-4 h-4 text-slate-500" />
+                  <span>عميل التوصيل</span>
+                </label>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  لا يُحفظ كسلعة أو مورد
+                </span>
+              </div>
+              <input
+                type="text"
+                dir="auto"
+                data-barcode-allow-input="true"
+                value={deliveryPerson}
+                onChange={(e) => setDeliveryPerson(e.target.value)}
+                placeholder="اختياري — اسم الموزع / السائق"
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+          </div>
+
+          {/* Invoice Metadata Row */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                رقم الفاتورة
+              </label>
+              <input
+                type="text"
+                dir="ltr"
+                data-barcode-allow-input="true"
+                value={invoiceNumber}
+                onChange={(e) => setInvoiceNumber(e.target.value)}
+                placeholder="INV-..."
+                className="mt-1 w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                التاريخ
+              </label>
+              <input
+                type="date"
+                dir="ltr"
+                value={invoiceDate}
+                onChange={(e) => setInvoiceDate(e.target.value)}
+                className="mt-1 w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3.5 py-2 flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                المجموع الكلي (TTC)
+              </span>
+              <span className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
+                {totalAmount.toFixed(2)} {currencySymbol}
+              </span>
+            </div>
+          </div>
+
+          {/* Editable Lines Table */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                  معاينة المنتوجات ({lines.length})
+                </h2>
+                {invalidCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300 text-[11px] font-black">
+                    {invalidCount} سطر يحتاج تصحيح
+                  </span>
+                )}
+                {pendingFuzzyCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 text-[11px] font-black">
+                    {pendingFuzzyCount} سلع متشابهة تحتاج تأكيد
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={addEmptyLine}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-black flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>إضافة سطر</span>
+              </button>
+            </div>
+
+            {lines.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                لا توجد منتوجات مستخرجة بعد. اضغط على «إضافة سطر» لإضافة منتوج أو أعد تحليل الفاتورة.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                {/* Desktop Column Headers */}
+                <div className="hidden lg:grid lg:grid-cols-[150px_1fr_90px_115px_120px_110px_44px] gap-2 px-4 py-2 bg-slate-50 dark:bg-slate-950/70 text-[11px] font-black text-slate-500 dark:text-slate-400">
+                  <div>الباركود</div>
+                  <div>اسم المنتوج</div>
+                  <div>الكمية</div>
+                  <div>الوحدة</div>
+                  <div>السعر بالضريبة</div>
+                  <div>المجموع</div>
+                  <div />
+                </div>
+
+                {lines.map((line, idx) => {
+                  const diag = lineDiagnostics[idx];
+                  const isValid = diag?.validation.isValid ?? true;
+                  const resolution = diag?.resolution;
+                  const resolvedProduct = diag?.resolvedProduct;
+                  const needsFuzzyDecision = diag?.needsFuzzyDecision ?? false;
+                  const isDupBarcode = diag?.isDuplicateBarcodeInInvoice ?? false;
+                  const lineTotal =
+                    Math.max(0, Number(line.qty) || 0) * Math.max(0, Number(line.price) || 0);
+
+                  return (
+                    <div
+                      key={line.id}
+                      className={`p-3 lg:px-4 lg:py-2.5 space-y-2 ${
+                        !isValid
+                          ? 'bg-rose-50/70 dark:bg-rose-950/25'
+                          : needsFuzzyDecision
+                          ? 'bg-amber-50/70 dark:bg-amber-950/20'
+                          : ''
+                      }`}
+                    >
+                      <div className="grid grid-cols-2 lg:grid-cols-[150px_1fr_90px_115px_120px_110px_44px] gap-2 items-center">
+                        {/* Barcode */}
+                        <div className="col-span-2 lg:col-span-1 relative">
+                          <ScanBarcode className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            dir="ltr"
+                            data-barcode-allow-input="true"
+                            value={line.barcode}
+                            onChange={(e) =>
+                              updateLine(line.id, {
+                                barcode: e.target.value,
+                                fuzzyDecision: undefined,
+                                linkedProductId: undefined,
+                                confirmRenameExisting: false
+                              })
+                            }
+                            placeholder="باركود (المعرّف الوحيد)"
+                            className={`w-full min-h-[40px] ps-8 pe-2 rounded-lg border bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                              resolution?.mode === 'barcode_exact'
+                                ? 'border-emerald-500 focus:ring-emerald-500'
+                                : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-500'
+                            }`}
+                          />
+                        </div>
+
+                        {/* Product Name */}
+                        <div className="col-span-2 lg:col-span-1 space-y-1">
+                          <input
+                            type="text"
+                            dir="auto"
+                            data-barcode-allow-input="true"
+                            value={line.productName}
+                            onChange={(e) =>
+                              updateLine(line.id, {
+                                productName: e.target.value,
+                                fuzzyDecision: undefined,
+                                linkedProductId: undefined
+                              })
+                            }
+                            placeholder="اسم المنتوج فقط"
+                            className={`w-full min-h-[40px] px-2.5 rounded-lg border bg-white dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                              !isValid
+                                ? 'border-rose-500 focus:ring-rose-500'
+                                : needsFuzzyDecision
+                                ? 'border-amber-500 focus:ring-amber-500'
+                                : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-500'
+                            }`}
+                          />
+                          {isValid && line.productName.trim() && (
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-bold">
+                              {resolution?.mode === 'barcode_exact' && resolvedProduct ? (
+                                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                                  <PackageCheck className="w-3 h-3 shrink-0" />
+                                  <span>
+                                    تطابق باركود: «{resolvedProduct.name}» (يُحدّث المخزون والسعر فقط)
+                                  </span>
+                                </span>
+                              ) : resolvedProduct ? (
+                                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                                  <PackageCheck className="w-3 h-3 shrink-0" />
+                                  <span>
+                                    مرتبط بسلعة: «{resolvedProduct.name}» (سيُزاد {line.qty})
+                                  </span>
+                                </span>
+                              ) : needsFuzzyDecision ? (
+                                <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span>انتبه: يوجد منتوج مشابه بنسبة {resolution?.mode === 'fuzzy_suggestion' ? resolution.similarity : 0}%</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                                  <PackagePlus className="w-3 h-3 shrink-0" />
+                                  <span>منتوج جديد — سيُنشأ بالباركود والاسم</span>
+                                </span>
+                              )}
+
+                              {isDupBarcode && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                  باركود مكرر — سيُدمج في سلعة واحدة
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Qty */}
+                        <div>
+                          <label className="lg:hidden text-[10px] font-bold text-slate-500">
+                            الكمية
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.01"
+                            dir="ltr"
+                            value={line.qty}
+                            onChange={(e) =>
+                              updateLine(line.id, {
+                                qty: Math.max(0, parseFloat(e.target.value) || 0)
+                              })
+                            }
+                            className="w-full min-h-[40px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          />
+                        </div>
+
+                        {/* Unit */}
+                        <div>
+                          <label className="lg:hidden text-[10px] font-bold text-slate-500">
+                            الوحدة
+                          </label>
+                          <select
+                            value={line.unit}
+                            onChange={(e) =>
+                              updateLine(line.id, {
+                                unit: normalizeSmartUnit(e.target.value)
+                              })
+                            }
+                            className="w-full min-h-[40px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          >
+                            {SMART_INVOICE_UNITS.map((u) => (
+                              <option key={u} value={u}>
+                                {u}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Price with VAT */}
+                        <div>
+                          <label className="lg:hidden text-[10px] font-bold text-slate-500">
+                            السعر بالضريبة
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            dir="ltr"
+                            value={line.price}
+                            onChange={(e) =>
+                              updateLine(line.id, {
+                                price: Math.max(0, parseFloat(e.target.value) || 0)
+                              })
+                            }
+                            className="w-full min-h-[40px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          />
+                        </div>
+
+                        {/* Line Total */}
+                        <div className="flex items-center justify-between lg:justify-start gap-2">
+                          <span className="lg:hidden text-[10px] font-bold text-slate-500">
+                            المجموع:
+                          </span>
+                          <span className="text-sm font-black font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            {lineTotal.toFixed(2)} {currencySymbol}
+                          </span>
+                        </div>
+
+                        {/* Delete */}
+                        <div className="flex justify-end col-span-2 lg:col-span-1">
+                          <button
+                            type="button"
+                            onClick={() => removeLine(line.id)}
+                            className="min-w-[38px] min-h-[38px] rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors"
+                            title="حذف السطر"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Rule 1: Barcode exact match with different name -> keep saved name unless user opts in */}
+                      {isValid &&
+                        resolution?.mode === 'barcode_exact' &&
+                        resolution.nameDiffers &&
+                        resolvedProduct && (
+                          <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <div className="text-emerald-900 dark:text-emerald-200 font-bold">
+                              نفس الباركود مسجل باسم <span className="font-black">«{resolvedProduct.name}»</span> — لن يتغير الاسم الأصلي تلقائياً.
+                            </div>
+                            <label className="inline-flex items-center gap-1.5 font-black text-emerald-800 dark:text-emerald-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(line.confirmRenameExisting)}
+                                onChange={(e) =>
+                                  updateLine(line.id, {
+                                    confirmRenameExisting: e.target.checked
+                                  })
+                                }
+                                className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                              />
+                              <span>تحديث الاسم إلى «{line.productName}»</span>
+                            </label>
+                          </div>
+                        )}
+
+                      {/* Rule 2: Fuzzy match > 85% -> MUST ask "هل هذه نفس السلعة؟" before creating */}
+                      {isValid && resolution?.mode === 'fuzzy_suggestion' && needsFuzzyDecision && (
+                        <div className="rounded-xl bg-amber-100/80 dark:bg-amber-950/45 border border-amber-300 dark:border-amber-700/70 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 font-bold text-amber-900 dark:text-amber-200">
+                            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                            <span>
+                              هل هذه نفس السلعة؟{' '}
+                              <span className="font-black">«{resolution.product.name}»</span>{' '}
+                              ({resolution.similarity}% تشابه)
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLine(line.id, {
+                                  fuzzyDecision: 'same',
+                                  linkedProductId: resolution.product.id
+                                })
+                              }
+                              className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+                            >
+                              نعم، نفس السلعة
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLine(line.id, {
+                                  fuzzyDecision: 'create_new',
+                                  linkedProductId: undefined
+                                })
+                              }
+                              className="min-h-[36px] px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-black"
+                            >
+                              لا، أنشئ منتوجاً جديداً
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Allow changing previous fuzzy decision */}
+                      {isValid && resolution?.mode === 'fuzzy_suggestion' && !needsFuzzyDecision && (
+                        <div className="flex items-center gap-2 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                          <span>
+                            {line.fuzzyDecision === 'same'
+                              ? `تم ربطها بالسلعة الموجودة «${resolution.product.name}».`
+                              : 'سيُنشأ كمنتوج جديد بناءً على اختيارك.'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateLine(line.id, {
+                                fuzzyDecision: undefined,
+                                linkedProductId: undefined
+                              })
+                            }
+                            className="text-emerald-700 dark:text-emerald-400 underline font-black"
+                          >
+                            تغيير القرار
+                          </button>
+                        </div>
+                      )}
+
+                      {!isValid && diag?.validation.error && (
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-rose-700 dark:text-rose-300">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{diag.validation.error}</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {saveError && (
+            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-4 py-3 text-xs font-bold text-rose-800 dark:text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <span>{saveError}</span>
+            </div>
+          )}
+
+          {/* Bottom Save Bar */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setHasPreview(false)}
+              className="min-h-[46px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-black transition-colors"
+            >
+              رجوع للمصدر
+            </button>
+            <button
+              type="button"
+              disabled={
+                isSaving ||
+                invalidCount > 0 ||
+                pendingFuzzyCount > 0 ||
+                supplierMatchesDelivery ||
+                lines.length === 0
+              }
+              onClick={handleSaveAll}
+              className="flex-1 min-h-[48px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white text-sm font-black flex items-center justify-center gap-2 transition-colors"
+            >
+              {isSaving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>جاري الحفظ وإنشاء المورد والمنتوجات...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4" />
+                  <span>
+                    تأكيد وحفظ الفاتورة ({totalAmount.toFixed(2)} {currencySymbol})
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Normalized Imported Invoices Archive (Supplier -> Customer -> Invoice -> InvoiceLine) */}
+      {historyData.invoices.length > 0 && (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowHistory((prev) => !prev)}
+            className="w-full px-4 py-3 flex items-center justify-between text-start hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+          >
+            <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+              سجل الفواتير المستوردة ({historyData.invoices.length})
+            </span>
+            {showHistory ? (
+              <ChevronUp className="w-4 h-4 text-slate-500" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-500" />
+            )}
+          </button>
+
+          {showHistory && (
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800">
+              {historyData.invoices.slice(0, 20).map((inv) => {
+                const invLines = historyData.lines.filter((l) => l.invoiceId === inv.id);
+                const supName = supplierNameById.get(inv.supplierId) || 'مورد';
+                const custName = inv.customerId ? customerNameById.get(inv.customerId) : '';
+                return (
+                  <div key={inv.id} className="p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="font-black text-slate-900 dark:text-white">
+                        {supName} — <span className="font-mono text-slate-500">{inv.invoiceNumber}</span>
+                      </div>
+                      <div className="text-slate-500 dark:text-slate-400">
+                        {inv.date} · {invLines.length} منتوج
+                        {custName ? ` · الزبون: ${custName}` : ''}
+                        {inv.deliveryPerson ? ` · التوصيل: ${inv.deliveryPerson}` : ''}
+                      </div>
+                    </div>
+                    <div className="font-black font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
+                      {Number(inv.total || 0).toFixed(2)} {currencySymbol}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
