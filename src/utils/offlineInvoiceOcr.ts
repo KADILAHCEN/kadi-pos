@@ -889,7 +889,10 @@ async function getTesseractWorker(): Promise<Worker> {
 }
 
 const IGNORED_INVOICE_LINE_REGEX =
-  /(المجموع|الاجمالي|الإجمالي|الصافي|الباقي|الضريبة|تاريخ|فاتورة|توصيل|هاتف|شكراً|شكرا|توقيع|طابع|السجل|total|sous[\s-]*total|net\s*[aà]\s*payer|tva|ttc|\bht\b|remise|esp[eè]ces|monnaie|rendu|merci|client|fournisseur|produit|facture|ticket|caisse|adresse|marrakech|sefrou|hanout|el\s*kadi|hay\s*jdid|payer|signature|cachet|\btel\b|\bgsm\b|\bice\b|cnss|patente|\brc\b|\bdate\b)/i;
+  /(المجموع|الاجمالي|الإجمالي|الصافي|الباقي|الضريبة|تاريخ|فاتورة|توصيل|هاتف|رقم\s*الهاتف|شكراً|شكرا|توقيع|طابع|السجل|الزبون|الزبونة|المورد|الموردة|العميل|المشتري|البائع|الاسم|السيد|السيدة|الحاج|الحاجة|total|sous[\s-]*total|net\s*[aà]\s*payer|tva|ttc|\bht\b|remise|esp[eè]ces|monnaie|rendu|merci|client|customer|fournisseur|supplier|acheteur|vendeur|\bnom\b|mr\.|mme|mlle|ste\b|sarl|soci[eé]t[eé]|produit|facture|devis|ticket|caisse|adresse|marrakech|sefrou|hanout|el\s*kadi|hay\s*jdid|payer|signature|cachet|\btel\b|\bgsm\b|\bice\b|cnss|patente|\brc\b|\bdate\b|\bbon\b)/i;
+
+const LABELED_PARTY_LINE_REGEX =
+  /^(?:الزبون|الزبونة|المورد|الموردة|العميل|الاسم|السيد|السيدة|client|customer|fournisseur|supplier|nom)\s*[:\-–—]?\s*(.+)/i;
 
 export function detectUnitFromItemName(name: string): DetectedInvoiceUnit {
   const lower = name.toLowerCase();
@@ -946,6 +949,18 @@ export function parseTesseractInvoiceText(text: string): {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
+    // Explicitly route customer / supplier / person header lines to supplierHint (never items)
+    const labeledPartyMatch = line.match(LABELED_PARTY_LINE_REGEX);
+    if (labeledPartyMatch) {
+      const cleanedParty = labeledPartyMatch[1]
+        .replace(/(?:\+212|00212|0)[567]\d(?:[\s\-]?\d){7}/g, '')
+        .trim();
+      if (!supplierHint && cleanedParty.length >= 2) {
+        supplierHint = cleanedParty.slice(0, 60);
+      }
+      continue;
+    }
+
     // Extract ICE (15-digit Moroccan tax identifier)
     if (!supplierIce) {
       const iceMatch =
@@ -993,6 +1008,9 @@ export function parseTesseractInvoiceText(text: string): {
     if (!rawNums || rawNums.length === 0) continue;
 
     // Skip lines that look purely like phone numbers or dates or ICE/RC metadata
+    if (/(?:\+212|00212|0)[567]\d(?:[\s\-]?\d){7}/.test(line)) {
+      continue;
+    }
     if (extractIsoDateFromLine(line) && rawNums.length <= 3 && !/kg|l\b|pcs/i.test(line)) {
       continue;
     }

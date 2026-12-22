@@ -15,11 +15,18 @@ import {
 } from '../../utils/invoiceArchive';
 import { playSound } from '../../utils/audio';
 import {
+  detectPersonNameInItem,
+  findMatchingCatalogProduct,
+  isEmptyOrPlaceholderItemName
+} from '../../utils/invoiceImportParser';
+import { InvoiceImportModal } from './InvoiceImportModal';
+import {
   AlertCircle,
   Banknote,
   Calendar,
   Check,
   CheckCircle2,
+  ClipboardPaste,
   Clock,
   CreditCard,
   Minus,
@@ -48,6 +55,7 @@ interface DraftLine {
   costPrice: number;
   quantity: number;
   unitType: UnitType;
+  unitLabel?: string;
 }
 
 export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
@@ -58,8 +66,11 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
 }) => {
   const {
     products,
+    categories,
     customers,
+    supplierInvoices,
     addCustomer,
+    addProduct,
     createManualInvoice,
     currencySymbol,
     settings
@@ -94,6 +105,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
   const [taxRateInput, setTaxRateInput] = useState('20');
   const [note, setNote] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -124,7 +136,23 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     setTaxRateInput('20');
     setNote('');
     setErrorMsg(null);
+    setShowImportModal(false);
   }, [isOpen, initialDateYmd]);
+
+  const knownSupplierNames = useMemo(
+    () => Array.from(new Set(supplierInvoices.map((inv) => inv.supplierName).filter(Boolean))),
+    [supplierInvoices]
+  );
+
+  const knownCustomerNames = useMemo(
+    () => customers.map((c) => c.name).filter(Boolean),
+    [customers]
+  );
+
+  const catalogProductNames = useMemo(
+    () => products.map((p) => p.name).filter(Boolean),
+    [products]
+  );
 
   const filteredCustomers = useMemo(() => {
     const q = customerName.trim().toLowerCase();
@@ -249,6 +277,12 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
       return;
     }
 
+    if (isEmptyOrPlaceholderItemName(cleanName)) {
+      setErrorMsg('لا يمكن إضافة اسم عام مثل "سلعة جديدة" — أدخل اسم السلعة الحقيقي');
+      if (settings.enableSoundEffects) playSound('error');
+      return;
+    }
+
     const matched = products.find(
       (p) =>
         p.name.trim().toLowerCase() === cleanName.toLowerCase() ||
@@ -260,6 +294,20 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
           ? enteredPrice
           : matched.price;
       pushProductToLines(matched, validQty, finalPrice);
+      return;
+    }
+
+    const personCheck = detectPersonNameInItem(cleanName, {
+      partyName: customerName,
+      knownCustomerNames,
+      knownSupplierNames,
+      catalogProductNames
+    });
+    if (personCheck.isPerson) {
+      setErrorMsg(
+        `تنبيه: ${personCheck.reason || 'حقل السلعة يحتوي على اسم شخص'} — لا يمكن إضافته كسلعة.`
+      );
+      if (settings.enableSoundEffects) playSound('error');
       return;
     }
 
@@ -318,10 +366,59 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
       return;
     }
 
+    // Strict validation: block empty/placeholder names and person/customer/supplier names in item lines
+    for (const line of lines) {
+      if (isEmptyOrPlaceholderItemName(line.name)) {
+        setErrorMsg('يوجد سطر فارغ أو باسم "سلعة جديدة" — عدّله باسم السلعة الحقيقي أو احذفه قبل الحفظ.');
+        if (settings.enableSoundEffects) playSound('error');
+        return;
+      }
+      if (!line.productId) {
+        const personCheck = detectPersonNameInItem(line.name, {
+          partyName: cleanCust,
+          knownCustomerNames,
+          knownSupplierNames,
+          catalogProductNames
+        });
+        if (personCheck.isPerson) {
+          setErrorMsg(
+            `لا يمكن حفظ الفاتورة: ${personCheck.reason || 'حقل السلعة يحتوي على اسم شخص'} — عدّل اسم السلعة قبل الحفظ.`
+          );
+          if (settings.enableSoundEffects) playSound('error');
+          return;
+        }
+      }
+    }
+
     if (paymentStatus === 'partial' && (parsedPartialPaid <= 0 || parsedPartialPaid >= grandTotal)) {
       if (parsedPartialPaid <= 0) {
         setErrorMsg('في الدفع الجزئي يجب إدخال المبلغ المدفوع أكبر من 0 (أو اختر كريدي)');
         return;
+      }
+    }
+
+    // Auto-create non-existent catalog products with their exact clean names (never mixed with customer/supplier)
+    const defaultCategory = categories.find((c) => c.id !== 'cat-all') || categories[0];
+    const seenNewProductNames = new Set<string>();
+    for (const line of lines) {
+      const cleanItemName = line.name.trim();
+      const normKey = cleanItemName.toLowerCase();
+      if (seenNewProductNames.has(normKey)) continue;
+      const exists = Boolean(line.productId) || Boolean(findMatchingCatalogProduct(cleanItemName, products));
+      if (!exists && !isEmptyOrPlaceholderItemName(cleanItemName)) {
+        seenNewProductNames.add(normKey);
+        addProduct({
+          name: cleanItemName,
+          nameEn: cleanItemName,
+          sku: `INV-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 4).toUpperCase()}`,
+          barcode: '',
+          categoryId: defaultCategory?.id || 'cat-1',
+          price: Number(Math.max(0.01, line.price || 1).toFixed(2)),
+          costPrice: Number((line.costPrice || 0).toFixed(2)),
+          stock: Math.max(0, Number(line.quantity.toFixed(2))),
+          lowStockThreshold: 5,
+          unitType: line.unitType || 'piece'
+        });
       }
     }
 
@@ -342,7 +439,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
       paidAmount: parsedPartialPaid,
       customDate: customDateIso,
       items: lines.map((it) => ({
-        name: it.name,
+        name: it.name.trim(),
         price: it.price,
         quantity: it.quantity,
         unitType: it.unitType
@@ -368,7 +465,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
         className="w-full max-w-3xl max-h-[94dvh] bg-slate-900 text-slate-100 rounded-2xl border border-slate-800 shadow-sm flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-800 bg-slate-900/95 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800 bg-slate-900/95 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
               <Receipt className="w-5 h-5" />
@@ -382,14 +479,27 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition-colors shrink-0"
-            aria-label="إغلاق"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMsg(null);
+                setShowImportModal(true);
+              }}
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 transition-colors"
+            >
+              <ClipboardPaste className="w-4 h-4 shrink-0" />
+              <span>نسخ / استيراد الفاتورة</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition-colors shrink-0"
+              aria-label="إغلاق"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
@@ -769,7 +879,14 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                     className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-white truncate">{line.name}</div>
+                      <div className="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                        <span className="truncate">{line.name}</span>
+                        {line.unitLabel && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-bold text-slate-300 shrink-0">
+                            {line.unitLabel}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] font-mono text-slate-400 tabular-nums">
                         {line.price.toFixed(2)} {currencySymbol} × {line.quantity}
                       </div>
@@ -900,6 +1017,49 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
           </button>
         </div>
       </form>
+
+      <InvoiceImportModal
+        isOpen={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        products={products}
+        customers={customers}
+        knownSupplierNames={knownSupplierNames}
+        currencySymbol={currencySymbol}
+        enableSoundEffects={settings.enableSoundEffects}
+        onConfirmImport={(payload) => {
+          if (payload.partyName) {
+            const matchedCust = customers.find(
+              (c) => c.name.trim().toLowerCase() === payload.partyName.trim().toLowerCase()
+            );
+            setCustomerName(matchedCust ? matchedCust.name : payload.partyName);
+            setSelectedCustomerId(matchedCust?.id);
+            setSelectedCustomerPhone(payload.partyPhone || matchedCust?.phone);
+          } else if (payload.partyPhone) {
+            setSelectedCustomerPhone(payload.partyPhone);
+          }
+          if (payload.invoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(payload.invoiceDate)) {
+            setDateYmd(payload.invoiceDate);
+            setUseCustomDate(true);
+          }
+          setLines(
+            payload.items.map((it) => {
+              const matched = findMatchingCatalogProduct(it.name, products);
+              return {
+                id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                productId: matched?.id,
+                name: matched ? matched.name : it.name,
+                price: Number(it.unitPrice.toFixed(2)),
+                costPrice: matched ? Number((matched.costPrice || 0).toFixed(2)) : 0,
+                quantity: Number(it.quantity.toFixed(3)),
+                unitType: it.unitType,
+                unitLabel: it.unitLabel
+              };
+            })
+          );
+          setErrorMsg(null);
+          if (settings.enableSoundEffects) playSound('success');
+        }}
+      />
     </div>
   );
 };

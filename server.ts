@@ -1029,6 +1029,196 @@ ${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}`
     }
   });
 
+  app.post('/api/ai/parse-invoice', async (req, res) => {
+    const ai = createGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: 'خدمة الذكاء الاصطناعي غير مفعلة على السيرفر حالياً.',
+        code: 'MISSING_API_KEY'
+      });
+    }
+
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        rawText?: unknown;
+        fileBase64?: unknown;
+        mimeType?: unknown;
+        knownCustomerNames?: unknown[];
+        knownSupplierNames?: unknown[];
+      };
+
+      const rawText = typeof body.rawText === 'string' ? body.rawText.trim().slice(0, 24_000) : '';
+      const fileBase64 = typeof body.fileBase64 === 'string' ? body.fileBase64 : '';
+      const mimeType = typeof body.mimeType === 'string' ? body.mimeType : 'image/jpeg';
+
+      if (!rawText && !fileBase64) {
+        return res.status(400).json({ error: 'أدخل نص الفاتورة أو ارفع صورة / PDF أولاً.' });
+      }
+      if (fileBase64.length > 18_000_000) {
+        return res.status(413).json({ error: 'حجم الملف كبير جداً.' });
+      }
+
+      const knownCustomers = Array.isArray(body.knownCustomerNames)
+        ? body.knownCustomerNames.slice(0, 60).map((n) => String(n || '').trim()).filter(Boolean)
+        : [];
+      const knownSuppliers = Array.isArray(body.knownSupplierNames)
+        ? body.knownSupplierNames.slice(0, 60).map((n) => String(n || '').trim()).filter(Boolean)
+        : [];
+
+      const systemInstruction = `You are a strict invoice parser for a Moroccan shop POS (Kadi POS).
+Your #1 critical rule: NEVER put a person's name, customer name, or supplier name inside "items".
+- Put the customer OR supplier name (e.g., الزبون, المورد, السيد, الحاج, Client, Fournisseur, Nom, company/person name in the header) ONLY in "partyName".
+- Put phone numbers in "partyPhone".
+- Put invoice number in "invoiceNumber" and date (YYYY-MM-DD) in "invoiceDate".
+- Put grand total / TTC in "detectedTotal".
+- Put ONLY real purchased/sold products in "items".
+- For every item:
+  - "name": clean product name in its original Arabic/French wording (NO person/customer/supplier name, NO "سلعة جديدة" placeholder, NO numbers/prices mixed into the name unless part of the brand size like "1L" or "5kg").
+  - "quantity": positive number (default 1).
+  - "unit": strictly one of "pcs", "bag", "box", "kg", "liter", "gram" (map كيس/خنشة/sac -> "bag", كرتون/صندوق/carton/caisse -> "box", قطعة/حبة/pcs -> "pcs", كغ/كيلو/kg -> "kg", لتر/L -> "liter", غ/g -> "gram").
+  - "unitPrice": numeric unit price (> 0 if available). If only line total and quantity are given, compute unitPrice = total / quantity.
+  - "total": quantity * unitPrice.
+- Skip header lines, summary/footer lines (TOTAL, TTC, HT, TVA, REMISE, المجموع, الصافي, الباقي), and empty/unreadable placeholder rows.
+- Support Arabic, French, Darija, and mixed text, handwritten images, receipts, and PDFs.
+${knownCustomers.length ? `Known customers (NEVER place in items): ${knownCustomers.join(' | ')}` : ''}
+${knownSuppliers.length ? `Known suppliers (NEVER place in items): ${knownSuppliers.join(' | ')}` : ''}`;
+
+      const inputBlocks: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; mime_type: string; data: string }
+        | { type: 'document'; mime_type: string; data: string }
+      > = [];
+
+      if (fileBase64) {
+        const cleanBase64 = fileBase64.replace(/^data:[^;]+;base64,/, '');
+        if (mimeType === 'application/pdf') {
+          inputBlocks.push({
+            type: 'document',
+            mime_type: 'application/pdf',
+            data: cleanBase64
+          });
+        } else {
+          inputBlocks.push({
+            type: 'image',
+            mime_type: mimeType.startsWith('image/') ? mimeType : 'image/jpeg',
+            data: cleanBase64
+          });
+        }
+      }
+
+      inputBlocks.push({
+        type: 'text',
+        text: rawText
+          ? `Parse this invoice strictly separating partyName (customer/supplier) from product items:\n\n${rawText}`
+          : 'Parse this invoice file strictly separating partyName (customer/supplier) from product items.'
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction: systemInstruction,
+        input: inputBlocks,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              partyName: { type: 'string' },
+              partyPhone: { type: 'string' },
+              invoiceNumber: { type: 'string' },
+              invoiceDate: { type: 'string' },
+              detectedTotal: { type: 'number' },
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string' },
+                    quantity: { type: 'number' },
+                    unit: { type: 'string', description: 'One of: pcs, bag, box, kg, liter, gram' },
+                    unitPrice: { type: 'number' },
+                    total: { type: 'number' }
+                  },
+                  required: ['name', 'quantity', 'unit', 'unitPrice']
+                }
+              }
+            },
+            required: ['partyName', 'items']
+          }
+        }
+      });
+
+      const rawJson = interaction.output_text?.trim() || '{}';
+      const parsed = safeParseGeminiJson<{
+        partyName?: unknown;
+        partyPhone?: unknown;
+        invoiceNumber?: unknown;
+        invoiceDate?: unknown;
+        detectedTotal?: unknown;
+        items?: Array<{
+          name?: unknown;
+          quantity?: unknown;
+          unit?: unknown;
+          unitPrice?: unknown;
+          total?: unknown;
+        }>;
+      }>(rawJson, { partyName: '', items: [] });
+
+      const cleanItems = (Array.isArray(parsed.items) ? parsed.items : [])
+        .map((it) => {
+          const name = String(it?.name || '').trim();
+          const qtyRaw = Number(it?.quantity);
+          const quantity = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Number(qtyRaw.toFixed(3)) : 1;
+          let unitPrice = Number(it?.unitPrice);
+          const totalRaw = Number(it?.total);
+          unitPrice = Number.isFinite(unitPrice) && unitPrice >= 0 ? unitPrice : 0;
+          if (unitPrice === 0 && Number.isFinite(totalRaw) && totalRaw > 0 && quantity > 0) {
+            unitPrice = totalRaw / quantity;
+          }
+          const rawUnit = String(it?.unit || 'pcs').toLowerCase().trim();
+          const unit =
+            rawUnit === 'bag' || rawUnit === 'كيس' || rawUnit === 'sac'
+              ? 'bag'
+              : rawUnit === 'box' || rawUnit === 'carton' || rawUnit === 'كرتون'
+              ? 'box'
+              : rawUnit === 'kg' || rawUnit === 'كغ' || rawUnit === 'كيلو'
+              ? 'kg'
+              : rawUnit === 'liter' || rawUnit === 'l' || rawUnit === 'لتر'
+              ? 'liter'
+              : rawUnit === 'gram' || rawUnit === 'g' || rawUnit === 'غرام'
+              ? 'gram'
+              : 'pcs';
+          return {
+            name,
+            quantity,
+            unit,
+            unitPrice: Number(unitPrice.toFixed(2)),
+            total: Number((quantity * unitPrice).toFixed(2))
+          };
+        })
+        .filter((it) => it.name.length >= 2);
+
+      const detectedTotalNum = Number(parsed.detectedTotal);
+      return res.json({
+        partyName: String(parsed.partyName || '').trim(),
+        partyPhone: String(parsed.partyPhone || '').trim() || undefined,
+        invoiceNumber: String(parsed.invoiceNumber || '').trim() || undefined,
+        invoiceDate: String(parsed.invoiceDate || '').trim() || undefined,
+        detectedTotal:
+          Number.isFinite(detectedTotalNum) && detectedTotalNum > 0
+            ? Number(detectedTotalNum.toFixed(2))
+            : undefined,
+        items: cleanItems
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to parse invoice';
+      console.error('Gemini parse invoice error:', error);
+      return res.status(500).json({ error: message });
+    }
+  });
+
   app.use('/api', (_req, res) => {
     return res.status(404).json({ error: 'API route not found' });
   });

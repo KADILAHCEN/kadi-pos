@@ -7,6 +7,10 @@ import {
   DetectedInvoiceUnit,
   detectUnitFromItemName
 } from '../../utils/offlineInvoiceOcr';
+import {
+  detectPersonNameInItem,
+  isEmptyOrPlaceholderItemName
+} from '../../utils/invoiceImportParser';
 import { playSound } from '../../utils/audio';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import {
@@ -284,21 +288,35 @@ export const InvoiceOcrView: React.FC = () => {
         setInvoiceDate(parsed.invoiceDate);
       }
 
-      const mapped: OcrDraftItem[] = parsed.items.map((it, idx) => {
-        const matched = matchProductByName(it.name, products);
-        return {
-          id: `ocr-${Date.now()}-${idx}`,
-          name: matched ? matched.name : it.name,
-          quantity: Math.max(0.01, Number(it.quantity) || 1),
-          buyPrice: Number(Math.max(0, it.unitCost).toFixed(2)),
-          sellPrice: matched ? String(matched.price) : '',
-          unitType:
-            matched?.unitType && (matched.unitType === 'kg' || matched.unitType === 'liter' || matched.unitType === 'gram')
-              ? matched.unitType
-              : it.unitType || detectUnitFromItemName(it.name),
-          matchedProductId: matched?.id || ''
-        };
-      });
+      const resolvedSupplier = (supplierHint || supplierName || '').trim();
+      const catalogProductNames = products.map((p) => p.name);
+      const knownSupplierNames = supplierInvoices.map((inv) => inv.supplierName).filter(Boolean);
+
+      const mapped: OcrDraftItem[] = parsed.items
+        .filter((it) => {
+          if (isEmptyOrPlaceholderItemName(it.name)) return false;
+          const personCheck = detectPersonNameInItem(it.name, {
+            partyName: resolvedSupplier,
+            knownSupplierNames,
+            catalogProductNames
+          });
+          return !personCheck.isPerson;
+        })
+        .map((it, idx) => {
+          const matched = matchProductByName(it.name, products);
+          return {
+            id: `ocr-${Date.now()}-${idx}`,
+            name: matched ? matched.name : it.name,
+            quantity: Math.max(0.01, Number(it.quantity) || 1),
+            buyPrice: Number(Math.max(0, it.unitCost).toFixed(2)),
+            sellPrice: matched ? String(matched.price) : '',
+            unitType:
+              matched?.unitType && (matched.unitType === 'kg' || matched.unitType === 'liter' || matched.unitType === 'gram')
+                ? matched.unitType
+                : it.unitType || detectUnitFromItemName(it.name),
+            matchedProductId: matched?.id || ''
+          };
+        });
 
       setParsedItems(mapped);
       if (mapped.length === 0) {
@@ -320,7 +338,7 @@ export const InvoiceOcrView: React.FC = () => {
         if (settings.enableSoundEffects) playSound('success');
       }
     },
-    [isAr, isFr, products, settings.enableSoundEffects, supplierName]
+    [isAr, isFr, products, settings.enableSoundEffects, supplierInvoices, supplierName]
   );
 
   const runOcrOnImageDataUrl = useCallback(
@@ -593,19 +611,40 @@ export const InvoiceOcrView: React.FC = () => {
     setSuccessMessage(null);
 
     const validRows = parsedItems.filter(
-      (it) => (it.name.trim().length > 0 || it.matchedProductId) && Number(it.quantity) > 0
+      (it) =>
+        (!isEmptyOrPlaceholderItemName(it.name) || Boolean(it.matchedProductId)) &&
+        Number(it.quantity) > 0
     );
 
     if (validRows.length === 0) {
       setErrorMessage(
         isAr
-          ? 'ما كاين حتى سلعة جاهزة للإدخال — قرا الفاتورة ولا زيد سطر يدوياً.'
+          ? 'ما كاين حتى سلعة صالحة للإدخال — قرا الفاتورة ولا زيد سطر باسم السلعة الصحيح.'
           : 'No valid items to import — read an invoice or add a row first.'
       );
       return;
     }
 
     const cleanSupplier = supplierName.trim() || 'Marrakech';
+    const catalogProductNames = products.map((p) => p.name);
+    const knownSupplierNames = supplierInvoices.map((inv) => inv.supplierName).filter(Boolean);
+    for (const row of validRows) {
+      if (row.matchedProductId) continue;
+      const check = detectPersonNameInItem(row.name, {
+        partyName: cleanSupplier,
+        knownSupplierNames,
+        catalogProductNames
+      });
+      if (check.isPerson) {
+        setErrorMessage(
+          isAr
+            ? `تنبيه: ${check.reason || 'حقل السلعة فيه اسم شخص'} — عدّلو قبل الحفظ.`
+            : `Warning: "${row.name}" looks like a person/supplier name. Fix it before saving.`
+        );
+        return;
+      }
+    }
+
     const cleanIce = supplierIce.trim();
     const cleanRc = supplierRc.trim();
     const cleanDate = invoiceDate.trim() || getLocalTodayYMD();
@@ -698,7 +737,8 @@ export const InvoiceOcrView: React.FC = () => {
               : resolvedUnit
         });
       } else {
-        const cleanName = row.name.trim() || `${isAr ? 'سلعة جديدة' : 'New Item'} #${idx + 1}`;
+        const cleanName = row.name.trim();
+        if (isEmptyOrPlaceholderItemName(cleanName)) return;
         addProduct({
           name: cleanName,
           nameEn: cleanName,

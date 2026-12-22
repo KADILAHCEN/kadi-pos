@@ -3453,12 +3453,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const validItems = params.items
       .map((it) => ({
-        name: it.name.trim() || 'سلعة',
+        name: String(it.name || '').trim(),
         price: Math.max(0, Number(Number(it.price || 0).toFixed(2))),
         quantity: Math.max(0.01, Number(Number(it.quantity || 1).toFixed(3))),
         unitType: it.unitType
       }))
-      .filter((it) => it.price >= 0 && it.quantity > 0);
+      .filter((it) => it.name.length >= 2 && it.price >= 0 && it.quantity > 0);
 
     // Match existing catalog products when exact name exists (for cost/stock tracking) without polluting catalog
     let workingProducts = [...products];
