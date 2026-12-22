@@ -193,7 +193,7 @@ export const CustomerDisplayView: React.FC<CustomerDisplayViewProps> = ({
           </div>
 
           <span className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 text-[11px] font-black">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
             <span>{isAr ? 'متصل مباشر' : 'LIVE SYNC'}</span>
           </span>
 
@@ -229,7 +229,7 @@ export const CustomerDisplayView: React.FC<CustomerDisplayViewProps> = ({
       {isRecentlyCompleted && completedOrder ? (
         /* Checkout Thank You State */
         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-          <div className="w-24 h-24 rounded-full bg-emerald-500/20 border-2 border-emerald-500 flex items-center justify-center mb-6 animate-bounce">
+          <div className="w-24 h-24 rounded-full bg-emerald-500/20 border-2 border-emerald-500 flex items-center justify-center mb-6">
             <CheckCircle2 className="w-12 h-12 text-emerald-500" />
           </div>
           <h2 className="text-3xl sm:text-5xl font-black text-emerald-500 mb-3">
@@ -460,7 +460,7 @@ export const CustomerDisplayView: React.FC<CustomerDisplayViewProps> = ({
               </div>
 
               {/* Giant Amount To Pay Card */}
-              <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-emerald-600 to-emerald-800 text-white shadow-xl text-center space-y-2">
+              <div className="p-6 sm:p-8 rounded-2xl bg-emerald-700 text-white shadow-md text-center space-y-2">
                 <div className="text-xs sm:text-sm font-black uppercase tracking-wider text-emerald-100">
                   {isAr ? 'إجمالي المبلغ المطلوب دفعه' : 'TOTAL AMOUNT DUE'}
                 </div>

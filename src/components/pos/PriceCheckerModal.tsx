@@ -404,10 +404,10 @@ export const PriceCheckerModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-2 sm:p-4"
       dir={isAr ? 'rtl' : 'ltr'}
     >
-      <div className="w-full max-w-xl max-h-[94vh] rounded-3xl bg-slate-950 border border-slate-800 text-white shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-xl max-h-[94vh] rounded-2xl bg-slate-950 border border-slate-800 text-white shadow-lg flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0 bg-slate-900/90">
           <div className="flex items-center gap-2.5">
@@ -486,7 +486,7 @@ export const PriceCheckerModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => imageInputRef.current?.click()}
-                className="px-2.5 py-1.5 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-white flex items-center gap-1.5 backdrop-blur-xs"
+                className="px-2.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-white flex items-center gap-1.5"
               >
                 <ImagePlus className="w-3.5 h-3.5 text-amber-400" />
                 <span>{isAr ? 'من صورة' : 'Photo'}</span>
@@ -496,7 +496,7 @@ export const PriceCheckerModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleTriggerFocus()}
-                  className="px-2.5 py-1.5 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-emerald-300 flex items-center gap-1 backdrop-blur-xs"
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-emerald-300 flex items-center gap-1"
                   title={isAr ? 'تركيز سريع' : 'Focus'}
                 >
                   <Focus className="w-3.5 h-3.5" />
@@ -506,10 +506,10 @@ export const PriceCheckerModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleToggleTorch()}
-                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 backdrop-blur-xs ${
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 ${
                       torchOn
                         ? 'bg-amber-400 text-slate-950'
-                        : 'bg-slate-900/85 text-white border border-slate-700'
+                        : 'bg-slate-900/90 text-white border border-slate-700'
                     }`}
                   >
                     <Flashlight className="w-3.5 h-3.5" />
@@ -520,7 +520,7 @@ export const PriceCheckerModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setCameraRetryNonce((n) => n + 1)}
-                  className="px-2.5 py-1.5 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-white flex items-center gap-1 backdrop-blur-xs"
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-white flex items-center gap-1"
                   title={isAr ? 'إعادة تشغيل الكاميرا' : 'Restart camera'}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -532,7 +532,7 @@ export const PriceCheckerModal: React.FC = () => {
             {cameraActive && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute bottom-2.5 start-2.5 inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 border border-slate-700/80 backdrop-blur-xs"
+                className="absolute bottom-2.5 start-2.5 inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950/90 border border-slate-700/80"
               >
                 <span className="px-1.5 text-[10px] font-bold text-slate-300 flex items-center gap-1 whitespace-nowrap">
                   <ZoomIn className="w-3 h-3 text-amber-400" />

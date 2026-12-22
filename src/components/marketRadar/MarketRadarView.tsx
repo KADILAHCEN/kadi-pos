@@ -781,7 +781,7 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
 
           {/* ONLY 3 BIG CARDS */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6">
-            {/* 1. 👁️ شحال دخل */}
+            {/* 1. شحال دخل */}
             <button
               type="button"
               onClick={() => setSubView('eye_visits')}
@@ -789,10 +789,10 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
             >
               <div className="flex items-center justify-between gap-3">
                 <span className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
-                  <span aria-hidden="true">👁️</span>
+                  <Eye className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span>{isAr ? 'شحال دخل' : 'Visitors'}</span>
                 </span>
-                <Eye className="w-5 h-5 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white transition-colors shrink-0" />
+                <ArrowLeft className="w-4 h-4 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white transition-colors shrink-0" />
               </div>
 
               <div>
@@ -812,7 +812,7 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
               </div>
             </button>
 
-            {/* 2. 🛒 السلة المتروكة */}
+            {/* 2. السلة المتروكة */}
             <button
               type="button"
               onClick={() => setSubView('eye_carts')}
@@ -820,10 +820,10 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
             >
               <div className="flex items-center justify-between gap-3">
                 <span className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
-                  <span aria-hidden="true">🛒</span>
+                  <ShoppingCart className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
                   <span>{isAr ? 'السلة المتروكة' : 'Abandoned Carts'}</span>
                 </span>
-                <ShoppingCart className="w-5 h-5 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white transition-colors shrink-0" />
+                <ArrowLeft className="w-4 h-4 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white transition-colors shrink-0" />
               </div>
 
               <div>
@@ -841,7 +841,7 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
               </div>
             </button>
 
-            {/* 3. 🔍 شنو قلبو عليه */}
+            {/* 3. شنو قلبو عليه */}
             <button
               type="button"
               onClick={() => setSubView('eye_searches')}
@@ -849,10 +849,10 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
             >
               <div className="flex items-center justify-between gap-3">
                 <span className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
-                  <span aria-hidden="true">🔍</span>
+                  <Search className="w-5 h-5 text-slate-700 dark:text-slate-300 shrink-0" />
                   <span>{isAr ? 'شنو قلبو عليه' : 'Top Searches'}</span>
                 </span>
-                <Search className="w-5 h-5 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white transition-colors shrink-0" />
+                <ArrowLeft className="w-4 h-4 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white transition-colors shrink-0" />
               </div>
 
               <div>
@@ -891,7 +891,7 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
               className="px-7 py-3.5 rounded-xl bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-sm sm:text-base font-black inline-flex items-center gap-2.5 transition-colors whitespace-nowrap"
             >
               <span>{isAr ? 'شوف الرادار' : 'View Market Radar'}</span>
-              <span aria-hidden="true">➡️</span>
+              <ArrowLeft className="w-4 h-4 shrink-0" />
             </button>
           </div>
         </div>
@@ -915,8 +915,9 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
               <ArrowRight className="w-4 h-4 shrink-0" />
               <span>{isAr ? 'الرجوع إلى عين الموقع' : 'Back to Website Eye'}</span>
             </button>
-            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-              {isAr ? '👁️ تفاصيل الزوار (شحال دخل)' : 'Visitor Details'}
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <Eye className="w-5 h-5 text-emerald-600 shrink-0" />
+              <span>{isAr ? 'تفاصيل الزوار (شحال دخل)' : 'Visitor Details'}</span>
             </h1>
           </div>
 
@@ -1052,8 +1053,9 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
               <ArrowRight className="w-4 h-4 shrink-0" />
               <span>{isAr ? 'الرجوع إلى عين الموقع' : 'Back to Website Eye'}</span>
             </button>
-            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-              {isAr ? '🛒 تفاصيل السلة المتروكة' : 'Abandoned Carts Details'}
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <ShoppingCart className="w-5 h-5 text-amber-600 shrink-0" />
+              <span>{isAr ? 'تفاصيل السلة المتروكة' : 'Abandoned Carts Details'}</span>
             </h1>
           </div>
 
@@ -1136,8 +1138,9 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
               <ArrowRight className="w-4 h-4 shrink-0" />
               <span>{isAr ? 'الرجوع إلى عين الموقع' : 'Back to Website Eye'}</span>
             </button>
-            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-              {isAr ? '🔍 شنو قلبو عليه — القائمة كاملة' : 'All Website Searches'}
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <Search className="w-5 h-5 text-slate-600 dark:text-slate-300 shrink-0" />
+              <span>{isAr ? 'شنو قلبو عليه — القائمة كاملة' : 'All Website Searches'}</span>
             </h1>
           </div>
 
@@ -1707,10 +1710,10 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
 
       {/* Quick Stock-Add Modal from Radar */}
       {quickStockTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveQuickProduct}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-sm"
           >
             <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>

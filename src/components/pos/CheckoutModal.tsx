@@ -247,8 +247,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
     .slice(0, 5);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="relative w-full max-w-lg max-h-[92vh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 animate-in fade-in duration-150">
+      <div className="relative w-full max-w-lg max-h-[92vh] bg-white dark:bg-slate-900 rounded-2xl shadow-lg border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 shrink-0">
           <div>
@@ -944,10 +944,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
               (method === 'cash' && amountTendered < payableTotal) ||
               (method === 'credit' && !selectedCustomer)
             }
-            className={`w-full py-4 px-4 rounded-2xl font-extrabold text-base text-white active:scale-[0.99] disabled:opacity-50 disabled:pointer-events-none transition-all flex items-center justify-center gap-2 shadow-xl ${
+            className={`w-full py-4 px-4 rounded-2xl font-extrabold text-base text-white active:scale-[0.99] disabled:opacity-50 disabled:pointer-events-none transition-all flex items-center justify-center gap-2 shadow-sm ${
               method === 'credit'
-                ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/20'
-                : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
+                ? 'bg-amber-600 hover:bg-amber-700'
+                : 'bg-emerald-600 hover:bg-emerald-700'
             }`}
           >
             {method === 'credit' ? (
@@ -978,7 +978,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
       {/* Add New Customer Popup Modal (Name + Phone only) */}
       {showAddCustomer && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/60"
           onClick={() => setShowAddCustomer(false)}
         >
           <form
@@ -1006,7 +1006,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onSuccess
               setShowAddCustomer(false);
               setShowCustomerPicker(false);
             }}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-emerald-200 dark:border-emerald-800 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-lg border border-emerald-200 dark:border-emerald-800 space-y-4 animate-in fade-in zoom-in-95 duration-150"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-black text-base text-slate-900 dark:text-white">

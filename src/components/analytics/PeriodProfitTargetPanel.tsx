@@ -537,18 +537,18 @@ export const PeriodProfitTargetPanel: React.FC<PeriodProfitTargetPanelProps> = (
           </div>
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-800/60">
-          <div className="text-[10px] font-bold text-indigo-800 dark:text-indigo-300">
+        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+          <div className="text-[10px] font-bold text-slate-700 dark:text-slate-300">
             {periodTab === 'daily'
               ? isAr ? '− 4. الاشتراكات (الشهر ÷ 30)' : '− 4. Subs (/30)'
               : periodTab === 'monthly'
               ? isAr ? '− 4. الاشتراكات (CPU+AMO+CNSS)' : '− 4. Subscriptions'
               : isAr ? '− 4. الاشتراكات (× 12)' : '− 4. Subs (x12)'}
           </div>
-          <div className="text-base sm:text-lg font-black text-indigo-700 dark:text-indigo-300 font-mono tabular-nums mt-1">
+          <div className="text-base sm:text-lg font-black text-slate-900 dark:text-white font-mono tabular-nums mt-1">
             −{formatMoney(activeData.subscriptions)} <span className="text-[11px] font-bold">{currencySymbol}</span>
           </div>
-          <div className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5">
+          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
             CPU + AMO + CNSS
           </div>
         </div>
@@ -922,7 +922,7 @@ export const PeriodProfitTargetPanel: React.FC<PeriodProfitTargetPanelProps> = (
                       if (!active || !payload || !payload.length) return null;
                       const d = payload[0].payload;
                       return (
-                        <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 font-mono border border-slate-700">
+                        <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 font-mono border border-slate-700">
                           <div className="font-bold text-slate-200 font-sans mb-1">
                             {d.label} {yearPrefix}
                           </div>

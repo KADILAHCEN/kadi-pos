@@ -254,7 +254,7 @@ const BellAlertsPopover: React.FC<BellAlertsPopoverProps> = ({
         className="fixed inset-0 z-40"
         onClick={onClose}
       />
-      <div className="fixed sm:absolute top-12 sm:top-full end-2 sm:end-0 sm:mt-1.5 z-50 w-[min(94vw,380px)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in">
+      <div className="fixed sm:absolute top-12 sm:top-full end-2 sm:end-0 sm:mt-1.5 z-50 w-[min(94vw,380px)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg overflow-hidden animate-in fade-in">
         {/* Popover Header */}
         <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-black text-slate-900 dark:text-white">
@@ -295,18 +295,19 @@ const BellAlertsPopover: React.FC<BellAlertsPopoverProps> = ({
                 {totalAlertsCount === 0 && !isSirenActive && (
                   <div className="p-6 text-center text-slate-500 dark:text-slate-400 font-bold">
                     {isAr
-                      ? '✅ لا توجد تنبيهات حالياً — كل شيء على ما يرام'
+                      ? 'لا توجد تنبيهات حالياً — كل شيء على ما يرام'
                       : isFr
-                      ? '✅ Aucune alerte pour le moment'
-                      : '✅ No alerts right now'}
+                      ? 'Aucune alerte pour le moment'
+                      : 'No alerts right now'}
                   </div>
                 )}
 
                 {/* 1. Siren & Anti-Theft Alerts */}
                 {isSirenActive && (
                   <div className="p-3 bg-rose-50 dark:bg-rose-950/50 flex items-center justify-between gap-2">
-                    <span className="font-black text-rose-700 dark:text-rose-300">
-                      {isAr ? '🚨 صافرة إنذار السرقة مفعّلة!' : '🚨 Anti-theft siren active!'}
+                    <span className="font-bold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                      <ShieldAlert className="w-4 h-4 shrink-0" />
+                      <span>{isAr ? 'صافرة إنذار السرقة مفعّلة!' : 'Anti-theft siren active!'}</span>
                     </span>
                     <button
                       type="button"

@@ -52,7 +52,7 @@ export const initialUsers: AppUser[] = [
     name: 'الحاج رشيد (المدير)',
     role: 'manager',
     pin: '1234',
-    avatar: '👨‍💼',
+    avatar: 'M',
     active: true,
     createdAt: '2026-01-01'
   },
@@ -61,7 +61,7 @@ export const initialUsers: AppUser[] = [
     name: 'أمين التازي (كاشير)',
     role: 'cashier',
     pin: '0000',
-    avatar: '🧑‍💻',
+    avatar: 'C',
     active: true,
     createdAt: '2026-01-15'
   }

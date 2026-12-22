@@ -104,7 +104,7 @@ export const AlertsView: React.FC = () => {
     if (!cleanName) {
       setQuickFeedback({
         type: 'err',
-        text: isAr ? '⚠️ كتب سميت المنتوج أولا' : 'Please enter product name first'
+        text: isAr ? 'كتب سميت المنتوج أولا' : 'Please enter product name first'
       });
       return;
     }
@@ -149,14 +149,14 @@ export const AlertsView: React.FC = () => {
       setQuickFeedback({
         type: 'warn',
         text: isAr
-          ? `⚠️ تسجل "${cleanName}" بالرغم من الخسارة/بلا ربح — تم تسجيل تنبيه الأثمنة!`
+          ? `تسجل "${cleanName}" بالرغم من الخسارة/بلا ربح — تم تسجيل تنبيه الأثمنة`
           : `Saved "${cleanName}" with price alert recorded.`
       });
     } else {
       setQuickFeedback({
         type: 'ok',
         text: isAr
-          ? `✅ تسجل "${cleanName}" بنجاح (الشراء: ${finalCost} / البيع: ${finalSell} ${currencySymbol})`
+          ? `تسجل "${cleanName}" بنجاح (الشراء: ${finalCost} / البيع: ${finalSell} ${currencySymbol})`
           : `Saved "${cleanName}" successfully.`
       });
     }
@@ -174,7 +174,7 @@ export const AlertsView: React.FC = () => {
     markPriceAlertFixed(issue.product.id);
     setOldStockFixedNotice(
       isAr
-        ? `✅ تم تصحيح "${issue.product.name}" (البيع: ${issue.suggestedPrice} ${currencySymbol})`
+        ? `تم تصحيح "${issue.product.name}" (البيع: ${issue.suggestedPrice} ${currencySymbol})`
         : `Fixed "${issue.product.name}"`
     );
   };
@@ -192,7 +192,7 @@ export const AlertsView: React.FC = () => {
     }
     setOldStockFixedNotice(
       isAr
-        ? `🛠️ تم تصحيح ${fixedCount} منتوج في المخزون القديم كامل بوحدو بنجاح!`
+        ? `تم تصحيح ${fixedCount} منتوج في المخزون القديم كامل بوحدو بنجاح`
         : `Auto-fixed ${fixedCount} old inventory items successfully!`
     );
   };
@@ -242,8 +242,8 @@ export const AlertsView: React.FC = () => {
   const buildSupplierReorderText = (): string => {
     const targetList = filteredLowStock.length > 0 ? filteredLowStock : lowStockProducts;
     const header = isAr
-      ? `📦 لائحة التقدية والنواقص (${targetList.length} سلع):`
-      : `📦 Supplier Reorder List (${targetList.length} items):`;
+      ? `لائحة التقدية والنواقص (${targetList.length} سلع):`
+      : `Supplier Reorder List (${targetList.length} items):`;
     const lines = targetList.map((p, idx) => {
       const targetThreshold = Math.max(10, p.lowStockThreshold || 10);
       const suggestedOrder = Math.max(5, Math.ceil(targetThreshold * 2 - p.stock));
@@ -306,7 +306,7 @@ export const AlertsView: React.FC = () => {
       id: 'cpu',
       label: isAr ? 'ضرائبي CPU' : 'CPU Tax',
       count: cpuAlerts.length,
-      accent: 'bg-indigo-600 text-white'
+      accent: 'bg-slate-800 text-white'
     },
     {
       id: 'zakat',
@@ -367,7 +367,7 @@ export const AlertsView: React.FC = () => {
                 className="min-h-[44px] px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors shadow-2xs whitespace-nowrap"
               >
                 <BellRing className="w-4 h-4" />
-                <span>{isAr ? '🔔 فعل الإشعارات خارج التطبيق' : 'Enable Push Alerts'}</span>
+                <span>{isAr ? 'فعل الإشعارات خارج التطبيق' : 'Enable Push Alerts'}</span>
               </button>
             ) : (
               <button
@@ -376,7 +376,7 @@ export const AlertsView: React.FC = () => {
                 className="min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-xs font-extrabold flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <BellRing className="w-4 h-4" />
-                <span>{isAr ? 'الإشعارات مفعلة ✅ (تجربة)' : 'Push Active (Test)'}</span>
+                <span>{isAr ? 'الإشعارات مفعلة (تجربة)' : 'Push Active (Test)'}</span>
               </button>
             )
           )}
@@ -412,7 +412,7 @@ export const AlertsView: React.FC = () => {
                 ? `${oldStockIssues.length} في المخزون`
                 : `${oldStockIssues.length} in stock`
               : isAr
-              ? 'ما كيمنعش ✓'
+              ? 'ما كيمنعش'
               : 'Price watch'}
           </div>
         </button>
@@ -460,11 +460,11 @@ export const AlertsView: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveFilter('cpu')}
-          className="text-start p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-400 transition-colors"
+          className="text-start p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-400 transition-colors"
         >
           <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
             <span>{isAr ? 'أقساط CPU' : 'CPU Tax Due'}</span>
-            <Landmark className="w-4 h-4 text-indigo-500" />
+            <Landmark className="w-4 h-4 text-slate-600 dark:text-slate-300" />
           </div>
           <div className="mt-1.5 text-xl font-black text-slate-900 dark:text-white tabular-nums">
             {cpuAlerts.length}
@@ -495,7 +495,7 @@ export const AlertsView: React.FC = () => {
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
             {zakatSummary.hasReachedNisab
               ? isAr
-                ? 'بلغ النصاب ✓'
+                ? 'بلغ النصاب'
                 : 'Nisab reached'
               : `${zakatSummary.nisabProgressPct}%`}
           </div>
@@ -587,7 +587,7 @@ export const AlertsView: React.FC = () => {
                   <Wrench className="w-3.5 h-3.5" />
                   <span>
                     {isAr
-                      ? `🛠️ صحح المخزون القديم كامل بوحدو (${oldStockIssues.length})`
+                      ? `صحح المخزون القديم كامل بوحدو (${oldStockIssues.length})`
                       : `Auto-fix All (${oldStockIssues.length})`}
                   </span>
                 </button>
@@ -603,7 +603,7 @@ export const AlertsView: React.FC = () => {
                 <div className="font-black text-slate-900 dark:text-white flex items-center gap-1.5">
                   <Plus className="w-4 h-4 text-emerald-600" />
                   <span>
-                    {isAr ? '➕ إضافة منتوج سريع وفحص الثمن' : 'Quick Add Product & Price Check'}
+                    {isAr ? 'إضافة منتوج سريع وفحص الثمن' : 'Quick Add Product & Price Check'}
                   </span>
                 </div>
 
@@ -677,7 +677,7 @@ export const AlertsView: React.FC = () => {
                   type="submit"
                   className="w-full sm:w-auto min-h-[42px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs transition-colors shadow-2xs"
                 >
-                  {isAr ? '✅ سجل المنتوج (ما كيمنعش)' : '✅ Save Product'}
+                  {isAr ? 'سجل المنتوج (ما كيمنعش)' : 'Save Product'}
                 </button>
               </form>
 
@@ -688,8 +688,8 @@ export const AlertsView: React.FC = () => {
                   <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
                     <span className="font-black text-slate-900 dark:text-white">
                       {isAr
-                        ? `📦 المخزون القديم (${oldStockIssues.length} مشكل)`
-                        : `📦 Old Stock Audit (${oldStockIssues.length})`}
+                        ? `المخزون القديم (${oldStockIssues.length} مشكل)`
+                        : `Old Stock Audit (${oldStockIssues.length})`}
                     </span>
                     {oldStockIssues.length > 0 && (
                       <button
@@ -750,8 +750,8 @@ export const AlertsView: React.FC = () => {
                   <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
                     <span className="font-black text-slate-900 dark:text-white">
                       {isAr
-                        ? `📋 سجل التنبيهات (${priceAlertLogs.length})`
-                        : `📋 Price Alert Log (${priceAlertLogs.length})`}
+                        ? `سجل التنبيهات (${priceAlertLogs.length})`
+                        : `Price Alert Log (${priceAlertLogs.length})`}
                     </span>
                     {priceAlertLogs.length > 0 && (
                       <button
@@ -780,8 +780,9 @@ export const AlertsView: React.FC = () => {
                           className="p-3 bg-amber-50/50 dark:bg-amber-950/20 flex items-center justify-between gap-2"
                         >
                           <div className="min-w-0">
-                            <div className="font-black text-slate-900 dark:text-white truncate">
-                              ⚠️ {log.productName}
+                            <div className="font-black text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span className="truncate">{log.productName}</span>
                             </div>
                             <div className="text-[11px] font-bold text-amber-900 dark:text-amber-300 mt-0.5 tabular-nums">
                               {isAr
@@ -887,8 +888,8 @@ export const AlertsView: React.FC = () => {
                       <span>
                         {copiedReorderToast
                           ? isAr
-                            ? 'تم النسخ ✓'
-                            : 'Copied ✓'
+                            ? 'تم النسخ'
+                            : 'Copied'
                           : isAr
                           ? 'نسخ لائحة التقدية'
                           : 'Copy Reorder'}
@@ -1254,7 +1255,7 @@ export const AlertsView: React.FC = () => {
             <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs flex flex-col">
               <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-slate-800/40">
                 <div className="flex items-center gap-2">
-                  <Landmark className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <Landmark className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   <h2 className="text-sm font-black text-slate-900 dark:text-white">
                     {isAr ? 'تنبيهات ضرائبي CPU' : 'CPU Tax Payment Alerts'}
                   </h2>
@@ -1262,7 +1263,7 @@ export const AlertsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setCurrentTab('cpu_tax')}
-                  className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                  className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
                 >
                   {isAr ? 'فتح الصفحة' : 'Open CPU'}
                 </button>
@@ -1335,15 +1336,15 @@ export const AlertsView: React.FC = () => {
                   <div className="font-black text-slate-900 dark:text-white">
                     {zakatSummary.isZakatDueNow
                       ? isAr
-                        ? `✅ اكتمل الحول وتم تجاوز نصاب ${zakatSummary.nisabGrams} جم ${zakatSummary.nisabType === 'silver' ? 'فضة' : 'ذهب'} — الزكاة واجبة`
-                        : `✅ Hawl Complete & ${zakatSummary.nisabGrams}g ${zakatSummary.nisabType === 'silver' ? 'Silver' : 'Gold'} Nisab Exceeded`
+                        ? `اكتمل الحول وتم تجاوز نصاب ${zakatSummary.nisabGrams} جم ${zakatSummary.nisabType === 'silver' ? 'فضة' : 'ذهب'} — الزكاة واجبة`
+                        : `Hawl Complete & ${zakatSummary.nisabGrams}g ${zakatSummary.nisabType === 'silver' ? 'Silver' : 'Gold'} Nisab Exceeded`
                       : zakatSummary.hasReachedNisab
                       ? isAr
-                        ? `⏳ تجاوز النصاب، بانتظار اكتمال الحول (${zakatSummary.hawl?.statusTextAr || ''})`
-                        : `⏳ Nisab Reached, Awaiting Hawl (${zakatSummary.hawl?.statusTextEn || ''})`
+                        ? `تجاوز النصاب، بانتظار اكتمال الحول (${zakatSummary.hawl?.statusTextAr || ''})`
+                        : `Nisab Reached, Awaiting Hawl (${zakatSummary.hawl?.statusTextEn || ''})`
                       : isAr
-                      ? `⏳ لم يبلغ الوعاء نصاب ${zakatSummary.nisabGrams} جرام بعد`
-                      : `⏳ Below ${zakatSummary.nisabGrams}g Nisab`}
+                      ? `لم يبلغ الوعاء نصاب ${zakatSummary.nisabGrams} جرام بعد`
+                      : `Below ${zakatSummary.nisabGrams}g Nisab`}
                   </div>
 
                   <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">

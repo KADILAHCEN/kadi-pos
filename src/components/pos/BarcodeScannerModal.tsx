@@ -591,8 +591,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const totalSessionScans = sessionHistory.reduce((sum, item) => sum + item.count, 0);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 animate-in fade-in duration-150">
+      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-lg border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
           <div className="flex items-center gap-2.5">
@@ -668,7 +668,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               onClick={() => setScanFormatMode('qr')}
               className={`py-2 px-2 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 transition-all ${
                 scanFormatMode === 'qr'
-                  ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-400 shadow-xs'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -684,7 +684,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               onClick={() => setContinuousMode((prev) => !prev)}
               className={`w-full p-3 rounded-2xl border text-start flex items-center justify-between gap-3 transition-all active:scale-[0.99] ${
                 continuousMode
-                  ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-600/20'
+                  ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
                   : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-emerald-400'
               }`}
             >
@@ -724,7 +724,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                     : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
                 }`}
               >
-                {continuousMode ? (isAr ? 'مفعّل ✓' : 'ON ✓') : isAr ? 'تشغيل' : 'OFF'}
+                {continuousMode ? (isAr ? 'مفعّل' : 'ON') : isAr ? 'تشغيل' : 'OFF'}
               </div>
             </button>
           )}
@@ -790,11 +790,11 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 {scanFormatMode === 'qr' ? (
                   <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                     <div
-                      className={`relative border-2 border-indigo-400/85 rounded-2xl shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] flex items-center justify-center transition-all duration-150 ${
+                      className={`relative border-2 border-emerald-400/85 rounded-2xl shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] flex items-center justify-center transition-all duration-150 ${
                         macroZoom >= 2 ? 'w-32 h-32 sm:w-36 sm:h-36' : 'w-44 h-44 sm:w-48 sm:h-48'
                       }`}
                     >
-                      <QrCode className="w-9 h-9 text-indigo-300/40" />
+                      <QrCode className="w-9 h-9 text-emerald-300/40" />
                     </div>
                   </div>
                 ) : (
@@ -818,8 +818,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   className="absolute top-2.5 inset-x-2.5 flex items-center justify-between gap-2"
                 >
                   <div
-                    className={`px-2.5 py-1 rounded-xl bg-slate-950/80 text-[11px] font-bold flex items-center gap-1.5 backdrop-blur-xs ${
-                      scanFormatMode === 'qr' ? 'text-indigo-300' : 'text-emerald-300'
+                    className={`px-2.5 py-1 rounded-xl bg-slate-950/80 text-[11px] font-bold flex items-center gap-1.5 ${
+                      scanFormatMode === 'qr' ? 'text-emerald-300' : 'text-emerald-300'
                     }`}
                   >
                     <ScanLine className="w-3.5 h-3.5 shrink-0" />
@@ -846,7 +846,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleTriggerAutoFocus()}
-                      className="px-2.5 py-1.5 min-h-[36px] rounded-xl bg-slate-950/80 hover:bg-slate-900 text-emerald-300 backdrop-blur-xs transition-colors flex items-center gap-1 text-[11px] font-bold"
+                      className="px-2.5 py-1.5 min-h-[36px] rounded-xl bg-slate-950/80 hover:bg-slate-900 text-emerald-300 transition-colors flex items-center gap-1 text-[11px] font-bold"
                       title={isAr ? 'تركيز سريع' : 'Quick Auto-Focus'}
                     >
                       <Focus className="w-3.5 h-3.5" />
@@ -856,7 +856,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                     <button
                       type="button"
                       onClick={handleToggleTorch}
-                      className={`px-2.5 py-1.5 min-h-[36px] rounded-xl backdrop-blur-xs transition-colors flex items-center gap-1 text-[11px] font-bold ${
+                      className={`px-2.5 py-1.5 min-h-[36px] rounded-xl transition-colors flex items-center gap-1 text-[11px] font-bold ${
                         torchOn
                           ? 'bg-amber-400 text-slate-950'
                           : 'bg-slate-950/80 text-white hover:bg-slate-900'
@@ -879,7 +879,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                       <button
                         type="button"
                         onClick={handleSwitchCamera}
-                        className="p-2 min-h-[36px] min-w-[36px] rounded-xl bg-slate-950/80 hover:bg-slate-900 text-white backdrop-blur-xs transition-colors flex items-center justify-center gap-1 text-[11px] font-bold"
+                        className="p-2 min-h-[36px] min-w-[36px] rounded-xl bg-slate-950/80 hover:bg-slate-900 text-white transition-colors flex items-center justify-center gap-1 text-[11px] font-bold"
                         title={isAr ? 'تبديل الكاميرا' : 'Switch Camera'}
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
@@ -893,7 +893,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   onClick={(e) => e.stopPropagation()}
                   className="absolute bottom-2.5 inset-x-2.5 flex flex-wrap items-center justify-between gap-2"
                 >
-                  <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 border border-slate-700/80 backdrop-blur-xs">
+                  <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 border border-slate-700/80">
                     <span className="px-2 text-[10px] font-bold text-slate-300 flex items-center gap-1 whitespace-nowrap">
                       <ZoomIn className="w-3 h-3 text-amber-400" />
                       <span>{isAr ? 'حجم الكود:' : 'Zoom:'}</span>

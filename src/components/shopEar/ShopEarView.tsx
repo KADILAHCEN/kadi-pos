@@ -805,8 +805,8 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
 
   const buildWholesaleSheetText = (): string => {
     const storeName = settings.storeName || 'الحانوت';
-    const header = `📝 ورقة ودن الحانوت - قائمة تسوق الجملة (${storeName})`;
-    const dateLine = `📅 التاريخ: ${todayYMD}${highDemandOnly ? ' | تصفية: الأكثر طلباً فقط' : ''}`;
+    const header = `ورقة ودن الحانوت - قائمة تسوق الجملة (${storeName})`;
+    const dateLine = `التاريخ: ${todayYMD}${highDemandOnly ? ' | تصفية: الأكثر طلباً فقط' : ''}`;
     const divider = `--------------------------------`;
     if (wholesaleRows.length === 0) {
       return `${header}\n${dateLine}\n${divider}\nما كاين حتى نقص مسجل دابا.`;
@@ -814,7 +814,7 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
     const lines = wholesaleRows.map((it, idx) => {
       return `${idx + 1}. ${it.itemName} — الطلب: ${it.weekCount || it.totalPendingCount} (${it.todayCount} اليوم) | الكمية المقترحة: ${it.qtyInput} | ربح متوقع: +${it.expectedTotalProfit.toFixed(0)} ${currencySymbol} (${it.marginPct}%) | المورد: ${it.supplierHint}`;
     });
-    const footer = `\n💰 إجمالي الربح المتوقع من هذه الورقة: +${totalWholesaleExpectedProfit.toFixed(2)} ${currencySymbol}`;
+    const footer = `\nإجمالي الربح المتوقع من هذه الورقة: +${totalWholesaleExpectedProfit.toFixed(2)} ${currencySymbol}`;
     return [header, dateLine, divider, ...lines, footer].join('\n');
   };
 
@@ -1058,9 +1058,9 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Archive className="w-4 h-4 text-indigo-500" />
+              <Archive className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               <span>{isAr ? 'الأرشيف' : 'Archive'}</span>
-              <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400">
+              <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
                 ({monthlyArchiveGroups.length})
               </span>
             </button>
@@ -1130,7 +1130,7 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
       {activeTab === 'archive' ? (
         <div className="space-y-5">
           {/* TOP 5 MOST REQUESTED OF ALL TIME */}
-          <section className="bg-white dark:bg-slate-900 border-2 border-indigo-400/60 dark:border-indigo-500/50 rounded-2xl p-4 sm:p-5 space-y-3">
+          <section className="bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-2xl p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
                 <Award className="w-5 h-5 text-amber-500" />
@@ -1164,13 +1164,13 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
                 {topAllTimeArchiveItems.map((item, idx) => (
                   <div
                     key={item.search_term}
-                    className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 flex flex-col justify-between gap-2"
+                    className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 flex flex-col justify-between gap-2"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-black font-mono text-indigo-600 dark:text-indigo-400">
+                      <span className="text-xs font-black font-mono text-emerald-700 dark:text-emerald-400">
                         #{idx + 1}
                       </span>
-                      <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-xs font-black font-mono tabular-nums">
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-xs font-black font-mono tabular-nums">
                         {item.total_count} {isAr ? 'طلب' : 'reqs'}
                       </span>
                     </div>
@@ -1186,7 +1186,7 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
           {/* MONTHLY ARCHIVE LIST */}
           <section className="space-y-4">
             <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <Calendar className="w-5 h-5 text-indigo-500" />
+              <Calendar className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
               <span>{isAr ? 'أرشيف الطلبات حسب الشهر' : 'Monthly Requests Archive'}</span>
             </h2>
 
@@ -1587,10 +1587,10 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
             >
               {isAr
                 ? highDemandOnly
-                  ? 'الأكثر طلباً فقط ✓'
+                  ? 'الأكثر طلباً فقط'
                   : 'تصفية: الأكثر طلباً'
                 : highDemandOnly
-                ? 'High Demand Only ✓'
+                ? 'High Demand Only'
                 : 'Filter: High Demand'}
             </button>
 
@@ -1948,7 +1948,7 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <Moon className="w-5 h-5 text-indigo-500" />
+              <Moon className="w-5 h-5 text-slate-600 dark:text-slate-300" />
               <span>
                 {isAr
                   ? isEvening

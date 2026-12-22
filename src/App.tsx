@@ -369,19 +369,19 @@ const PosMainContent: React.FC = () => {
           setScanFeedbackToast({
             text: scaleParsed?.product
               ? snap.isAr
-                ? `⚖️ الميزان: ${matched.name} (${matched.unitType === 'gram' ? scannedQty : scannedQty.toFixed(3)} ${matched.unitType === 'liter' ? 'لتر' : matched.unitType === 'gram' ? 'غ' : 'كغ'})`
-                : `⚖️ Scale: ${matched.name} (${matched.unitType === 'gram' ? scannedQty + 'g' : scannedQty.toFixed(3)})`
+                ? `الميزان: ${matched.name} (${matched.unitType === 'gram' ? scannedQty : scannedQty.toFixed(3)} ${matched.unitType === 'liter' ? 'لتر' : matched.unitType === 'gram' ? 'غ' : 'كغ'})`
+                : `Scale: ${matched.name} (${matched.unitType === 'gram' ? scannedQty + 'g' : scannedQty.toFixed(3)})`
               : snap.isAr
-              ? `🔊 بيب! تزادت للسلة: ${matched.name}`
-              : `🔊 Scanned & added: ${matched.name}`
+              ? `تمت الإضافة للسلة: ${matched.name}`
+              : `Scanned & added: ${matched.name}`
           });
           setTimeout(() => setScanFeedbackToast(null), 2600);
         } else {
           if (snap.settings.bluetoothSoundFeedback !== false) playSound('beep');
           setScanFeedbackToast({
             text: snap.isAr
-              ? `🔊 ${matched.name} (${matched.price.toFixed(2)} ${snap.currencySymbol})`
-              : `🔊 ${matched.name}`
+              ? `${matched.name} (${matched.price.toFixed(2)} ${snap.currencySymbol})`
+              : `${matched.name}`
           });
           setTimeout(() => setScanFeedbackToast(null), 2600);
         }
@@ -567,11 +567,11 @@ const PosMainContent: React.FC = () => {
       setScanFeedbackToast({
         text: scaleParsed?.product
           ? isAr
-            ? `⚖️ الميزان: ${matched.name} (${matched.unitType === 'gram' ? scannedQty : scannedQty.toFixed(3)} ${matched.unitType === 'liter' ? 'لتر' : matched.unitType === 'gram' ? 'غ' : 'كغ'})`
-            : `⚖️ Scale: ${matched.name} (${matched.unitType === 'gram' ? scannedQty + 'g' : scannedQty.toFixed(3)})`
+            ? `الميزان: ${matched.name} (${matched.unitType === 'gram' ? scannedQty : scannedQty.toFixed(3)} ${matched.unitType === 'liter' ? 'لتر' : matched.unitType === 'gram' ? 'غ' : 'كغ'})`
+            : `Scale: ${matched.name} (${matched.unitType === 'gram' ? scannedQty + 'g' : scannedQty.toFixed(3)})`
           : isAr
-          ? `🔊 بيب! تزادت للسلة: ${matched.name}`
-          : `📷 Scanned & added: ${matched.name}`
+          ? `تمت الإضافة للسلة: ${matched.name}`
+          : `Scanned & added: ${matched.name}`
       });
       setTimeout(() => setScanFeedbackToast(null), 3000);
     } else {
@@ -624,10 +624,10 @@ const PosMainContent: React.FC = () => {
       {/* Floating Camera Barcode Scan Feedback Toast */}
       {scanFeedbackToast && (
         <div
-          className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2 text-xs font-extrabold animate-in fade-in slide-in-from-top-2 ${
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-xl shadow-md flex items-center gap-2 text-xs font-bold animate-in fade-in slide-in-from-top-2 ${
             scanFeedbackToast.isError
               ? 'bg-rose-700 text-white border border-rose-500'
-              : 'bg-slate-900 text-white border border-emerald-500/60'
+              : 'bg-slate-900 text-white border border-emerald-600'
           }`}
         >
           <span>{scanFeedbackToast.text}</span>
@@ -636,7 +636,7 @@ const PosMainContent: React.FC = () => {
 
       {/* Persistent Download Recovery Banner for PDF / Excel inside Sandboxed iFrames (suppressed on home POS) */}
       {pdfReadyToast && currentTab !== 'pos' && (
-        <div className="fixed bottom-20 lg:bottom-5 left-3 right-3 sm:right-auto sm:left-5 z-50 px-4 py-3 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white border border-emerald-500/60 shadow-2xl flex items-center gap-3 text-xs animate-in fade-in slide-in-from-bottom-2">
+        <div className="fixed bottom-20 lg:bottom-5 left-3 right-3 sm:right-auto sm:left-5 z-50 px-4 py-3 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-lg flex items-center gap-3 text-xs animate-in fade-in slide-in-from-bottom-2">
           <Download className="w-4 h-4 text-emerald-400 shrink-0" />
           <div className="min-w-0">
             <div className="font-black truncate max-w-[200px]">{pdfReadyToast.filename}</div>
@@ -715,7 +715,7 @@ const PosMainContent: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowMobileCart(true)}
-                className="w-full min-h-[38px] py-1.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold rounded-xl shadow-lg flex items-center justify-between transition-transform active:scale-[0.99]"
+                className="w-full min-h-[38px] py-1.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-xl shadow-md flex items-center justify-between transition-colors active:scale-[0.99]"
               >
                 <div className="flex items-center gap-1.5">
                   <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
@@ -730,13 +730,13 @@ const PosMainContent: React.FC = () => {
                           ? `فاتورة مفتوحة منذ ${mobileOpenInvoiceAlert.elapsedMinutes} دقيقة`
                           : `Open ${mobileOpenInvoiceAlert.elapsedMinutes}m`
                       }
-                      className="px-1.5 py-0.2 rounded-full bg-amber-400/95 text-slate-950 text-[9px] font-black tabular-nums"
+                      className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[9px] font-bold tabular-nums"
                     >
-                      ⏱ {mobileOpenInvoiceAlert.elapsedMinutes}{isAr ? 'د' : 'm'}
+                      {mobileOpenInvoiceAlert.elapsedMinutes}{isAr ? 'د' : 'm'}
                     </span>
                   )}
                 </div>
-                <span className="font-mono text-[11px] font-black tabular-nums">
+                <span className="font-mono text-[11px] font-bold tabular-nums">
                   {cartGrandTotal.toFixed(2)} {currencySymbol}
                 </span>
               </button>
@@ -744,8 +744,8 @@ const PosMainContent: React.FC = () => {
 
             {/* Mobile Cart Bottom Sheet */}
             {showMobileCart && (
-              <div className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end bg-slate-950/60 backdrop-blur-xs">
-                <div className="w-full h-[90dvh] max-h-[90dvh] bg-white dark:bg-slate-900 rounded-t-3xl shadow-2xl flex flex-col overflow-hidden">
+              <div className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end bg-slate-950/60">
+                <div className="w-full h-[90dvh] max-h-[90dvh] bg-white dark:bg-slate-900 rounded-t-2xl border-t border-slate-200 dark:border-slate-800 shadow-lg flex flex-col overflow-hidden">
                   <div className="pt-2 flex justify-center shrink-0">
                     <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
                   </div>
@@ -760,7 +760,7 @@ const PosMainContent: React.FC = () => {
                           setShowMobileCart(false);
                           setShowAllInvoicesModal(true);
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-1 shadow-2xs transition-colors shrink-0"
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center gap-1 transition-colors shrink-0"
                       >
                         <Receipt className="w-3.5 h-3.5" />
                         <span>فواتير</span>
@@ -886,14 +886,14 @@ const PosMainContent: React.FC = () => {
                   addToCart(created);
                   setScanFeedbackToast({
                     text: isAr
-                      ? `🔊 بيب! تسجلات "${created.name}" + تحفظ الباركود وتزادت للسلة`
-                      : `🔊 Saved "${created.name}" & added to cart`
+                      ? `تم تسجيل "${created.name}" وحفظ الباركود والإضافة للسلة`
+                      : `Saved "${created.name}" & added to cart`
                   });
                 } else {
                   setScanFeedbackToast({
                     text: isAr
-                      ? `✅ تسجلات "${created.name}" بمخزون 0 (نفذ)`
-                      : `✅ Saved "${created.name}" with 0 stock`
+                      ? `تم تسجيل "${created.name}" بمخزون 0 (نفذ)`
+                      : `Saved "${created.name}" with 0 stock`
                   });
                 }
                 setTimeout(() => setScanFeedbackToast(null), 3200);

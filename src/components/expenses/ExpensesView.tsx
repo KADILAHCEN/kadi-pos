@@ -284,7 +284,7 @@ export const ExpensesView: React.FC = () => {
                         onClick={() => payDue(d.id)}
                         className="px-3 py-2 rounded-[8px] bg-[#16a34a] disabled:bg-[#94a3b8] text-white font-bold text-xs cursor-pointer disabled:cursor-default transition-colors"
                       >
-                        {d.paid ? 'مدفوع ✓' : 'دفع'}
+                        {d.paid ? 'مدفوع' : 'دفع'}
                       </button>
                       <button
                         type="button"

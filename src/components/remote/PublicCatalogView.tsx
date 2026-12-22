@@ -798,7 +798,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
   return (
     <div className="min-h-screen w-full bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Top Storefront Header */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5">
+      <header className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0 overflow-hidden border border-emerald-500/20">
@@ -879,7 +879,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent flex items-end p-4 sm:p-5">
+            <div className="absolute inset-0 bg-black/45 flex items-end p-4 sm:p-5">
               <div className="text-white min-w-0">
                 <h2 className="text-base sm:text-xl font-black truncate">{storeName}</h2>
                 {(storeAddress || storeDescription) && (
@@ -1147,7 +1147,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                           }}
                         />
                         {slides.length > 1 && (
-                          <span className="absolute bottom-2 end-2 px-2 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-bold flex items-center gap-1 backdrop-blur-xs">
+                          <span className="absolute bottom-2 end-2 px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-bold flex items-center gap-1">
                             <Images className="w-3 h-3" />
                             <span>{slides.length} {isAr ? 'صور' : 'photos'}</span>
                           </span>
@@ -1208,7 +1208,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                         }}
                       />
                       {slides.length > 1 && (
-                        <span className="absolute bottom-2 end-2 px-2 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-bold flex items-center gap-1 backdrop-blur-xs">
+                        <span className="absolute bottom-2 end-2 px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-bold flex items-center gap-1">
                           <Images className="w-3 h-3" />
                           <span>{slides.length} {isAr ? 'صور' : 'photos'}</span>
                         </span>
@@ -1516,11 +1516,11 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       {/* Product Details & Swipeable Gallery Modal (Preview + Customer Catalog) */}
       {selectedPreviewProduct && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
           onClick={() => setSelectedPreviewProduct(null)}
         >
           <div
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto"
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-lg overflow-hidden max-h-[92vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <ProductGalleryViewer

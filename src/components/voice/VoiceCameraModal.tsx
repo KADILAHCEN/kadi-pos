@@ -179,8 +179,8 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4">
-      <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 p-4">
+      <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg overflow-hidden">
         <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Camera className="w-5 h-5 text-emerald-400" />
@@ -214,8 +214,8 @@ export const VoiceCameraModal: React.FC<VoiceCameraModalProps> = ({
             <p className="text-[11px] mt-1 font-bold text-emerald-600">
               {matchedProduct
                 ? isAr
-                  ? `✓ تم التعرف على المنتج: "${matchedProduct.name}" (${matchedProduct.price} د.م)`
-                  : `✓ Matched: ${matchedProduct.name}`
+                  ? `تم التعرف على المنتج: "${matchedProduct.name}" (${matchedProduct.price} د.م)`
+                  : `Matched: ${matchedProduct.name}`
                 : targetName.trim()
                 ? isAr
                   ? `+ سيتم إنشاء منتج جديد باسم "${targetName.trim()}" مع الصورة`

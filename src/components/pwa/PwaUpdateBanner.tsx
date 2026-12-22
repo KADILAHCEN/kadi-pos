@@ -35,7 +35,7 @@ export const PwaUpdateBanner: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-4 start-4 z-[80] max-w-sm rounded-2xl bg-slate-900 dark:bg-slate-800 text-white border border-emerald-500/40 shadow-2xl p-3.5 flex items-center gap-3"
+      className="fixed bottom-4 start-4 z-[80] max-w-sm rounded-2xl bg-slate-900 dark:bg-slate-800 text-white border border-emerald-500/40 shadow-lg p-3.5 flex items-center gap-3"
     >
       <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
         {state.status === 'updated' ? (

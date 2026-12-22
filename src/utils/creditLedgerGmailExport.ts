@@ -172,7 +172,7 @@ export function buildPortableCreditLedgerHtml(params: {
           };white-space:nowrap;">${isDebt ? '+' : '-'}${tx.amount.toFixed(2)} ${escapeHtml(currencySymbol)}</td>
           <td style="padding:9px;font-size:12px;color:#64748b;white-space:nowrap;">${tx.previousBalance.toFixed(
             2
-          )} ➔ <strong>${tx.newBalance.toFixed(2)}</strong> ${escapeHtml(currencySymbol)}</td>
+          )} -&gt; <strong>${tx.newBalance.toFixed(2)}</strong> ${escapeHtml(currencySymbol)}</td>
           <td style="padding:9px;font-size:12px;color:#475569;">${escapeHtml(
             [tx.receiptNumber, tx.notes].filter(Boolean).join(' · ') || '—'
           )}</td>
@@ -189,7 +189,7 @@ export function buildPortableCreditLedgerHtml(params: {
   <style>
     body { font-family: Tahoma, Arial, sans-serif; background:#f8fafc; color:#0f172a; margin:0; padding:20px; }
     .container { max-width:1100px; margin:0 auto; background:#fff; border-radius:20px; border:1px solid #e2e8f0; overflow:hidden; box-shadow:0 10px 30px rgba(15,23,42,0.06); }
-    .header { background:linear-gradient(135deg,#92400e,#0f172a); color:#fff; padding:22px 24px; }
+    .header { background:#0f172a; color:#fff; padding:22px 24px; }
     .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); gap:12px; padding:16px 24px; background:#fffbeb; border-bottom:1px solid #fde68a; }
     .kpi { background:#fff; border-radius:14px; padding:12px 14px; border:1px solid #fde68a; }
     .kpi-label { font-size:11px; color:#64748b; font-weight:700; }
@@ -209,14 +209,14 @@ export function buildPortableCreditLedgerHtml(params: {
     <div class="header">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
         <div>
-          <h1 style="margin:0;font-size:20px;">📒 كناش الكريدي وحسابات الزبناء — ${escapeHtml(settings.storeName)}</h1>
+          <h1 style="margin:0;font-size:20px;">كناش الكريدي وحسابات الزبناء — ${escapeHtml(settings.storeName)}</h1>
           <div style="font-size:12px;color:#fde68a;margin-top:4px;">تاريخ التصدير: ${escapeHtml(dateLabel)} · النطاق: ${
             scope === 'debtors' ? 'المدينون فقط (الرصيد > 0)' : 'كافة الزبناء وسجل الحركات'
           }</div>
         </div>
-        ${settings.phone ? `<div style="font-size:12px;color:#e2e8f0;">📞 ${escapeHtml(settings.phone)}</div>` : ''}
+        ${settings.phone ? `<div style="font-size:12px;color:#e2e8f0;">${escapeHtml(settings.phone)}</div>` : ''}
       </div>
-      ${note ? `<div style="margin-top:10px;padding:8px 12px;background:rgba(255,255,255,0.12);border-radius:10px;font-size:12px;">📝 ${escapeHtml(note)}</div>` : ''}
+      ${note ? `<div style="margin-top:10px;padding:8px 12px;background:rgba(255,255,255,0.12);border-radius:10px;font-size:12px;">${escapeHtml(note)}</div>` : ''}
     </div>
 
     <div class="kpis">
@@ -231,10 +231,10 @@ export function buildPortableCreditLedgerHtml(params: {
       <button class="btn" onclick="setKind('all')">الكل</button>
       <button class="btn" onclick="setKind('debtor')">المدينون فقط</button>
       <button class="btn" onclick="setKind('over')">تجاوزوا السقف (${analytics.overLimitCount})</button>
-      <button class="btn btn-primary" onclick="window.print()">🖨️ طباعة / حفظ PDF</button>
+      <button class="btn btn-primary" onclick="window.print()">طباعة / حفظ PDF</button>
     </div>
 
-    <div class="section-title">👥 قائمة حسابات الزبناء في كناش الكريدي (${analytics.customerRows.length})</div>
+    <div class="section-title">قائمة حسابات الزبناء في كناش الكريدي (${analytics.customerRows.length})</div>
     <div style="overflow-x:auto;">
       <table>
         <thead>
@@ -254,7 +254,7 @@ export function buildPortableCreditLedgerHtml(params: {
       </table>
     </div>
 
-    <div class="section-title">🧾 سجل حركات الكريدي والأداء (${analytics.scopedTransactions.length} عملية)</div>
+    <div class="section-title">سجل حركات الكريدي والأداء (${analytics.scopedTransactions.length} عملية)</div>
     <div style="overflow-x:auto;">
       <table>
         <thead>
@@ -361,11 +361,11 @@ export function buildCreditLedgerEmailSummaryHtml(params: {
   return `
   <div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;max-width:680px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
     <div style="background:#92400e;color:#ffffff;padding:18px 20px;">
-      <h2 style="margin:0;font-size:18px;">📒 كناش الكريدي — ${escapeHtml(settings.storeName)}</h2>
+      <h2 style="margin:0;font-size:18px;">كناش الكريدي — ${escapeHtml(settings.storeName)}</h2>
       <p style="margin:4px 0 0;font-size:12px;color:#fef3c7;">مرفق ملف كناش الكريدي الكامل (${analytics.scopedCustomers.length} زبون · ${analytics.scopedTransactions.length} حركة دين/أداء).</p>
     </div>
     <div style="padding:18px 20px;font-size:13px;color:#1e293b;">
-      ${note ? `<p style="background:#f8fafc;padding:10px 12px;border-radius:10px;margin-top:0;">📝 <strong>ملاحظة:</strong> ${escapeHtml(note)}</p>` : ''}
+      ${note ? `<p style="background:#f8fafc;padding:10px 12px;border-radius:10px;margin-top:0;"><strong>ملاحظة:</strong> ${escapeHtml(note)}</p>` : ''}
       <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
         <div style="flex:1;min-width:140px;background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:10px;">
           <div style="font-size:11px;color:#92400e;">إجمالي الكريدي المعلق</div>

@@ -274,18 +274,18 @@ export const InventoryView: React.FC = () => {
         setProductToast(
           res.isPublished
             ? isAr
-              ? `✅ تم نشر "${prod.name}" في الموقع (is_published = true)`
-              : `✅ Published "${prod.name}" to website`
+              ? `تم نشر "${prod.name}" في الموقع (is_published = true)`
+              : `Published "${prod.name}" to website`
             : isAr
-            ? `👁️ تم إخفاء "${prod.name}" من الموقع (is_published = false)`
-            : `👁️ Hidden "${prod.name}" from website`
+            ? `تم إخفاء "${prod.name}" من الموقع (is_published = false)`
+            : `Hidden "${prod.name}" from website`
         );
       } else {
         playSound('error');
         setProductToast(
           isAr
-            ? `❌ تعذر تحديث حالة النشر في Supabase: ${res.error || 'خطأ غير معروف'}`
-            : `❌ Failed to update publish state in Supabase: ${res.error || 'Error'}`
+            ? `تعذر تحديث حالة النشر في Supabase: ${res.error || 'خطأ غير معروف'}`
+            : `Failed to update publish state in Supabase: ${res.error || 'Error'}`
         );
       }
       setTimeout(() => setProductToast(null), 3000);
@@ -337,8 +337,8 @@ export const InventoryView: React.FC = () => {
         setHighlightedProductId(matched.id);
         setProductToast(
           isAr
-            ? `🔊 بيب! تلقات فـ المخزون: ${matched.name} (${matched.stock} ${matched.unitType})`
-            : `🔊 Found in stock: ${matched.name} (${matched.stock})`
+            ? `بيب! تلقات فـ المخزون: ${matched.name} (${matched.stock} ${matched.unitType})`
+            : `Found in stock: ${matched.name} (${matched.stock})`
         );
         setTimeout(() => setProductToast(null), 3200);
         setTimeout(() => setHighlightedProductId((prev) => (prev === matched.id ? null : prev)), 4000);
@@ -370,8 +370,8 @@ export const InventoryView: React.FC = () => {
       setHighlightedProductId(created.id);
       setProductToast(
         isAr
-          ? `✅ تسجلات "${created.name}" وتحفظ الباركود فـ المخزون!`
-          : `✅ Saved "${created.name}" to inventory!`
+          ? `تسجلات "${created.name}" وتحفظ الباركود فـ المخزون!`
+          : `Saved "${created.name}" to inventory!`
       );
       setTimeout(() => setProductToast(null), 3500);
     };
@@ -753,7 +753,7 @@ export const InventoryView: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col h-full overflow-y-auto lg:overflow-hidden bg-slate-50 dark:bg-slate-950 p-2 sm:p-4">
       {productToast && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 bg-emerald-600 text-white rounded-xl shadow-xl text-xs font-extrabold flex items-center gap-2 animate-in fade-in slide-in-from-top-2">
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 bg-emerald-600 text-white rounded-xl shadow-sm text-xs font-extrabold flex items-center gap-2">
           <span>{productToast}</span>
         </div>
       )}
@@ -872,14 +872,14 @@ export const InventoryView: React.FC = () => {
 
       {/* Top Banner KPI Cards (.stats-grid: 2 per row on phone, tablet+ preserved) */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-2.5 mb-2 sm:mb-3 shrink-0">
-        <div className="p-2.5 sm:p-3 rounded-xl sm:rounded-2xl bg-indigo-50/75 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 shadow-2xs">
-          <div className="text-[11px] sm:text-xs font-bold text-indigo-700 dark:text-indigo-300 leading-tight">
+        <div className="p-2.5 sm:p-3 rounded-xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
+          <div className="text-[11px] sm:text-xs font-bold text-slate-600 dark:text-slate-400 leading-tight">
             {isAr ? 'قيمة المخزون (سعر التكلفة)' : 'Stock Cost Value'}
           </div>
-          <div className="text-[15px] sm:text-xl font-black text-indigo-950 dark:text-white mt-0.5 sm:mt-1 tabular-nums leading-tight">
+          <div className="text-[15px] sm:text-xl font-black text-slate-900 dark:text-white mt-0.5 sm:mt-1 tabular-nums leading-tight">
             {inventoryMetrics.totalCostVal.toFixed(2)} {currencySymbol}
           </div>
-          <div className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5 sm:mt-1 tabular-nums">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 sm:mt-1 tabular-nums">
             {inventoryMetrics.totalProducts} {isAr ? 'صنف' : 'products'} · {inventoryMetrics.totalUnits} {isAr ? 'وحدة' : 'units'}
           </div>
         </div>
@@ -1037,11 +1037,11 @@ export const InventoryView: React.FC = () => {
               onClick={() => setActiveTab('ai_prediction')}
               className={`px-2.5 py-1.5 min-h-[34px] text-xs leading-tight font-bold rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'ai_prediction'
-                  ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-2xs'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-2xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
-              <Brain className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <Brain className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>{isAr ? 'التخطيط الذكي وقائمة الشراء' : 'Smart Planning & PO'}</span>
               {aiPredictions.filter((r) => r.needsReorder).length > 0 && (
                 <span className="px-1.5 py-0.2 text-[10px] bg-rose-600 text-white rounded-full font-black font-mono tabular-nums">
@@ -1057,12 +1057,13 @@ export const InventoryView: React.FC = () => {
             onClick={() => setShowMobileTools((prev) => !prev)}
             className="sm:hidden w-full py-3 px-3 rounded-xl text-sm font-black bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 transition-colors flex items-center justify-center gap-2"
           >
+            <SlidersHorizontal className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
             <span>
               {isAr
-                ? `⚙️ أدوات إضافية ${showMobileTools ? '▲' : '▼'}`
+                ? `أدوات إضافية ${showMobileTools ? '▲' : '▼'}`
                 : isFr
-                ? `⚙️ Plus d'outils ${showMobileTools ? '▲' : '▼'}`
-                : `⚙️ More Tools ${showMobileTools ? '▲' : '▼'}`}
+                ? `Plus d'outils ${showMobileTools ? '▲' : '▼'}`
+                : `More Tools ${showMobileTools ? '▲' : '▼'}`}
             </span>
           </button>
 
@@ -1114,7 +1115,7 @@ export const InventoryView: React.FC = () => {
                   })
                 )
               }
-              className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-xs shrink-0 whitespace-nowrap"
+              className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-xs shrink-0 whitespace-nowrap"
               title={
                 isAr
                   ? 'إدخال معلومات الفاتورة والمورد والسلع وتسجيلها يدوياً'
@@ -1148,7 +1149,7 @@ export const InventoryView: React.FC = () => {
               type="button"
               onClick={() => {
                 const filename = exportInventoryToExcel(products, categories, currencySymbol, language);
-                setProductToast(isAr ? `📊 تم تصدير المخزون إكسل: ${filename}` : `📊 Exported Excel: ${filename}`);
+                setProductToast(isAr ? `تم تصدير المخزون إكسل: ${filename}` : `Exported Excel: ${filename}`);
                 setTimeout(() => setProductToast(null), 3500);
               }}
               className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-bold rounded-[10px] border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-2xs whitespace-nowrap"
@@ -1166,7 +1167,7 @@ export const InventoryView: React.FC = () => {
                   currencySymbol,
                   language
                 });
-                setProductToast(isAr ? `📄 تم تصدير جرد المخزون PDF: ${filename}` : `📄 Exported PDF: ${filename}`);
+                setProductToast(isAr ? `تم تصدير جرد المخزون PDF: ${filename}` : `Exported PDF: ${filename}`);
                 setTimeout(() => setProductToast(null), 3500);
               }}
               className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-bold rounded-[10px] border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-blue-300 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-2xs whitespace-nowrap"
@@ -1202,7 +1203,7 @@ export const InventoryView: React.FC = () => {
               title={isAr ? 'تسجيل السلع وصورها وثمنها في ملف وإرساله إلى Gmail' : 'Export catalog with images & prices to Gmail'}
             >
               <Mail className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{isAr ? 'ملف السلع والصور ➔ Gmail' : 'Catalog + Photos ➔ Gmail'}</span>
+              <span className="truncate">{isAr ? 'ملف السلع والصور → Gmail' : 'Catalog + Photos → Gmail'}</span>
             </button>
 
             <button
@@ -1220,8 +1221,8 @@ export const InventoryView: React.FC = () => {
                 const res = await syncSupabaseNow();
                 setProductToast(
                   res.success
-                    ? `✅ ${res.message}`
-                    : `⚠️ ${res.error || res.message}`
+                    ? res.message
+                    : (res.error || res.message)
                 );
                 setTimeout(() => setProductToast(null), 4500);
               }}
@@ -1254,7 +1255,7 @@ export const InventoryView: React.FC = () => {
               type="button"
               onClick={async () => {
                 await exportDatabaseJson();
-                setProductToast(isAr ? '💾 تم تصدير النسخة الاحتياطية بنجاح' : '💾 Backup exported');
+                setProductToast(isAr ? 'تم تصدير النسخة الاحتياطية بنجاح' : 'Backup exported');
                 setTimeout(() => setProductToast(null), 3200);
               }}
               className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-2xs shrink-0 whitespace-nowrap"
@@ -1303,18 +1304,18 @@ export const InventoryView: React.FC = () => {
                     if (res.success) {
                       setProductToast(
                         isAr
-                          ? `✅ تم استرجاع النسخة (${res.stats?.productsCount ?? 0} منتج)`
-                          : `✅ Backup restored (${res.stats?.productsCount ?? 0} products)`
+                          ? `تم استرجاع النسخة (${res.stats?.productsCount ?? 0} منتج)`
+                          : `Backup restored (${res.stats?.productsCount ?? 0} products)`
                       );
                       void syncSupabaseNow({ silent: true });
                     } else {
                       setProductToast(
-                        `⚠️ ${res.error || (isAr ? 'ملف النسخة غير صالح' : 'Invalid backup file')}`
+                        res.error || (isAr ? 'ملف النسخة غير صالح' : 'Invalid backup file')
                       );
                     }
                   } catch {
                     setProductToast(
-                      isAr ? '⚠️ تعذر قراءة ملف النسخة الاحتياطية' : '⚠️ Failed to read backup file'
+                      isAr ? 'تعذر قراءة ملف النسخة الاحتياطية' : 'Failed to read backup file'
                     );
                   } finally {
                     setIsRestoringInventoryBackup(false);
@@ -1345,7 +1346,7 @@ export const InventoryView: React.FC = () => {
         {activeTab === 'catalog' && (
           <div className="flex-1 flex flex-col overflow-visible lg:overflow-hidden">
             {/* Sticky Search Box on phone (< 640px) — direct child of catalog container so sticky persists across full product list */}
-            <div className="sticky top-0 z-20 sm:static sm:z-auto bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs px-2 py-2 sm:px-2.5 sm:py-2 border-b border-slate-100 dark:border-slate-800 flex items-center gap-1.5 sm:gap-2">
+            <div className="sticky top-0 z-20 sm:static sm:z-auto bg-white dark:bg-slate-900 px-2 py-2 sm:px-2.5 sm:py-2 border-b border-slate-100 dark:border-slate-800 flex items-center gap-1.5 sm:gap-2">
               <div className="relative flex-1 min-w-[160px]">
                 <Search className="absolute right-3 rtl:right-3 rtl:left-auto left-3 rtl:right-auto top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input
@@ -1396,14 +1397,14 @@ export const InventoryView: React.FC = () => {
                     if (res.removedCount > 0) {
                       setProductToast(
                         isAr
-                          ? `✅ تم مسح ${res.removedCount} منتج تجريبي نهائياً ولن يعود (تم الاحتفاظ بـ ${res.remainingCount} منتج حقيقي)`
-                          : `✅ Permanently deleted ${res.removedCount} demo product(s); kept ${res.remainingCount} real product(s)`
+                          ? `تم مسح ${res.removedCount} منتج تجريبي نهائياً ولن يعود (تم الاحتفاظ بـ ${res.remainingCount} منتج حقيقي)`
+                          : `Permanently deleted ${res.removedCount} demo product(s); kept ${res.remainingCount} real product(s)`
                       );
                     } else {
                       setProductToast(
                         isAr
-                          ? `✅ لا توجد أي منتجات تجريبية — جميع منتجاتك (${res.remainingCount}) محفوظة`
-                          : `✅ No demo products found — all ${res.remainingCount} real product(s) preserved`
+                          ? `لا توجد أي منتجات تجريبية — جميع منتجاتك (${res.remainingCount}) محفوظة`
+                          : `No demo products found — all ${res.remainingCount} real product(s) preserved`
                       );
                     }
                   } finally {
@@ -1574,7 +1575,7 @@ export const InventoryView: React.FC = () => {
                 }}
                 className={`py-2 px-3 text-xs font-bold rounded-xl border transition-colors flex items-center gap-1.5 ${
                   onlyStagnant
-                    ? 'bg-violet-600 border-violet-600 text-white shadow-2xs'
+                    ? 'bg-amber-600 border-amber-600 text-white shadow-2xs'
                     : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                 }`}
                 title={isAr ? 'السلع المتوفرة في المخزون ولم تُبع منذ 30 يوماً' : 'Products in stock with 0 sales in last 30 days'}
@@ -1582,7 +1583,7 @@ export const InventoryView: React.FC = () => {
                 <Clock className="w-3.5 h-3.5" />
                 <span>{isAr ? 'سلع راكدة +30 يوم' : 'Stagnant +30d'}</span>
                 {stagnantProductIds.size > 0 && (
-                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${onlyStagnant ? 'bg-white text-violet-700' : 'bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300'}`}>
+                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${onlyStagnant ? 'bg-white text-amber-700' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}`}>
                     {stagnantProductIds.size}
                   </span>
                 )}
@@ -1650,7 +1651,7 @@ export const InventoryView: React.FC = () => {
 
             {/* Bulk Selection Summary Bar */}
             {selectedProductIds.size > 0 && (
-              <div className="mx-4 my-2.5 p-3 bg-slate-900 text-white dark:bg-slate-800 rounded-2xl shadow-xl flex flex-wrap items-center justify-between gap-3 border border-slate-700/80 animate-in fade-in slide-in-from-top-1">
+              <div className="mx-4 my-2.5 p-3 bg-slate-900 text-white dark:bg-slate-800 rounded-2xl shadow-sm flex flex-wrap items-center justify-between gap-3 border border-slate-700/80">
                 <div className="flex items-center gap-3">
                   <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-xs shrink-0 shadow-xs">
                     {selectedProductIds.size}
@@ -1918,10 +1919,10 @@ export const InventoryView: React.FC = () => {
                             type="button"
                             onClick={() => {
                               adjustStock(p.id, 10, isAr ? 'توريد سريع (+10)' : 'Quick restock (+10)', 'restock');
-                              setProductToast(isAr ? `✅ تزادت +10 لـ "${p.name}"` : `✅ Added +10 to "${p.name}"`);
+                              setProductToast(isAr ? `تزادت +10 لـ "${p.name}"` : `Added +10 to "${p.name}"`);
                               setTimeout(() => setProductToast(null), 2200);
                             }}
-                            className="px-2 py-1 text-[11px] font-black rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300"
+                            className="px-2 py-1 text-[11px] font-black rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
                           >
                             +10
                           </button>
@@ -1929,10 +1930,10 @@ export const InventoryView: React.FC = () => {
                             type="button"
                             onClick={() => {
                               adjustStock(p.id, 50, isAr ? 'توريد سريع (+50)' : 'Quick restock (+50)', 'restock');
-                              setProductToast(isAr ? `✅ تزادت +50 لـ "${p.name}"` : `✅ Added +50 to "${p.name}"`);
+                              setProductToast(isAr ? `تزادت +50 لـ "${p.name}"` : `Added +50 to "${p.name}"`);
                               setTimeout(() => setProductToast(null), 2200);
                             }}
-                            className="px-2 py-1 text-[11px] font-black rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300"
+                            className="px-2 py-1 text-[11px] font-black rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
                           >
                             +50
                           </button>
@@ -1976,7 +1977,7 @@ export const InventoryView: React.FC = () => {
                               setLabelPrintInitialProducts([p]);
                               setShowLabelPrintModal(true);
                             }}
-                            className="p-1.5 text-slate-600 hover:text-indigo-600 dark:text-slate-300 rounded-lg"
+                            className="p-1.5 text-slate-600 hover:text-emerald-600 dark:text-slate-300 rounded-lg"
                             title={isAr ? 'ملصق' : 'Label'}
                           >
                             <Barcode className="w-3.5 h-3.5" />
@@ -1999,7 +2000,7 @@ export const InventoryView: React.FC = () => {
               {/* Desktop & Tablet Horizontal-Scroll Table */}
               <div className="hidden sm:block overflow-x-auto">
                 <table className="w-full min-w-[820px] text-left rtl:text-right border-collapse text-xs">
-                  <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/80 backdrop-blur-xs text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                  <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-700 whitespace-nowrap">
                     <tr>
                       <th className="py-3 px-3 w-10 text-center">
                         <input
@@ -2176,7 +2177,7 @@ export const InventoryView: React.FC = () => {
                                 <span>{isAr ? p.name : p.nameEn}</span>
                                 <Pencil className="w-3 h-3 text-slate-400 opacity-0 group-hover/item:opacity-100 transition-opacity" />
                                 {stagnantProductIds.has(p.id) && (
-                                  <span className="px-1.5 py-0.2 rounded-md text-[10px] font-black bg-violet-100 text-violet-700 dark:bg-violet-950/70 dark:text-violet-300 border border-violet-200 dark:border-violet-800">
+                                  <span className="px-1.5 py-0.2 rounded-md text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
                                     {isAr ? 'راكد +30 يوم' : 'Stagnant +30d'}
                                   </span>
                                 )}
@@ -2304,7 +2305,7 @@ export const InventoryView: React.FC = () => {
                                 setLabelPrintInitialProducts([p]);
                                 setShowLabelPrintModal(true);
                               }}
-                              className="p-1.5 text-slate-600 hover:text-indigo-600 dark:text-slate-300 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 rounded-lg transition-colors"
+                              className="p-1.5 text-slate-600 hover:text-emerald-600 dark:text-slate-300 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 rounded-lg transition-colors"
                               title={isAr ? 'طباعة ملصق الثمن والباركود' : 'Print Shelf Label'}
                             >
                               <Barcode className="w-3.5 h-3.5" />
@@ -2329,10 +2330,10 @@ export const InventoryView: React.FC = () => {
                               type="button"
                               onClick={() => {
                                 adjustStock(p.id, 10, isAr ? 'توريد سريع (+10)' : 'Quick restock (+10)', 'restock');
-                                setProductToast(isAr ? `✅ تزادت +10 لـ "${p.name}"` : `✅ Added +10 to "${p.name}"`);
+                                setProductToast(isAr ? `تزادت +10 لـ "${p.name}"` : `Added +10 to "${p.name}"`);
                                 setTimeout(() => setProductToast(null), 2200);
                               }}
-                              className="px-2 py-1 text-[11px] font-black rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 hover:bg-sky-100 transition-colors"
+                              className="px-2 py-1 text-[11px] font-black rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
                               title={isAr ? 'زيادة سريعة +10 للمخزون' : 'Quick +10 stock'}
                             >
                               +10
@@ -2341,10 +2342,10 @@ export const InventoryView: React.FC = () => {
                               type="button"
                               onClick={() => {
                                 adjustStock(p.id, 50, isAr ? 'توريد سريع (+50)' : 'Quick restock (+50)', 'restock');
-                                setProductToast(isAr ? `✅ تزادت +50 لـ "${p.name}"` : `✅ Added +50 to "${p.name}"`);
+                                setProductToast(isAr ? `تزادت +50 لـ "${p.name}"` : `Added +50 to "${p.name}"`);
                                 setTimeout(() => setProductToast(null), 2200);
                               }}
-                              className="px-2 py-1 text-[11px] font-black rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 transition-colors"
+                              className="px-2 py-1 text-[11px] font-black rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 transition-colors"
                               title={isAr ? 'زيادة سريعة +50 للمخزون' : 'Quick +50 stock'}
                             >
                               +50
@@ -2364,7 +2365,7 @@ export const InventoryView: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => setCurrentTab('remote_sales')}
-                                className="px-2 py-1 text-[11px] font-bold rounded-lg bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 hover:bg-violet-100 transition-colors inline-flex items-center gap-1"
+                                className="px-2 py-1 text-[11px] font-bold rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 hover:bg-amber-100 transition-colors inline-flex items-center gap-1"
                                 title={isAr ? 'ترويج المنتج الراكد في صحيفة العروض والبيع عن بعد' : 'Promote in Remote Sales Flyer'}
                               >
                                 <Send className="w-3 h-3" />
@@ -2569,7 +2570,7 @@ export const InventoryView: React.FC = () => {
             {/* Desktop & Tablet Horizontal-Scroll Table */}
             <div className="hidden sm:block overflow-x-auto">
               <table className="w-full min-w-[650px] text-left rtl:text-right border-collapse text-xs">
-                <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/80 backdrop-blur-xs text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-700 whitespace-nowrap">
                   <tr>
                     <th className="py-3 px-4">{t.date_time}</th>
                     <th className="py-3 px-4">{t.product_name}</th>
@@ -2706,7 +2707,7 @@ export const InventoryView: React.FC = () => {
 
           const copySupplierPo = async (group: (typeof supplierGroups)[number]) => {
             const linesText = [
-              `📦 ${isAr ? 'طلبية شراء تلقائية للمورد' : 'Auto Purchase Order'}: ${group.supplierName}`,
+              `${isAr ? 'طلبية شراء تلقائية للمورد' : 'Auto Purchase Order'}: ${group.supplierName}`,
               `${isAr ? 'التاريخ' : 'Date'}: ${new Date().toLocaleDateString(isAr ? 'ar-MA' : 'en-US')}`,
               '------------------------',
               ...group.items.map(
@@ -2728,9 +2729,9 @@ export const InventoryView: React.FC = () => {
           return (
             <div className="flex-1 flex flex-col overflow-hidden">
               {/* Top Smart Planning Toolbar */}
-              <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-indigo-50/40 dark:bg-indigo-950/20 flex flex-wrap items-center justify-between gap-3">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                     <Brain className="w-5 h-5" />
                   </div>
                   <div>
@@ -2755,7 +2756,7 @@ export const InventoryView: React.FC = () => {
                       onClick={() => setAiSubView('supplier_po')}
                       className={`px-3 py-1 rounded-lg flex items-center gap-1.5 transition-colors ${
                         aiSubView === 'supplier_po'
-                          ? 'bg-indigo-600 text-white'
+                          ? 'bg-emerald-600 text-white'
                           : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
                       }`}
                     >
@@ -2767,7 +2768,7 @@ export const InventoryView: React.FC = () => {
                       onClick={() => setAiSubView('forecast_table')}
                       className={`px-3 py-1 rounded-lg flex items-center gap-1.5 transition-colors ${
                         aiSubView === 'forecast_table'
-                          ? 'bg-indigo-600 text-white'
+                          ? 'bg-emerald-600 text-white'
                           : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
                       }`}
                     >
@@ -2785,7 +2786,7 @@ export const InventoryView: React.FC = () => {
                         onClick={() => setPoTargetDays(d)}
                         className={`px-2 py-0.5 rounded-lg font-mono ${
                           poTargetDays === d
-                            ? 'bg-indigo-600 text-white'
+                            ? 'bg-emerald-600 text-white'
                             : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
                         }`}
                       >
@@ -2806,12 +2807,12 @@ export const InventoryView: React.FC = () => {
                       });
                       setProductToast(
                         isAr
-                          ? `🧾 تم توليد أمر الشراء التعويضي PDF: ${fname}`
-                          : `🧾 Generated Replenishment PO PDF: ${fname}`
+                          ? `تم توليد أمر الشراء التعويضي PDF: ${fname}`
+                          : `Generated Replenishment PO PDF: ${fname}`
                       );
                       setTimeout(() => setProductToast(null), 4000);
                     }}
-                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 shadow-xs"
+                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 shadow-xs"
                   >
                     <ShoppingCart className="w-3.5 h-3.5" />
                     <span>{isAr ? 'تصدير كل الطلبيات PDF' : 'All POs PDF'}</span>
@@ -2824,8 +2825,8 @@ export const InventoryView: React.FC = () => {
                       const fname = exportReplenishmentPoToExcel(poLines, currencySymbol, language);
                       setProductToast(
                         isAr
-                          ? `📊 تم توليد أمر الشراء التعويضي Excel: ${fname}`
-                          : `📊 Generated Replenishment PO Excel: ${fname}`
+                          ? `تم توليد أمر الشراء التعويضي Excel: ${fname}`
+                          : `Generated Replenishment PO Excel: ${fname}`
                       );
                       setTimeout(() => setProductToast(null), 4000);
                     }}
@@ -2891,7 +2892,7 @@ export const InventoryView: React.FC = () => {
                       <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                         {isAr ? 'عدد الموردين المطلوبين' : 'Active Suppliers in PO'}
                       </div>
-                      <div className="text-xl font-black font-mono tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
+                      <div className="text-xl font-black font-mono tabular-nums text-slate-900 dark:text-white mt-1">
                         {supplierGroups.length}
                       </div>
                     </div>
@@ -2927,7 +2928,7 @@ export const InventoryView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setAiSubView('forecast_table')}
-                        className="mt-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold"
+                        className="mt-2 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold"
                       >
                         {isAr ? 'عرض جدول معدل البيع ونقطة إعادة الطلب لجميع السلع' : 'View Full 30-Day Velocity Table'}
                       </button>
@@ -2941,7 +2942,7 @@ export const InventoryView: React.FC = () => {
                         >
                           <div className="p-3.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
                             <div className="flex items-center gap-2.5">
-                              <div className="w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                              <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
                                 <Truck className="w-4 h-4" />
                               </div>
                               <div>
@@ -2976,7 +2977,7 @@ export const InventoryView: React.FC = () => {
                                   <span className="font-bold text-emerald-700 dark:text-emerald-400">
                                     {group.estimatedCost.toFixed(2)} {currencySymbol}
                                   </span>
-                                  {group.supplierPhone ? ` · 📞 ${group.supplierPhone}` : ''}
+                                  {group.supplierPhone ? ` · ${group.supplierPhone}` : ''}
                                 </p>
                               </div>
                             </div>
@@ -3034,12 +3035,12 @@ export const InventoryView: React.FC = () => {
                                   });
                                   setProductToast(
                                     isAr
-                                      ? `🧾 تم تصدير طلبية "${group.supplierName}": ${fname}`
-                                      : `🧾 Exported PO for ${group.supplierName}: ${fname}`
+                                      ? `تم تصدير طلبية "${group.supplierName}": ${fname}`
+                                      : `Exported PO for ${group.supplierName}: ${fname}`
                                   );
                                   setTimeout(() => setProductToast(null), 3500);
                                 }}
-                                className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1"
+                                className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center gap-1"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>PDF</span>
@@ -3058,8 +3059,8 @@ export const InventoryView: React.FC = () => {
                                   });
                                   setProductToast(
                                     isAr
-                                      ? `✅ تم توريد جميع سلع "${group.supplierName}" (${group.items.length} سلع) للمخزون`
-                                      : `✅ Restocked all ${group.items.length} items from ${group.supplierName}`
+                                      ? `تم توريد جميع سلع "${group.supplierName}" (${group.items.length} سلع) للمخزون`
+                                      : `Restocked all ${group.items.length} items from ${group.supplierName}`
                                   );
                                   setTimeout(() => setProductToast(null), 4000);
                                 }}
@@ -3108,7 +3109,7 @@ export const InventoryView: React.FC = () => {
                                       <div>{row.dailyVelocity.toFixed(2)}/{isAr ? 'يوم' : 'd'}</div>
                                       <div className="text-[10px] text-slate-400">({row.soldLast30d} / 30{isAr ? 'ي' : 'd'})</div>
                                     </td>
-                                    <td className="py-2.5 px-3 text-center font-mono font-black tabular-nums text-indigo-700 dark:text-indigo-300">
+                                    <td className="py-2.5 px-3 text-center font-mono font-black tabular-nums text-emerald-700 dark:text-emerald-400">
                                       +{row.recommendedQty}
                                     </td>
                                     <td className="py-2.5 px-3 text-end font-mono font-bold tabular-nums text-slate-800 dark:text-slate-200">
@@ -3126,8 +3127,8 @@ export const InventoryView: React.FC = () => {
                                           );
                                           setProductToast(
                                             isAr
-                                              ? `✅ تم توريد +${row.recommendedQty} لمنتج "${row.product.name}"`
-                                              : `✅ Restocked +${row.recommendedQty} for ${row.product.name}`
+                                              ? `تم توريد +${row.recommendedQty} لمنتج "${row.product.name}"`
+                                              : `Restocked +${row.recommendedQty} for ${row.product.name}`
                                           );
                                           setTimeout(() => setProductToast(null), 3000);
                                         }}
@@ -3216,7 +3217,7 @@ export const InventoryView: React.FC = () => {
                                       return next;
                                     });
                                   }}
-                                  className="w-4 h-4 rounded text-indigo-600 cursor-pointer mt-0.5 shrink-0"
+                                  className="w-4 h-4 rounded text-emerald-600 cursor-pointer mt-0.5 shrink-0"
                                 />
                                 <div className="min-w-0">
                                   <div className="font-black text-slate-900 dark:text-white truncate">
@@ -3289,8 +3290,8 @@ export const InventoryView: React.FC = () => {
                                     );
                                     setProductToast(
                                       isAr
-                                        ? `✅ تم توريد +${row.recommendedQty} لمنتج "${row.product.name}"`
-                                        : `✅ Restocked +${row.recommendedQty} for ${row.product.name}`
+                                        ? `تم توريد +${row.recommendedQty} لمنتج "${row.product.name}"`
+                                        : `Restocked +${row.recommendedQty} for ${row.product.name}`
                                     );
                                     setTimeout(() => setProductToast(null), 3000);
                                   }}
@@ -3301,7 +3302,7 @@ export const InventoryView: React.FC = () => {
                                 </button>
                               ) : (
                                 <span className="text-[11px] text-emerald-600 font-bold">
-                                  {isAr ? 'مكتفي ✓' : 'OK ✓'}
+                                  {isAr ? 'مكتفي' : 'OK'}
                                 </span>
                               )}
                             </div>
@@ -3352,7 +3353,7 @@ export const InventoryView: React.FC = () => {
                                       return next;
                                     });
                                   }}
-                                  className="w-4 h-4 rounded text-indigo-600 cursor-pointer"
+                                  className="w-4 h-4 rounded text-emerald-600 cursor-pointer"
                                 />
                               </td>
                               <td className="py-3 px-4">
@@ -3426,7 +3427,7 @@ export const InventoryView: React.FC = () => {
                                   </div>
                                 )}
                               </td>
-                              <td className="py-3 px-3 text-center font-mono font-black text-indigo-700 dark:text-indigo-300 tabular-nums">
+                              <td className="py-3 px-3 text-center font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
                                 {row.recommendedQty > 0 ? `+${row.recommendedQty}` : '0'}
                               </td>
                               <td className="py-3 px-3 text-end font-mono font-bold tabular-nums text-slate-700 dark:text-slate-300">
@@ -3445,8 +3446,8 @@ export const InventoryView: React.FC = () => {
                                       );
                                       setProductToast(
                                         isAr
-                                          ? `✅ تم توريد +${row.recommendedQty} لمنتج "${row.product.name}"`
-                                          : `✅ Restocked +${row.recommendedQty} for ${row.product.name}`
+                                          ? `تم توريد +${row.recommendedQty} لمنتج "${row.product.name}"`
+                                          : `Restocked +${row.recommendedQty} for ${row.product.name}`
                                       );
                                       setTimeout(() => setProductToast(null), 3000);
                                     }}
@@ -3457,7 +3458,7 @@ export const InventoryView: React.FC = () => {
                                   </button>
                                 ) : (
                                   <span className="text-[10px] text-emerald-600 font-bold">
-                                    {isAr ? 'مكتفي ✓' : 'OK ✓'}
+                                    {isAr ? 'مكتفي' : 'OK'}
                                   </span>
                                 )}
                               </td>
@@ -3489,8 +3490,8 @@ export const InventoryView: React.FC = () => {
           if (syncMeta && syncMeta.cloudSynced === false && syncMeta.error) {
             setProductToast(
               isAr
-                ? `✅ تزادت "${newProd.name}" محلياً (kadi_db) — ستُرفع تلقائياً إلى Supabase عند توفر الإنترنت`
-                : `✅ "${newProd.name}" saved locally (kadi_db) — queued for Supabase sync`
+                ? `تزادت "${newProd.name}" محلياً (kadi_db) — ستُرفع تلقائياً إلى Supabase عند توفر الإنترنت`
+                : `"${newProd.name}" saved locally (kadi_db) — queued for Supabase sync`
             );
           } else if (syncMeta?.updatedExisting) {
             setProductToast(
@@ -3499,7 +3500,7 @@ export const InventoryView: React.FC = () => {
                 : `Barcode already exists — updated "${newProd.name}" successfully`
             );
           } else {
-            setProductToast(isAr ? `✅ تزادت سلعة "${newProd.name}" بنجاح!` : `✅ Added "${newProd.name}" successfully!`);
+            setProductToast(isAr ? `تزادت سلعة "${newProd.name}" بنجاح!` : `Added "${newProd.name}" successfully!`);
           }
           setTimeout(() => setProductToast(null), 4000);
         }}
@@ -3507,10 +3508,10 @@ export const InventoryView: React.FC = () => {
 
       {/* Adjust Stock Modal */}
       {showAdjustModal && selectedProductForAdjust && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70">
           <form
             onSubmit={handleApplyAdjustment}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-sm border border-slate-200 dark:border-slate-800 space-y-4"
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <div>
@@ -3678,8 +3679,8 @@ export const InventoryView: React.FC = () => {
               setHighlightedProductId(matched.id);
               setProductToast(
                 isAr
-                  ? `🔊 بيب! تلقات فـ المخزون: ${matched.name}`
-                  : `📷 Found: ${matched.name}`
+                  ? `بيب! تلقات فـ المخزون: ${matched.name}`
+                  : `Found: ${matched.name}`
               );
               setTimeout(() => setProductToast(null), 3000);
             } else {
@@ -3710,7 +3711,7 @@ export const InventoryView: React.FC = () => {
 
       {unpackModalProduct && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65"
           onClick={() => setUnpackModalProduct(null)}
         >
           <form
@@ -3731,7 +3732,7 @@ export const InventoryView: React.FC = () => {
                 setUnpackModalProduct(null);
               }
             }}
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-slate-800 space-y-4"
           >
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">

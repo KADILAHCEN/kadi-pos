@@ -774,10 +774,10 @@ export const InvoiceOcrView: React.FC = () => {
     if (settings.enableSoundEffects) playSound('success');
     setSuccessMessage(
       isAr
-        ? `دخلت للمخزون وتّسجلت عند المورد "${cleanSupplier}" ✅ (${updatedCount} محدثة، ${createdCount} جديدة · المجموع: ${totalBuyValue.toFixed(2)} ${currencySymbol})`
+        ? `دخلت للمخزون وتّسجلت عند المورد "${cleanSupplier}" (${updatedCount} محدثة، ${createdCount} جديدة · المجموع: ${totalBuyValue.toFixed(2)} ${currencySymbol})`
         : isFr
-        ? `Stock + Fournisseur enregistrés ✅ (${updatedCount} mises à jour, ${createdCount} créées)`
-        : `Imported & recorded for ${cleanSupplier} ✅ (${updatedCount} updated, ${createdCount} created)`
+        ? `Stock + Fournisseur enregistrés (${updatedCount} mises à jour, ${createdCount} créées)`
+        : `Imported & recorded for ${cleanSupplier} (${updatedCount} updated, ${createdCount} created)`
     );
     setParsedItems([]);
   };
@@ -805,9 +805,9 @@ export const InvoiceOcrView: React.FC = () => {
 
         return `<div class="inv-card">
           <div class="inv-head">
-            <div><strong>🚚 المورد:</strong> ${escapeHtml(inv.supplierName)}</div>
+            <div><strong>المورد:</strong> ${escapeHtml(inv.supplierName)}</div>
             <div><strong>ICE:</strong> ${escapeHtml(inv.supplierIce || 'بدون ICE')} ${rc ? ` | <strong>RC:</strong> ${escapeHtml(rc)}` : ''}</div>
-            <div><strong>📅 التاريخ:</strong> ${escapeHtml(inv.date)} | <strong>المجموع:</strong> ${Number(inv.totalAmount).toFixed(2)} ${escapeHtml(currencySymbol)}</div>
+            <div><strong>التاريخ:</strong> ${escapeHtml(inv.date)} | <strong>المجموع:</strong> ${Number(inv.totalAmount).toFixed(2)} ${escapeHtml(currencySymbol)}</div>
           </div>
           <table>
             <thead>
@@ -1157,10 +1157,10 @@ export const InvoiceOcrView: React.FC = () => {
                 {compressionInfo && (
                   <div className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <span className="font-bold text-emerald-800 dark:text-emerald-300">
-                      {isAr ? '🗜️ ضغط تلقائي ذكي (Canvas)' : '🗜️ Smart Canvas Compression'}
+                      {isAr ? 'ضغط تلقائي ذكي (Canvas)' : 'Smart Canvas Compression'}
                     </span>
                     <span className="font-mono font-black text-emerald-700 dark:text-emerald-300 tabular-nums" dir="ltr">
-                      {formatCompactBytes(compressionInfo.originalBytes)} ➔{' '}
+                      {formatCompactBytes(compressionInfo.originalBytes)} →{' '}
                       {formatCompactBytes(compressionInfo.compressedBytes)}
                       {compressionInfo.savedPercent > 0 ? ` (-${compressionInfo.savedPercent}%)` : ''} ·{' '}
                       {compressionInfo.width}×{compressionInfo.height}
@@ -1274,10 +1274,10 @@ export const InvoiceOcrView: React.FC = () => {
                     {isAr
                       ? debt > 0
                         ? `دين المورد: ${debt.toFixed(2)} ${currencySymbol}`
-                        : `حساب مصفى ✓ (${matched.length})`
+                        : `حساب مصفى (${matched.length})`
                       : debt > 0
                       ? `Due: ${debt.toFixed(2)} ${currencySymbol}`
-                      : `Settled ✓ (${matched.length})`}
+                      : `Settled (${matched.length})`}
                   </span>
                 );
               })()}
@@ -1734,11 +1734,11 @@ export const InvoiceOcrView: React.FC = () => {
                 <span>
                   {isAr
                     ? archiveToSupplierLedger
-                      ? 'راجعتهم، دخل للمخزون + سجل عند المورد ✅'
-                      : 'راجعتهم، دخل كلشي للمخزون ✅'
+                      ? 'راجعتهم، دخل للمخزون + سجل عند المورد'
+                      : 'راجعتهم، دخل كلشي للمخزون'
                     : isFr
-                    ? 'Valider Stock + Fournisseur ✅'
-                    : 'Import to Stock & Supplier ✅'}
+                    ? 'Valider Stock + Fournisseur'
+                    : 'Import to Stock & Supplier'}
                 </span>
               </button>
 
@@ -1867,7 +1867,7 @@ export const InvoiceOcrView: React.FC = () => {
                 className="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-amber-400 hover:bg-slate-800 dark:hover:bg-amber-500 disabled:opacity-45 disabled:cursor-not-allowed text-amber-400 dark:text-slate-950 text-xs font-black flex items-center gap-1.5 transition-colors"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>{isAr ? 'طبع قسم الموردين 🖨️' : isFr ? 'Imprimer fournisseurs' : 'Print Supplier Log'}</span>
+                <span>{isAr ? 'طبع قسم الموردين' : isFr ? 'Imprimer fournisseurs' : 'Print Supplier Log'}</span>
               </button>
             </div>
 
@@ -1888,8 +1888,9 @@ export const InvoiceOcrView: React.FC = () => {
                     >
                       <div className="bg-slate-900 dark:bg-slate-800 text-amber-300 px-3.5 py-2.5 text-xs font-bold space-y-0.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-black text-white">
-                            🚚 {isAr ? 'المورد:' : 'Supplier:'} {inv.supplierName}
+                          <span className="font-black text-white flex items-center gap-1.5">
+                            <Truck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <span>{isAr ? 'المورد:' : 'Supplier:'} {inv.supplierName}</span>
                           </span>
                           <span className="font-mono tabular-nums text-amber-300">
                             {Number(inv.totalAmount).toFixed(2)} {currencySymbol}
@@ -1960,8 +1961,8 @@ export const InvoiceOcrView: React.FC = () => {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-black text-slate-800 dark:text-slate-200">
                     {isAr
-                      ? `🗄️ صور الفواتير المضغوطة المحفوظة محلياً (IndexedDB: ${savedOcrScans.length})`
-                      : `🗄️ Compressed OCR Scans (IndexedDB: ${savedOcrScans.length})`}
+                      ? `صور الفواتير المضغوطة المحفوظة محلياً (IndexedDB: ${savedOcrScans.length})`
+                      : `Compressed OCR Scans (IndexedDB: ${savedOcrScans.length})`}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -2016,7 +2017,7 @@ export const InvoiceOcrView: React.FC = () => {
 
       {selectedArchiveScan && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75"
           onClick={() => setSelectedArchiveScan(null)}
         >
           <div
@@ -2029,7 +2030,7 @@ export const InvoiceOcrView: React.FC = () => {
                   {selectedArchiveScan.supplierName} · {selectedArchiveScan.date}
                 </div>
                 <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400" dir="ltr">
-                  {formatCompactBytes(selectedArchiveScan.originalBytes)} ➔{' '}
+                  {formatCompactBytes(selectedArchiveScan.originalBytes)} →{' '}
                   {formatCompactBytes(selectedArchiveScan.compressedBytes)} ·{' '}
                   {selectedArchiveScan.width}×{selectedArchiveScan.height}
                 </div>

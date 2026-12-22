@@ -1482,30 +1482,30 @@ export function buildOrderWhatsAppSummaryText(
   )} ${safeDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 
   const lines: string[] = [
-    `🧾 *${settings?.storeName || 'Kadi POS'}*`,
-    ...(settings?.address?.trim() ? [`📍 ${settings.address.trim()}`] : []),
-    ...(settings?.phone?.trim() ? [`📞 ${settings.phone.trim()}`] : []),
-    ...(settings?.taxNumber?.trim() ? [`🏢 ${settings.taxNumber.trim()}`] : []),
+    `*${settings?.storeName || 'Kadi POS'}*`,
+    ...(settings?.address?.trim() ? [`${settings.address.trim()}`] : []),
+    ...(settings?.phone?.trim() ? [`${settings.phone.trim()}`] : []),
+    ...(settings?.taxNumber?.trim() ? [`${settings.taxNumber.trim()}`] : []),
     ...(settings?.showSimplifiedTaxInvoiceLabel === true
-      ? [isAr ? '📋 فاتورة ضريبية مبسطة' : '📋 Simplified Tax Invoice']
+      ? [isAr ? 'فاتورة ضريبية مبسطة' : 'Simplified Tax Invoice']
       : []),
     ...((settings?.showReceiptHeaderMsg ?? true) && settings?.receiptHeaderMsg?.trim()
-      ? [`✨ ${settings.receiptHeaderMsg.trim()}`]
+      ? [`${settings.receiptHeaderMsg.trim()}`]
       : []),
-    isAr ? `📄 فاتورة رقم: *${order?.orderNumber || '-'}*` : `📄 Invoice #: *${order?.orderNumber || '-'}*`,
-    isAr ? `📅 التاريخ: ${formattedDate}` : `📅 Date: ${formattedDate}`
+    isAr ? `فاتورة رقم: *${order?.orderNumber || '-'}*` : `Invoice #: *${order?.orderNumber || '-'}*`,
+    isAr ? `التاريخ: ${formattedDate}` : `Date: ${formattedDate}`
   ];
 
   if (order?.customerName) {
-    lines.push(isAr ? `👤 الزبون: ${order.customerName}` : `👤 Customer: ${order.customerName}`);
+    lines.push(isAr ? `الزبون: ${order.customerName}` : `Customer: ${order.customerName}`);
   }
   if (order?.customerAddress) {
-    lines.push(isAr ? `📍 العنوان: ${order.customerAddress}` : `📍 Address: ${order.customerAddress}`);
+    lines.push(isAr ? `العنوان: ${order.customerAddress}` : `Address: ${order.customerAddress}`);
   }
 
   lines.push('━━━━━━━━━━━━━━');
   if (items.length > 0) {
-    lines.push(isAr ? '🛒 *تفاصيل المنتجات:*' : '🛒 *Items:*');
+    lines.push(isAr ? '*تفاصيل المنتجات:*' : '*Items:*');
     items.forEach((it, idx) => {
       const qty = Number(it.quantity ?? 1) || 0;
       const unitPrice = Number(it.price ?? 0) || 0;
@@ -1546,22 +1546,22 @@ export function buildOrderWhatsAppSummaryText(
   if (deliveryFee > 0) {
     lines.push(
       isAr
-        ? `🚚 التوصيل (${order?.deliveryZoneName || 'توصيل'}): +${deliveryFee.toFixed(2)} ${currencySymbol}`
-        : `🚚 Delivery (${order?.deliveryZoneName || ''}): +${deliveryFee.toFixed(2)} ${currencySymbol}`
+        ? `التوصيل (${order?.deliveryZoneName || 'توصيل'}): +${deliveryFee.toFixed(2)} ${currencySymbol}`
+        : `Delivery (${order?.deliveryZoneName || ''}): +${deliveryFee.toFixed(2)} ${currencySymbol}`
     );
   }
   lines.push(
     isAr
-      ? `💰 *المجموع النهائي: ${grandTotal.toFixed(2)} ${currencySymbol}*`
-      : `💰 *Total Due: ${grandTotal.toFixed(2)} ${currencySymbol}*`
+      ? `*المجموع النهائي: ${grandTotal.toFixed(2)} ${currencySymbol}*`
+      : `*Total Due: ${grandTotal.toFixed(2)} ${currencySymbol}*`
   );
 
   if (pdfFilename) {
     lines.push('');
     lines.push(
       isAr
-        ? `📎 مرفق ملف الفاتورة PDF: ${pdfFilename}`
-        : `📎 Invoice PDF file: ${pdfFilename}`
+        ? `مرفق ملف الفاتورة PDF: ${pdfFilename}`
+        : `Invoice PDF file: ${pdfFilename}`
     );
   }
   if ((settings?.showReceiptFooterMsg ?? true) && settings?.receiptFooterMsg?.trim()) {
@@ -2048,21 +2048,21 @@ export async function downloadAndSendDebtInvoiceViaWhatsApp(
   triggerPdfDownload(blob, filename, pdf);
 
   const lines: string[] = [
-    `🧾 *${settings.storeName || 'Kadi POS'}*`,
-    isAr ? '📋 *كشف وفاتورة الدين بالمشتريات*' : '📋 *Facture Détaillée Client (Crédit)*',
-    isAr ? `👤 الزبون: *${customer.name}*` : `👤 Client: *${customer.name}*`,
+    `*${settings.storeName || 'Kadi POS'}*`,
+    isAr ? '*كشف وفاتورة الدين بالمشتريات*' : '*Facture Détaillée Client (Crédit)*',
+    isAr ? `الزبون: *${customer.name}*` : `Client: *${customer.name}*`,
     ...(data.isFilteredByPeriod
       ? [
           isAr
-            ? `📅 الفترة: ${data.periodStart || '...'} ➔ ${data.periodEnd || '...'}`
-            : `📅 Période: ${data.periodStart || '...'} ➔ ${data.periodEnd || '...'}`
+            ? `الفترة: ${data.periodStart || '...'} - ${data.periodEnd || '...'}`
+            : `Période: ${data.periodStart || '...'} - ${data.periodEnd || '...'}`
         ]
       : []),
     '━━━━━━━━━━━━━━'
   ];
 
   if (purchaseItems.length > 0) {
-    lines.push(isAr ? '🛒 *تفاصيل المشتريات على الحساب:*' : '🛒 *Credit Purchases:*');
+    lines.push(isAr ? '*تفاصيل المشتريات على الحساب:*' : '*Credit Purchases:*');
     purchaseItems.slice(0, 25).forEach((it, idx) => {
       lines.push(
         `${idx + 1}. ${it.description} (${it.quantity} × ${it.unitPrice.toFixed(2)}) = *${it.total.toFixed(2)} ${currencySymbol}*`
@@ -2079,8 +2079,8 @@ export async function downloadAndSendDebtInvoiceViaWhatsApp(
   if (paymentItems.length > 0) {
     lines.push(
       isAr
-        ? `✅ الدفعات المسددة: -${totalPayments.toFixed(2)} ${currencySymbol}`
-        : `✅ Total Paid: -${totalPayments.toFixed(2)} ${currencySymbol}`
+        ? `الدفعات المسددة: -${totalPayments.toFixed(2)} ${currencySymbol}`
+        : `Total Paid: -${totalPayments.toFixed(2)} ${currencySymbol}`
     );
   }
 
@@ -2091,11 +2091,11 @@ export async function downloadAndSendDebtInvoiceViaWhatsApp(
   );
   lines.push(
     isAr
-      ? `💰 *صافي الدين الباقي في الذمة: ${remainingDebt.toFixed(2)} ${currencySymbol}*`
-      : `💰 *Remaining Balance Due: ${remainingDebt.toFixed(2)} ${currencySymbol}*`
+      ? `*صافي الدين الباقي في الذمة: ${remainingDebt.toFixed(2)} ${currencySymbol}*`
+      : `*Remaining Balance Due: ${remainingDebt.toFixed(2)} ${currencySymbol}*`
   );
   lines.push('');
-  lines.push(isAr ? `📎 ملف الفاتورة PDF: ${filename}` : `📎 Debt Invoice PDF: ${filename}`);
+  lines.push(isAr ? `ملف الفاتورة PDF: ${filename}` : `Debt Invoice PDF: ${filename}`);
 
   const summaryText = lines.join('\n');
   const cleanPhone = cleanPhoneForWhatsApp(customer.phone || '');
@@ -2435,7 +2435,7 @@ export function generateAndDownloadCpuTaxPdf(input: CpuTaxPdfInput): { filename:
         align: 'center'
       });
       drawText(
-        r.status === 'paid' ? (isAr ? 'مدفوع ✓' : 'Paid ✓') : (isAr ? 'غير مدفوع' : 'Unpaid'),
+        r.status === 'paid' ? (isAr ? 'مدفوع' : 'Paid') : (isAr ? 'غير مدفوع' : 'Unpaid'),
         cols.status,
         curY + 21,
         {
@@ -2721,7 +2721,7 @@ function renderRemoteFlyerCanvas(input: RemoteFlyerInput): {
   // Delivery zones & WhatsApp ordering CTA on start side
   const ctaX = isAr ? width - padX - 20 : padX + 20;
   drawText(
-    isAr ? '🚚 التوصيل متوفر للمناطق التالية:' : '🚚 Active Delivery Zones:',
+    isAr ? 'التوصيل متوفر للمناطق التالية:' : 'Active Delivery Zones:',
     ctaX,
     curY + 34,
     { font: 'bold 13px "Cairo", sans-serif', color: '#fbbf24' }
@@ -2745,8 +2745,8 @@ function renderRemoteFlyerCanvas(input: RemoteFlyerInput): {
 
   drawText(
     isAr
-      ? '📱 امسح رمز QR بكاميرا الهاتف لفتح صفحة البيع عن بعد واختيار مشترياتك وإرسال الطلب واتساب!'
-      : '📱 Scan the QR code to open our Remote Storefront page and send your WhatsApp order!',
+      ? 'امسح رمز QR بكاميرا الهاتف لفتح صفحة البيع عن بعد واختيار مشترياتك وإرسال الطلب واتساب!'
+      : 'Scan the QR code to open our Remote Storefront page and send your WhatsApp order!',
     ctaX,
     curY + 94,
     {
@@ -2807,12 +2807,12 @@ export async function shareRemoteFlyerOnWhatsApp(input: RemoteFlyerInput): Promi
     .join('\n');
 
   const text = [
-    `📰 *${input.title || input.settings.storeName}*`,
+    `*${input.title || input.settings.storeName}*`,
     input.subtitle,
     '',
     topItemsText,
     '',
-    isAr ? `🛒 اطلب الآن مباشرة من صفحة البيع عن بعد:` : `🛒 Order online from our storefront:`,
+    isAr ? `اطلب الآن مباشرة من صفحة البيع عن بعد:` : `Order online from our storefront:`,
     input.catalogUrl
   ]
     .filter(Boolean)

@@ -30,7 +30,8 @@ import {
   Calculator,
   ClipboardList,
   Sparkles,
-  RefreshCw
+  RefreshCw,
+  User
 } from 'lucide-react';
 import { PinGateModal } from './auth/PinGateModal';
 import { KExecutivePanel } from './KExecutivePanel';
@@ -176,7 +177,7 @@ export const Navbar = React.memo(() => {
     />
   );
 
-  // Ultra-compact, text-free top bar on Home POS screen: ON/OFF + Star ✨ + Bell 🔔
+  // Ultra-compact, text-free top bar on Home POS screen: ON/OFF + Star + Bell
   if (currentTab === 'pos') {
 
     const isOnlineSynced =
@@ -284,7 +285,7 @@ export const Navbar = React.memo(() => {
             />
           </div>
 
-          {/* Right: Tiny Star ✨ (Dream Board) + Clean Bell 🔔 (All Alerts Popover) */}
+          {/* Right: Tiny Star (Dream Board) + Clean Bell (All Alerts Popover) */}
           <div className="flex items-center gap-1.5 relative">
             <button
               type="button"
@@ -375,7 +376,7 @@ export const Navbar = React.memo(() => {
           </button>
 
           {showBranchDropdown && (
-            <div className="absolute top-full start-0 z-50 mt-1 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl overflow-hidden animate-in fade-in">
+            <div className="absolute top-full start-0 z-50 mt-1 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg overflow-hidden animate-in fade-in">
               <div className="p-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
                 <span className="text-[11px] font-bold text-slate-500">
                   {isAr ? 'اختر الفرع للبيع والعمليات' : 'Select Active Branch'}
@@ -673,18 +674,15 @@ export const Navbar = React.memo(() => {
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-700/80 transition-colors shadow-2xs shrink-0"
             title={isAr ? `المستخدم: ${currentUser.name}` : `User: ${currentUser.name}`}
           >
-            <span className="text-sm">
-              {currentUser.avatar ||
-                (currentUser.role === 'manager' ? '👨‍💼' : currentUser.role === 'courier' ? '🛵' : '🧑‍💻')}
-            </span>
+            <User className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
             <span className="hidden xl:inline max-w-[85px] truncate">{currentUser.name}</span>
             <span
-              className={`px-1.5 py-0.2 rounded-md text-[9px] font-black ${
+              className={`px-1.5 py-0.2 rounded-md text-[9px] font-bold ${
                 currentUser.role === 'manager'
                   ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
                   : currentUser.role === 'courier'
-                  ? 'bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300'
-                  : 'bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300'
+                  ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
+                  : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
               }`}
             >
               {currentUser.role === 'manager'
@@ -697,13 +695,15 @@ export const Navbar = React.memo(() => {
           </button>
 
           {showUserDropdown && (
-            <div className="absolute top-full end-0 z-50 mt-1.5 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in">
+            <div className="absolute top-full end-0 z-50 mt-1.5 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg overflow-hidden animate-in fade-in">
               <div className="p-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
                 <div className="text-[11px] font-bold text-slate-400">
                   {isAr ? 'المستخدم الحالي' : 'Current User'}
                 </div>
                 <div className="flex items-center gap-2 mt-1">
-                  <span className="text-xl">{currentUser.avatar || '👤'}</span>
+                  <span className="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                    <User className="w-4 h-4" />
+                  </span>
                   <div>
                     <div className="font-extrabold text-xs text-slate-900 dark:text-white">
                       {currentUser.name}
@@ -750,7 +750,9 @@ export const Navbar = React.memo(() => {
                         }`}
                       >
                         <div className="flex items-center gap-2">
-                          <span className="text-base">{u.avatar || '👤'}</span>
+                          <span className="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                            <User className="w-3.5 h-3.5" />
+                          </span>
                           <div>
                             <div>{u.name}</div>
                             <div className="text-[10px] opacity-70">
@@ -889,7 +891,7 @@ export const Navbar = React.memo(() => {
           </button>
 
           {showPaletteDropdown && (
-            <div className="absolute top-full end-0 z-50 mt-1.5 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in">
+            <div className="absolute top-full end-0 z-50 mt-1.5 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg overflow-hidden animate-in fade-in">
               <div className="p-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
                   <Palette className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1007,7 +1009,7 @@ export const Navbar = React.memo(() => {
           }}
           aria-label={isAr ? 'شاشة عرض العميل' : 'Customer Display'}
           title={isAr ? 'شاشة عرض العميل (شاشة ثانية مباشرة)' : 'Customer Display (Dual Screen)'}
-          className="hidden md:inline-flex p-2 rounded-lg text-sky-600 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/70 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
+          className="hidden md:inline-flex p-2 rounded-lg text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
         >
           <Monitor className="w-4 h-4" />
         </button>
@@ -1088,7 +1090,7 @@ export const Navbar = React.memo(() => {
           }}
           aria-label={isAr ? 'حاسبة الصرف والدرهم والريال' : 'Change & Riyal Calculator'}
           title={isAr ? 'حاسبة الصرف وتقطيع الفكة والريال' : 'Change & Riyal Calculator'}
-          className="p-2 rounded-lg text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800/70 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors shrink-0"
+          className="p-2 rounded-lg text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shrink-0"
         >
           <Calculator className="w-4 h-4" />
         </button>
@@ -1139,7 +1141,7 @@ export const Navbar = React.memo(() => {
           }}
           aria-label={isAr ? 'محادثة الذكاء الاصطناعي' : 'AI Chat'}
           title={isAr ? 'محادثة الذكاء الاصطناعي' : 'Quick AI Chat'}
-          className="hidden sm:inline-flex relative p-2 rounded-lg text-violet-600 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/50 border border-violet-200/80 dark:border-violet-800/70 hover:bg-violet-100 dark:hover:bg-violet-900/60 transition-colors"
+          className="hidden sm:inline-flex relative p-2 rounded-lg text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors"
         >
           <MessageSquare className="w-4 h-4" />
         </button>

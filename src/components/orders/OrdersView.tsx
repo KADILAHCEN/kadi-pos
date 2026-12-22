@@ -377,7 +377,7 @@ export const OrdersView: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowAccountingExportModal(true)}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-indigo-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
             >
               <Landmark className="w-3.5 h-3.5" />
               <span>المحاسبة TVA</span>
@@ -1254,12 +1254,12 @@ export const OrdersView: React.FC = () => {
       {refundConfirmOrder && (
         <div
           dir="rtl"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75"
           onClick={() => setRefundConfirmOrder(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-slate-900 text-slate-100 rounded-2xl p-5 shadow-2xl border border-slate-800 space-y-4"
+            className="w-full max-w-sm bg-slate-900 text-slate-100 rounded-2xl p-5 shadow-sm border border-slate-800 space-y-4"
           >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0">

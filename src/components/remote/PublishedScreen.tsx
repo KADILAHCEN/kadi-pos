@@ -239,8 +239,8 @@ export function PublishedScreen({
         playSound('error');
         notify(
           isAr
-            ? `❌ فشل النشر: ${cloudErr || res.error || 'خطأ في Supabase'}`
-            : `❌ Publish failed: ${cloudErr || res.error || 'Supabase error'}`,
+            ? `فشل النشر: ${cloudErr || res.error || 'خطأ في Supabase'}`
+            : `Publish failed: ${cloudErr || res.error || 'Supabase error'}`,
           false
         );
         return;
@@ -250,8 +250,8 @@ export function PublishedScreen({
         playSound('beep');
         notify(
           isAr
-            ? `✅ تم نشر السلعة بدون صورة (${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}) — يمكنك تغيير الصورة لاحقاً`
-            : `✅ Published without photo (${imageErrorDetail}) — change photo later`
+            ? `تم نشر السلعة بدون صورة (${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}) — يمكنك تغيير الصورة لاحقاً`
+            : `Published without photo (${imageErrorDetail}) — change photo later`
         );
         return;
       }
@@ -259,16 +259,16 @@ export function PublishedScreen({
       playSound('beep');
       notify(
         isAr
-          ? `✅ تم النشر: رُفعت الصورة الجديدة (${uploadedFileName}) إلى Cloudinary وحُفظت في image_url`
-          : `✅ Published: uploaded ${uploadedFileName} to Cloudinary!`
+          ? `تم النشر: رُفعت الصورة الجديدة (${uploadedFileName}) إلى Cloudinary وحُفظت في image_url`
+          : `Published: uploaded ${uploadedFileName} to Cloudinary!`
       );
     } catch (err) {
       playSound('error');
       const errMsg = err instanceof Error ? err.message : '';
       notify(
         isAr
-          ? `❌ فشل النشر (${formatImageTypeLabelMessage(detectedType)}): ${errMsg || 'تعذر النشر'}`
-          : `❌ Failed (${detectedType}): ${errMsg || 'Error'}`,
+          ? `فشل النشر (${formatImageTypeLabelMessage(detectedType)}): ${errMsg || 'تعذر النشر'}`
+          : `Failed (${detectedType}): ${errMsg || 'Error'}`,
         false
       );
     } finally {
@@ -596,14 +596,14 @@ export function PublishedScreen({
       {/* In-App Confirmation Dialog (Replaces window.confirm for Android WebView compatibility) */}
       {pendingUnpublishProduct && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
           onClick={() => {
             if (!isUnpublishingProduct) setPendingUnpublishProduct(null);
           }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 shadow-2xl p-5 space-y-4"
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 shadow-lg p-5 space-y-4"
           >
             <div className="space-y-1.5">
               <h3 className="text-base font-black text-slate-900 dark:text-white">

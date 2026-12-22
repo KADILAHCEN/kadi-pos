@@ -4832,7 +4832,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     addActivityLog({
       category: 'inventory_major',
-      title: `فك كرتون تلقائي: ${boxProd.name} ➔ ${childProd.name}`,
+      title: `فك كرتون تلقائي: ${boxProd.name} -> ${childProd.name}`,
       description: `تم تحويل ${cleanBoxes} كرتون إلى +${addedUnits} ${childProd.unitType === 'piece' ? 'حبة' : childProd.unitType} في مخزون "${childProd.name}".`,
       actor: currentUser.name,
       actorRole: currentUser.role,
@@ -5043,7 +5043,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (typeof window === 'undefined' || !('Notification' in window)) return;
       if (Notification.permission !== 'granted') return;
 
-      const title = `🚨 تنبيه سرقة / اشتباه: ${alertItem.title}`;
+      const title = `تنبيه سرقة / اشتباه: ${alertItem.title}`;
       const body = `${alertItem.description} — المسؤول: ${alertItem.actorName}`;
       const notifOptions: NotificationOptions = {
         body,
@@ -5105,7 +5105,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       addActivityLog({
         category: 'system',
-        title: `🚨 تنبيه أمان: ${params.title}`,
+        title: `تنبيه أمان: ${params.title}`,
         description: params.description,
         actor: currentUser.name,
         actorRole: currentUser.role,
@@ -5272,9 +5272,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const title =
         items.length === 1
           ? isOut
-            ? `🚨 نفذت الكمية بالكامل: ${first.name}`
-            : `⚠️ تنبيه مخزون منخفض: ${first.name}`
-          : `⚠️ تنبيه نفاد مخزون (${items.length} منتجات تحت الحد الأدنى)`;
+            ? `نفذت الكمية بالكامل: ${first.name}`
+            : `تنبيه مخزون منخفض: ${first.name}`
+          : `تنبيه نفاد مخزون (${items.length} منتجات تحت الحد الأدنى)`;
 
       const body =
         items.length === 1
@@ -11125,7 +11125,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           setLiveWebsiteCatalogSynced(true);
 
           if (res.success) {
-            const summary = `تمت المزامنة: ↑ ${res.pushedCount} منتج · 🗑 ${res.deletedPushedCount} حذف · ↓ ${res.pulledCount} من Supabase`;
+            const summary = `تمت المزامنة: +${res.pushedCount} منتج · ${res.deletedPushedCount} حذف · ↓ ${res.pulledCount} من Supabase`;
             setSupabaseSyncState({
               configured: true,
               isSyncing: false,

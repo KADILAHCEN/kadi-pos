@@ -258,19 +258,19 @@ export function buildCustomerWhatsAppOrderUrl(
       : `${params.zone.name} (+${params.zone.fee.toFixed(2)} ${params.currencySymbol})`;
 
   const message = [
-    `🛒 *طلب جديد من كتالوج ${params.storeName}*`,
-    `👤 *الاسم:* ${params.customerName}`,
-    params.customerPhone ? `📞 *الهاتف:* ${params.customerPhone}` : '',
-    params.customerAddress ? `📍 *العنوان:* ${params.customerAddress}` : '',
-    `🚚 *منطقة التوصيل:* ${deliveryText}`,
+    `*طلب جديد من كتالوج ${params.storeName}*`,
+    `*الاسم:* ${params.customerName}`,
+    params.customerPhone ? `*الهاتف:* ${params.customerPhone}` : '',
+    params.customerAddress ? `*العنوان:* ${params.customerAddress}` : '',
+    `*منطقة التوصيل:* ${deliveryText}`,
     ``,
-    `📦 *المنتجات المختارة:*`,
+    `*المنتجات المختارة:*`,
     itemsLines,
     ``,
-    `🧾 *مجموع السلع:* ${params.itemsSubtotal.toFixed(2)} ${params.currencySymbol}`,
-    `🚚 *التوصيل:* ${params.zone.fee.toFixed(2)} ${params.currencySymbol}`,
-    `💰 *المجموع النهائي:* ${params.grandTotal.toFixed(2)} ${params.currencySymbol}`,
-    params.notes ? `📝 *ملاحظة:* ${params.notes}` : ''
+    `*مجموع السلع:* ${params.itemsSubtotal.toFixed(2)} ${params.currencySymbol}`,
+    `*التوصيل:* ${params.zone.fee.toFixed(2)} ${params.currencySymbol}`,
+    `*المجموع النهائي:* ${params.grandTotal.toFixed(2)} ${params.currencySymbol}`,
+    params.notes ? `*ملاحظة:* ${params.notes}` : ''
   ]
     .filter(Boolean)
     .join('\n');
@@ -298,11 +298,11 @@ export function buildCatalogShareWhatsAppUrl(
     .join('\n');
 
   const statusText = [
-    `🛍️ *مرحباً بكم في كتالوج ${storeName}*`,
+    `*مرحباً بكم في كتالوج ${storeName}*`,
     `تصفحوا منتجاتنا (${productsCount} منتج بالثمن والصور) واطلبوا مباشرة عبر واتساب:`,
-    `🔗 ${catalogUrl}`,
+    `${catalogUrl}`,
     ``,
-    zonesList ? `🚚 *مناطق التوصيل:*\n${zonesList}` : ''
+    zonesList ? `*مناطق التوصيل:*\n${zonesList}` : ''
   ]
     .filter(Boolean)
     .join('\n');
@@ -325,21 +325,21 @@ export function buildOrderStatusWhatsAppUrl(
 
   let headline = '';
   if (targetStatus === 'on_the_way') {
-    headline = `🚚 *السلام عليكم ${order.customerName}، الطلب ديالك #${order.orderNumber} في الطريق إليك الآن!*`;
+    headline = `*السلام عليكم ${order.customerName}، الطلب ديالك #${order.orderNumber} في الطريق إليك الآن!*`;
   } else if (targetStatus === 'delivered') {
-    headline = `✅ *السلام عليكم ${order.customerName}، تم توصيل طلبك #${order.orderNumber} بنجاح. شكراً لتعاملكم مع ${storeName}!*`;
+    headline = `*السلام عليكم ${order.customerName}، تم توصيل طلبك #${order.orderNumber} بنجاح. شكراً لتعاملكم مع ${storeName}!*`;
   } else if (targetStatus === 'rejected') {
-    headline = `⚠️ *السلام عليكم ${order.customerName}، نعتذر عن عدم توفر الطلب #${order.orderNumber} حالياً.*`;
+    headline = `*السلام عليكم ${order.customerName}، نعتذر عن عدم توفر الطلب #${order.orderNumber} حالياً.*`;
   } else {
-    headline = `📥 *تم استلام طلبك #${order.orderNumber} في ${storeName}*`;
+    headline = `*تم استلام طلبك #${order.orderNumber} في ${storeName}*`;
   }
 
   const message = [
     headline,
     ``,
     itemsPreview,
-    `📍 منطقة التوصيل: ${order.deliveryZoneName} (${order.deliveryFee.toFixed(2)} ${currencySymbol})`,
-    `💰 المجموع: ${order.grandTotal.toFixed(2)} ${currencySymbol}`
+    `منطقة التوصيل: ${order.deliveryZoneName} (${order.deliveryFee.toFixed(2)} ${currencySymbol})`,
+    `المجموع: ${order.grandTotal.toFixed(2)} ${currencySymbol}`
   ].join('\n');
 
   const cleanWa = cleanPhoneForWhatsApp(order.customerPhone);

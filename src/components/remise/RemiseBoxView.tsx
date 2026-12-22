@@ -392,7 +392,7 @@ export const RemiseBoxView: React.FC = () => {
       if (safeItems.length === 0) {
         setInvoiceLines([createLineFromPreset()]);
         setAutoCountNote('0 — ما لقيتش السطور تلقائياً، اختار من الليستة لتحت');
-        setOcrStatusMsg('✅ ساليت القراءة، ولكن ما بانوش سطور واضحين. اختار السلعة من الليستة.');
+        setOcrStatusMsg('ساليت القراءة، ولكن ما بانوش سطور واضحين. اختار السلعة من الليستة.');
       } else {
         setInvoiceLines(
           safeItems.map((item, idx) => {
@@ -410,12 +410,12 @@ export const RemiseBoxView: React.FC = () => {
           })
         );
         setAutoCountNote(`${safeItems.length} سلعة — وجدت ${safeItems.length} سطر بوحدي`);
-        setOcrStatusMsg('✅ ساليت القراءة! لقيت السلع وعمرتهم ليك لتحت. راجعهم وعاد حفظ.');
+        setOcrStatusMsg('ساليت القراءة! لقيت السلع وعمرتهم ليك لتحت. راجعهم وعاد حفظ.');
       }
       playSound('success');
     } catch {
       playSound('error');
-      setOcrStatusMsg('❌ ما قدرتش نقرا التصويرة، صورها في الضو مزيان وعاود.');
+      setOcrStatusMsg('ما قدرتش نقرا التصويرة، صورها في الضو مزيان وعاود.');
     } finally {
       setIsScanningOcr(false);
     }
@@ -471,7 +471,7 @@ export const RemiseBoxView: React.FC = () => {
       if (containsVendorOrTotalLeak(cleanName, vendor)) {
         playSound('error');
         setInvoiceFeedback({
-          text: `⛔ "${cleanName}" ماشي سلعة! هادي سميت فندور ولا TOTAL. حيدها أو اختار سلعة من الليستة.`,
+          text: `"${cleanName}" ماشي سلعة! هادي سميت فندور ولا TOTAL. حيدها أو اختار سلعة من الليستة.`,
           isError: true
         });
         return;
@@ -484,7 +484,7 @@ export const RemiseBoxView: React.FC = () => {
       if (n > b) {
         playSound('error');
         setInvoiceFeedback({
-          text: `⛔ ${cleanName}: NET (${fmtMoney(n)}) أكبر من BRUT (${fmtMoney(b)}). راجع الأرقام.`,
+          text: `${cleanName}: NET (${fmtMoney(n)}) أكبر من BRUT (${fmtMoney(b)}). راجع الأرقام.`,
           isError: true
         });
         return;
@@ -1146,7 +1146,7 @@ export const RemiseBoxView: React.FC = () => {
                         type="button"
                         disabled={isScanningOcr}
                         onClick={() => fileInputRef.current?.click()}
-                        className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-violet-700 hover:bg-violet-800 disabled:opacity-60 text-white text-sm font-black flex items-center justify-center gap-2 transition-colors"
+                        className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-black flex items-center justify-center gap-2 transition-colors"
                       >
                         {isScanningOcr ? (
                           <>
@@ -1383,7 +1383,7 @@ export const RemiseBoxView: React.FC = () => {
 
                                 {isBad && (
                                   <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-1">
-                                    ⛔ "{resolvedName}" ماشي سلعة! هادي سميت فندور ولا TOTAL — حيدها.
+                                    "{resolvedName}" ماشي سلعة! هادي سميت فندور ولا TOTAL — حيدها.
                                   </p>
                                 )}
                               </div>

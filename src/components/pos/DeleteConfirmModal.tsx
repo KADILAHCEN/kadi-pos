@@ -31,8 +31,8 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden transform animate-in zoom-in-95 duration-200 text-slate-900 dark:text-white">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 animate-in fade-in duration-200">
+      <div className="relative w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-lg border border-slate-200 dark:border-slate-800 overflow-hidden transform animate-in zoom-in-95 duration-200 text-slate-900 dark:text-white">
         {/* Header */}
         <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-rose-50/50 dark:bg-rose-950/20">
           <div className="flex items-center gap-3">
@@ -97,8 +97,8 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
 
           <p className="text-xs text-rose-600 dark:text-rose-400 font-semibold bg-rose-50 dark:bg-rose-950/40 p-3 rounded-xl border border-rose-200 dark:border-rose-900/60">
             {isAr
-              ? '⚠️ تحذير: سيتم حذف هذا المنتج نهائياً من نقطة البيع وقاعدة بيانات المخزون ولا يمكن التراجع عن هذا الإجراء.'
-              : '⚠️ Warning: This product will be permanently removed from POS and inventory.'}
+              ? 'تحذير: سيتم حذف هذا المنتج نهائياً من نقطة البيع وقاعدة بيانات المخزون ولا يمكن التراجع عن هذا الإجراء.'
+              : 'Warning: This product will be permanently removed from POS and inventory.'}
           </p>
         </div>
 

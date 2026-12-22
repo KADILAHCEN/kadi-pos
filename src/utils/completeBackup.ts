@@ -568,7 +568,7 @@ export function buildCompleteBackupHtml(payload: CompleteAppBackupPayload): stri
   <div class="wrap">
     <div class="hero">
       <div>
-        <h1 style="margin:0;font-size:20px;">🛡️ النسخة الاحتياطية الشاملة الموحدة — ${escapeHtml(storeName)}</h1>
+        <h1 style="margin:0;font-size:20px;">النسخة الاحتياطية الشاملة الموحدة — ${escapeHtml(storeName)}</h1>
         <div style="font-size:12px;color:#a7f3d0;margin-top:4px;">ملف واحد يضم الفواتير، الأثمان، الكريدي، صور السلع، فواتير الموردين، وكافة تفاصيل المتجر · ${escapeHtml(dateLabel)}</div>
       </div>
       <div style="font-size:12px;background:rgba(255,255,255,.12);padding:8px 12px;border-radius:10px;">جاهز للاسترجاع المباشر داخل Kadi POS</div>
@@ -584,15 +584,15 @@ export function buildCompleteBackupHtml(payload: CompleteAppBackupPayload): stri
 
     <div class="bar">
       <div class="tabs">
-        <button class="tab active" onclick="showTab('sec-products', this)">📦 السلع والصور والأثمان (${stats.productsCount})</button>
-        <button class="tab" onclick="showTab('sec-orders', this)">🧾 فواتير المبيعات (${stats.ordersCount})</button>
-        <button class="tab" onclick="showTab('sec-credit', this)">📒 الكريدي والزبناء (${stats.creditTransactionsCount})</button>
-        <button class="tab" onclick="showTab('sec-suppliers', this)">🏭 الموردون والمصاريف (${stats.supplierInvoicesCount})</button>
-        <button class="tab" onclick="showTab('sec-ocr', this)">📷 صور الفواتير (${stats.ocrScansCount})</button>
+        <button class="tab active" onclick="showTab('sec-products', this)">السلع والصور والأثمان (${stats.productsCount})</button>
+        <button class="tab" onclick="showTab('sec-orders', this)">فواتير المبيعات (${stats.ordersCount})</button>
+        <button class="tab" onclick="showTab('sec-credit', this)">الكريدي والزبناء (${stats.creditTransactionsCount})</button>
+        <button class="tab" onclick="showTab('sec-suppliers', this)">الموردون والمصاريف (${stats.supplierInvoicesCount})</button>
+        <button class="tab" onclick="showTab('sec-ocr', this)">صور الفواتير (${stats.ocrScansCount})</button>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-green" onclick="window.print()">🖨️ طباعة / PDF</button>
-        <button class="btn" onclick="downloadJson()">💾 استخراج JSON الكامل</button>
+        <button class="btn btn-green" onclick="window.print()">طباعة / PDF</button>
+        <button class="btn" onclick="downloadJson()">استخراج JSON الكامل</button>
       </div>
     </div>
 

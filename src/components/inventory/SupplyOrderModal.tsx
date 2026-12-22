@@ -146,8 +146,8 @@ export const SupplyOrderModal: React.FC<SupplyOrderModalProps> = ({
   const orderText = useMemo(() => {
     const lines = [
       isAr
-        ? `*📦 طلب توريد جديد - ${storeName || 'Kadi POS'}*`
-        : `*📦 New Supply Order - ${storeName || 'Kadi POS'}*`
+        ? `*طلب توريد جديد - ${storeName || 'Kadi POS'}*`
+        : `*New Supply Order - ${storeName || 'Kadi POS'}*`
     ];
     if (supplierName.trim()) {
       lines.push(isAr ? `المورد: ${supplierName.trim()}` : `Supplier: ${supplierName.trim()}`);
@@ -187,8 +187,8 @@ export const SupplyOrderModal: React.FC<SupplyOrderModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150 overflow-y-auto">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-3.5 my-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 animate-in fade-in duration-150 overflow-y-auto">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-4 sm:p-5 shadow-sm border border-slate-200 dark:border-slate-800 space-y-3.5 my-auto">
         <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
@@ -311,7 +311,7 @@ export const SupplyOrderModal: React.FC<SupplyOrderModalProps> = ({
             <button
               type="button"
               onClick={handleAddItem}
-              className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center gap-1 shrink-0 transition-colors"
+              className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1 shrink-0 transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{isAr ? 'إضافة' : 'Add'}</span>
@@ -379,7 +379,7 @@ export const SupplyOrderModal: React.FC<SupplyOrderModalProps> = ({
               href={whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md transition-colors"
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs transition-colors"
             >
               <MessageCircle className="w-4 h-4" />
               <span>{isAr ? 'إرسال الطلب عبر واتساب' : 'Send Order via WhatsApp'}</span>

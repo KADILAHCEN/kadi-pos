@@ -174,7 +174,7 @@ export const RetailProductSearchSelect: React.FC<RetailProductSearchSelectProps>
       )}
 
       {showList && (
-        <div className="absolute z-40 mt-1 w-full max-h-56 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl divide-y divide-slate-100 dark:divide-slate-800">
+        <div className="absolute z-40 mt-1 w-full max-h-56 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-md divide-y divide-slate-100 dark:divide-slate-800">
           {filteredProducts.length > 0 ? (
             <>
             {filteredProducts.slice(0, 60).map((p) => {

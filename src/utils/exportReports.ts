@@ -1501,8 +1501,8 @@ export function exportBourseThermalPdf(params: {
     isAr ? 'نقطة التعادل 0' : 'Break-even 0',
     idx.isBreakEvenReached
       ? isAr
-        ? 'مُحقق ✓'
-        : 'REACHED ✓'
+        ? 'مُحقق'
+        : 'REACHED'
       : `${isAr ? 'باقي' : 'Rem.'} ${idx.remainingToBreakEven.toFixed(2)} ${currencySymbol}`,
     curY
   );
@@ -1546,7 +1546,7 @@ export function exportBourseThermalPdf(params: {
 
   drawKvRow(
     isAr ? `▲ زيد فالثمن (INC): ${counts.increasePrice}` : `▲ INCREASE PRICE: ${counts.increasePrice}`,
-    isAr ? `⚠ صلاحية قريبة: ${counts.expiring}` : `⚠ EXPIRING: ${counts.expiring}`,
+    isAr ? `صلاحية قريبة: ${counts.expiring}` : `EXPIRING: ${counts.expiring}`,
     curY
   );
   curY += 16;

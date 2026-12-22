@@ -719,8 +719,8 @@ export const ScanPublishView: React.FC = () => {
       if (!syncRes.cloudSynced || !res.cloudSynced) {
         playSound('error');
         const errText = isAr
-          ? `❌ فشل النشر في Supabase: ${syncRes.error || res.error || 'خطأ'}${imageErrorDetail ? ` (${imageErrorDetail})` : ''}`
-          : `❌ Publish failed: save error`;
+          ? `فشل النشر في Supabase: ${syncRes.error || res.error || 'خطأ'}${imageErrorDetail ? ` (${imageErrorDetail})` : ''}`
+          : `Publish failed: save error`;
         setPublishResultStatus({
           ok: false,
           message: errText,
@@ -735,8 +735,8 @@ export const ScanPublishView: React.FC = () => {
       if (!cloudinaryUrl) {
         playSound('beep');
         const warnPublishedMsg = isAr
-          ? `✅ تم نشر "${activeProduct.name}" بدون صورة (${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}) — يمكنك تغيير الصورة لاحقاً`
-          : `✅ Published "${activeProduct.name}" without photo (${imageErrorDetail}) — change photo later`;
+          ? `تم نشر "${activeProduct.name}" بدون صورة (${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}) — يمكنك تغيير الصورة لاحقاً`
+          : `Published "${activeProduct.name}" without photo (${imageErrorDetail}) — change photo later`;
         setPublishResultStatus({ ok: true, message: warnPublishedMsg });
         showToast(warnPublishedMsg, true);
         return;
@@ -744,16 +744,16 @@ export const ScanPublishView: React.FC = () => {
 
       playSound('beep');
       const okText = isAr
-        ? `✅ تم النشر: رُفعت الصورة (${uploadedFileName}) وحُفظت في image_url على الموقع`
-        : `✅ Published: uploaded ${uploadedFileName} & saved image_url`;
+        ? `تم النشر: رُفعت الصورة (${uploadedFileName}) وحُفظت في image_url على الموقع`
+        : `Published: uploaded ${uploadedFileName} & saved image_url`;
       setPublishResultStatus({ ok: true, message: okText, imageUrl: cloudinaryUrl });
       showToast(okText, true);
     } catch (err) {
       playSound('error');
       const errMsg = err instanceof Error ? err.message : '';
       const failText = isAr
-        ? `❌ فشل النشر (${formatImageTypeLabelMessage(detectedType)}): ${errMsg || 'خطأ غير متوقع'}`
-        : `❌ Publish failed (${detectedType}): ${errMsg || 'Unexpected error'}`;
+        ? `فشل النشر (${formatImageTypeLabelMessage(detectedType)}): ${errMsg || 'خطأ غير متوقع'}`
+        : `Publish failed (${detectedType}): ${errMsg || 'Unexpected error'}`;
       setPublishResultStatus({ ok: false, message: failText });
       showToast(failText, false);
     } finally {
@@ -830,7 +830,7 @@ export const ScanPublishView: React.FC = () => {
     if (!activeProduct) return;
     const cleanPrice = parsePriceNumber(draftPrice);
     if (cleanPrice <= 0) {
-      const msg = isAr ? '❌ فشل النشر: المرجو كتابة الثمن قبل النشر' : '❌ Enter a valid price';
+      const msg = isAr ? 'فشل النشر: المرجو كتابة الثمن قبل النشر' : 'Enter a valid price';
       setPublishResultStatus({ ok: false, message: msg });
       showToast(msg, false);
       return;
@@ -876,8 +876,8 @@ export const ScanPublishView: React.FC = () => {
         if (isOnline && !syncRes.cloudSynced) {
           playSound('error');
           const failMsg = isAr
-            ? `❌ فشل النشر: تعذر الحفظ في Supabase (${syncRes.error || 'خطأ غير معروف'})`
-            : `❌ Publish failed: Supabase error (${syncRes.error || 'Unknown error'})`;
+            ? `فشل النشر: تعذر الحفظ في Supabase (${syncRes.error || 'خطأ غير معروف'})`
+            : `Publish failed: Supabase error (${syncRes.error || 'Unknown error'})`;
           setPublishResultStatus({ ok: false, message: failMsg });
           showToast(failMsg, false);
           return;
@@ -898,8 +898,8 @@ export const ScanPublishView: React.FC = () => {
       if (!res.cloudSynced) {
         playSound('error');
         const failMsg = isAr
-          ? `❌ فشل النشر: ${res.error || 'تعذر تأكيد الحفظ في الموقع'}`
-          : `❌ Publish failed: ${res.error || 'Firestore verification error'}`;
+          ? `فشل النشر: ${res.error || 'تعذر تأكيد الحفظ في الموقع'}`
+          : `Publish failed: ${res.error || 'Firestore verification error'}`;
         setPublishResultStatus({ ok: false, message: failMsg });
         showToast(failMsg, false);
         return;
@@ -909,8 +909,8 @@ export const ScanPublishView: React.FC = () => {
       void loadLivePublishedFromSupabase();
       playSound('beep');
       const okMsg = isAr
-        ? `✅ تم النشر: "${activeProduct.name}" (${cleanPrice.toFixed(2)} ${currencySymbol})`
-        : `✅ Published "${activeProduct.name}"`;
+        ? `تم النشر: "${activeProduct.name}" (${cleanPrice.toFixed(2)} ${currencySymbol})`
+        : `Published "${activeProduct.name}"`;
       setPublishResultStatus({
         ok: true,
         message: okMsg,
@@ -918,7 +918,7 @@ export const ScanPublishView: React.FC = () => {
       });
       showToast(okMsg, true);
     } catch {
-      const failMsg = isAr ? '❌ فشل النشر: وقع خطأ غير متوقع' : '❌ Publish failed';
+      const failMsg = isAr ? 'فشل النشر: وقع خطأ غير متوقع' : 'Publish failed';
       setPublishResultStatus({ ok: false, message: failMsg });
       showToast(failMsg, false);
     } finally {
@@ -1003,8 +1003,8 @@ export const ScanPublishView: React.FC = () => {
         playSound('error');
         showToast(
           isAr
-            ? `❌ فشل النشر (البلاصة #${slotIndex + 1}): ${syncRes.error || res.error || 'خطأ في Supabase'}`
-            : `❌ Cloud save failed (Slot #${slotIndex + 1}): ${syncRes.error || res.error || 'Supabase error'}`,
+            ? `فشل النشر (البلاصة #${slotIndex + 1}): ${syncRes.error || res.error || 'خطأ في Supabase'}`
+            : `Cloud save failed (Slot #${slotIndex + 1}): ${syncRes.error || res.error || 'Supabase error'}`,
           false
         );
         return;
@@ -1016,8 +1016,8 @@ export const ScanPublishView: React.FC = () => {
         playSound('beep');
         showToast(
           isAr
-            ? `✅ تم نشر السلعة بدون صورة (البلاصة #${slotIndex + 1}) — ${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}، يمكنك تغيير الصورة لاحقاً`
-            : `✅ Published without photo (Slot #${slotIndex + 1}) — ${imageErrorDetail}`
+            ? `تم نشر السلعة بدون صورة (البلاصة #${slotIndex + 1}) — ${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}، يمكنك تغيير الصورة لاحقاً`
+            : `Published without photo (Slot #${slotIndex + 1}) — ${imageErrorDetail}`
         );
         return;
       }
@@ -1025,16 +1025,16 @@ export const ScanPublishView: React.FC = () => {
       playSound('beep');
       showToast(
         isAr
-          ? `✅ تم النشر: رُفعت ${uploadedFileName} وحُفظت في image_url (البلاصة #${slotIndex + 1})`
-          : `✅ Published ${uploadedFileName} (Slot #${slotIndex + 1})`
+          ? `تم النشر: رُفعت ${uploadedFileName} وحُفظت في image_url (البلاصة #${slotIndex + 1})`
+          : `Published ${uploadedFileName} (Slot #${slotIndex + 1})`
       );
     } catch (err) {
       playSound('error');
       const errMsg = err instanceof Error ? err.message : '';
       showToast(
         isAr
-          ? `❌ فشل النشر (${formatImageTypeLabelMessage(detectedType)}): ${errMsg || 'خطأ غير متوقع'}`
-          : `❌ Publish failed (${detectedType}): ${errMsg || 'Error'}`,
+          ? `فشل النشر (${formatImageTypeLabelMessage(detectedType)}): ${errMsg || 'خطأ غير متوقع'}`
+          : `Publish failed (${detectedType}): ${errMsg || 'Error'}`,
         false
       );
     } finally {
@@ -1145,8 +1145,8 @@ export const ScanPublishView: React.FC = () => {
         playSound('error');
         showToast(
           isAr
-            ? `❌ فشل نشر الكل: ${res.error || 'خطأ في Supabase'}`
-            : `❌ Publish all failed: ${res.error || 'Supabase error'}`,
+            ? `فشل نشر الكل: ${res.error || 'خطأ في Supabase'}`
+            : `Publish all failed: ${res.error || 'Supabase error'}`,
           false
         );
         return;
@@ -1160,8 +1160,8 @@ export const ScanPublishView: React.FC = () => {
       playSound('beep');
       showToast(
         isAr
-          ? `✅ تم نشر جميع المنتجات في الموقع (${freshCount ?? localIds.length} منتوج)`
-          : `✅ Published all products (${freshCount ?? localIds.length} live)`
+          ? `تم نشر جميع المنتجات في الموقع (${freshCount ?? localIds.length} منتوج)`
+          : `Published all products (${freshCount ?? localIds.length} live)`
       );
     } catch {
       playSound('error');
@@ -1262,8 +1262,8 @@ export const ScanPublishView: React.FC = () => {
       playSound('beep');
       showToast(
         isAr
-          ? `✅ تم الحفظ في store_settings بنجاح!\n• cover_image_url: ${savedCoverUrl.slice(0, 55)}...\n• store_name: ${draftStoreName || settings.storeName || 'Kadi POS'}`
-          : `✅ Saved to store_settings!\ncover_image_url: ${savedCoverUrl}`
+          ? `تم الحفظ في store_settings بنجاح!\n• cover_image_url: ${savedCoverUrl.slice(0, 55)}...\n• store_name: ${draftStoreName || settings.storeName || 'Kadi POS'}`
+          : `Saved to store_settings!\ncover_image_url: ${savedCoverUrl}`
       );
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : '';
@@ -1346,8 +1346,8 @@ export const ScanPublishView: React.FC = () => {
       };
       showToast(
         isAr
-          ? `✅ تم الحفظ في store_settings بنجاح:\n• store_name: ${savedVals.store_name}\n• phone: ${savedVals.phone || 'غير مسجل'}\n• address: ${savedVals.address || 'غير مسجل'}\n• cover_image_url: ${(savedVals.cover_image_url || '').slice(0, 45)}...`
-          : `✅ Saved to store_settings:\nname: ${savedVals.store_name}, phone: ${savedVals.phone}, address: ${savedVals.address}`
+          ? `تم الحفظ في store_settings بنجاح:\n• store_name: ${savedVals.store_name}\n• phone: ${savedVals.phone || 'غير مسجل'}\n• address: ${savedVals.address || 'غير مسجل'}\n• cover_image_url: ${(savedVals.cover_image_url || '').slice(0, 45)}...`
+          : `Saved to store_settings:\nname: ${savedVals.store_name}, phone: ${savedVals.phone}, address: ${savedVals.address}`
       );
     } catch {
       showToast(
@@ -1900,8 +1900,8 @@ export const ScanPublishView: React.FC = () => {
                 {effectiveCloudinaryCloudName
                   ? `${effectiveCloudinaryCloudName} · ${cloudinaryEnvStatus.uploadPreset} · ${cloudinaryEnvStatus.folder}`
                   : isAr
-                  ? '⚠️ إعدادات البيئة (.env) ناقصة'
-                  : '⚠️ Missing env config'}
+                  ? 'إعدادات البيئة (.env) ناقصة'
+                  : 'Missing env config'}
               </span>
             </div>
             {showCloudinaryPanel ? (
@@ -1977,15 +1977,15 @@ export const ScanPublishView: React.FC = () => {
               <div className="md:col-span-3 text-[11px] text-stone-600 dark:text-slate-300">
                 {!cloudinaryEnvStatus.isReady
                   ? isAr
-                    ? '❌ أضف المتغيرات في .env أو أدخل Cloud Name أعلاه'
-                    : '❌ Add env variables in .env or enter Cloud Name'
+                    ? 'أضف المتغيرات في .env أو أدخل Cloud Name أعلاه'
+                    : 'Add env variables in .env or enter Cloud Name'
                   : cloudinaryConfig?.configured
                   ? isAr
-                    ? '✅ مفاتيح API السرية مفعّلة في الخادم (حذف القديم + رفع تلقائي)'
-                    : '✅ Server API Key & Secret active'
+                    ? 'مفاتيح API السرية مفعّلة في الخادم (حذف القديم + رفع تلقائي)'
+                    : 'Server API Key & Secret active'
                   : isAr
-                  ? `✅ وضع Unsigned Preset جاهز (${cloudinaryEnvStatus.uploadPreset})`
-                  : `✅ Unsigned Upload Preset ready (${cloudinaryEnvStatus.uploadPreset})`}
+                  ? `وضع Unsigned Preset جاهز (${cloudinaryEnvStatus.uploadPreset})`
+                  : `Unsigned Upload Preset ready (${cloudinaryEnvStatus.uploadPreset})`}
               </div>
             </div>
           )}
@@ -2407,15 +2407,15 @@ export const ScanPublishView: React.FC = () => {
                               void loadLivePublishedFromSupabase();
                               playSound('click');
                               const okMsg = isAr
-                                ? `👁️ تم إخفاء "${activeProduct.name}" من الموقع (is_published = false)`
-                                : `👁️ Hidden "${activeProduct.name}" from website`;
+                                ? `تم إخفاء "${activeProduct.name}" من الموقع (is_published = false)`
+                                : `Hidden "${activeProduct.name}" from website`;
                               setPublishResultStatus({ ok: true, message: okMsg });
                               showToast(okMsg, true);
                             } else {
                               playSound('error');
                               const failMsg = isAr
-                                ? `❌ تعذر الإخفاء في Supabase: ${res.error || 'خطأ'}`
-                                : `❌ Failed to hide in Supabase: ${res.error || 'Error'}`;
+                                ? `تعذر الإخفاء في Supabase: ${res.error || 'خطأ'}`
+                                : `Failed to hide in Supabase: ${res.error || 'Error'}`;
                               setPublishResultStatus({ ok: false, message: failMsg });
                               showToast(failMsg, false);
                             }
@@ -2877,12 +2877,12 @@ export const ScanPublishView: React.FC = () => {
       {/* Slot Product Picker Modal */}
       {activeSlotPickerIndex !== null && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
           onClick={() => setActiveSlotPickerIndex(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[82vh]"
+            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 shadow-lg overflow-hidden flex flex-col max-h-[82vh]"
           >
             <div className="p-4 border-b border-stone-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <h3 className="text-sm font-black text-slate-900 dark:text-white">

@@ -371,7 +371,7 @@ export const SalesComparisonChartSection: React.FC = () => {
                     if (!isActive || !payload || !payload.length) return null;
                     const item = payload[0].payload;
                     return (
-                      <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 font-mono border border-slate-700">
+                      <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 font-mono border border-slate-700">
                         <div className="font-bold text-slate-200 font-sans">{item.label}</div>
                         <div className="text-emerald-400 font-bold">
                           {active.primaryLabel}: {Number(item.primary).toFixed(2)} {currencySymbol}
@@ -393,7 +393,7 @@ export const SalesComparisonChartSection: React.FC = () => {
                 <Bar
                   dataKey="secondary"
                   name={active.secondaryLabel}
-                  fill={scope === 'by_category' ? '#6366f1' : '#94a3b8'}
+                  fill={scope === 'by_category' ? '#475569' : '#94a3b8'}
                   radius={[5, 5, 0, 0]}
                 />
               </BarChart>
@@ -418,7 +418,7 @@ export const SalesComparisonChartSection: React.FC = () => {
                     if (!isActive || !payload || !payload.length) return null;
                     const item = payload[0].payload;
                     return (
-                      <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 font-mono border border-slate-700">
+                      <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 font-mono border border-slate-700">
                         <div className="font-bold text-slate-200 font-sans">{item.label}</div>
                         <div className="text-emerald-400 font-bold">
                           {active.primaryLabel}: {Number(item.primary).toFixed(2)} {currencySymbol}

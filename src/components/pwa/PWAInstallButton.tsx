@@ -90,7 +90,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
       );
     } else {
       setUpdateFeedback(
-        isAr ? 'التطبيق يعمل على أحدث نسخة متوفرة ✓' : 'You are running the latest version ✓'
+        isAr ? 'التطبيق يعمل على أحدث نسخة متوفرة' : 'You are running the latest version'
       );
     }
   };
@@ -346,8 +346,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
 
       {/* Installation & Phone Publishing Guide Modal */}
       {showGuideModal && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150 overflow-y-auto">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 my-auto">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/75 animate-in fade-in duration-150 overflow-y-auto">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-5 shadow-lg border border-slate-200 dark:border-slate-800 space-y-4 my-auto">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-600 flex items-center justify-center">
@@ -425,7 +425,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
             <div className="space-y-2.5 text-[11px] text-slate-600 dark:text-slate-300">
               <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 space-y-1.5">
                 <div className="font-black text-emerald-800 dark:text-emerald-300">
-                  {isAr ? '📱 لهواتف أندرويد (Google Chrome):' : '📱 Android (Chrome):'}
+                  {isAr ? 'لهواتف أندرويد (Google Chrome):' : 'Android (Chrome):'}
                 </div>
                 <ol className="list-decimal list-inside space-y-1 leading-relaxed">
                   <li>
@@ -445,7 +445,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'n
 
               <div className="p-3 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/50 space-y-1.5">
                 <div className="font-black text-blue-800 dark:text-blue-300">
-                  {isAr ? '🍏 لهواتف آيفون وآيباد (Safari):' : '🍏 iPhone & iPad (Safari):'}
+                  {isAr ? 'لهواتف آيفون وآيباد (Safari):' : 'iPhone & iPad (Safari):'}
                 </div>
                 <ol className="list-decimal list-inside space-y-1 leading-relaxed">
                   <li>

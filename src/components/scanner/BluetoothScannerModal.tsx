@@ -114,8 +114,8 @@ export const BluetoothScannerModal: React.FC<BluetoothScannerModalProps> = ({
         setBleMessage({
           type: 'success',
           text: isAr
-            ? `✅ تم ربط "${res.deviceName}" بنجاح! جرب تسكاني شي سلعة دابا.`
-            : `✅ Paired with "${res.deviceName}"!`
+            ? `تم ربط "${res.deviceName}" بنجاح! جرب تسكاني شي سلعة دابا.`
+            : `Paired with "${res.deviceName}"!`
         });
       } else if (res.errorCode === 'unsupported') {
         bluetoothScanner.pairHidScanner(hidLabelInput || 'قارئ بلوتوث HID');
@@ -149,8 +149,8 @@ export const BluetoothScannerModal: React.FC<BluetoothScannerModalProps> = ({
     setBleMessage({
       type: 'success',
       text: isAr
-        ? `✅ تسجّل الربط مع "${info.name}" فـ وضع HID — خدام بلا أنترنت!`
-        : `✅ Paired with "${info.name}" in HID mode!`
+        ? `تسجّل الربط مع "${info.name}" فـ وضع HID — خدام بلا أنترنت!`
+        : `Paired with "${info.name}" in HID mode!`
     });
   };
 
@@ -162,10 +162,10 @@ export const BluetoothScannerModal: React.FC<BluetoothScannerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 animate-in fade-in duration-150"
       dir={isAr ? 'rtl' : 'ltr'}
     >
-      <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-xl w-full overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col max-h-[92vh]">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-xl w-full overflow-hidden shadow-lg border border-slate-200 dark:border-slate-800 flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/90 dark:bg-slate-800/60">
           <div className="flex items-center gap-3">
@@ -177,7 +177,7 @@ export const BluetoothScannerModal: React.FC<BluetoothScannerModalProps> = ({
                 <h3 className="font-black text-slate-900 dark:text-white text-base">
                   {isAr ? 'ربط قارئ باركود بلوتوث (HID)' : 'Bluetooth Barcode Scanner (HID Mode)'}
                 </h3>
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                 <WifiOff className="w-3 h-3 text-emerald-600" />
@@ -275,7 +275,7 @@ export const BluetoothScannerModal: React.FC<BluetoothScannerModalProps> = ({
                     <Bluetooth className="w-4 h-4 text-blue-600" />
                     <span>{scannerStatus.pairedDevice.name}</span>
                     <span className="text-[10px] bg-emerald-100 dark:bg-emerald-900/70 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 rounded-full font-black">
-                      {isAr ? 'مربوط ✓' : 'Paired ✓'}
+                      {isAr ? 'مربوط' : 'Paired'}
                     </span>
                   </div>
                   <button
@@ -302,7 +302,7 @@ export const BluetoothScannerModal: React.FC<BluetoothScannerModalProps> = ({
                       playSound('beep');
                       setBleMessage({
                         type: 'info',
-                        text: isAr ? '🔊 بيب! الصوت ديال الماسح خدام مزيان بلا أنترنت.' : '🔊 Beep sound verified!'
+                        text: isAr ? 'بيب! الصوت ديال الماسح خدام مزيان بلا أنترنت.' : 'Beep sound verified!'
                       });
                     }}
                     className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 hover:bg-slate-100"
@@ -504,7 +504,7 @@ export const BluetoothScannerModal: React.FC<BluetoothScannerModalProps> = ({
                       className="w-full text-base font-mono font-bold px-4 py-2.5 bg-white dark:bg-slate-800 border-2 border-blue-500 rounded-xl text-slate-900 dark:text-white focus:outline-hidden"
                     />
                     <span className="absolute end-3 top-1/2 -translate-y-1/2 text-blue-600">
-                      <Zap className="w-4 h-4 animate-pulse" />
+                      <Zap className="w-4 h-4" />
                     </span>
                   </div>
                   <button

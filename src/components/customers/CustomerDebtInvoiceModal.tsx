@@ -554,13 +554,13 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-black/55 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-black/55 animate-in fade-in duration-150"
       dir={dir}
     >
       <div
         className={`w-full ${
           viewMode === 'detailed' ? 'max-w-3xl' : 'max-w-lg'
-        } bg-white text-black rounded-3xl shadow-2xl border border-black/15 flex flex-col max-h-[94vh] overflow-hidden transition-all duration-200`}
+        } bg-white text-black rounded-3xl shadow-lg border border-black/15 flex flex-col max-h-[94vh] overflow-hidden transition-all duration-200`}
       >
         {/* Top Modal Action Bar */}
         <div className="px-4 sm:px-6 py-3.5 border-b border-black/15 bg-white flex flex-wrap items-center justify-between gap-2.5 shrink-0">

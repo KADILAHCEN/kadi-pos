@@ -54,7 +54,7 @@ export const StockAlertOverlay: React.FC<StockAlertOverlayProps> = ({ onNavigate
         return (
           <div
             key={item.productId}
-            className={`pointer-events-auto rounded-2xl border shadow-2xl p-3.5 backdrop-blur-md transition-all animate-in fade-in slide-in-from-bottom-3 ${
+            className={`pointer-events-auto rounded-2xl border shadow-md p-3.5 transition-all animate-in fade-in slide-in-from-bottom-3 ${
               isOut
                 ? 'bg-rose-950/95 text-white border-rose-500/80 ring-2 ring-rose-500/30'
                 : isCritical
@@ -67,7 +67,7 @@ export const StockAlertOverlay: React.FC<StockAlertOverlayProps> = ({ onNavigate
                 <div
                   className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                     isOut
-                      ? 'bg-rose-600 text-white animate-pulse'
+                      ? 'bg-rose-600 text-white'
                       : isCritical
                       ? 'bg-rose-500/25 text-rose-300 border border-rose-500/40'
                       : 'bg-amber-500/25 text-amber-300 border border-amber-500/40'

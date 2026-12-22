@@ -74,12 +74,12 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150"
+        className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/70 animate-in fade-in duration-150"
         onClick={onClose}
       >
         <div
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-4xl max-h-[92dvh] bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+          className="w-full max-w-4xl max-h-[92dvh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col overflow-hidden"
         >
           {/* Header */}
           <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/60 flex items-center justify-between gap-3 shrink-0">
@@ -195,11 +195,11 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
                   },
                   {
                     id: 'cash' as const,
-                    label: isAr ? '💵 كاش' : '💵 Cash'
+                    label: isAr ? 'كاش' : 'Cash'
                   },
                   {
                     id: 'credit' as const,
-                    label: isAr ? '📒 كريدي' : isFr ? '📒 Crédit' : '📒 Credit'
+                    label: isAr ? 'كريدي' : isFr ? 'Crédit' : 'Credit'
                   }
                 ].map((tab) => (
                   <button
@@ -266,7 +266,7 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
                         setEditingOrder(ord);
                       }
                     }}
-                    className="w-full p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-500 hover:shadow-md transition-all cursor-pointer flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 group"
+                    className="w-full p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-500 hover:shadow-xs transition-all cursor-pointer flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 group"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -351,7 +351,7 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
                         <Eye className="w-4 h-4" />
                       </button>
 
-                      <span className="px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 group-hover:bg-indigo-600 text-indigo-700 dark:text-indigo-300 group-hover:text-white text-[11px] font-black flex items-center gap-1 transition-colors">
+                      <span className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 group-hover:bg-emerald-600 text-emerald-700 dark:text-emerald-300 group-hover:text-white text-[11px] font-black flex items-center gap-1 transition-colors">
                         <Pencil className="w-3.5 h-3.5" />
                         <span>{isAr ? 'تعديل' : isFr ? 'Modifier' : 'Edit'}</span>
                       </span>

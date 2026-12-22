@@ -169,8 +169,8 @@ export const RemoteSalesView: React.FC = () => {
     if (settings.enableSoundEffects) playSound('success');
     showToast(
       isAr
-        ? `✅ تم توليد رابط كتالوجي بنجاح (${res.payload.products.length} منتج بالثمن والصور)`
-        : `✅ Catalog link generated (${res.payload.products.length} items)`
+        ? `تم توليد رابط كتالوجي بنجاح (${res.payload.products.length} منتج بالثمن والصور)`
+        : `Catalog link generated (${res.payload.products.length} items)`
     );
   };
 
@@ -226,8 +226,8 @@ export const RemoteSalesView: React.FC = () => {
     if (res.success && res.order) {
       showToast(
         isAr
-          ? `✅ تم قبول الطلب ${ro.orderNumber} وتحويله لفاتورة ${res.order.orderNumber} مع التوصيل (+${ro.deliveryFee.toFixed(2)} ${currencySymbol})`
-          : `✅ Converted ${ro.orderNumber} to Invoice ${res.order.orderNumber}`
+          ? `تم قبول الطلب ${ro.orderNumber} وتحويله لفاتورة ${res.order.orderNumber} مع التوصيل (+${ro.deliveryFee.toFixed(2)} ${currencySymbol})`
+          : `Converted ${ro.orderNumber} to Invoice ${res.order.orderNumber}`
       );
       setInvoiceModalOrder(res.order);
     } else {
@@ -324,7 +324,7 @@ export const RemoteSalesView: React.FC = () => {
     setManualItemQtyMap({});
     setActiveTab('orders');
     setStatusFilter('new');
-    showToast(isAr ? `✅ تم تسجيل طلب واتساب جديد: ${created.orderNumber}` : `Created ${created.orderNumber}`);
+    showToast(isAr ? `تم تسجيل طلب واتساب جديد: ${created.orderNumber}` : `Created ${created.orderNumber}`);
   };
 
   const handleAutoParseWhatsAppText = () => {
@@ -341,8 +341,8 @@ export const RemoteSalesView: React.FC = () => {
     if (settings.enableSoundEffects) playSound('success');
     setWaParseFeedback(
       isAr
-        ? `✅ تم التعرف على ${parsed.matchedCount} منتج(ات)${parsed.customerName ? ` للزبون "${parsed.customerName}"` : ''}${parsed.zoneId ? ' وتحديد منطقة التوصيل تلقائياً' : ''}.`
-        : `✅ Parsed ${parsed.matchedCount} item(s)${parsed.customerName ? ` for ${parsed.customerName}` : ''}.`
+        ? `تم التعرف على ${parsed.matchedCount} منتج(ات)${parsed.customerName ? ` للزبون "${parsed.customerName}"` : ''}${parsed.zoneId ? ' وتحديد منطقة التوصيل تلقائياً' : ''}.`
+        : `Parsed ${parsed.matchedCount} item(s)${parsed.customerName ? ` for ${parsed.customerName}` : ''}.`
     );
   };
 
@@ -358,7 +358,7 @@ export const RemoteSalesView: React.FC = () => {
     setNewZoneName('');
     setNewZoneFee('5');
     setNewZoneMinutes('25');
-    showToast(isAr ? '✅ تمت إضافة منطقة التوصيل' : 'Delivery zone added');
+    showToast(isAr ? 'تمت إضافة منطقة التوصيل' : 'Delivery zone added');
   };
 
   const saveEditZone = (zone: DeliveryZone) => {
@@ -453,8 +453,8 @@ export const RemoteSalesView: React.FC = () => {
             onClick={() => setCourierModeToggle((prev) => !prev)}
             className={`px-3.5 py-2.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors border ${
               isCourierMode
-                ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
-                : 'bg-white dark:bg-slate-900 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-800 hover:bg-violet-50'
+                ? 'bg-slate-900 text-white border-slate-900 dark:bg-emerald-600 dark:border-emerald-600 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
             title={isAr ? 'وضع الموزّع لمتابعة التوصيلات وتحصيل المبالغ' : 'Courier Delivery Mode'}
           >
@@ -474,7 +474,7 @@ export const RemoteSalesView: React.FC = () => {
       </div>
 
       {isCourierMode && (
-        <div className="p-4 rounded-2xl bg-violet-600 text-white flex flex-wrap items-center justify-between gap-3 shadow-sm">
+        <div className="p-4 rounded-2xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shadow-sm">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
               <Truck className="w-5 h-5" />
@@ -485,7 +485,7 @@ export const RemoteSalesView: React.FC = () => {
                   ? `وضع الموزّع (Livreur) — ${currentUser.name}`
                   : `Courier Delivery Mode — ${currentUser.name}`}
               </div>
-              <div className="text-xs text-violet-100">
+              <div className="text-xs text-slate-300">
                 {isAr
                   ? `${activeDeliveries.length} طلبات جاهزة أو في الطريق للتوصيل`
                   : `${activeDeliveries.length} active deliveries`}
@@ -495,7 +495,7 @@ export const RemoteSalesView: React.FC = () => {
 
           <div className="flex items-center gap-4">
             <div className="text-end">
-              <div className="text-[11px] text-violet-100">
+              <div className="text-[11px] text-slate-300">
                 {isAr ? 'المبلغ الواجب تحصيله عند التسليم' : 'Cash on Delivery Total'}
               </div>
               <div className="text-xl font-black font-mono tabular-nums">
@@ -839,22 +839,22 @@ export const RemoteSalesView: React.FC = () => {
                               if (settings.enableSoundEffects) playSound('success');
                               showToast(
                                 isAr
-                                  ? `✅ تم تأكيد التوصيل وتحصيل ${ro.grandTotal.toFixed(2)} ${currencySymbol} (${ro.orderNumber})`
-                                  : `✅ Delivered & collected ${ro.grandTotal.toFixed(2)} ${currencySymbol}`
+                                  ? `تم تأكيد التوصيل وتحصيل ${ro.grandTotal.toFixed(2)} ${currencySymbol} (${ro.orderNumber})`
+                                  : `Delivered & collected ${ro.grandTotal.toFixed(2)} ${currencySymbol}`
                               );
                             }}
-                            className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-black flex items-center gap-1.5 shadow-2xs"
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center gap-1.5 shadow-2xs"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'تم التوصيل وتحصيل المبلغ ✓' : 'Delivered & Collected ✓'}</span>
+                            <span>{isAr ? 'تم التوصيل وتحصيل المبلغ' : 'Delivered & Collected'}</span>
                           </button>
                         )}
 
                         {ro.status === 'delivered' && ro.collectedOnDelivery && (
                           <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[10px] font-black text-emerald-700 dark:text-emerald-300">
                             {isAr
-                              ? `تم التحصيل (${ro.assignedCourierName || currentUser.name}) ✓`
-                              : `Collected (${ro.assignedCourierName || currentUser.name}) ✓`}
+                              ? `تم التحصيل (${ro.assignedCourierName || currentUser.name})`
+                              : `Collected (${ro.assignedCourierName || currentUser.name})`}
                           </span>
                         )}
                       </div>
@@ -908,11 +908,11 @@ export const RemoteSalesView: React.FC = () => {
                                   showToast(
                                     res.mode === 'native_file_share'
                                       ? isAr
-                                        ? `✅ تم تحميل ومشاركة PDF (${res.filename})`
-                                        : `✅ Shared PDF (${res.filename})`
+                                        ? `تم تحميل ومشاركة PDF (${res.filename})`
+                                        : `Shared PDF (${res.filename})`
                                       : isAr
-                                      ? `✅ تم تحميل PDF (${res.filename}) وفتح واتساب الزبون — أرفق الملف واضغط إرسال`
-                                      : `✅ PDF downloaded (${res.filename}) & WhatsApp opened`
+                                      ? `تم تحميل PDF (${res.filename}) وفتح واتساب الزبون — أرفق الملف واضغط إرسال`
+                                      : `PDF downloaded (${res.filename}) & WhatsApp opened`
                                   );
                                 } catch {
                                   if (settings.enableSoundEffects) playSound('error');
@@ -994,7 +994,7 @@ export const RemoteSalesView: React.FC = () => {
                   type="button"
                   onClick={() => {
                     updateSettings({ whatsappBusinessPhone: waPhoneInput.trim() });
-                    showToast(isAr ? '✅ تم حفظ رقم واتساب المتجر' : 'WhatsApp phone saved');
+                    showToast(isAr ? 'تم حفظ رقم واتساب المتجر' : 'WhatsApp phone saved');
                   }}
                   className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold"
                 >
@@ -1469,7 +1469,7 @@ export const RemoteSalesView: React.FC = () => {
                       const res = generateAndDownloadRemoteFlyerPdf(flyerInput);
                       if (settings.enableSoundEffects) playSound('success');
                       showToast(
-                        isAr ? `📄 تم تحميل صحيفة العروض PDF: ${res.filename}` : `Downloaded ${res.filename}`
+                        isAr ? `تم تحميل صحيفة العروض PDF: ${res.filename}` : `Downloaded ${res.filename}`
                       );
                     } catch {
                       if (settings.enableSoundEffects) playSound('error');
@@ -1491,7 +1491,7 @@ export const RemoteSalesView: React.FC = () => {
                       const res = await generateAndDownloadRemoteFlyerPng(flyerInput);
                       if (settings.enableSoundEffects) playSound('success');
                       showToast(
-                        isAr ? `🖼️ تم حفظ صورة الصحيفة للستاتوس: ${res.filename}` : `Saved ${res.filename}`
+                        isAr ? `تم حفظ صورة الصحيفة للستاتوس: ${res.filename}` : `Saved ${res.filename}`
                       );
                     } catch {
                       if (settings.enableSoundEffects) playSound('error');
@@ -1517,10 +1517,10 @@ export const RemoteSalesView: React.FC = () => {
                       showToast(
                         res.mode === 'native_file_share'
                           ? isAr
-                            ? `✅ تمت مشاركة الصحيفة (${res.filename})`
+                            ? `تمت مشاركة الصحيفة (${res.filename})`
                             : `Shared ${res.filename}`
                           : isAr
-                          ? `✅ تم حفظ صورة الصحيفة (${res.filename}) وفتح واتساب لإرسالها مع رابط الطلب`
+                          ? `تم حفظ صورة الصحيفة (${res.filename}) وفتح واتساب لإرسالها مع رابط الطلب`
                           : `Saved ${res.filename} & opened WhatsApp`
                       );
                     } catch {
@@ -1632,7 +1632,7 @@ export const RemoteSalesView: React.FC = () => {
               <div className="bg-emerald-950 text-white p-5 sm:p-6 border-b-4 border-emerald-400 flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="inline-block px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black mb-1.5">
-                    {isAr ? '📰 نشرة وعروض البيع عن بعد' : '📰 REMOTE CATALOG FLYER'}
+                    {isAr ? 'نشرة وعروض البيع عن بعد' : 'REMOTE CATALOG FLYER'}
                   </div>
                   <h4 className="text-xl font-black tracking-tight">{flyerTitle}</h4>
                   <p className="text-xs text-emerald-100 mt-1">{flyerSubtitle}</p>
@@ -1720,8 +1720,8 @@ export const RemoteSalesView: React.FC = () => {
                   </div>
                   <p className="text-[11px] text-emerald-200">
                     {isAr
-                      ? '📱 امسح رمز QR لفتح صفحة البيع عن بعد واختيار المنتجات وإرسال الطلب واتساب مباشرة.'
-                      : '📱 Scan QR code to open storefront and order via WhatsApp.'}
+                      ? 'امسح رمز QR لفتح صفحة البيع عن بعد واختيار المنتجات وإرسال الطلب واتساب مباشرة.'
+                      : 'Scan QR code to open storefront and order via WhatsApp.'}
                   </p>
                 </div>
 
@@ -1748,12 +1748,12 @@ export const RemoteSalesView: React.FC = () => {
 
       {/* Fullscreen Customer Storefront Preview Modal */}
       {showCatalogPreview && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950/80 overflow-y-auto">
           <PublicCatalogView
             isPreview
             onClosePreview={() => setShowCatalogPreview(false)}
             onOrderCreated={(num) => {
-              showToast(isAr ? `📥 وصل طلب جديد #${num} إلى طلبات جديدة!` : `New Order #${num} received!`);
+              showToast(isAr ? `وصل طلب جديد #${num} إلى طلبات جديدة!` : `New Order #${num} received!`);
               setActiveTab('orders');
               setStatusFilter('new');
             }}
@@ -1763,10 +1763,10 @@ export const RemoteSalesView: React.FC = () => {
 
       {/* Manual WhatsApp Order Entry Modal */}
       {showManualOrderModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70">
           <form
             onSubmit={handleCreateManualOrder}
-            className="w-full max-w-2xl bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            className="w-full max-w-2xl bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-lg overflow-hidden flex flex-col max-h-[90vh]"
           >
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/60">
               <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">

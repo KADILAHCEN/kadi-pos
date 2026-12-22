@@ -174,7 +174,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
     <>
       {/* Backdrop */}
       <div
-        className="fixed inset-0 z-40 bg-slate-950/35 backdrop-blur-[1px]"
+        className="fixed inset-0 z-40 bg-slate-950/40"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -183,7 +183,7 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
       <div
         role="dialog"
         aria-label={isAr ? 'ملخص إدارة المخزون والأرباح والأكثر مبيعاً' : 'Inventory, Revenue, Profit & Best Sellers'}
-        className="max-sm:fixed max-sm:inset-x-3 max-sm:top-12 sm:absolute sm:top-full sm:start-0 z-50 sm:mt-2.5 sm:w-[480px] md:w-[540px] max-h-[82vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="max-sm:fixed max-sm:inset-x-3 max-sm:top-12 sm:absolute sm:top-full sm:start-0 z-50 sm:mt-2.5 sm:w-[480px] md:w-[540px] max-h-[82vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 bg-slate-50/70 dark:bg-slate-900">
@@ -487,11 +487,11 @@ export const KExecutivePanel: React.FC<KExecutivePanelProps> = ({
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-indigo-50/75 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70">
-                <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
                   {isAr ? 'رأس مال المخزون' : 'Stock Capital'}
                 </div>
-                <div className="text-sm font-black text-indigo-950 dark:text-white mt-0.5 font-mono tabular-nums">
+                <div className="text-sm font-black text-slate-900 dark:text-white mt-0.5 font-mono tabular-nums">
                   {formatNum(metrics.inventoryCostValue)}
                 </div>
               </div>

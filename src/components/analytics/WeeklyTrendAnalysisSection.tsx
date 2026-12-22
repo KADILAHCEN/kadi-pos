@@ -515,7 +515,7 @@ export const WeeklyTrendAnalysisSection: React.FC = () => {
                           const item = payload[0].payload;
                           const wow = item.wowSalesChangePct;
                           return (
-                            <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 border border-slate-700 font-mono tabular-nums">
+                            <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 border border-slate-700 font-mono tabular-nums">
                               <div className="font-sans font-bold text-slate-100">
                                 {item.rangeLabel} {item.isCurrentWeek ? (isAr ? '(الحالي)' : '(Current)') : ''}
                               </div>
@@ -611,7 +611,7 @@ export const WeeklyTrendAnalysisSection: React.FC = () => {
                           if (!active || !payload || !payload.length) return null;
                           const item = payload[0].payload;
                           return (
-                            <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 border border-slate-700 font-mono tabular-nums">
+                            <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 border border-slate-700 font-mono tabular-nums">
                               <div className="font-sans font-bold text-slate-100">{item.rangeLabel}</div>
                               <div className="text-sky-400 font-bold">
                                 {isAr ? 'متوسط السلة:' : 'Avg Basket:'} {fmtMoney(item.avgBasket)} {currencySymbol}
@@ -681,7 +681,7 @@ export const WeeklyTrendAnalysisSection: React.FC = () => {
                         if (!active || !payload || !payload.length) return null;
                         const item = payload[0].payload;
                         return (
-                          <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 border border-slate-700 font-mono tabular-nums">
+                          <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 border border-slate-700 font-mono tabular-nums">
                             <div className="font-sans font-bold text-slate-100">
                               {item.label} ({item.date})
                             </div>
@@ -748,7 +748,7 @@ export const WeeklyTrendAnalysisSection: React.FC = () => {
                         if (!active || !payload || !payload.length) return null;
                         const item = payload[0].payload;
                         return (
-                          <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 border border-slate-700 font-mono tabular-nums">
+                          <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 border border-slate-700 font-mono tabular-nums">
                             <div className="font-sans font-bold text-slate-100">{item.name}</div>
                             <div className="text-emerald-400 font-bold">
                               {isAr ? 'متوسط المبيعات/يوم:' : 'Avg Sales/Day:'} {fmtMoney(item.avgSalesPerDay)} {currencySymbol}

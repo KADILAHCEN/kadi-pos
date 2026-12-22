@@ -800,8 +800,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       setDriveUploadStatus({
         type: 'success',
         text: isAr
-          ? `✅ تم ربط Google Drive و Firestore (${user.email || ''}) بنجاح.`
-          : `✅ Connected to Google Drive & Firestore (${user.email || ''}).`
+          ? `تم ربط Google Drive و Firestore (${user.email || ''}) بنجاح.`
+          : `Connected to Google Drive & Firestore (${user.email || ''}).`
       });
       if (user.emailVerified) {
         const refreshed = await listInvoiceDriveRecordsFromFirestore(user);
@@ -867,8 +867,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     setDriveUploadStatus({
       type: 'success',
       text: isAr
-        ? `✅ تم رفع صورة الفاتورة إلى Google Drive وحفظ المعرّف (${record.driveFileId.slice(0, 12)}...) وبيانات الفاتورة في Firestore (invoice_scans).`
-        : `✅ Uploaded to Google Drive and saved File ID (${record.driveFileId.slice(0, 12)}...) & invoice data to Firestore (invoice_scans).`
+        ? `تم رفع صورة الفاتورة إلى Google Drive وحفظ المعرّف (${record.driveFileId.slice(0, 12)}...) وبيانات الفاتورة في Firestore (invoice_scans).`
+        : `Uploaded to Google Drive and saved File ID (${record.driveFileId.slice(0, 12)}...) & invoice data to Firestore (invoice_scans).`
     });
     return record;
   };
@@ -1014,8 +1014,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     setModalTab('scan');
     setScanNotice(
       isAr
-        ? `📎 تم ربط الفاتورة #${record.invoiceNumber || record.fileName} (${record.vendorName}) من أرشيف Drive و Firestore.`
-        : `📎 Loaded invoice #${record.invoiceNumber || record.fileName} (${record.vendorName}) from Drive & Firestore.`
+        ? `تم ربط الفاتورة #${record.invoiceNumber || record.fileName} (${record.vendorName}) من أرشيف Drive و Firestore.`
+        : `Loaded invoice #${record.invoiceNumber || record.fileName} (${record.vendorName}) from Drive & Firestore.`
     );
   };
 
@@ -1041,8 +1041,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       setDriveUploadStatus({
         type: 'success',
         text: isAr
-          ? `🗑️ تم حذف "${target.fileName}" من Google Drive و Firestore.`
-          : `🗑️ Deleted "${target.fileName}" from Google Drive and Firestore.`
+          ? `تم حذف "${target.fileName}" من Google Drive و Firestore.`
+          : `Deleted "${target.fileName}" from Google Drive and Firestore.`
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to delete archived file';
@@ -1083,8 +1083,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       setScanError(null);
       setScanNotice(
         isAr
-          ? `📷 تم مسح الباركود بكاميرا الهاتف وإضافة: ${matched.name}`
-          : `📷 Scanned with camera & added: ${matched.name}`
+          ? `تم مسح الباركود بكاميرا الهاتف وإضافة: ${matched.name}`
+          : `Scanned with camera & added: ${matched.name}`
       );
       window.setTimeout(() => {
         itemsTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1121,8 +1121,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         setScanError(null);
         setScanNotice(
           isAr
-            ? `🔊 بيب! تزادت للفاتورة بالقارئ: ${matched.name}`
-            : `🔊 Scanned into invoice: ${matched.name}`
+            ? `بيب! تزادت للفاتورة بالقارئ: ${matched.name}`
+            : `Scanned into invoice: ${matched.name}`
         );
         window.setTimeout(() => {
           itemsTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1147,8 +1147,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       setScanError(null);
       setScanNotice(
         isAr
-          ? `✅ تسجلات "${detail.product.name}" وتحفظ الباركود + تزادت للفاتورة!`
-          : `✅ Saved "${detail.product.name}" & added to invoice!`
+          ? `تسجلات "${detail.product.name}" وتحفظ الباركود + تزادت للفاتورة!`
+          : `Saved "${detail.product.name}" & added to invoice!`
       );
       window.setTimeout(() => {
         itemsTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1998,10 +1998,10 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       anomalyAlerts.length + supplierPriceAlerts.length + (ttcDiagnostic ? 1 : 0);
     setScanNotice(
       isAr
-        ? `✅ تدخلات الفاتورة للمخزون تلقائياً (${addedUpdatedItems.length} تزاد، ${newlyCreatedItems.length} جديد${
+        ? `تدخلات الفاتورة للمخزون تلقائياً (${addedUpdatedItems.length} تزاد، ${newlyCreatedItems.length} جديد${
             problemsCount > 0 ? `، ${problemsCount} تنبيه للمراجعة` : ''
           })${linkedDrive ? ' + تحفظات فـ Drive و Firestore' : ''}.`
-        : `✅ Auto-ingested to stock (${addedUpdatedItems.length} updated, ${newlyCreatedItems.length} new${
+        : `Auto-ingested to stock (${addedUpdatedItems.length} updated, ${newlyCreatedItems.length} new${
             problemsCount > 0 ? `, ${problemsCount} alert(s)` : ''
           }).`
     );
@@ -2215,9 +2215,9 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       if (scanEngineMode === 'tesseract' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
         const ok = await tryOfflineOcrFallback(
           scanEngineMode === 'tesseract'
-            ? '📖 قراءة Tesseract محلية'
-            : '📴 وضع أوفلاين (بدون أنترنت)',
-          scanEngineMode === 'tesseract' ? '📖 Local Tesseract OCR' : '📴 Offline Mode'
+            ? 'قراءة Tesseract محلية'
+            : 'وضع أوفلاين (بدون أنترنت)',
+          scanEngineMode === 'tesseract' ? 'Local Tesseract OCR' : 'Offline Mode'
         );
         if (ok) return;
         setScanError(
@@ -2247,8 +2247,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
       if (!res.ok || parsed.isNonJson || !parsed.data) {
         const offlineRecovered = await tryOfflineOcrFallback(
-          '⚡ قراءة محلية سريعة (تعذر خادم Vision)',
-          '⚡ Local OCR Fallback'
+          'قراءة محلية سريعة (تعذر خادم Vision)',
+          'Local OCR Fallback'
         );
         if (offlineRecovered) return;
         const errPayload = !Array.isArray(parsed.data) ? parsed.data?.error : undefined;
@@ -2271,8 +2271,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
       if (visionItems.length === 0) {
         const offlineRecovered = await tryOfflineOcrFallback(
-          '⚡ قراءة الأرقام محلياً',
-          '⚡ Local Numeric Fallback'
+          'قراءة الأرقام محلياً',
+          'Local Numeric Fallback'
         );
         if (offlineRecovered) return;
         const fallbackRow: ScannedLineItem = {
@@ -2284,8 +2284,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         setItems([fallbackRow]);
         setScanNotice(
           isAr
-            ? '⚠️ تعذر استخراج أسطر واضحة أوتوماتيكياً — جرب "تعديل / قص وتوضيح الصورة" أو عمّر السطر يدوياً ("ما تقراتش - عمرها يدوي").'
-            : '⚠️ Could not extract clear line items — adjust/crop the image or fill the row manually.'
+            ? 'تعذر استخراج أسطر واضحة أوتوماتيكياً — جرب "تعديل / قص وتوضيح الصورة" أو عمّر السطر يدوياً ("ما تقراتش - عمرها يدوي").'
+            : 'Could not extract clear line items — adjust/crop the image or fill the row manually.'
         );
         setIsScanning(false);
         return;
@@ -2834,8 +2834,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       );
       setScanNotice(
         isAr
-          ? `✅ تصلح المشكل وتحدث المخزون + تحفظات القاعدة فذاكرة Gemini (${row.rawName}).`
-          : `✅ Fixed anomaly, updated inventory & taught AI memory (${row.rawName}).`
+          ? `تصلح المشكل وتحدث المخزون + تحفظات القاعدة فذاكرة Gemini (${row.rawName}).`
+          : `Fixed anomaly, updated inventory & taught AI memory (${row.rawName}).`
       );
     }
     if (settings.enableSoundEffects) playSound('success');
@@ -2873,8 +2873,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     }
     setScanNotice(
       isAr
-        ? `✅ تحديث ثمن البيع ديال "${alert.productName}" لـ ${nextSell.toFixed(2)} ${currencySymbol}.`
-        : `✅ Updated retail sell price for "${alert.productName}" to ${nextSell.toFixed(2)} ${currencySymbol}.`
+        ? `تحديث ثمن البيع ديال "${alert.productName}" لـ ${nextSell.toFixed(2)} ${currencySymbol}.`
+        : `Updated retail sell price for "${alert.productName}" to ${nextSell.toFixed(2)} ${currencySymbol}.`
     );
     if (settings.enableSoundEffects) playSound('success');
   };
@@ -3073,8 +3073,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     setInlineTeachProductId('');
     setScanNotice(
       isAr
-        ? `🧠 تفكرها Gemini! من دابا "${rawLabelToLearn}" غادي تتقرا مباشرة "${finalPreferredName}".`
-        : `🧠 Learned! "${rawLabelToLearn}" will automatically map to "${finalPreferredName}".`
+        ? `تفكرها Gemini! من دابا "${rawLabelToLearn}" غادي تتقرا مباشرة "${finalPreferredName}".`
+        : `Learned! "${rawLabelToLearn}" will automatically map to "${finalPreferredName}".`
     );
     if (settings.enableSoundEffects) playSound('success');
   };
@@ -3503,14 +3503,14 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       invoiceMode === 'official_ice'
         ? activeRows.length > 0
           ? isAr
-            ? `✅ تزادو السلع للمخزون (${updatedExistingCount} محدثة، ${createdNewCount} جديدة) وتسجلات الفاتورة #${cleanInvNum}${linkedDriveRecord ? ' + أرشيف Drive' : ''}!`
-            : `✅ Stock updated (${updatedExistingCount + createdNewCount} items) & invoice #${cleanInvNum} saved!`
+            ? `تزادو السلع للمخزون (${updatedExistingCount} محدثة، ${createdNewCount} جديدة) وتسجلات الفاتورة #${cleanInvNum}${linkedDriveRecord ? ' + أرشيف Drive' : ''}!`
+            : `Stock updated (${updatedExistingCount + createdNewCount} items) & invoice #${cleanInvNum} saved!`
           : isAr
-          ? `✅ تسجلات فاتورة المورد (${supplierName.trim()}) رقم #${cleanInvNum} بنجاح في الأرشيف${linkedDriveRecord ? ' + Drive' : ''}!`
-          : `✅ Supplier invoice #${cleanInvNum} recorded cleanly!`
+          ? `تسجلات فاتورة المورد (${supplierName.trim()}) رقم #${cleanInvNum} بنجاح في الأرشيف${linkedDriveRecord ? ' + Drive' : ''}!`
+          : `Supplier invoice #${cleanInvNum} recorded cleanly!`
         : isAr
-        ? `✅ تزادت الكميات فـ المخزون (${updatedExistingCount} محدثة، ${createdNewCount} جديدة) فـ وضع نوار/بوار بلا تسجيل أرقام.`
-        : `✅ Stock updated (${updatedExistingCount + createdNewCount} items) in Stock-Only mode (no archive).`;
+        ? `تزادت الكميات فـ المخزون (${updatedExistingCount} محدثة، ${createdNewCount} جديدة) فـ وضع نوار/بوار بلا تسجيل أرقام.`
+        : `Stock updated (${updatedExistingCount + createdNewCount} items) in Stock-Only mode (no archive).`;
 
     clearSavedDraft();
     setCompletedMessage(doneText);
@@ -3545,10 +3545,10 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-2 sm:p-4"
       dir={isAr ? 'rtl' : 'ltr'}
     >
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -3784,7 +3784,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                 </div>
                 {previewingDriveImage.record.mimeType === 'application/pdf' ? (
                   <div className="p-6 text-center text-xs text-slate-300 space-y-2">
-                    <FileText className="w-8 h-8 mx-auto text-indigo-400" />
+                    <FileText className="w-8 h-8 mx-auto text-emerald-400" />
                     <div>
                       {isAr
                         ? 'ملف PDF محفوظ في Google Drive.'
@@ -3839,7 +3839,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                             {rec.vendorName || (isAr ? 'مورد غير محدد' : 'Vendor')}
                           </span>
                           {rec.invoiceNumber && (
-                            <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                            <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
                               #{rec.invoiceNumber}
                             </span>
                           )}
@@ -3926,11 +3926,11 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         >
           {/* DRAFT RECOVERY BANNER */}
           {hasSavedDraftBanner && (
-            <div className="px-3.5 py-2 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-bold text-indigo-900 dark:text-indigo-200">
+            <div className="px-3.5 py-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-emerald-900 dark:text-emerald-200">
                 {isAr
-                  ? '💾 تم استرجاع مسودة الفاتورة غير المكتملة تلقائياً.'
-                  : '💾 Restored your unsaved invoice draft.'}
+                  ? 'تم استرجاع مسودة الفاتورة غير المكتملة تلقائياً.'
+                  : 'Restored your unsaved invoice draft.'}
               </span>
               <button
                 type="button"
@@ -3938,7 +3938,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   clearSavedDraft();
                   resetFormState(invoiceMode, entryMethod);
                 }}
-                className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-[11px] font-black text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100"
+                className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-[11px] font-black text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100"
               >
                 {isAr ? 'مسح المسودة والبدء من جديد' : 'Clear Draft'}
               </button>
@@ -3960,7 +3960,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
               }`}
             >
               <Camera className="w-4 h-4 shrink-0" />
-              <span>{isAr ? '📸 قراءة بالكاميرا / صورة' : 'Camera / Photo Scan'}</span>
+              <span>{isAr ? 'قراءة بالكاميرا / صورة' : 'Camera / Photo Scan'}</span>
             </button>
             <button
               type="button"
@@ -3973,12 +3973,12 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
               }}
               className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-colors ${
                 entryMethod === 'manual'
-                  ? 'bg-indigo-600 text-white shadow-xs'
+                  ? 'bg-emerald-600 text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700'
               }`}
             >
               <Edit3 className="w-4 h-4 shrink-0" />
-              <span>{isAr ? '⌨️ إدخال الفاتورة يدوياً وتسجيلها' : 'Enter & Save Manually'}</span>
+              <span>{isAr ? 'إدخال الفاتورة يدوياً وتسجيلها' : 'Enter & Save Manually'}</span>
             </button>
           </div>
 
@@ -4073,7 +4073,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => pdfFileInputRef.current?.click()}
-                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] font-black flex items-center gap-1.5"
                 >
                   <FileText className="w-3.5 h-3.5" />
                   <span>{isAr ? 'جيب PDF' : 'Upload PDF'}</span>
@@ -4171,7 +4171,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   />
                 </label>
 
-                <label className="cursor-pointer px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap">
+                <label className="cursor-pointer px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap">
                   <FileText className="w-3.5 h-3.5" />
                   <span>{isAr ? 'جيب PDF' : 'Upload PDF'}</span>
                   <input
@@ -4288,7 +4288,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
                 {/* Subtle top hint: no white table or straight paper required */}
                 <div className="absolute bottom-14 inset-x-3 flex justify-center pointer-events-none">
-                  <span className="px-3 py-1 rounded-full bg-slate-950/75 text-amber-300 text-[11px] font-bold backdrop-blur-xs">
+                  <span className="px-3 py-1 rounded-full bg-slate-950/75 text-amber-300 text-[11px] font-bold">
                     {isAr
                       ? 'صور أي فاتورة كيفما كانت — وخا مايلة، مكمشة، ولا فوق زربية'
                       : 'Snap any invoice — no straight paper or white table needed'}
@@ -4311,7 +4311,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleToggleFlash()}
-                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1.5 backdrop-blur-xs transition-colors ${
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1.5 transition-colors ${
                       flashOn
                         ? 'bg-amber-400 text-slate-950'
                         : 'bg-slate-950/75 text-white hover:bg-slate-900'
@@ -4332,7 +4332,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void triggerManualAutoFocus()}
-                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1.5 backdrop-blur-xs transition-colors ${
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1.5 transition-colors ${
                       autoFocusActive
                         ? 'bg-emerald-600/90 text-white hover:bg-emerald-600'
                         : 'bg-slate-950/75 text-white hover:bg-slate-900'
@@ -4351,7 +4351,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={captureLiveFrame}
-                    className="px-6 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-2 shadow-lg"
+                    className="px-6 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-2 shadow-sm"
                   >
                     <Camera className="w-4 h-4" />
                     <span>{isAr ? 'صور وقرا بـ Gemini Vision' : 'Capture & Read Invoice'}</span>
@@ -4383,13 +4383,13 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                 className={`flex flex-wrap items-center justify-between gap-3 pt-1 px-3.5 py-3 rounded-xl border ${
                   uploadedDocKind === 'xml'
                     ? 'bg-teal-50 dark:bg-teal-950/35 border-teal-200 dark:border-teal-800'
-                    : 'bg-indigo-50 dark:bg-indigo-950/35 border-indigo-200 dark:border-indigo-800'
+                    : 'bg-slate-100 dark:bg-slate-800/70 border-slate-300 dark:border-slate-700'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div
                     className={`w-11 h-11 rounded-xl text-white flex items-center justify-center shrink-0 ${
-                      uploadedDocKind === 'xml' ? 'bg-teal-600' : 'bg-indigo-600'
+                      uploadedDocKind === 'xml' ? 'bg-teal-600' : 'bg-slate-800 dark:bg-slate-700'
                     }`}
                   >
                     {uploadedDocKind === 'xml' ? (
@@ -4407,7 +4407,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                         className={`px-1.5 py-0.5 rounded text-[10px] font-black shrink-0 ${
                           uploadedDocKind === 'xml'
                             ? 'bg-teal-100 dark:bg-teal-900 text-teal-800 dark:text-teal-200'
-                            : 'bg-indigo-100 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-200'
+                            : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
                         }`}
                       >
                         {uploadedDocKind === 'xml' ? 'UBL / XML' : 'Gemini PDF'}
@@ -4431,7 +4431,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                     className={`px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border text-[11px] font-black flex items-center gap-1 ${
                       uploadedDocKind === 'xml'
                         ? 'border-teal-300 dark:border-teal-700 hover:bg-teal-100 text-teal-800 dark:text-teal-200'
-                        : 'border-indigo-300 dark:border-indigo-700 hover:bg-indigo-100 text-indigo-800 dark:text-indigo-200'
+                        : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 text-slate-800 dark:text-slate-200'
                     }`}
                   >
                     <RotateCw className="w-3 h-3" />
@@ -4478,7 +4478,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                           className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 text-[10px] font-mono font-bold tabular-nums"
                           dir="ltr"
                         >
-                          {formatCompactBytes(compressionInfo.originalBytes)} ➔{' '}
+                          {formatCompactBytes(compressionInfo.originalBytes)} →{' '}
                           {formatCompactBytes(compressionInfo.compressedBytes)}
                           {compressionInfo.savedPercent > 0 ? ` (-${compressionInfo.savedPercent}%)` : ''}
                         </span>
@@ -5049,7 +5049,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
           {/* ACTIONABLE SELF-LEARNING AUTO-INGEST ALERT SUMMARY */}
           {autoIngestSummary && (
-            <div className="p-4 rounded-2xl bg-slate-900 dark:bg-slate-950 text-white border border-emerald-500/50 shadow-lg space-y-3">
+            <div className="p-4 rounded-2xl bg-slate-900 dark:bg-slate-950 text-white border border-emerald-500/50 shadow-sm space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <div className="w-8 h-8 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center shrink-0">
@@ -5070,12 +5070,12 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-black">
                   {autoIngestSummary.supplierRecognizedBy && (
-                    <span className="px-2 py-1 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-400/40">
-                      {isAr ? '✓ مورد معروف تلقائياً' : '✓ Known Supplier'}
+                    <span className="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                      {isAr ? 'مورد معروف تلقائياً' : 'Known Supplier'}
                     </span>
                   )}
                   {autoIngestSummary.mergedDuplicatesCount > 0 && (
-                    <span className="px-2 py-1 rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-400/40">
+                    <span className="px-2 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-600">
                       {isAr
                         ? `تم دمج ${autoIngestSummary.mergedDuplicatesCount} مكرر`
                         : `Merged ${autoIngestSummary.mergedDuplicatesCount} dup(s)`}
@@ -5083,7 +5083,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   )}
                   {autoIngestSummary.driveFileId ? (
                     <span className="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
-                      {isAr ? '✓ Drive + Firestore' : '✓ Drive + Firestore'}
+                      {isAr ? 'Drive + Firestore' : 'Drive + Firestore'}
                     </span>
                   ) : (
                     <span className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">
@@ -5098,7 +5098,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                 {/* 1. What got added/updated */}
                 <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-700/60 space-y-1">
                   <div className="font-black text-emerald-300 flex items-center justify-between">
-                    <span>{isAr ? '📦 شنو تزاد للمخزون:' : '📦 Added to existing:'}</span>
+                    <span>{isAr ? 'شنو تزاد للمخزون:' : 'Added to existing:'}</span>
                     <span className="font-mono">{autoIngestSummary.addedUpdatedItems.length}</span>
                   </div>
                   {autoIngestSummary.addedUpdatedItems.length === 0 ? (
@@ -5120,9 +5120,9 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                 </div>
 
                 {/* 2. What's new */}
-                <div className="p-2.5 rounded-xl bg-sky-950/60 border border-sky-700/60 space-y-1">
-                  <div className="font-black text-sky-300 flex items-center justify-between">
-                    <span>{isAr ? '✨ شنو جديد تسجل:' : '✨ New products:'}</span>
+                <div className="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700 space-y-1">
+                  <div className="font-black text-emerald-300 flex items-center justify-between">
+                    <span>{isAr ? 'شنو جديد تسجل:' : 'New products:'}</span>
                     <span className="font-mono">{autoIngestSummary.newlyCreatedItems.length}</span>
                   </div>
                   {autoIngestSummary.newlyCreatedItems.length === 0 ? (
@@ -5130,11 +5130,11 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                       {isAr ? 'كل السلع كانت فالحانوت' : 'All items already existed'}
                     </div>
                   ) : (
-                    <ul className="space-y-1 max-h-24 overflow-y-auto text-sky-100">
+                    <ul className="space-y-1 max-h-24 overflow-y-auto text-slate-100">
                       {autoIngestSummary.newlyCreatedItems.map((it) => (
                         <li key={it.lineId} className="flex items-center justify-between gap-1">
                           <span className="truncate font-bold">{it.name}</span>
-                          <span className="font-mono text-[10px] text-sky-300 shrink-0">
+                          <span className="font-mono text-[10px] text-emerald-300 shrink-0">
                             +{it.qty} | بيع {it.sellPrice.toFixed(2)}
                           </span>
                         </li>
@@ -5146,7 +5146,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                 {/* 3. What needs attention */}
                 <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-700/60 space-y-1">
                   <div className="font-black text-amber-300 flex items-center justify-between">
-                    <span>{isAr ? '⚠️ شنو فيه مشكل:' : '⚠️ Needs attention:'}</span>
+                    <span>{isAr ? 'شنو فيه مشكل:' : 'Needs attention:'}</span>
                     <span className="font-mono">
                       {(autoIngestSummary.ttcDiagnostic ? 1 : 0) +
                         autoIngestSummary.anomalyAlerts.length +
@@ -5160,8 +5160,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   !items.some((r) => Boolean(r.unreadableNotice)) ? (
                     <div className="text-emerald-300 text-[10px] font-bold">
                       {isAr
-                        ? 'كلشي مزيان ومطابق مع TTC ✓'
-                        : 'Everything verified and balanced ✓'}
+                        ? 'كلشي مزيان ومطابق مع TTC'
+                        : 'Everything verified and balanced'}
                     </div>
                   ) : (
                     <div className="text-[10px] text-amber-200 leading-relaxed">
@@ -5323,10 +5323,10 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                         {isAr
                           ? balanceDue > 0
                             ? `الدين الحالي للمورد: ${balanceDue.toFixed(2)} ${currencySymbol} (${matchedInvs.length} فواتير)`
-                            : `حساب المورد مصفى ✓ (${matchedInvs.length} فواتير)`
+                            : `حساب المورد مصفى (${matchedInvs.length} فواتير)`
                           : balanceDue > 0
                           ? `Supplier balance due: ${balanceDue.toFixed(2)} ${currencySymbol}`
-                          : `Supplier settled ✓ (${matchedInvs.length} invoices)`}
+                          : `Supplier settled (${matchedInvs.length} invoices)`}
                       </span>
                     );
                   }
@@ -5758,8 +5758,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-black text-slate-700 dark:text-slate-200">
                 {isAr
-                  ? '⚡ إضافة سريعة من سلع الحانوت (كليكي على السلعة باش تزيد الكمية):'
-                  : '⚡ Quick Catalog Tap (Click product to add/increment):'}
+                  ? 'إضافة سريعة من سلع الحانوت (كليكي على السلعة باش تزيد الكمية):'
+                  : 'Quick Catalog Tap (Click product to add/increment):'}
               </span>
               <div className="relative w-full sm:w-56">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none" />
@@ -5834,7 +5834,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-black text-white flex items-center gap-1.5 shadow-2xs"
                 >
                   <Barcode className="w-3.5 h-3.5" />
-                  <span>{isAr ? '📷 سكان باركود بالكاميرا / الهاتف' : 'Scan Barcode (Camera)'}</span>
+                  <span>{isAr ? 'سكان باركود بالكاميرا / الهاتف' : 'Scan Barcode (Camera)'}</span>
                 </button>
                 <button
                   type="button"
@@ -6028,7 +6028,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                                   setInlineTeachProductId(it.matchedProductId);
                                 }
                               }}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 border border-indigo-200 dark:border-indigo-800 text-[10px] font-black text-indigo-700 dark:text-indigo-300"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-800 text-[10px] font-black text-emerald-700 dark:text-emerald-300"
                               title={
                                 isAr
                                   ? 'صحح الاسم وعلّم Gemini باش يعقل عليه المرات الجاية'
@@ -6055,8 +6055,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                           </div>
 
                           {inlineTeachRowId === it.id && (
-                            <div className="mt-1 p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-300 dark:border-indigo-700 space-y-1.5">
-                              <div className="text-[10px] font-black text-indigo-900 dark:text-indigo-200">
+                            <div className="mt-1 p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-300 dark:border-emerald-700 space-y-1.5">
+                              <div className="text-[10px] font-black text-emerald-900 dark:text-emerald-200">
                                 {isAr
                                   ? `هادي ماشي "${it.ocrOriginalName || it.rawName}" — شنو سميتها الصحيحة عندك؟`
                                   : `What should "${it.ocrOriginalName || it.rawName}" map to?`}
@@ -6066,7 +6066,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                                 value={inlineTeachName}
                                 onChange={(e) => setInlineTeachName(e.target.value)}
                                 placeholder={isAr ? 'مثال: مطيشة معلبة...' : 'Correct product name...'}
-                                className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-[11px] font-bold text-slate-900 dark:text-white"
+                                className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-[11px] font-bold text-slate-900 dark:text-white"
                               />
                               <select
                                 value={inlineTeachProductId}
@@ -6076,7 +6076,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                                   const p = products.find((pr) => pr.id === nextId);
                                   if (p) setInlineTeachName(p.name);
                                 }}
-                                className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-[10px] font-bold text-slate-800 dark:text-slate-200"
+                                className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-slate-800 dark:text-slate-200"
                               >
                                 <option value="">
                                   {isAr ? '-- أو اختار من سلع الحانوت --' : '-- Or pick existing product --'}
@@ -6104,7 +6104,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                                       inlineTeachProductId || undefined
                                     )
                                   }
-                                  className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black"
+                                  className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black"
                                 >
                                   {isAr ? 'حفظ وعلّم Gemini' : 'Save & Teach'}
                                 </button>
@@ -6383,8 +6383,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
               <span>
                 {autoIngestSummary && !hasPostIngestTableEdits
                   ? isAr
-                    ? 'تم الإدخال التلقائي ✓ — سد'
-                    : 'Auto-Ingested ✓ — Done'
+                    ? 'تم الإدخال التلقائي — سد'
+                    : 'Auto-Ingested — Done'
                   : autoIngestSummary && hasPostIngestTableEdits
                   ? isAr
                     ? `حفظ التعديلات وتحديث المخزون (${activeItemsCount})`
@@ -6416,8 +6416,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
       {/* Explicit Confirmation Modal Before Saving & Mutating Inventory */}
       {pendingSaveConfirmation && (
-        <div className="fixed inset-0 z-60 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 shadow-2xl p-5 space-y-4">
+        <div className="fixed inset-0 z-60 bg-slate-950/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 shadow-sm p-5 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
@@ -6512,8 +6512,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
       {/* Explicit React Confirmation Dialog for Deleting Archived Invoice from Google Drive & Firestore */}
       {pendingDeleteDriveRecord && (
-        <div className="fixed inset-0 z-60 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
+        <div className="fixed inset-0 z-60 bg-slate-950/70 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300">

@@ -97,7 +97,7 @@ export const HijriHawlCard: React.FC<HijriHawlCardProps> = ({
           )}
           {syncState === 'saved' && (
             <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-              {isAr ? '✓ محفوظ في Supabase' : '✓ Saved to Supabase'}
+              {isAr ? 'محفوظ في Supabase' : 'Saved to Supabase'}
             </span>
           )}
           <span

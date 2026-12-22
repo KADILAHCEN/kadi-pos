@@ -37,7 +37,7 @@ export class WebsiteErrorBoundary extends React.Component<
           dir="rtl"
           className="min-h-screen w-full bg-[#FAFAF8] dark:bg-slate-950 text-stone-900 dark:text-slate-100 flex items-center justify-center p-4 font-sans"
         >
-          <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 shadow-xl p-6 space-y-4 text-center">
+          <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 shadow-md p-6 space-y-4 text-center">
             <div className="w-12 h-12 mx-auto rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400">
               <AlertTriangle className="w-6 h-6" />
             </div>

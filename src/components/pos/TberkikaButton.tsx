@@ -278,7 +278,7 @@ export const TberkikaButton: React.FC<TberkikaButtonProps> = ({
             e.stopPropagation();
           }
         }}
-        className={`p-1 rounded-lg shadow-sm backdrop-blur-xs transition-all active:scale-90 flex items-center justify-center ${buttonToneClass} ${className}`}
+        className={`p-1 rounded-lg shadow-sm transition-all active:scale-90 flex items-center justify-center ${buttonToneClass} ${className}`}
         title={modalTitle}
         aria-label={modalTitle}
       >
@@ -289,7 +289,7 @@ export const TberkikaButton: React.FC<TberkikaButtonProps> = ({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4"
             onClick={(e) => {
               e.stopPropagation();
               setIsOpen(false);
@@ -297,7 +297,7 @@ export const TberkikaButton: React.FC<TberkikaButtonProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+              className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-lg p-5 space-y-4 animate-in fade-in zoom-in-95 duration-150"
             >
               {/* Header */}
               <div className="flex items-start justify-between gap-3">

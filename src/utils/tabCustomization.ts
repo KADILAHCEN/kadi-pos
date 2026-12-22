@@ -176,54 +176,54 @@ export const TAB_COLOR_PRESETS: Record<TabColorKey, TabColorPreset> = {
   },
   blue: {
     id: 'blue',
-    labelAr: 'أزرق ملكي',
-    labelEn: 'Royal Blue',
-    swatchHex: '#2563eb',
+    labelAr: 'رمادي مزرق',
+    labelEn: 'Steel Slate',
+    swatchHex: '#334155',
     activeNavClass:
-      'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-700/60 font-bold',
-    iconTintClass: 'text-blue-600 dark:text-blue-400',
+      'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-600 font-bold',
+    iconTintClass: 'text-slate-600 dark:text-slate-300',
     softCardClass:
-      'bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800/70 text-blue-700 dark:text-blue-300',
-    badgeSolidClass: 'bg-blue-600 text-white',
-    mobileActiveTextClass: 'text-blue-600 dark:text-blue-400',
-    mobileActiveBgClass: 'bg-blue-50 dark:bg-blue-950/60',
-    ringClass: 'ring-2 ring-blue-500/40'
+      'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200',
+    badgeSolidClass: 'bg-slate-800 text-white',
+    mobileActiveTextClass: 'text-slate-900 dark:text-white',
+    mobileActiveBgClass: 'bg-slate-100 dark:bg-slate-800',
+    ringClass: 'ring-1 ring-slate-400/50'
   },
   indigo: {
     id: 'indigo',
-    labelAr: 'نيلي عميق',
-    labelEn: 'Indigo',
-    swatchHex: '#4f46e5',
+    labelAr: 'فحمي متزن',
+    labelEn: 'Charcoal',
+    swatchHex: '#1e293b',
     activeNavClass:
-      'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-700/60 font-bold',
-    iconTintClass: 'text-indigo-600 dark:text-indigo-400',
+      'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-600 font-bold',
+    iconTintClass: 'text-slate-600 dark:text-slate-300',
     softCardClass:
-      'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-300',
-    badgeSolidClass: 'bg-indigo-600 text-white',
-    mobileActiveTextClass: 'text-indigo-600 dark:text-indigo-400',
-    mobileActiveBgClass: 'bg-indigo-50 dark:bg-indigo-950/60',
-    ringClass: 'ring-2 ring-indigo-500/40'
+      'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200',
+    badgeSolidClass: 'bg-slate-900 text-white',
+    mobileActiveTextClass: 'text-slate-900 dark:text-white',
+    mobileActiveBgClass: 'bg-slate-100 dark:bg-slate-800',
+    ringClass: 'ring-1 ring-slate-400/50'
   },
   violet: {
     id: 'violet',
-    labelAr: 'بنفسجي',
-    labelEn: 'Violet',
-    swatchHex: '#7c3aed',
+    labelAr: 'أخضر داكن',
+    labelEn: 'Forest Green',
+    swatchHex: '#047857',
     activeNavClass:
-      'bg-violet-50 dark:bg-violet-950/70 text-violet-700 dark:text-violet-300 border border-violet-200/80 dark:border-violet-700/60 font-bold',
-    iconTintClass: 'text-violet-600 dark:text-violet-400',
+      'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-700/60 font-bold',
+    iconTintClass: 'text-emerald-600 dark:text-emerald-400',
     softCardClass:
-      'bg-violet-50 dark:bg-violet-950/50 border-violet-200 dark:border-violet-800/70 text-violet-700 dark:text-violet-300',
-    badgeSolidClass: 'bg-violet-600 text-white',
-    mobileActiveTextClass: 'text-violet-600 dark:text-violet-400',
-    mobileActiveBgClass: 'bg-violet-50 dark:bg-violet-950/60',
-    ringClass: 'ring-2 ring-violet-500/40'
+      'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300',
+    badgeSolidClass: 'bg-emerald-700 text-white',
+    mobileActiveTextClass: 'text-emerald-700 dark:text-emerald-400',
+    mobileActiveBgClass: 'bg-emerald-50 dark:bg-emerald-950/60',
+    ringClass: 'ring-1 ring-emerald-500/40'
   },
   rose: {
     id: 'rose',
-    labelAr: 'وردي قرمزي',
-    labelEn: 'Rose',
-    swatchHex: '#e11d48',
+    labelAr: 'أحمر قرمزي',
+    labelEn: 'Crimson',
+    swatchHex: '#dc2626',
     activeNavClass:
       'bg-rose-50 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-700/60 font-bold',
     iconTintClass: 'text-rose-600 dark:text-rose-400',
@@ -232,11 +232,11 @@ export const TAB_COLOR_PRESETS: Record<TabColorKey, TabColorPreset> = {
     badgeSolidClass: 'bg-rose-600 text-white',
     mobileActiveTextClass: 'text-rose-600 dark:text-rose-400',
     mobileActiveBgClass: 'bg-rose-50 dark:bg-rose-950/60',
-    ringClass: 'ring-2 ring-rose-500/40'
+    ringClass: 'ring-1 ring-rose-500/40'
   },
   amber: {
     id: 'amber',
-    labelAr: 'ذهبي عنبري',
+    labelAr: 'عنبري',
     labelEn: 'Amber',
     swatchHex: '#d97706',
     activeNavClass:
@@ -247,52 +247,52 @@ export const TAB_COLOR_PRESETS: Record<TabColorKey, TabColorPreset> = {
     badgeSolidClass: 'bg-amber-600 text-white',
     mobileActiveTextClass: 'text-amber-600 dark:text-amber-400',
     mobileActiveBgClass: 'bg-amber-50 dark:bg-amber-950/60',
-    ringClass: 'ring-2 ring-amber-500/40'
+    ringClass: 'ring-1 ring-amber-500/40'
   },
   orange: {
     id: 'orange',
-    labelAr: 'برتقالي',
-    labelEn: 'Orange',
-    swatchHex: '#ea580c',
+    labelAr: 'نحاسي',
+    labelEn: 'Copper',
+    swatchHex: '#c2410c',
     activeNavClass:
-      'bg-orange-50 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-700/60 font-bold',
-    iconTintClass: 'text-orange-600 dark:text-orange-400',
+      'bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-700/60 font-bold',
+    iconTintClass: 'text-amber-600 dark:text-amber-400',
     softCardClass:
-      'bg-orange-50 dark:bg-orange-950/50 border-orange-200 dark:border-orange-800/70 text-orange-700 dark:text-orange-300',
-    badgeSolidClass: 'bg-orange-600 text-white',
-    mobileActiveTextClass: 'text-orange-600 dark:text-orange-400',
-    mobileActiveBgClass: 'bg-orange-50 dark:bg-orange-950/60',
-    ringClass: 'ring-2 ring-orange-500/40'
+      'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300',
+    badgeSolidClass: 'bg-amber-700 text-white',
+    mobileActiveTextClass: 'text-amber-700 dark:text-amber-400',
+    mobileActiveBgClass: 'bg-amber-50 dark:bg-amber-950/60',
+    ringClass: 'ring-1 ring-amber-500/40'
   },
   teal: {
     id: 'teal',
-    labelAr: 'تركواز',
-    labelEn: 'Teal',
-    swatchHex: '#0d9488',
+    labelAr: 'زمردي داكن',
+    labelEn: 'Deep Green',
+    swatchHex: '#059669',
     activeNavClass:
-      'bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 border border-teal-200/80 dark:border-teal-700/60 font-bold',
-    iconTintClass: 'text-teal-600 dark:text-teal-400',
+      'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-700/60 font-bold',
+    iconTintClass: 'text-emerald-600 dark:text-emerald-400',
     softCardClass:
-      'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800/70 text-teal-700 dark:text-teal-300',
-    badgeSolidClass: 'bg-teal-600 text-white',
-    mobileActiveTextClass: 'text-teal-600 dark:text-teal-400',
-    mobileActiveBgClass: 'bg-teal-50 dark:bg-teal-950/60',
-    ringClass: 'ring-2 ring-teal-500/40'
+      'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300',
+    badgeSolidClass: 'bg-emerald-600 text-white',
+    mobileActiveTextClass: 'text-emerald-600 dark:text-emerald-400',
+    mobileActiveBgClass: 'bg-emerald-50 dark:bg-emerald-950/60',
+    ringClass: 'ring-1 ring-emerald-500/40'
   },
   cyan: {
     id: 'cyan',
-    labelAr: 'سماوي',
-    labelEn: 'Cyan',
-    swatchHex: '#0891b2',
+    labelAr: 'رمادي معدني',
+    labelEn: 'Graphite',
+    swatchHex: '#475569',
     activeNavClass:
-      'bg-cyan-50 dark:bg-cyan-950/70 text-cyan-700 dark:text-cyan-300 border border-cyan-200/80 dark:border-cyan-700/60 font-bold',
-    iconTintClass: 'text-cyan-600 dark:text-cyan-400',
+      'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-600 font-bold',
+    iconTintClass: 'text-slate-600 dark:text-slate-300',
     softCardClass:
-      'bg-cyan-50 dark:bg-cyan-950/50 border-cyan-200 dark:border-cyan-800/70 text-cyan-700 dark:text-cyan-300',
-    badgeSolidClass: 'bg-cyan-600 text-white',
-    mobileActiveTextClass: 'text-cyan-600 dark:text-cyan-400',
-    mobileActiveBgClass: 'bg-cyan-50 dark:bg-cyan-950/60',
-    ringClass: 'ring-2 ring-cyan-500/40'
+      'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200',
+    badgeSolidClass: 'bg-slate-700 text-white',
+    mobileActiveTextClass: 'text-slate-900 dark:text-white',
+    mobileActiveBgClass: 'bg-slate-100 dark:bg-slate-800',
+    ringClass: 'ring-1 ring-slate-400/50'
   },
   slate: {
     id: 'slate',
@@ -478,7 +478,7 @@ export const POS_TAB_CATALOG: PosTabDefinition[] = [
     shortLabelFr: 'Crédit',
     shortLabelEn: 'Credit',
     defaultIcon: 'users',
-    defaultColor: 'indigo',
+    defaultColor: 'slate',
     showInTopNav: true
   },
   {
@@ -610,7 +610,7 @@ export const POS_TAB_CATALOG: PosTabDefinition[] = [
     shortLabelFr: 'IA',
     shortLabelEn: 'AI',
     defaultIcon: 'sparkles',
-    defaultColor: 'violet',
+    defaultColor: 'emerald',
     showInTopNav: true
   },
   {

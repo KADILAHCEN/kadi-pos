@@ -298,8 +298,8 @@ export const VoiceInvoicesModal: React.FC<VoiceInvoicesModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
-      <div className="w-full max-w-3xl max-h-[88vh] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-4">
+      <div className="w-full max-w-3xl max-h-[88vh] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -350,7 +350,7 @@ export const VoiceInvoicesModal: React.FC<VoiceInvoicesModalProps> = ({
             type="button"
             onClick={() => setTab('monthly')}
             className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors ${
-              tab === 'monthly' ? 'bg-indigo-600 text-white' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+              tab === 'monthly' ? 'bg-slate-900 dark:bg-emerald-600 text-white' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
             }`}
           >
             <CalendarDays className="w-3.5 h-3.5" />
@@ -388,7 +388,7 @@ export const VoiceInvoicesModal: React.FC<VoiceInvoicesModalProps> = ({
                 </div>
                 <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                   <div className="text-[11px] text-slate-500 font-bold">{isAr ? 'ربح اليوم' : 'Today Profit'}</div>
-                  <div className="text-base font-black font-mono text-indigo-600 mt-0.5">
+                  <div className="text-base font-black font-mono text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
                     {dailyData.totalProfit.toFixed(2)} {currencySymbol}
                   </div>
                 </div>
@@ -489,7 +489,7 @@ export const VoiceInvoicesModal: React.FC<VoiceInvoicesModalProps> = ({
                         <td className="p-3 text-end font-mono font-bold text-emerald-600">
                           {d.sales.toFixed(2)} {currencySymbol}
                         </td>
-                        <td className="p-3 text-end font-mono font-bold text-indigo-600">
+                        <td className="p-3 text-end font-mono font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
                           {d.profit.toFixed(2)} {currencySymbol}
                         </td>
                       </tr>

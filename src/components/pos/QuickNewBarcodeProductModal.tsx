@@ -272,10 +272,10 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 animate-in fade-in duration-150"
       dir={isAr ? 'rtl' : 'ltr'}
     >
-      <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-800">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full overflow-hidden shadow-lg border border-slate-200 dark:border-slate-800">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-amber-50/90 dark:bg-amber-950/40 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">

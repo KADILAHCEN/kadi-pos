@@ -170,7 +170,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       playSound('success');
       setBtFeedback({
         ok: true,
-        msg: isAr ? `✅ تمت طباعة الفاتورة عبر البلوتوث (${paperWidth})` : `✅ Printed via Bluetooth (${paperWidth})`
+        msg: isAr ? `تمت طباعة الفاتورة عبر البلوتوث (${paperWidth})` : `Printed via Bluetooth (${paperWidth})`
       });
     } else {
       playSound('error');
@@ -215,8 +215,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       setBtFeedback({
         ok: true,
         msg: isAr
-          ? `✅ تم تحميل الفاتورة بصيغة PDF بنجاح: ${res.filename}`
-          : `✅ Downloaded Invoice PDF: ${res.filename}`
+          ? `تم تحميل الفاتورة بصيغة PDF بنجاح: ${res.filename}`
+          : `Downloaded Invoice PDF: ${res.filename}`
       });
     } catch (err) {
       playSound('error');
@@ -224,8 +224,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       setBtFeedback({
         ok: false,
         msg: isAr
-          ? `⚠️ تعذر إنشاء ملف PDF للفاتورة ${msg ? `(${msg})` : ''}`
-          : `⚠️ Failed to generate PDF ${msg ? `(${msg})` : ''}`
+          ? `تعذر إنشاء ملف PDF للفاتورة ${msg ? `(${msg})` : ''}`
+          : `Failed to generate PDF ${msg ? `(${msg})` : ''}`
       });
     } finally {
       setDownloadingPdf(false);
@@ -253,15 +253,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         msg:
           res.mode === 'native_file_share'
             ? isAr
-              ? `✅ تم تحميل ومشاركة الفاتورة PDF (${res.filename}) بنجاح`
-              : `✅ Shared Invoice PDF (${res.filename})`
+              ? `تم تحميل ومشاركة الفاتورة PDF (${res.filename}) بنجاح`
+              : `Shared Invoice PDF (${res.filename})`
             : res.phoneTargeted
             ? isAr
-              ? `✅ تم تحميل PDF (${res.filename}) وفتح واتساب الزبون — أرفق الملف واضغط إرسال`
-              : `✅ PDF downloaded (${res.filename}) & WhatsApp opened for customer`
+              ? `تم تحميل PDF (${res.filename}) وفتح واتساب الزبون — أرفق الملف واضغط إرسال`
+              : `PDF downloaded (${res.filename}) & WhatsApp opened for customer`
             : isAr
-            ? `✅ تم تحميل PDF (${res.filename}) وفتح واتساب — اختر الزبون وأرفق الملف`
-            : `✅ PDF downloaded (${res.filename}) & WhatsApp opened`
+            ? `تم تحميل PDF (${res.filename}) وفتح واتساب — اختر الزبون وأرفق الملف`
+            : `PDF downloaded (${res.filename}) & WhatsApp opened`
       });
     } catch (err) {
       playSound('error');
@@ -269,8 +269,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       setBtFeedback({
         ok: false,
         msg: isAr
-          ? `⚠️ تعذر تحميل وإرسال الفاتورة ${msg ? `(${msg})` : ''}`
-          : `⚠️ Failed to send PDF via WhatsApp ${msg ? `(${msg})` : ''}`
+          ? `تعذر تحميل وإرسال الفاتورة ${msg ? `(${msg})` : ''}`
+          : `Failed to send PDF via WhatsApp ${msg ? `(${msg})` : ''}`
       });
     } finally {
       setSendingWaPdf(false);
@@ -307,7 +307,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 animate-in fade-in duration-150">
       <div
         className={`relative w-full transition-all duration-200 ${
           viewMode === 'detailed'
@@ -315,7 +315,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             : paperWidth === '58mm'
             ? 'max-w-[320px]'
             : 'max-w-sm'
-        } bg-white text-black rounded-3xl shadow-2xl border border-black/15 overflow-hidden flex flex-col max-h-[92vh]`}
+        } bg-white text-black rounded-2xl shadow-lg border border-black/15 overflow-hidden flex flex-col max-h-[92vh]`}
       >
         {/* Actions Top Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-black/15 bg-white shrink-0">

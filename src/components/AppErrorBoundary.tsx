@@ -89,7 +89,7 @@ export class AppErrorBoundary extends React.Component<
           dir="rtl"
           className="min-h-screen w-full bg-slate-950 text-slate-100 flex items-center justify-center p-4 font-sans"
         >
-          <div className="max-w-md w-full rounded-3xl bg-slate-900 border border-slate-800 shadow-2xl p-6 space-y-4 text-center">
+          <div className="max-w-md w-full rounded-2xl bg-slate-900 border border-slate-800 shadow-lg p-6 space-y-4 text-center">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
               <AlertTriangle className="w-7 h-7" />
             </div>

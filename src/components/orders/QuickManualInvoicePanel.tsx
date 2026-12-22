@@ -314,8 +314,8 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
     setFeedback({
       type: 'success',
       msg: isAr
-        ? `✅ تم تسجيل "${cleanName}" (${cleanPrice.toFixed(2)} ${currencySymbol} / ${getUnitLabel(newProdStockUnit)}) وإضافتها للفاتورة`
-        : `✅ Registered "${cleanName}" and added to invoice`
+        ? `تم تسجيل "${cleanName}" (${cleanPrice.toFixed(2)} ${currencySymbol} / ${getUnitLabel(newProdStockUnit)}) وإضافتها للفاتورة`
+        : `Registered "${cleanName}" and added to invoice`
     });
     window.setTimeout(() => itemNameRef.current?.focus(), 20);
   };
@@ -542,8 +542,8 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
     setFeedback({
       type: 'success',
       msg: isAr
-        ? `✅ تم تسجيل الزبون "${created.name}" (${created.phone}) وربطه بالفاتورة`
-        : `✅ Customer "${created.name}" registered and linked`
+        ? `تم تسجيل الزبون "${created.name}" (${created.phone}) وربطه بالفاتورة`
+        : `Customer "${created.name}" registered and linked`
     });
   };
 
@@ -594,7 +594,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
           </div>
           <div>
             <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
-              {isAr ? '🧾 فاتورة سريعة - المحال ديالي' : '🧾 Quick Manual Invoice'}
+              {isAr ? 'فاتورة سريعة - المحال ديالي' : 'Quick Manual Invoice'}
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {isAr
@@ -749,7 +749,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                 }`}
               >
                 <Banknote className="w-4 h-4" />
-                <span>{isAr ? '💵 كاش' : 'Cash'}</span>
+                <span>{isAr ? 'كاش' : 'Cash'}</span>
               </button>
               <button
                 type="button"
@@ -761,7 +761,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                 }`}
               >
                 <BookOpen className="w-4 h-4" />
-                <span>{isAr ? '📒 دفتر كريدي' : 'Credit'}</span>
+                <span>{isAr ? 'دفتر كريدي' : 'Credit'}</span>
               </button>
             </div>
           </div>
@@ -842,7 +842,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
                 />
               </div>
               {showProductSuggestions && itemName.trim().length > 0 && (
-                <div className="absolute z-30 mt-1.5 w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="absolute z-30 mt-1.5 w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredProducts.length === 0 ? (
                     <div className="p-3 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
@@ -1121,7 +1121,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
               className="flex-1 sm:flex-initial py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-colors min-h-[44px]"
             >
               <Save className="w-4 h-4 shrink-0" />
-              <span>{isAr ? '💾 حفظ الفاتورة' : 'Save Invoice'}</span>
+              <span>{isAr ? 'حفظ الفاتورة' : 'Save Invoice'}</span>
             </button>
 
             <button
@@ -1140,7 +1140,7 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
               className="flex-1 sm:flex-initial py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-white hover:opacity-90 text-white dark:text-slate-900 text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-opacity min-h-[44px]"
             >
               <Printer className="w-4 h-4 shrink-0" />
-              <span>{isAr ? '🖨️ طباعة بحال الحانوت' : 'Print Receipt'}</span>
+              <span>{isAr ? 'طباعة بحال الحانوت' : 'Print Receipt'}</span>
             </button>
 
             <button
@@ -1157,13 +1157,13 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
       {/* Register New Customer Modal (Name + Phone only) */}
       {showNewCustomerModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70"
           onClick={() => setShowNewCustomerModal(false)}
         >
           <form
             onSubmit={handleConfirmRegisterNewCustomer}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-emerald-200 dark:border-emerald-800/70 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-emerald-200 dark:border-emerald-800/70 space-y-4 animate-in fade-in zoom-in-95 duration-150"
           >
             <div className="flex items-center justify-between gap-2">
               <h4 className="font-black text-base text-slate-900 dark:text-white">
@@ -1233,13 +1233,13 @@ export const QuickManualInvoicePanel: React.FC<QuickManualInvoicePanelProps> = (
       {/* Register New Product Modal (تسجيل سلعة جديدة: سجل و دوز / غير دوز بلا تسجيل) */}
       {showNewProductModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70"
           onClick={() => setShowNewProductModal(false)}
         >
           <form
             onSubmit={handleConfirmRegisterNewProduct}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-emerald-200 dark:border-emerald-800/70 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-emerald-200 dark:border-emerald-800/70 space-y-4 animate-in fade-in zoom-in-95 duration-150"
           >
             <div className="flex items-start justify-between gap-2">
               <div>

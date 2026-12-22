@@ -83,12 +83,12 @@ export const ClearAllInvoicesModal: React.FC<ClearAllInvoicesModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-3 sm:p-5"
       dir="rtl"
     >
-      <div className="bg-slate-900 border border-rose-500/35 rounded-3xl shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto text-slate-100">
+      <div className="bg-slate-900 border border-rose-500/35 rounded-2xl shadow-sm w-full max-w-lg max-h-[92vh] overflow-y-auto text-slate-100">
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between gap-3 sticky top-0 bg-slate-900/95 backdrop-blur-xs z-10">
+        <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between gap-3 sticky top-0 bg-slate-900 z-10">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-11 h-11 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
               <Trash2 className="w-5 h-5" />

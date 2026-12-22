@@ -119,13 +119,13 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
         }}
         className={`group relative flex flex-col justify-between p-2.5 bg-white dark:bg-slate-900 rounded-2xl border transition-all duration-150 text-left rtl:text-right overflow-hidden focus:outline-none cursor-pointer select-none touch-manipulation ${
           isJustTapped
-            ? 'scale-[0.94] border-emerald-500 ring-2 ring-emerald-500/40 bg-emerald-50/60 dark:bg-emerald-950/35 shadow-lg shadow-emerald-500/15'
-            : 'border-slate-200 dark:border-slate-800 hover:border-emerald-500/80 dark:hover:border-emerald-500/60 hover:shadow-md active:scale-[0.94] active:ring-2 active:ring-emerald-500/30'
+            ? 'scale-[0.94] border-emerald-500 ring-2 ring-emerald-500/40 bg-emerald-50/60 dark:bg-emerald-950/35 shadow-sm'
+            : 'border-slate-200 dark:border-slate-800 hover:border-emerald-500/80 dark:hover:border-emerald-500/60 hover:shadow-sm active:scale-[0.94] active:ring-2 active:ring-emerald-500/30'
         }`}
       >
         {isJustTapped && (
           <div className="absolute inset-0 z-20 pointer-events-none flex items-center justify-center bg-emerald-500/10 animate-in fade-in duration-100">
-            <span className="px-2.5 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black shadow-md flex items-center gap-1">
+            <span className="px-2.5 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black shadow-sm flex items-center gap-1">
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>+1</span>
             </span>
@@ -146,7 +146,7 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
           />
 
           {/* Unit tag top-left */}
-          <div className="absolute top-2 left-2 rtl:left-auto rtl:right-2 px-1.5 py-0.5 text-[10px] font-bold bg-slate-900/80 backdrop-blur-xs text-white rounded-md flex items-center gap-1 shadow-xs">
+          <div className="absolute top-2 left-2 rtl:left-auto rtl:right-2 px-1.5 py-0.5 text-[10px] font-bold bg-slate-900/90 text-white rounded-md flex items-center gap-1 shadow-xs">
             {isWeighted && <Scale className="w-2 h-2 text-emerald-400" />}
             <span>{getUnitBadge(prod.unitType)}</span>
           </div>
@@ -176,7 +176,7 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
                 e.stopPropagation();
                 onEdit(prod);
               }}
-              className="p-1 rounded-lg bg-white/95 dark:bg-slate-900/95 hover:bg-emerald-600 hover:text-white text-slate-700 dark:text-slate-200 shadow-sm backdrop-blur-xs transition-all active:scale-90"
+              className="p-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-emerald-600 hover:text-white text-slate-700 dark:text-slate-200 shadow-xs transition-all active:scale-90"
               title={isAr ? 'تعديل الاسم، الثمن، المميزة، الصلاحية والصورة' : 'Edit item & photo'}
             >
               <Pencil className="w-3 h-3 stroke-[2]" />
@@ -188,7 +188,7 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
                 e.stopPropagation();
                 onDelete(prod);
               }}
-              className="p-1 rounded-lg bg-white/95 dark:bg-slate-900/95 hover:bg-rose-600 hover:text-white text-rose-600 dark:text-rose-400 shadow-sm backdrop-blur-xs transition-all active:scale-90"
+              className="p-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-rose-600 hover:text-white text-rose-600 dark:text-rose-400 shadow-xs transition-all active:scale-90"
               title={isAr ? 'مسح المنتج' : 'Delete Product'}
             >
               <Trash2 className="w-3 h-3 stroke-[2]" />
@@ -207,10 +207,10 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
                   e.stopPropagation();
                   onTogglePublish(prod);
                 }}
-                className={`px-1.5 py-1 rounded-lg shadow-sm backdrop-blur-xs transition-all active:scale-90 flex items-center gap-1 text-[10px] font-extrabold disabled:opacity-60 ${
+                className={`px-1.5 py-1 rounded-lg shadow-xs transition-all active:scale-90 flex items-center gap-1 text-[10px] font-extrabold disabled:opacity-60 ${
                   isPublished
                     ? 'bg-emerald-600 text-white hover:bg-amber-600'
-                    : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 hover:bg-emerald-600 hover:text-white'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-emerald-600 hover:text-white'
                 }`}
                 title={
                   isPublished
@@ -245,12 +245,12 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
           {/* Expiry date tag / badge */}
           {expiryStatus && (
             <div
-              className={`absolute bottom-2 end-2 px-1.5 py-0.5 rounded-md text-[9px] font-bold flex items-center gap-1 shadow-xs backdrop-blur-xs z-10 ${
+              className={`absolute bottom-2 end-2 px-1.5 py-0.5 rounded-md text-[9px] font-bold flex items-center gap-1 shadow-xs z-10 ${
                 expiryStatus.isExpired
-                  ? 'bg-rose-600/95 text-white ring-1 ring-white/50'
+                  ? 'bg-rose-600 text-white ring-1 ring-white/50'
                   : expiryStatus.isWarning
-                  ? 'bg-amber-500/95 text-white ring-1 ring-white/40'
-                  : 'bg-slate-900/80 text-slate-200'
+                  ? 'bg-amber-500 text-white ring-1 ring-white/40'
+                  : 'bg-slate-900/90 text-slate-200'
               }`}
               title={`${isAr ? 'تاريخ الصلاحية' : 'Expiry Date'}: ${prod.expiryDate}`}
             >
@@ -316,13 +316,13 @@ export const ProductGridCard: React.FC<ProductGridCardProps> = React.memo(
                 </span>
               </div>
               {prod.wholesaleMinQty && prod.wholesalePrice ? (
-                <div className="text-[10px] font-bold text-blue-700 dark:text-blue-400 tabular-nums">
+                <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
                   {isAr
                     ? `جملة +${prod.wholesaleMinQty}: ${prod.wholesalePrice.toFixed(2)} ${currencySymbol}`
                     : `WS +${prod.wholesaleMinQty}: ${prod.wholesalePrice.toFixed(2)}`}
                 </div>
               ) : prod.semiWholesaleMinQty && prod.semiWholesalePrice ? (
-                <div className="text-[10px] font-bold text-blue-700 dark:text-blue-400 tabular-nums">
+                <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
                   {isAr
                     ? `نصف جملة +${prod.semiWholesaleMinQty}: ${prod.semiWholesalePrice.toFixed(2)} ${currencySymbol}`
                     : `S-WS +${prod.semiWholesaleMinQty}: ${prod.semiWholesalePrice.toFixed(2)}`}

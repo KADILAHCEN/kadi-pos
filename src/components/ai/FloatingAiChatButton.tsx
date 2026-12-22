@@ -395,18 +395,18 @@ export const FloatingAiChatButton: React.FC = () => {
   }
 
   return (
-    <div className="fixed top-16 end-4 z-50 w-[min(94vw,400px)] h-[min(78vh,540px)] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-3">
+    <div className="fixed top-16 end-4 z-50 w-[min(94vw,400px)] h-[min(78vh,540px)] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-3">
       {/* Header */}
-      <div className="px-4 py-3 bg-gradient-to-r from-slate-900 via-indigo-950 to-violet-950 text-white flex items-center justify-between gap-2 shrink-0">
+      <div className="px-4 py-3 bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-            <Sparkles className="w-4 h-4 text-emerald-300" />
+          <div className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-500/30 flex items-center justify-center shrink-0">
+            <Sparkles className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-black truncate">
+            <div className="text-xs font-bold truncate">
               {isAr ? 'محادثة الذكاء (صوت وكتابة)' : 'Kadi AI (Voice & Text)'}
             </div>
-            <div className="text-[10px] text-indigo-200 truncate">
+            <div className="text-[10px] text-slate-300 truncate">
               {autoSpeak
                 ? isAr
                   ? 'الرد بالصوت والكتابة مفعّل'
@@ -427,7 +427,7 @@ export const FloatingAiChatButton: React.FC = () => {
                 setSpeakingIdx(null);
               }}
               title={isAr ? 'إيقاف الصوت' : 'Stop Speaking'}
-              className="p-1.5 rounded-lg bg-rose-500/80 hover:bg-rose-600 text-white transition-colors"
+              className="p-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white transition-colors"
             >
               <Square className="w-3.5 h-3.5" />
             </button>
@@ -444,7 +444,7 @@ export const FloatingAiChatButton: React.FC = () => {
             }}
             title={autoSpeak ? (isAr ? 'كتم الرد الصوتي التلقائي' : 'Mute Auto Voice') : isAr ? 'تفعيل الرد بالصوت والكتابة' : 'Enable Voice Reply'}
             className={`p-1.5 rounded-lg transition-colors ${
-              autoSpeak ? 'bg-emerald-500/25 text-emerald-300 hover:bg-emerald-500/40' : 'hover:bg-white/15 text-slate-300'
+              autoSpeak ? 'bg-emerald-600/25 text-emerald-300 hover:bg-emerald-600/40' : 'hover:bg-white/15 text-slate-300'
             }`}
           >
             {autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
@@ -456,7 +456,7 @@ export const FloatingAiChatButton: React.FC = () => {
               setCurrentTab('ai_assistant');
             }}
             title={isAr ? 'فتح الصفحة الكاملة' : 'Open Full AI View'}
-            className="p-1.5 rounded-lg hover:bg-white/15 text-indigo-100 transition-colors"
+            className="p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors"
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
@@ -469,7 +469,7 @@ export const FloatingAiChatButton: React.FC = () => {
                 setMessages([]);
               }}
               title={isAr ? 'مسح المحادثة' : 'Clear Chat'}
-              className="p-1.5 rounded-lg hover:bg-white/15 text-indigo-100 transition-colors"
+              className="p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -492,13 +492,13 @@ export const FloatingAiChatButton: React.FC = () => {
             key={m}
             type="button"
             onClick={() => setChatMode(m)}
-            className={`flex-1 py-1.5 px-2 rounded-xl text-[10px] font-black transition-colors ${
+            className={`flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold transition-colors ${
               chatMode === m
                 ? m === 'investigator'
                   ? 'bg-rose-600 text-white'
                   : m === 'tutor'
                   ? 'bg-emerald-600 text-white'
-                  : 'bg-violet-600 text-white'
+                  : 'bg-slate-900 dark:bg-emerald-600 text-white'
                 : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
             }`}
           >
@@ -521,8 +521,8 @@ export const FloatingAiChatButton: React.FC = () => {
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
         {messages.length === 0 && (
           <div className="space-y-2.5">
-            <div className="p-3 rounded-2xl bg-violet-50 dark:bg-violet-950/40 border border-violet-100 dark:border-violet-900/60 text-[11px] text-slate-700 dark:text-slate-200 flex items-start gap-2">
-              <MessageSquare className="w-4 h-4 text-violet-600 shrink-0 mt-0.5" />
+            <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 text-[11px] text-slate-700 dark:text-slate-200 flex items-start gap-2">
+              <MessageSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
               <span>
                 {isAr
                   ? 'مرحباً! تكلم بالمايك أو اكتب سؤالك وسأجيبك فوراً بالصوت والكتابة بأرقام متجرك.'
@@ -535,7 +535,7 @@ export const FloatingAiChatButton: React.FC = () => {
                   key={qp}
                   type="button"
                   onClick={() => handleSend(qp)}
-                  className="text-start px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-violet-50 dark:hover:bg-violet-950/50 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 transition-colors"
+                  className="text-start px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 transition-colors"
                 >
                   {qp}
                 </button>
@@ -547,7 +547,7 @@ export const FloatingAiChatButton: React.FC = () => {
         {messages.map((m, idx) => (
           <div
             key={idx}
-            className={`p-3 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap ${
+            className={`p-3 rounded-xl text-xs leading-relaxed whitespace-pre-wrap ${
               m.role === 'user'
                 ? 'bg-slate-900 dark:bg-emerald-700 text-white ms-7'
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 me-7'
@@ -562,7 +562,7 @@ export const FloatingAiChatButton: React.FC = () => {
                   className={`inline-flex items-center gap-1 text-[10px] font-bold ${
                     speakingIdx === idx
                       ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-slate-500 hover:text-violet-600'
+                      : 'text-slate-500 hover:text-emerald-600'
                   }`}
                 >
                   {speakingIdx === idx ? (
@@ -580,7 +580,7 @@ export const FloatingAiChatButton: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleCopy(m.text, idx)}
-                  className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 hover:text-violet-600"
+                  className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 hover:text-emerald-600"
                 >
                   {copiedIdx === idx ? (
                     <>
@@ -600,8 +600,8 @@ export const FloatingAiChatButton: React.FC = () => {
         ))}
 
         {(isSending || isTranscribing) && (
-          <div className="p-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-500 me-7 flex items-center gap-2">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-600" />
+          <div className="p-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-500 me-7 flex items-center gap-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
             <span>
               {isTranscribing
                 ? isAr
@@ -644,8 +644,8 @@ export const FloatingAiChatButton: React.FC = () => {
           }
           className={`p-2.5 rounded-xl transition-colors shrink-0 ${
             isListening || isRecordingClip
-              ? 'bg-rose-600 text-white animate-pulse'
-              : 'bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50'
+              ? 'bg-rose-600 text-white ring-2 ring-rose-300 dark:ring-rose-800'
+              : 'bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 text-white disabled:opacity-50'
           }`}
         >
           {isListening || isRecordingClip ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -663,12 +663,12 @@ export const FloatingAiChatButton: React.FC = () => {
               ? 'اسأل بالمايك أو اكتب سؤالك...'
               : 'Speak or type a message...'
           }
-          className="flex-1 min-w-0 px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-violet-500"
+          className="flex-1 min-w-0 px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
         />
         <button
           type="submit"
           disabled={!input.trim() || isSending || isTranscribing}
-          className="p-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white disabled:opacity-50 transition-colors shrink-0"
+          className="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 transition-colors shrink-0"
         >
           <Send className="w-4 h-4" />
         </button>

@@ -53,7 +53,7 @@ export const PriceAlertAdvisor: React.FC<PriceAlertAdvisorProps> = ({
               <span className="text-slate-400 mx-1">·</span>
               <span className="text-amber-700 dark:text-amber-300">{costTr.centimesLabel}</span>
               <span className="text-slate-400 mx-1">·</span>
-              <span className="text-indigo-700 dark:text-indigo-300">{costTr.rialLabel}</span>
+              <span className="text-slate-700 dark:text-slate-300">{costTr.rialLabel}</span>
             </div>
           )}
           {safeSell > 0 && (
@@ -65,7 +65,7 @@ export const PriceAlertAdvisor: React.FC<PriceAlertAdvisorProps> = ({
               <span className="text-slate-400 mx-1">·</span>
               <span className="text-amber-700 dark:text-amber-300">{sellTr.centimesLabel}</span>
               <span className="text-slate-400 mx-1">·</span>
-              <span className="text-indigo-700 dark:text-indigo-300">{sellTr.rialLabel}</span>
+              <span className="text-slate-700 dark:text-slate-300">{sellTr.rialLabel}</span>
             </div>
           )}
         </div>
@@ -106,8 +106,8 @@ export const PriceAlertAdvisor: React.FC<PriceAlertAdvisorProps> = ({
               <div className="space-y-0.5">
                 <div className="font-black text-rose-800 dark:text-rose-200">
                   {isAr
-                    ? `⚠️ راك كتبيع بالخسارة! (${profit.toFixed(2)} ${currencySymbol})`
-                    : `⚠️ Selling at a loss (${profit.toFixed(2)} ${currencySymbol})`}
+                    ? `راك كتبيع بالخسارة! (${profit.toFixed(2)} ${currencySymbol})`
+                    : `Selling at a loss (${profit.toFixed(2)} ${currencySymbol})`}
                 </div>
                 <div className="text-[11px] font-bold text-rose-700/90 dark:text-rose-300">
                   {isAr
@@ -140,8 +140,8 @@ export const PriceAlertAdvisor: React.FC<PriceAlertAdvisorProps> = ({
             <div className="space-y-0.5">
               <div className="font-black text-amber-900 dark:text-amber-200">
                 {isAr
-                  ? `⚠️ كتبيع بنفس ثمن الشراء (بلا ربح: 0.00 ${currencySymbol})`
-                  : '⚠️ Zero profit: sell price equals cost price'}
+                  ? `كتبيع بنفس ثمن الشراء (بلا ربح: 0.00 ${currencySymbol})`
+                  : 'Zero profit: sell price equals cost price'}
               </div>
               <div className="text-[11px] font-bold text-amber-800/90 dark:text-amber-300">
                 {isAr

@@ -265,12 +265,12 @@ export function buildPortableCatalogHtml(params: {
     <div class="header">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
         <div>
-          <h1 style="margin:0;font-size:20px;">📦 النسخة الموحدة للسلع بالصور والأثمان — ${escapeHtml(settings.storeName)}</h1>
+          <h1 style="margin:0;font-size:20px;">النسخة الموحدة للسلع بالصور والأثمان — ${escapeHtml(settings.storeName)}</h1>
           <div style="font-size:12px;color:#a7f3d0;margin-top:4px;">ملف واحد موحّد يجمع الأسماء والصور والأثمان وقابل للاستيراد المباشر داخل Kadi POS · ${escapeHtml(dateLabel)}</div>
         </div>
-        ${settings.phone ? `<div style="font-size:12px;color:#e2e8f0;">📞 ${escapeHtml(settings.phone)}</div>` : ''}
+        ${settings.phone ? `<div style="font-size:12px;color:#e2e8f0;">${escapeHtml(settings.phone)}</div>` : ''}
       </div>
-      ${note ? `<div style="margin-top:10px;padding:8px 12px;background:rgba(255,255,255,0.12);border-radius:10px;font-size:12px;">📝 ${escapeHtml(note)}</div>` : ''}
+      ${note ? `<div style="margin-top:10px;padding:8px 12px;background:rgba(255,255,255,0.12);border-radius:10px;font-size:12px;">${escapeHtml(note)}</div>` : ''}
     </div>
 
     <div class="kpis">
@@ -286,8 +286,8 @@ export function buildPortableCatalogHtml(params: {
         <option value="">كل التصنيفات (${items.length})</option>
         ${categoryOptions}
       </select>
-      <button class="btn" onclick="window.print()">🖨️ طباعة / حفظ PDF</button>
-      <button class="btn btn-sec" onclick="downloadEmbeddedJson()">💾 استخراج JSON</button>
+      <button class="btn" onclick="window.print()">طباعة / حفظ PDF</button>
+      <button class="btn btn-sec" onclick="downloadEmbeddedJson()">استخراج JSON</button>
     </div>
 
     <div style="overflow-x:auto;">
@@ -464,11 +464,11 @@ export function buildCatalogEmailSummaryHtml(params: {
   return `
   <div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;max-width:680px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
     <div style="background:#065f46;color:#ffffff;padding:18px 20px;">
-      <h2 style="margin:0;font-size:18px;">📦 النسخة الموحدة للسلع والصور والأثمان — ${escapeHtml(params.settings.storeName)}</h2>
+      <h2 style="margin:0;font-size:18px;">النسخة الموحدة للسلع والصور والأثمان — ${escapeHtml(params.settings.storeName)}</h2>
       <p style="margin:4px 0 0;font-size:12px;color:#d1fae5;">تم إرفاق الملف الموحد الكامل (${params.items.length} سلعة بأسمائها وصورها وأثمانها) في المرفقات أدناه.</p>
     </div>
     <div style="padding:18px 20px;font-size:13px;color:#1e293b;">
-      ${params.note ? `<p style="background:#f1f5f9;padding:10px 12px;border-radius:10px;margin-top:0;">📝 <strong>ملاحظة:</strong> ${escapeHtml(params.note)}</p>` : ''}
+      ${params.note ? `<p style="background:#f1f5f9;padding:10px 12px;border-radius:10px;margin-top:0;"><strong>ملاحظة:</strong> ${escapeHtml(params.note)}</p>` : ''}
       <table style="width:100%;border-collapse:collapse;font-size:12px;">
         <thead>
           <tr style="background:#f8fafc;text-align:right;">

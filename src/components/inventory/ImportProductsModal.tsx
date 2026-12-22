@@ -453,12 +453,12 @@ export const ImportProductsModal: React.FC<ImportProductsModalProps> = ({
   const warningCount = parsedRows.filter((r) => !r.isValid || r.isBarcodeGenerated).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-4xl w-full h-[90vh] shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 animate-in fade-in duration-150">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full h-[90vh] shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden">
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0 bg-slate-50/50 dark:bg-slate-900/50">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-md">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-xs">
               <FileSpreadsheet className="w-5 h-5" />
             </div>
             <div>
@@ -613,12 +613,12 @@ export const ImportProductsModal: React.FC<ImportProductsModalProps> = ({
                   <div className="text-[10px] text-emerald-600 mt-0.5">{isAr ? 'بيانات مطابقة 100%' : '100% Valid'}</div>
                 </div>
 
-                <div className="p-3 bg-blue-50 dark:bg-blue-950/40 rounded-2xl border border-blue-200 dark:border-blue-800">
-                  <div className="text-[11px] text-blue-700 dark:text-blue-300 font-semibold">{isAr ? 'التصنيفات المكتشفة' : 'Categories Found'}</div>
-                  <div className="text-lg font-black text-blue-700 dark:text-blue-300 tabular-nums mt-0.5">
+                <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300 font-semibold">{isAr ? 'التصنيفات المكتشفة' : 'Categories Found'}</div>
+                  <div className="text-lg font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
                     {discoveredCategories.length}
                   </div>
-                  <div className="text-[10px] text-blue-600 truncate mt-0.5">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                     {discoveredCategories.slice(0, 2).join('، ')}...
                   </div>
                 </div>
@@ -823,7 +823,7 @@ export const ImportProductsModal: React.FC<ImportProductsModalProps> = ({
           {/* STEP 3: Success Screen */}
           {step === 'done' && resultStats && (
             <div className="py-8 text-center space-y-5 animate-in zoom-in-95 duration-200">
-              <div className="w-20 h-20 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto shadow-lg">
+              <div className="w-20 h-20 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto shadow-xs">
                 <CheckCircle2 className="w-10 h-10" />
               </div>
 
@@ -847,16 +847,16 @@ export const ImportProductsModal: React.FC<ImportProductsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="p-4 bg-blue-50 dark:bg-blue-950/40 rounded-2xl border border-blue-200 dark:border-blue-800">
-                  <div className="text-xs text-blue-700 dark:text-blue-300 font-semibold">{isAr ? 'أصناف محدثة' : 'Updated'}</div>
-                  <div className="text-2xl font-black text-blue-700 dark:text-blue-300 tabular-nums mt-1">
+                <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
+                  <div className="text-xs text-slate-600 dark:text-slate-300 font-semibold">{isAr ? 'أصناف محدثة' : 'Updated'}</div>
+                  <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums mt-1">
                     {resultStats.updated}
                   </div>
                 </div>
 
-                <div className="p-4 bg-purple-50 dark:bg-purple-950/40 rounded-2xl border border-purple-200 dark:border-purple-800">
-                  <div className="text-xs text-purple-700 dark:text-purple-300 font-semibold">{isAr ? 'فئات جديدة' : 'Categories'}</div>
-                  <div className="text-2xl font-black text-purple-700 dark:text-purple-300 tabular-nums mt-1">
+                <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
+                  <div className="text-xs text-slate-600 dark:text-slate-300 font-semibold">{isAr ? 'فئات جديدة' : 'Categories'}</div>
+                  <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums mt-1">
                     +{resultStats.categoriesCreated}
                   </div>
                 </div>
@@ -866,7 +866,7 @@ export const ImportProductsModal: React.FC<ImportProductsModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md transition-all active:scale-95"
+                  className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-all active:scale-95"
                 >
                   {isAr ? 'إغلاق والعودة لنقطة البيع' : 'Back to POS'}
                 </button>
@@ -890,7 +890,7 @@ export const ImportProductsModal: React.FC<ImportProductsModalProps> = ({
               type="button"
               onClick={handleExecuteImport}
               disabled={isProcessing || parsedRows.length === 0}
-              className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold text-xs shadow-md hover:shadow transition-all flex items-center gap-2 active:scale-95"
+              className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold text-xs shadow-xs transition-all flex items-center gap-2 active:scale-95"
             >
               {isProcessing ? (
                 <>

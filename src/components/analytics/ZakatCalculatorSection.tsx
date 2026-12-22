@@ -242,8 +242,8 @@ export const ZakatCalculatorSection: React.FC = () => {
             {hasReachedNisab ? (
               <span className="text-emerald-700 dark:text-emerald-400">
                 {isAr
-                  ? `✅ تم تجاوز النصاب بمقدار +${fmt(excessOverNisab)} ${currencySymbol}`
-                  : `✅ Exceeded Nisab by +${fmt(excessOverNisab)} ${currencySymbol}`}
+                  ? `تم تجاوز النصاب بمقدار +${fmt(excessOverNisab)} ${currencySymbol}`
+                  : `Exceeded Nisab by +${fmt(excessOverNisab)} ${currencySymbol}`}
               </span>
             ) : (
               <span className="text-slate-500 dark:text-slate-400">

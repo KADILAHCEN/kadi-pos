@@ -664,7 +664,7 @@ export async function adjustBranchProductStock(params: {
     return {
       success: false,
       newStock: 0,
-      error: `❌ ${existing.name} تسالا (المخزون: 0)`
+      error: `${existing.name} تسالا (المخزون: 0)`
     };
   }
 

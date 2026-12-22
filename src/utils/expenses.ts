@@ -16,8 +16,8 @@ export const EXPENSE_CATEGORIES: ExpenseCategoryMeta[] = [
     labelFr: 'Loyer',
     labelEn: 'Rent',
     badgeClass:
-      'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800',
-    barClass: 'bg-indigo-500'
+      'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800/70 dark:text-slate-200 dark:border-slate-700',
+    barClass: 'bg-slate-600'
   },
   {
     id: 'electricity',

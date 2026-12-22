@@ -409,7 +409,7 @@ export const OfflineIndicator: React.FC = () => {
       >
         <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1">
           <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-blue-900/60 border border-blue-200/40 text-[9px] font-black tracking-wider shrink-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-sky-300" />
             <span>ON</span>
           </span>
           <RefreshCw className="w-3 h-3 animate-spin shrink-0" />

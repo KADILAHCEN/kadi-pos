@@ -561,7 +561,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
                     window.dispatchEvent(new CustomEvent('kadi:open-all-invoices'));
                   }
                 }}
-                className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-1 shadow-2xs transition-colors shrink-0"
+                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-black flex items-center gap-1 shadow-2xs transition-colors shrink-0"
               >
                 <Receipt className="w-3.5 h-3.5" />
                 <span>فواتير</span>
@@ -595,7 +595,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
 
             {/* Customer Dropdown */}
             {showCustomerDropdown && (
-              <div className="absolute top-full left-0 right-0 z-40 mt-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl overflow-hidden max-h-72 overflow-y-auto">
+              <div className="absolute top-full left-0 right-0 z-40 mt-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden max-h-72 overflow-y-auto">
                 <div className="p-2 border-b border-slate-100 dark:border-slate-700 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold text-slate-500">{t.select_customer}</span>
@@ -693,7 +693,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('kadi:open-customer-display'))}
-            className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 rounded-xl hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 transition-colors shadow-2xs"
+            className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors shadow-2xs"
             title={isAr ? 'فتح شاشة عرض العميل (شاشة ثانية)' : 'Open Customer Display'}
           >
             <Monitor className="w-3.5 h-3.5" />
@@ -801,8 +801,8 @@ export const CartRegister = React.memo<CartRegisterProps>(({
 
           {/* 1-Tap Repeat Customer Last Order */}
           {selectedCustomer && lastCustomerOrder && (
-            <div className="mb-2 px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/35 flex items-center justify-between gap-2 text-[11px]">
-              <span className="font-bold text-indigo-900 dark:text-indigo-200 truncate">
+            <div className="mb-2 px-3 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/35 flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-emerald-900 dark:text-emerald-200 truncate">
                 {isAr
                   ? `آخر طلبية: ${lastCustomerOrder.items.length} سلع · ${lastCustomerOrder.grandTotal.toFixed(2)} ${currencySymbol}`
                   : `Last order: ${lastCustomerOrder.items.length} items · ${lastCustomerOrder.grandTotal.toFixed(2)} ${currencySymbol}`}
@@ -810,7 +810,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
               <button
                 type="button"
                 onClick={handleRepeatLastOrder}
-                className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>{isAr ? 'تكرار آخر طلبية' : 'Repeat Order'}</span>
@@ -879,7 +879,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
                   }}
                   className="w-full py-1 text-center text-[11px] font-black text-emerald-700 dark:text-emerald-400 hover:underline"
                 >
-                  {isAr ? 'عرض كل مبيعات اليوم ➔' : 'View all orders ➔'}
+                  {isAr ? 'عرض كل مبيعات اليوم' : 'View all orders'} →
                 </button>
               </div>
             )}
@@ -1097,7 +1097,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
                         item.appliedPriceTier &&
                         item.appliedPriceTier !== 'retail' && (
                           <div className="flex items-center gap-1.5 mt-1 flex-wrap text-[10px]">
-                            <span className="font-extrabold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 px-1.5 py-0.5 rounded-md border border-blue-200 dark:border-blue-800">
+                            <span className="font-extrabold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
                               {item.appliedPriceTier === 'wholesale'
                                 ? isAr
                                   ? 'سعر الجملة التلقائي'
@@ -1139,7 +1139,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
                         )}
                         <span className="mx-1 text-slate-300">·</span>
                         {item.productId.startsWith('custom-') ? (
-                          <span className="text-sky-600 dark:text-sky-400 font-semibold">
+                          <span className="text-slate-600 dark:text-slate-300 font-semibold">
                             {isAr ? 'سلعة حرة (غير مسجلة)' : 'Custom item'}
                           </span>
                         ) : (
@@ -1338,7 +1338,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
                 }, 0);
                 if (tierSavings <= 0.005) return null;
                 return (
-                  <div className="flex items-center justify-between text-blue-700 dark:text-blue-400 font-semibold">
+                  <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-400 font-semibold">
                     <span>{isAr ? 'توفير الجملة' : 'Économie Gros'}</span>
                     <span className="font-mono font-bold tabular-nums">
                       -{tierSavings.toFixed(2)} {currencySymbol}
@@ -1403,17 +1403,17 @@ export const CartRegister = React.memo<CartRegisterProps>(({
       </div>
 
       {/* Fixed Bottom Action Bar: كاش / كريدي / إتمام البيع (always pinned, never hidden) */}
-      <div className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shadow-[0_-6px_18px_rgba(15,23,42,0.08)] dark:shadow-[0_-6px_18px_rgba(0,0,0,0.45)] space-y-2 z-20">
+      <div className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 space-y-2 z-20">
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             disabled={cart.length === 0}
             onClick={handleInstantCashCheckout}
-            className="py-3.5 px-3 rounded-xl font-black text-base text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-600/20"
+            className="py-3.5 px-3 rounded-xl font-black text-base text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none transition-all flex items-center justify-center gap-1.5 shadow-xs"
             title={isAr ? 'دفع نقدي فوري (F8)' : 'Quick Cash (F8)'}
           >
             <Banknote className="w-4 h-4 shrink-0" />
-            <span>{isAr ? '💵 كاش' : isFr ? '💵 Cash' : '💵 Cash'}</span>
+            <span>{isAr ? 'كاش' : isFr ? 'Cash' : 'Cash'}</span>
             <kbd className="hidden xl:inline-block px-1 py-0.5 text-[9px] font-mono rounded bg-emerald-700/80 text-emerald-100">F8</kbd>
           </button>
 
@@ -1421,10 +1421,10 @@ export const CartRegister = React.memo<CartRegisterProps>(({
             type="button"
             disabled={cart.length === 0}
             onClick={handleInstantCreditCheckout}
-            className="py-3.5 px-3 rounded-xl font-black text-base text-white bg-amber-500 hover:bg-amber-600 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-amber-500/20"
+            className="py-3.5 px-3 rounded-xl font-black text-base text-white bg-amber-600 hover:bg-amber-700 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none transition-all flex items-center justify-center gap-1.5 shadow-xs"
           >
             <BookOpen className="w-4 h-4 shrink-0" />
-            <span>{isAr ? '📒 كريدي' : isFr ? '📒 Crédit' : '📒 Credit'}</span>
+            <span>{isAr ? 'كريدي' : isFr ? 'Crédit' : 'Credit'}</span>
           </button>
         </div>
 
@@ -1432,15 +1432,15 @@ export const CartRegister = React.memo<CartRegisterProps>(({
           type="button"
           disabled={cart.length === 0}
           onClick={onOpenCheckout}
-          className="w-full py-2.5 px-4 rounded-xl font-black text-sm text-white bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-700 active:scale-[0.99] disabled:opacity-45 disabled:pointer-events-none transition-all flex items-center justify-between shadow-sm"
+          className="w-full py-2.5 px-4 rounded-xl font-black text-sm text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 dark:border dark:border-slate-700 active:scale-[0.99] disabled:opacity-45 disabled:pointer-events-none transition-all flex items-center justify-between shadow-xs"
           title={isAr ? 'إتمام البيع (F9)' : 'Complete Sale (F9)'}
         >
           <div className="flex items-center gap-1.5">
-            <CreditCard className="w-4 h-4 text-emerald-400 dark:text-white" />
+            <CreditCard className="w-4 h-4 text-emerald-400" />
             <span>{isAr ? 'إتمام البيع' : isFr ? 'Finaliser la vente' : 'Complete Sale'}</span>
-            <kbd className="hidden xl:inline-block px-1 py-0.5 text-[9px] font-mono rounded bg-slate-800 dark:bg-sky-700 text-slate-300 dark:text-sky-100">F9</kbd>
+            <kbd className="hidden xl:inline-block px-1 py-0.5 text-[9px] font-mono rounded bg-slate-800 dark:bg-slate-700 text-slate-300">F9</kbd>
           </div>
-          <span className="tabular-nums font-mono text-sm font-black tracking-wide text-emerald-400 dark:text-white">
+          <span className="tabular-nums font-mono text-sm font-black tracking-wide text-emerald-400">
             {cartGrandTotal.toFixed(2)} {currencySymbol}
           </span>
         </button>
@@ -1448,10 +1448,10 @@ export const CartRegister = React.memo<CartRegisterProps>(({
 
       {/* Add Quick Customer Modal */}
       {showAddCustomerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55">
           <form
             onSubmit={handleQuickAddCustomer}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-lg border border-slate-200 dark:border-slate-800 space-y-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-slate-900 dark:text-white">
@@ -1503,8 +1503,8 @@ export const CartRegister = React.memo<CartRegisterProps>(({
 
       {/* Order Discount Modal */}
       {showDiscountModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
-          <div className="w-full max-w-xs bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55">
+          <div className="w-full max-w-xs bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-lg border border-slate-200 dark:border-slate-800 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-slate-900 dark:text-white">{t.discount}</h3>
               <button onClick={() => setShowDiscountModal(false)} className="text-slate-400">
@@ -1570,8 +1570,8 @@ export const CartRegister = React.memo<CartRegisterProps>(({
 
       {/* Hold Ticket Modal */}
       {showHoldModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
-          <div className="w-full max-w-xs bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55">
+          <div className="w-full max-w-xs bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-lg border border-slate-200 dark:border-slate-800 space-y-4">
             <h3 className="font-bold text-slate-900 dark:text-white">{t.hold_ticket}</h3>
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
@@ -1622,8 +1622,8 @@ export const CartRegister = React.memo<CartRegisterProps>(({
 
       {/* Quick Credit Customer Selection / Creation Modal */}
       {showQuickCreditModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
-          <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55">
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-lg border border-slate-200 dark:border-slate-800 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-black text-sm text-slate-900 dark:text-white flex items-center gap-2">
                 <BookOpen className="w-4 h-4 text-amber-500" />
@@ -1685,7 +1685,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
                           <div className="text-[10px] text-slate-400">{c.phone}</div>
                         </div>
                         <span className="text-[11px] font-black text-amber-600 dark:text-amber-400">
-                          {isAr ? 'سجل عليه ➔' : 'Select'}
+                          {isAr ? 'سجل عليه ←' : 'Select'}
                         </span>
                       </button>
                     ))}
@@ -1725,7 +1725,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
       {/* Register New Product or Pass Without Saving Popup */}
       {showRegisterQuickModal && pendingQuickItem && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60"
           onClick={() => {
             setShowRegisterQuickModal(false);
             setPendingQuickItem(null);
@@ -1734,7 +1734,7 @@ export const CartRegister = React.memo<CartRegisterProps>(({
           <form
             onSubmit={handleSaveAndPassQuickItem}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-2xl border border-emerald-200 dark:border-emerald-800/70 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-lg border border-emerald-200 dark:border-emerald-800/70 space-y-4 animate-in fade-in zoom-in-95 duration-150"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">

@@ -199,8 +199,8 @@ export const ExportCreditLedgerGmailModal: React.FC<ExportCreditLedgerGmailModal
       setFeedback({
         type: 'success',
         text: isAr
-          ? `✓ تم حفظ ملف كناش الكريدي بنجاح: ${saved.join(' + ')}`
-          : `✓ Credit ledger saved: ${saved.join(' + ')}`
+          ? `تم حفظ ملف كناش الكريدي بنجاح: ${saved.join(' + ')}`
+          : `Credit ledger saved: ${saved.join(' + ')}`
       });
     } catch (err) {
       setFeedback({
@@ -265,8 +265,8 @@ export const ExportCreditLedgerGmailModal: React.FC<ExportCreditLedgerGmailModal
       setFeedback({
         type: 'success',
         text: isAr
-          ? `✓ تم إرسال كناش الكريدي (${filenames.join('، ')}) إلى ${recipientEmail.trim()} عبر Gmail بنجاح!`
-          : `✓ Credit ledger (${filenames.join(', ')}) sent via Gmail to ${recipientEmail.trim()}!`
+          ? `تم إرسال كناش الكريدي (${filenames.join('، ')}) إلى ${recipientEmail.trim()} عبر Gmail بنجاح!`
+          : `Credit ledger (${filenames.join(', ')}) sent via Gmail to ${recipientEmail.trim()}!`
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gmail send failed';
@@ -326,8 +326,8 @@ export const ExportCreditLedgerGmailModal: React.FC<ExportCreditLedgerGmailModal
       setFeedback({
         type: 'success',
         text: isAr
-          ? `✓ تم استيراد كناش الكريدي (${pendingRestoreJson.customersCount} زبون و ${pendingRestoreJson.txCount} حركة) بنجاح!`
-          : `✓ Restored ${pendingRestoreJson.customersCount} customers and ${pendingRestoreJson.txCount} transactions!`
+          ? `تم استيراد كناش الكريدي (${pendingRestoreJson.customersCount} زبون و ${pendingRestoreJson.txCount} حركة) بنجاح!`
+          : `Restored ${pendingRestoreJson.customersCount} customers and ${pendingRestoreJson.txCount} transactions!`
       });
     } else {
       setFeedback({
@@ -341,10 +341,10 @@ export const ExportCreditLedgerGmailModal: React.FC<ExportCreditLedgerGmailModal
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
-      <div className="w-full max-w-xl max-h-[90vh] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-950/70 p-4">
+      <div className="w-full max-w-xl max-h-[90vh] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 bg-gradient-to-r from-amber-700 via-slate-900 to-rose-800 text-white flex items-center justify-between gap-3">
+        <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
               <BookOpen className="w-4 h-4 text-amber-300" />
@@ -520,7 +520,7 @@ export const ExportCreditLedgerGmailModal: React.FC<ExportCreditLedgerGmailModal
               </div>
               {wsUser?.email && !needsAuth && (
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                  ✓ {wsUser.email}
+                  {wsUser.email}
                 </span>
               )}
             </div>
@@ -658,8 +658,8 @@ export const ExportCreditLedgerGmailModal: React.FC<ExportCreditLedgerGmailModal
 
       {/* Mandatory Explicit Confirmation Dialog before Gmail Send */}
       {confirmSendOpen && (
-        <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 p-4">
+          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300">
@@ -708,8 +708,8 @@ export const ExportCreditLedgerGmailModal: React.FC<ExportCreditLedgerGmailModal
 
       {/* Confirmation Dialog before Overwriting Local Ledger from Imported JSON */}
       {pendingRestoreJson && (
-        <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 p-4">
+          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300">

@@ -129,7 +129,7 @@ export const ActivityLogSection: React.FC = () => {
         return {
           label: isAr ? 'إعدادات المنشأة' : isFr ? 'Paramètres' : 'Settings',
           icon: Settings,
-          colorClass: 'text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/60 border-purple-200 dark:border-purple-900/60'
+          colorClass: 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
         };
       default:
         return {
@@ -423,7 +423,7 @@ export const ActivityLogSection: React.FC = () => {
                         )}
                         {log.metadata.productName && (
                           <span className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                            📦 {log.metadata.productName}
+                            {log.metadata.productName}
                           </span>
                         )}
                         {log.metadata.quantityChange !== undefined && (

@@ -427,14 +427,14 @@ export const SettingsView: React.FC = () => {
   const [newUserName, setNewUserName] = useState('');
   const [newUserRole, setNewUserRole] = useState<UserRole>('cashier');
   const [newUserPin, setNewUserPin] = useState('0000');
-  const [newUserAvatar, setNewUserAvatar] = useState('🧑‍💻');
+  const [newUserAvatar, setNewUserAvatar] = useState('M');
 
   // Edit Existing User Inline State
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editUserName, setEditUserName] = useState('');
   const [editUserRole, setEditUserRole] = useState<UserRole>('cashier');
   const [editUserPin, setEditUserPin] = useState('');
-  const [editUserAvatar, setEditUserAvatar] = useState('👤');
+  const [editUserAvatar, setEditUserAvatar] = useState('U');
 
   // Palette Studio State (إنشاء وتعديل لوحات الألوان)
   const [showPaletteCreator, setShowPaletteCreator] = useState(false);
@@ -755,11 +755,11 @@ export const SettingsView: React.FC = () => {
         setImportSuccess(
           isAr
             ? s
-              ? `✅ تم استرجاع النسخة الاحتياطية وكلشي رجع كيفما كان (${s.productsCount} سلعة · ${s.productImagesCount} صورة · ${s.ordersCount} فاتورة · ${s.creditTransactionsCount} عملية كريدي · ${s.customersCount} زبون)`
-              : '✅ تم استيراد واسترجاع النسخة الشاملة وكافة البيانات بنجاح!'
+              ? `تم استرجاع النسخة الاحتياطية وكلشي رجع كيفما كان (${s.productsCount} سلعة · ${s.productImagesCount} صورة · ${s.ordersCount} فاتورة · ${s.creditTransactionsCount} عملية كريدي · ${s.customersCount} زبون)`
+              : 'تم استيراد واسترجاع النسخة الشاملة وكافة البيانات بنجاح!'
             : s
-            ? `✅ Everything restored cleanly (${s.productsCount} products · ${s.productImagesCount} photos · ${s.ordersCount} invoices · ${s.creditTransactionsCount} credit entries · ${s.customersCount} customers)`
-            : '✅ Complete backup & database restored successfully!'
+            ? `Everything restored cleanly (${s.productsCount} products · ${s.productImagesCount} photos · ${s.ordersCount} invoices · ${s.creditTransactionsCount} credit entries · ${s.customersCount} customers)`
+            : 'Complete backup & database restored successfully!'
         );
         setTimeout(() => setImportSuccess(null), 8000);
       } else {
@@ -825,8 +825,8 @@ export const SettingsView: React.FC = () => {
         setImportError(null);
         setImportSuccess(
           isAr
-            ? `✅ تم استيراد النسخة الموحدة: +${res.added} سلعة جديدة · تحديث ${res.updated} سلعة (${res.imagesRestored} صورة مستعادة)`
-            : `✅ Unified catalog imported: +${res.added} added, ${res.updated} updated (${res.imagesRestored} photos)`
+            ? `تم استيراد النسخة الموحدة: +${res.added} سلعة جديدة · تحديث ${res.updated} سلعة (${res.imagesRestored} صورة مستعادة)`
+            : `Unified catalog imported: +${res.added} added, ${res.updated} updated (${res.imagesRestored} photos)`
         );
         setTimeout(() => setImportSuccess(null), 5500);
       } else {
@@ -1223,12 +1223,12 @@ export const SettingsView: React.FC = () => {
           </div>
 
           {/* Bluetooth Thermal Printer Pairing & Status Bar */}
-          <div className="p-3.5 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30 flex flex-wrap items-center justify-between gap-3">
+          <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                 btPrinterState.status === 'connected' || btPrinterState.status === 'printing'
                   ? 'bg-emerald-600 text-white'
-                  : 'bg-indigo-600 text-white'
+                  : 'bg-slate-800 dark:bg-slate-700 text-white'
               }`}>
                 <Bluetooth className="w-4 h-4" />
               </div>
@@ -1256,7 +1256,7 @@ export const SettingsView: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowBluetoothPrinterModal(true)}
-              className="px-3.5 py-2 text-xs font-extrabold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center gap-1.5 shadow-2xs shrink-0"
+              className="px-3.5 py-2 text-xs font-extrabold rounded-xl bg-slate-800 hover:bg-slate-900 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white transition-colors flex items-center gap-1.5 shadow-2xs shrink-0"
             >
               <Bluetooth className="w-3.5 h-3.5" />
               <span>
@@ -2246,15 +2246,15 @@ export const SettingsView: React.FC = () => {
               <div className="text-xs font-black text-slate-900 dark:text-white">
                 {zakatSummary.isZakatDueNow
                   ? (isAr
-                      ? '✅ الحساب الآلي: اكتمل الحول وتجاوز الوعاء النصاب — الزكاة المستحقة (2.5%)'
-                      : '✅ Auto Calculation: Hawl Complete & Nisab Exceeded — Zakat Due (2.5%)')
+                      ? 'الحساب الآلي: اكتمل الحول وتجاوز الوعاء النصاب — الزكاة المستحقة (2.5%)'
+                      : 'Auto Calculation: Hawl Complete & Nisab Exceeded — Zakat Due (2.5%)')
                   : zakatSummary.hasReachedNisab
                   ? (isAr
-                      ? `⏳ الوعاء تجاوز النصاب، بانتظار اكتمال الحول الهجري (${zakatSummary.hawl?.statusTextAr || ''})`
-                      : `⏳ Nisab Reached, Awaiting Hijri Hawl (${zakatSummary.hawl?.statusTextEn || ''})`)
+                      ? `الوعاء تجاوز النصاب، بانتظار اكتمال الحول الهجري (${zakatSummary.hawl?.statusTextAr || ''})`
+                      : `Nisab Reached, Awaiting Hijri Hawl (${zakatSummary.hawl?.statusTextEn || ''})`)
                   : (isAr
-                      ? `⏳ الحساب الآلي: الوعاء الزكوي لم يبلغ نصاب ${activeNisabGrams} جرام بعد`
-                      : `⏳ Auto Calculation: Zakatable Base Below ${activeNisabGrams}g Nisab`)}
+                      ? `الحساب الآلي: الوعاء الزكوي لم يبلغ نصاب ${activeNisabGrams} جرام بعد`
+                      : `Auto Calculation: Zakatable Base Below ${activeNisabGrams}g Nisab`)}
               </div>
               <div className="text-[11px] text-slate-600 dark:text-slate-400 font-medium flex flex-wrap gap-2">
                 <span>
@@ -2900,7 +2900,7 @@ export const SettingsView: React.FC = () => {
 
             <div className="flex items-center justify-between p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
               <div className="flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-indigo-500" />
+                <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 <div>
                   <div className="text-xs font-bold text-slate-900 dark:text-white">
                     {isAr ? 'منح إذن الاستعادة للكاشير' : 'Allow Cashier Restore Permission'}
@@ -2918,7 +2918,7 @@ export const SettingsView: React.FC = () => {
                   setAllowCashierRestoreDefaults(val);
                   updateSettings({ allowCashierRestoreDefaults: val });
                 }}
-                className="w-4 h-4 text-indigo-600 rounded cursor-pointer"
+                className="w-4 h-4 text-emerald-600 rounded cursor-pointer"
               />
             </div>
           </div>
@@ -2977,7 +2977,7 @@ export const SettingsView: React.FC = () => {
               </span>
               {pinSavedToast && (
                 <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                  {isAr ? 'تم حفظ الكود السري ✅' : 'PIN saved ✅'}
+                  {isAr ? 'تم حفظ الكود السري' : 'PIN saved'}
                 </span>
               )}
             </div>
@@ -3003,7 +3003,7 @@ export const SettingsView: React.FC = () => {
                 className="w-full py-2.5 px-4 rounded-xl bg-slate-700 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-extrabold flex items-center justify-center gap-2 transition-colors shadow-2xs"
               >
                 <KeyRound className="w-4 h-4 shrink-0" />
-                <span>{isAr ? '🔑 بدل الرقم السري' : '🔑 Change Snapshot PIN'}</span>
+                <span>{isAr ? 'بدل الرقم السري' : 'Change Snapshot PIN'}</span>
               </button>
               {mahalPinSuccessMsg && (
                 <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
@@ -3067,16 +3067,16 @@ export const SettingsView: React.FC = () => {
 
               <div className="flex items-center justify-between pt-2">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500">{isAr ? 'الرمز التعبيري:' : 'Avatar:'}</span>
-                  {['👨‍💼', '🧑‍💻', '🛵', '👩‍💼', '🧕', '🧔', '🧑'].map((av) => (
+                  <span className="text-[11px] text-slate-500">{isAr ? 'الرمز:' : 'Badge:'}</span>
+                  {['A', 'B', 'C', 'D', 'K', 'M', 'S'].map((av) => (
                     <button
                       key={av}
                       type="button"
                       onClick={() => setNewUserAvatar(av)}
-                      className={`w-7 h-7 rounded-lg flex items-center justify-center text-sm border transition-all ${
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-black border transition-all ${
                         newUserAvatar === av
-                          ? 'border-emerald-600 bg-white dark:bg-slate-800 scale-110 shadow-xs'
-                          : 'border-transparent opacity-70 hover:opacity-100'
+                          ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-400'
                       }`}
                     >
                       {av}
@@ -3157,15 +3157,15 @@ export const SettingsView: React.FC = () => {
 
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-1">
-                          {['👨‍💼', '🧑‍💻', '🛵', '👩‍💼', '🧕', '🧔', '🧑'].map((av) => (
+                          {['A', 'B', 'C', 'D', 'K', 'M', 'S'].map((av) => (
                             <button
                               key={av}
                               type="button"
                               onClick={() => setEditUserAvatar(av)}
-                              className={`w-7 h-7 rounded-lg flex items-center justify-center text-sm border ${
+                              className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-black border ${
                                 editUserAvatar === av
-                                  ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950'
-                                  : 'border-transparent opacity-65'
+                                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                               }`}
                             >
                               {av}
@@ -3204,8 +3204,10 @@ export const SettingsView: React.FC = () => {
                   ) : (
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xl shadow-2xs">
-                          {u.avatar || '👤'}
+                        <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center text-sm font-black shadow-2xs">
+                          {u.avatar && !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(u.avatar)
+                            ? u.avatar
+                            : (u.name || 'U').trim().charAt(0).toUpperCase()}
                         </div>
                         <div>
                           <div className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-2">
@@ -3215,8 +3217,8 @@ export const SettingsView: React.FC = () => {
                                 u.role === 'manager'
                                   ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
                                   : u.role === 'courier'
-                                  ? 'bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300'
-                                  : 'bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300'
+                                  ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
+                                  : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                               }`}
                             >
                               {u.role === 'manager'
@@ -3240,7 +3242,11 @@ export const SettingsView: React.FC = () => {
                             setEditUserName(u.name);
                             setEditUserRole(u.role);
                             setEditUserPin(u.pin === '****' ? '' : u.pin);
-                            setEditUserAvatar(u.avatar || '👤');
+                            setEditUserAvatar(
+                              u.avatar && !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(u.avatar)
+                                ? u.avatar
+                                : (u.name || 'U').trim().charAt(0).toUpperCase()
+                            );
                           }}
                           className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 transition-colors flex items-center gap-1"
                           title={isAr ? 'تعديل اسم وصلاحيات المستخدم' : 'Edit User'}
@@ -3446,7 +3452,7 @@ export const SettingsView: React.FC = () => {
               <span>{isAr ? 'قارئ الباركود الخارجي بالبلوتوث (HID Mode)' : 'External Bluetooth Barcode Scanner (HID)'}</span>
             </h3>
             <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
               <span>
                 {(settings.bluetoothScannerEnabled ?? true)
                   ? isAr
@@ -3480,13 +3486,13 @@ export const SettingsView: React.FC = () => {
               onClick={() => {
                 playSound('beep');
                 setPrinterToast(
-                  isAr ? '🔊 بيب! صوت قارئ الباركود خدام مزيان بلا أنترنت.' : '🔊 Scanner beep tested offline!'
+                  isAr ? 'بيب! صوت قارئ الباركود خدام مزيان بلا أنترنت.' : 'Scanner beep tested offline!'
                 );
                 setTimeout(() => setPrinterToast(null), 2500);
               }}
               className="px-3.5 py-2.5 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-200 transition-colors flex items-center gap-1.5"
             >
-              <span>{isAr ? '🔊 تجربة صوت "بيب"' : 'Test Beep'}</span>
+              <span>{isAr ? 'تجربة صوت "بيب"' : 'Test Beep'}</span>
             </button>
 
             <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer ms-auto">
@@ -3720,7 +3726,7 @@ export const SettingsView: React.FC = () => {
                   try {
                     const res = await exportDatabaseJson();
                     setImportSuccess(
-                      `✅ تم حفظ النسخة الاحتياطية بنجاح في التنزيلات (${res.stats.productsCount} منتج · ${res.stats.ordersCount} فاتورة) — ${res.filename}`
+                      `تم حفظ النسخة الاحتياطية بنجاح في التنزيلات (${res.stats.productsCount} منتج · ${res.stats.ordersCount} فاتورة) — ${res.filename}`
                     );
                     setTimeout(() => setImportSuccess(null), 8000);
                   } catch (err) {
@@ -3806,7 +3812,7 @@ export const SettingsView: React.FC = () => {
                   setImportSuccess(null);
                   const res = await syncSupabaseNow();
                   if (res.success) {
-                    setImportSuccess(`✅ ${res.message}`);
+                    setImportSuccess(res.message);
                     setTimeout(() => setImportSuccess(null), 6000);
                   } else {
                     setImportError(res.error || res.message);
@@ -3861,8 +3867,8 @@ export const SettingsView: React.FC = () => {
                     const res = await exportCompleteAllInOneBackupFile();
                     setImportSuccess(
                       isAr
-                        ? `✅ تم حفظ النسخة الاحتياطية HTML الشاملة في ملف واحد (${res.stats.ordersCount} فاتورة · ${res.stats.productsCount} سلعة · ${res.stats.productImagesCount} صورة منتج · ${res.stats.creditTransactionsCount} عملية كريدي): ${res.filename}`
-                        : `✅ Complete HTML backup saved (${res.stats.ordersCount} invoices, ${res.stats.productsCount} products, ${res.stats.productImagesCount} photos, ${res.stats.creditTransactionsCount} credit entries)`
+                        ? `تم حفظ النسخة الاحتياطية HTML الشاملة في ملف واحد (${res.stats.ordersCount} فاتورة · ${res.stats.productsCount} سلعة · ${res.stats.productImagesCount} صورة منتج · ${res.stats.creditTransactionsCount} عملية كريدي): ${res.filename}`
+                        : `Complete HTML backup saved (${res.stats.ordersCount} invoices, ${res.stats.productsCount} products, ${res.stats.productImagesCount} photos, ${res.stats.creditTransactionsCount} credit entries)`
                     );
                     setTimeout(() => setImportSuccess(null), 7000);
                   } catch (err) {
@@ -3900,8 +3906,8 @@ export const SettingsView: React.FC = () => {
                   setImportSuccess(
                     res.success
                       ? isAr
-                        ? `✅ تم حفظ نقطة استعادة سريعة في المتصفح (${new Date(res.timestamp).toLocaleTimeString('ar-MA')})`
-                        : '✅ Local snapshot saved!'
+                        ? `تم حفظ نقطة استعادة سريعة في المتصفح (${new Date(res.timestamp).toLocaleTimeString('ar-MA')})`
+                        : 'Local snapshot saved!'
                       : isAr
                       ? 'تعذر حفظ نقطة الاستعادة'
                       : 'Snapshot failed'
@@ -3959,7 +3965,7 @@ export const SettingsView: React.FC = () => {
                       className="px-4 py-2 text-xs font-black rounded-xl bg-[#e67e22] hover:bg-[#d35400] text-white transition-colors flex items-center gap-1.5 shadow-sm active:scale-95"
                     >
                       <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                      <span>{isAr ? '🔓 فك قفل الاستعادة بالرقم السري' : '🔓 Unlock Restore with PIN'}</span>
+                      <span>{isAr ? 'فك قفل الاستعادة بالرقم السري' : 'Unlock Restore with PIN'}</span>
                     </button>
                   </>
                 ) : (
@@ -3992,9 +3998,9 @@ export const SettingsView: React.FC = () => {
                     setDbBackupsModalStep('pin');
                   }}
                   className="px-4 py-2 text-xs font-black rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center gap-1.5 shadow-sm active:scale-95"
-                  title="Data Base Backups 🔒"
+                  title="Data Base Backups"
                 >
-                  <span>🔒</span>
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
                   <span>Data Base Backups</span>
                 </button>
               </div>
@@ -4010,7 +4016,7 @@ export const SettingsView: React.FC = () => {
                 className="px-4 py-2.5 text-xs font-extrabold rounded-xl bg-slate-700 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white transition-colors flex items-center gap-2 shadow-2xs"
               >
                 <KeyRound className="w-4 h-4 shrink-0" />
-                <span>{isAr ? '🔑 بدل الرقم السري' : '🔑 Change Snapshot PIN'}</span>
+                <span>{isAr ? 'بدل الرقم السري' : 'Change Snapshot PIN'}</span>
               </button>
 
               <button
@@ -4044,7 +4050,7 @@ export const SettingsView: React.FC = () => {
                   );
                   setTimeout(() => setImportSuccess(null), 5000);
                 }}
-                className="px-4 py-2.5 text-xs font-black rounded-xl bg-violet-600 hover:bg-violet-700 text-white transition-colors flex items-center gap-2 shadow-2xs whitespace-nowrap shrink-0"
+                className="px-4 py-2.5 text-xs font-black rounded-xl bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white transition-colors flex items-center gap-2 shadow-2xs whitespace-nowrap shrink-0"
               >
                 <ImagePlus className="w-4 h-4" />
                 <span>{isAr ? 'حفظ الصور' : 'Save Images'}</span>
@@ -4069,8 +4075,8 @@ export const SettingsView: React.FC = () => {
                     setImportError(null);
                     setImportSuccess(
                       isAr
-                        ? `✅ تم إنشاء النسخة الموحدة في ملف واحد (${res.count} سلعة · ${res.withImages} صورة): ${res.filename}`
-                        : `✅ Unified single-file catalog saved (${res.count} products, ${res.withImages} photos)`
+                        ? `تم إنشاء النسخة الموحدة في ملف واحد (${res.count} سلعة · ${res.withImages} صورة): ${res.filename}`
+                        : `Unified single-file catalog saved (${res.count} products, ${res.withImages} photos)`
                     );
                     setTimeout(() => setImportSuccess(null), 6000);
                   } catch (err) {
@@ -4115,7 +4121,7 @@ export const SettingsView: React.FC = () => {
                 onClick={handleExportRemoteOrdersCsv}
                 className="px-3.5 py-2.5 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 transition-colors flex items-center gap-1.5"
               >
-                <FileSpreadsheet className="w-4 h-4 text-violet-600" />
+                <FileSpreadsheet className="w-4 h-4 text-slate-600 dark:text-slate-300" />
                 <span>{isAr ? 'تصدير طلبات التوصيل CSV' : 'Orders CSV'}</span>
               </button>
 
@@ -4179,10 +4185,10 @@ export const SettingsView: React.FC = () => {
 
               return (
                 <div
-                  className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+                  className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
                   dir={isAr ? 'rtl' : 'ltr'}
                 >
-                  <div className="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/60 rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
+                  <div className="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/60 rounded-3xl shadow-lg w-full max-w-md p-6 space-y-4">
                     <div className="flex items-start gap-3">
                       <div className="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
                         <AlertTriangle className="w-6 h-6" />
@@ -4257,8 +4263,8 @@ export const SettingsView: React.FC = () => {
                           setImportSuccess(
                             res.success
                               ? isAr
-                                ? '✅ تم حفظ نسخة احتياطية سريعة قبل الاستعادة'
-                                : '✅ Safety snapshot saved!'
+                                ? 'تم حفظ نسخة احتياطية سريعة قبل الاستعادة'
+                                : 'Safety snapshot saved!'
                               : null
                           );
                         }}
@@ -4308,8 +4314,8 @@ export const SettingsView: React.FC = () => {
                             setImportError(null);
                             setImportSuccess(
                               isAr
-                                ? '✅ تمت استعادة البيانات الافتراضية بإذن المدير بنجاح.'
-                                : '✅ Default data restored successfully.'
+                                ? 'تمت استعادة البيانات الافتراضية بإذن المدير بنجاح.'
+                                : 'Default data restored successfully.'
                             );
                           }}
                           className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-1.5"
@@ -4336,10 +4342,10 @@ export const SettingsView: React.FC = () => {
       {/* Snapshot Restore PIN Gate & Confirmation Modal */}
       {restorePinModalStep !== 'closed' && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
           dir={isAr ? 'rtl' : 'ltr'}
         >
-          <div className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800/70 rounded-3xl shadow-2xl w-full max-w-sm p-6 space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800/70 rounded-3xl shadow-lg w-full max-w-sm p-6 space-y-4">
             {restorePinModalStep === 'pin' ? (
               <form
                 onSubmit={(e) => {
@@ -4369,8 +4375,8 @@ export const SettingsView: React.FC = () => {
                           ? `تم القفل مؤقتاً بعد 5 محاولات خاطئة (${afterCheck.retryAfterSeconds} ث).`
                           : `Locked for ${afterCheck.retryAfterSeconds}s after 5 failed attempts.`
                         : isAr
-                        ? `❌ الرقم السري غالط (باقي ${afterCheck.remainingAttempts} محاولات)!`
-                        : `❌ Wrong PIN (${afterCheck.remainingAttempts} attempts left)!`
+                        ? `الرقم السري غالط (باقي ${afterCheck.remainingAttempts} محاولات)!`
+                        : `Wrong PIN (${afterCheck.remainingAttempts} attempts left)!`
                     );
                   }
                 }}
@@ -4382,7 +4388,7 @@ export const SettingsView: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-base font-black text-slate-900 dark:text-white">
-                      {isAr ? '🔒 زر الاستعادة محمي ومقفل' : '🔒 Protected Restore Button'}
+                      {isAr ? 'زر الاستعادة محمي ومقفل' : 'Protected Restore Button'}
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                       {isAr
@@ -4441,7 +4447,7 @@ export const SettingsView: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-base font-black text-slate-900 dark:text-white">
-                      {isAr ? '⚠️ واش متأكد؟' : '⚠️ Are you sure?'}
+                      {isAr ? 'واش متأكد؟' : 'Are you sure?'}
                     </h4>
                     <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
                       {isAr
@@ -4471,11 +4477,11 @@ export const SettingsView: React.FC = () => {
                       setSnapshotPinInput('');
                       if (ok) {
                         setImportError(null);
-                        setImportSuccess(isAr ? '✅ صافي، تمت الاستعادة وأُعيد قفل الزر للحماية' : '✅ Snapshot restored & button re-locked!');
+                        setImportSuccess(isAr ? 'صافي، تمت الاستعادة وأُعيد قفل الزر للحماية' : 'Snapshot restored & button re-locked!');
                       } else {
                         setImportError(
                           isAr
-                            ? '⚠️ لا توجد نقطة حفظ محفوظة بعد — اضغط على حفظ نقطة استعادة سريعة أولاً.'
+                            ? 'لا توجد نقطة حفظ محفوظة بعد — اضغط على حفظ نقطة استعادة سريعة أولاً.'
                             : 'No local snapshot saved yet.'
                         );
                       }
@@ -4495,10 +4501,10 @@ export const SettingsView: React.FC = () => {
       {/* PIN-Locked Data Base Backups Modal */}
       {dbBackupsModalStep !== 'closed' && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
           dir={isAr ? 'rtl' : 'ltr'}
         >
-          <div className="bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-800 rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-800 rounded-3xl shadow-lg w-full max-w-md p-6 space-y-4">
             {dbBackupsModalStep === 'pin' ? (
               <form
                 onSubmit={(e) => {
@@ -4524,7 +4530,7 @@ export const SettingsView: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-base font-black text-slate-900 dark:text-white">
-                      🔒 Data Base Backups
+                      Data Base Backups
                     </h4>
                     <p className="text-xs font-bold text-slate-600 dark:text-slate-300 mt-1">
                       دخل الكود باش تحل القفل
@@ -4581,7 +4587,7 @@ export const SettingsView: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-base font-black text-slate-900 dark:text-white">
-                      Data Base Backups 🔓
+                      Data Base Backups
                     </h4>
                     <p className="text-xs font-black text-emerald-700 dark:text-emerald-300 mt-1">
                       {latestMovementsSummary.overallHeadline}
@@ -4650,10 +4656,10 @@ export const SettingsView: React.FC = () => {
                       if (ok) {
                         playSound('success');
                         setImportError(null);
-                        setImportSuccess('✅ تم الرجوع لآخر نقطة حفظ بنجاح');
+                        setImportSuccess('تم الرجوع لآخر نقطة حفظ بنجاح');
                       } else {
                         playSound('error');
-                        setImportError('⚠️ لا توجد نقطة حفظ محفوظة بعد — اضغط على نقطة استعادة سريعة أولاً.');
+                        setImportError('لا توجد نقطة حفظ محفوظة بعد — اضغط على نقطة استعادة سريعة أولاً.');
                       }
                     }}
                     className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5"
@@ -4668,10 +4674,10 @@ export const SettingsView: React.FC = () => {
         </div>
       )}
 
-      {/* Change 4-Digit Snapshot PIN Modal (🔑 بدل الرقم السري) */}
+      {/* Change 4-Digit Snapshot PIN Modal */}
       {showChangeMahalPinModal && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
           dir={isAr ? 'rtl' : 'ltr'}
         >
           <form
@@ -4696,8 +4702,8 @@ export const SettingsView: React.FC = () => {
                       ? `تم القفل مؤقتاً (${afterCheck.retryAfterSeconds} ث).`
                       : `Locked for ${afterCheck.retryAfterSeconds}s.`
                     : isAr
-                    ? `❌ الرقم السري الحالي غالط (باقي ${afterCheck.remainingAttempts} محاولات)!`
-                    : `❌ Current PIN is incorrect (${afterCheck.remainingAttempts} attempts left)!`
+                    ? `الرقم السري الحالي غالط (باقي ${afterCheck.remainingAttempts} محاولات)!`
+                    : `Current PIN is incorrect (${afterCheck.remainingAttempts} attempts left)!`
                 );
                 return;
               }
@@ -4710,18 +4716,18 @@ export const SettingsView: React.FC = () => {
                 setNewMahalPinInput('');
                 setNewMahalPinError(null);
                 const msg = isAr
-                  ? `✅ تبدل الرقم السري، الجديد هو: ${cleanPin} — ما تنساهش`
-                  : `✅ PIN updated to: ${cleanPin}`;
+                  ? `تبدل الرقم السري، الجديد هو: ${cleanPin} — ما تنساهش`
+                  : `PIN updated to: ${cleanPin}`;
                 setMahalPinSuccessMsg(msg);
                 setImportError(null);
                 setImportSuccess(msg);
                 playSound('success');
               } else {
                 playSound('error');
-                setNewMahalPinError(isAr ? '⚠️ خصو يكون 4 أرقام' : '⚠️ Must be exactly 4 digits');
+                setNewMahalPinError(isAr ? 'خصو يكون 4 أرقام' : 'Must be exactly 4 digits');
               }
             }}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl shadow-2xl w-full max-w-sm p-6 space-y-4"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl shadow-lg w-full max-w-sm p-6 space-y-4"
           >
             <div className="flex items-start gap-3">
               <div className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
@@ -4729,7 +4735,7 @@ export const SettingsView: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h4 className="text-base font-black text-slate-900 dark:text-white">
-                  {isAr ? '🔑 بدل الرقم السري' : '🔑 Change Snapshot PIN'}
+                  {isAr ? 'بدل الرقم السري' : 'Change Snapshot PIN'}
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                   {isAr
@@ -4810,8 +4816,8 @@ export const SettingsView: React.FC = () => {
       )}
 
       {showJsonTransferModal && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/75">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-5 shadow-lg border border-slate-200 dark:border-slate-800 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="text-sm font-black text-slate-900 dark:text-white">
@@ -4917,8 +4923,8 @@ export const SettingsView: React.FC = () => {
                       setImportError(null);
                       setImportSuccess(
                         isAr
-                          ? '✅ تم استيراد واسترجاع كافة بيانات المتجر بنجاح!'
-                          : '✅ Store data imported successfully!'
+                          ? 'تم استيراد واسترجاع كافة بيانات المتجر بنجاح!'
+                          : 'Store data imported successfully!'
                       );
                       setShowJsonTransferModal(false);
                       setTimeout(() => setImportSuccess(null), 5000);

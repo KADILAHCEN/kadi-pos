@@ -197,23 +197,23 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   };
 
   const quickPrompts = [
-    '📊 شحال بعت وشحال الأرباح الصافية فالمتجر؟',
-    '📦 شنو السلعة اللي قربات تسالي فالمخزون؟',
-    '👥 شكون هما الزبائن اللي عندهم أكبر كريدي؟',
-    '💡 عطيني نصيحة تجارية لتحسين مدخول المحل اليوم'
+    'شحال بعت وشحال الأرباح الصافية فالمتجر؟',
+    'شنو السلعة اللي قربات تسالي فالمخزون؟',
+    'شكون هما الزبائن اللي عندهم أكبر كريدي؟',
+    'عطيني نصيحة تجارية لتحسين مدخول المحل اليوم'
   ];
 
   return (
     <div
       dir="rtl"
       className={`flex flex-col h-full min-h-[600px] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 ${className} ${
-        isModal ? 'max-w-5xl mx-auto rounded-3xl overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-800' : ''
+        isModal ? 'max-w-5xl mx-auto rounded-3xl overflow-hidden shadow-sm border border-slate-200 dark:border-slate-800' : ''
       }`}
     >
       {/* Header Bar */}
       <div className="p-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-linear-to-br from-indigo-500 to-emerald-500 flex items-center justify-center text-white shadow-md shadow-indigo-500/20">
+          <div className="w-10 h-10 rounded-2xl bg-emerald-600 flex items-center justify-center text-white shadow-xs">
             <Bot className="w-5 h-5" />
           </div>
           <div>
@@ -227,7 +227,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               </span>
             </div>
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              <Database className="w-3.5 h-3.5 text-indigo-500" />
+              <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>جداول: products · sales · customers · credits</span>
               {metrics?.lastSyncedAt && (
                 <span className="text-[11px] text-slate-400">
@@ -302,13 +302,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               onClick={() => setActiveTableTab('products')}
               className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
                 activeTableTab === 'products'
-                  ? 'border-indigo-500 ring-2 ring-indigo-500/20 bg-indigo-50/40 dark:bg-indigo-950/30'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-indigo-300'
+                  ? 'border-emerald-500 ring-2 ring-emerald-500/20 bg-emerald-50/40 dark:bg-emerald-950/30'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
               }`}
             >
-              <div className="flex items-center justify-between text-indigo-600 dark:text-indigo-400 mb-1.5">
+              <div className="flex items-center justify-between text-slate-700 dark:text-slate-300 mb-1.5">
                 <span className="text-xs font-black">المنتجات (products)</span>
-                <Package className="w-4 h-4" />
+                <Package className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               </div>
               <div className="text-xl font-black text-slate-900 dark:text-white tabular-nums">
                 {isLoadingMetrics ? '...' : `${metrics?.products.count || 0}`}
@@ -370,11 +370,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               onClick={() => setActiveTableTab('credits')}
               className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
                 activeTableTab === 'credits'
-                  ? 'border-purple-500 ring-2 ring-purple-500/20 bg-purple-50/40 dark:bg-purple-950/30'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-purple-300'
+                  ? 'border-amber-500 ring-2 ring-amber-500/20 bg-amber-50/40 dark:bg-amber-950/30'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-amber-300'
               }`}
             >
-              <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-1.5">
+              <div className="flex items-center justify-between text-amber-700 dark:text-amber-400 mb-1.5">
                 <span className="text-xs font-black">الكريدي (credits)</span>
                 <CreditCard className="w-4 h-4" />
               </div>
@@ -392,16 +392,16 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 flex-1 min-h-[220px] flex flex-col">
             <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300">
               <span>
-                {activeTableTab === 'overview' && '📋 معاينة عينات البيانات المسجلة'}
-                {activeTableTab === 'products' && `📦 سجلات جدول المنتجات (${metrics?.products.count || 0})`}
-                {activeTableTab === 'sales' && `💰 سجلات جدول المبيعات (${metrics?.sales.count || 0})`}
-                {activeTableTab === 'customers' && `👥 سجلات جدول الزبائن (${metrics?.customers.count || 0})`}
-                {activeTableTab === 'credits' && `📑 سجلات جدول الكريدي (${metrics?.credits.count || 0})`}
+                {activeTableTab === 'overview' && 'معاينة عينات البيانات المسجلة'}
+                {activeTableTab === 'products' && `سجلات جدول المنتجات (${metrics?.products.count || 0})`}
+                {activeTableTab === 'sales' && `سجلات جدول المبيعات (${metrics?.sales.count || 0})`}
+                {activeTableTab === 'customers' && `سجلات جدول الزبائن (${metrics?.customers.count || 0})`}
+                {activeTableTab === 'credits' && `سجلات جدول الكريدي (${metrics?.credits.count || 0})`}
               </span>
               <button
                 type="button"
                 onClick={() => setActiveTableTab('overview')}
-                className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline"
+                className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline"
               >
                 الكل
               </button>
@@ -465,27 +465,27 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                         <div className="font-bold">{cr.customer_name}</div>
                         <div className="text-[10px] text-slate-400">الحالة: {cr.status || 'pending'}</div>
                       </div>
-                      <div className="font-bold text-purple-600 tabular-nums">{cr.remaining_amount} د.م متبقية</div>
+                      <div className="font-bold text-amber-700 dark:text-amber-400 tabular-nums">{cr.remaining_amount} د.م متبقية</div>
                     </div>
                   ))
                 )
               ) : (
                 <div className="space-y-2 text-slate-600 dark:text-slate-300">
                   <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
-                    <span>📦 حالة المنتجات:</span>
+                    <span>حالة المنتجات:</span>
                     <span className="font-bold text-slate-900 dark:text-white">{metrics?.products.count || 0} منتج مسجل في Supabase</span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
-                    <span>💰 المداخيل المسجلة:</span>
+                    <span>المداخيل المسجلة:</span>
                     <span className="font-bold text-emerald-600">{metrics?.sales.totalRevenue || 0} د.م</span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
-                    <span>👥 زبائن عليهم ديون:</span>
+                    <span>زبائن عليهم ديون:</span>
                     <span className="font-bold text-amber-600">{metrics?.customers.totalBalance || 0} د.م</span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
-                    <span>📑 إجمالي الكريدي المتبقي:</span>
-                    <span className="font-bold text-purple-600">{metrics?.credits.totalRemaining || 0} د.م</span>
+                    <span>إجمالي الكريدي المتبقي:</span>
+                    <span className="font-bold text-amber-700 dark:text-amber-400">{metrics?.credits.totalRemaining || 0} د.م</span>
                   </div>
                 </div>
               )}
@@ -541,7 +541,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                             title="قراءة صوتية"
                           >
                             {speakingIdx === idx ? (
-                              <VolumeX className="w-3 h-3 text-emerald-500 animate-pulse" />
+                              <VolumeX className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                             ) : (
                               <Volume2 className="w-3 h-3" />
                             )}

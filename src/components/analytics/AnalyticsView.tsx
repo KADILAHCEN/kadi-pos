@@ -698,7 +698,7 @@ export const AnalyticsView: React.FC = () => {
     );
     const text =
       lines.length > 0
-        ? `📝 ورقة ودن الحانوت الأسبوعية:\n${lines.join('\n')}`
+        ? `ورقة ودن الحانوت الأسبوعية:\n${lines.join('\n')}`
         : isAr
         ? 'لا توجد طلبات ناقصة مسجلة هذا الأسبوع.'
         : 'No weekly missed items recorded.';
@@ -1012,13 +1012,13 @@ export const AnalyticsView: React.FC = () => {
         <div
           className={`p-5 rounded-3xl border shadow-2xs flex items-center justify-between gap-4 ${
             netPocketProfitAfterCpu >= 0
-              ? 'bg-indigo-50/85 dark:bg-indigo-950/35 border-indigo-200 dark:border-indigo-800/80'
+              ? 'bg-emerald-50/75 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/80'
               : 'bg-rose-50/90 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/80'
           }`}
         >
           <div className="min-w-0">
-            <div className="text-xs font-extrabold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
-              <Landmark className="w-4 h-4 text-indigo-600 shrink-0" />
+            <div className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+              <Landmark className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span>
                 {isAr
                   ? 'صافي الربح في الجيب (بعد CPU و CNSS)'
@@ -1028,21 +1028,21 @@ export const AnalyticsView: React.FC = () => {
             <div
               className={`text-2xl font-black mt-1 font-mono tabular-nums ${
                 netPocketProfitAfterCpu >= 0
-                  ? 'text-indigo-700 dark:text-indigo-300'
+                  ? 'text-emerald-700 dark:text-emerald-300'
                   : 'text-rose-700 dark:text-rose-400'
               }`}
             >
               {netPocketProfitAfterCpu >= 0 ? '+' : ''}
               {netPocketProfitAfterCpu.toFixed(2)} {currencySymbol}
             </div>
-            <div className="text-[11px] text-indigo-800/80 dark:text-indigo-300/80 mt-1 font-mono tabular-nums">
+            <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 font-mono tabular-nums">
               {isAr ? 'مجموع الضريبة و CNSS:' : 'CPU & CNSS:'} −{totalCpuObligations.toFixed(2)} {currencySymbol}
             </div>
           </div>
           <button
             type="button"
             onClick={() => setCurrentTab('cpu_tax')}
-            className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+            className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
           >
             {isAr ? 'ضرائبي CPU' : 'CPU Tax'}
           </button>
@@ -1113,7 +1113,7 @@ export const AnalyticsView: React.FC = () => {
           <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
             {isAr ? 'رأس مال المخزون (بالتكلفة)' : 'Inventory Cost Value'}
           </div>
-          <div className="text-lg font-black text-indigo-700 dark:text-indigo-400 font-mono tabular-nums mt-0.5">
+          <div className="text-lg font-black text-slate-900 dark:text-white font-mono tabular-nums mt-0.5">
             {inventoryReport.totalCostValue.toFixed(2)} {currencySymbol}
           </div>
         </div>
@@ -1323,7 +1323,7 @@ export const AnalyticsView: React.FC = () => {
                   ) : (
                     <Copy className="w-3.5 h-3.5" />
                   )}
-                  <span>{copiedShopEarSheet ? (isAr ? 'نسخ ✓' : 'Copied') : isAr ? 'نسخ' : 'Copy'}</span>
+                  <span>{copiedShopEarSheet ? (isAr ? 'تم النسخ' : 'Copied') : isAr ? 'نسخ' : 'Copy'}</span>
                 </button>
                 <button
                   type="button"
@@ -1465,7 +1465,7 @@ export const AnalyticsView: React.FC = () => {
               <span>·</span>
               <span>
                 {isAr ? 'الأرباح:' : 'Profit:'}{' '}
-                <strong className="text-indigo-600 dark:text-indigo-400">
+                <strong className="text-slate-800 dark:text-slate-200">
                   +{activeTrendTotals.profit.toFixed(2)} {currencySymbol}
                 </strong>
               </span>
@@ -1541,7 +1541,7 @@ export const AnalyticsView: React.FC = () => {
                 onClick={() => setActiveChartMetric('profit')}
                 className={`px-2.5 py-1 rounded-lg transition-colors ${
                   activeChartMetric === 'profit'
-                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    ? 'bg-slate-900 dark:bg-emerald-600 text-white shadow-2xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
@@ -1615,7 +1615,7 @@ export const AnalyticsView: React.FC = () => {
                       const margin =
                         item.sales > 0 ? ((item.profit / item.sales) * 100).toFixed(1) : '0.0';
                       return (
-                        <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 font-mono border border-slate-700" dir={isAr ? 'rtl' : 'ltr'}>
+                        <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 font-mono border border-slate-700" dir={isAr ? 'rtl' : 'ltr'}>
                           <div className="font-bold text-slate-200 font-sans">
                             {chartGranularity === 'weekly'
                               ? `${item.displayDate} (${item.date})`
@@ -1624,7 +1624,7 @@ export const AnalyticsView: React.FC = () => {
                           <div className="text-emerald-400 font-bold">
                             {isAr ? 'المبيعات:' : 'Sales:'} {item.sales.toFixed(2)} {currencySymbol}
                           </div>
-                          <div className="text-indigo-300 font-bold">
+                          <div className="text-slate-200 font-bold">
                             {isAr ? 'الأرباح:' : 'Profit:'} +{item.profit.toFixed(2)} {currencySymbol} ({margin}%)
                           </div>
                           <div className="text-amber-400 font-bold font-sans">
@@ -1721,7 +1721,7 @@ export const AnalyticsView: React.FC = () => {
                       const margin =
                         item.sales > 0 ? ((item.profit / item.sales) * 100).toFixed(1) : '0.0';
                       return (
-                        <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 font-mono border border-slate-700" dir={isAr ? 'rtl' : 'ltr'}>
+                        <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 font-mono border border-slate-700" dir={isAr ? 'rtl' : 'ltr'}>
                           <div className="font-bold text-slate-200 font-sans">
                             {chartGranularity === 'weekly'
                               ? `${item.displayDate} (${item.date})`
@@ -1730,7 +1730,7 @@ export const AnalyticsView: React.FC = () => {
                           <div className="text-emerald-400 font-bold">
                             {isAr ? 'المبيعات:' : 'Sales:'} {item.sales.toFixed(2)} {currencySymbol}
                           </div>
-                          <div className="text-indigo-300 font-bold">
+                          <div className="text-slate-200 font-bold">
                             {isAr ? 'الأرباح:' : 'Profit:'} +{item.profit.toFixed(2)} {currencySymbol} ({margin}%)
                           </div>
                           <div className="text-amber-400 font-bold font-sans">
@@ -2029,7 +2029,7 @@ export const AnalyticsView: React.FC = () => {
               {[
                 { id: 'cash', label: t.cash, amount: paymentTotals.cash || 0, color: 'bg-emerald-500' },
                 { id: 'card', label: t.card, amount: paymentTotals.card || 0, color: 'bg-blue-500' },
-                { id: 'apple_pay', label: t.apple_pay, amount: paymentTotals.apple_pay || 0, color: 'bg-purple-500' },
+                { id: 'apple_pay', label: t.apple_pay, amount: paymentTotals.apple_pay || 0, color: 'bg-slate-600' },
                 { id: 'split', label: t.split, amount: paymentTotals.split || 0, color: 'bg-amber-500' },
                 { id: 'credit', label: t.credit, amount: paymentTotals.credit || 0, color: 'bg-amber-600' },
               ].map((m) => {
@@ -2271,8 +2271,8 @@ export const AnalyticsView: React.FC = () => {
                   {sumAmo.toFixed(2)} {currencySymbol}
                 </div>
               </div>
-              <div className="p-3 rounded-2xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200/70 dark:border-violet-900/60">
-                <div className="text-[11px] font-bold text-violet-700 dark:text-violet-300">
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
                   {isAr ? 'اشتراك التقاعد CNSS' : 'CNSS Retirement'}
                 </div>
                 <div className="font-mono font-black text-base text-slate-900 dark:text-white mt-0.5 tabular-nums">
@@ -2305,11 +2305,11 @@ export const AnalyticsView: React.FC = () => {
                         if (!active || !payload || !payload.length) return null;
                         const d = payload[0].payload;
                         return (
-                          <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 font-mono border border-slate-700">
+                          <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 font-mono border border-slate-700">
                             <div className="font-bold text-slate-200 font-sans mb-1">{d.period}</div>
                             <div className="text-sky-400">{isAr ? 'الضريبة CPU:' : 'Tax:'} {d.tax.toFixed(2)} {currencySymbol}</div>
                             <div className="text-amber-400">{isAr ? 'اشتراك الصحة AMO:' : 'AMO:'} {d.amo.toFixed(2)} {currencySymbol}</div>
-                            <div className="text-violet-300">{isAr ? 'اشتراك التقاعد:' : 'Retirement:'} {d.retirement.toFixed(2)} {currencySymbol}</div>
+                            <div className="text-slate-300">{isAr ? 'اشتراك التقاعد:' : 'Retirement:'} {d.retirement.toFixed(2)} {currencySymbol}</div>
                             <div className="pt-1 border-t border-slate-700 text-emerald-400 font-black">
                               {isAr ? 'الإجمالي:' : 'Total:'} {d.total.toFixed(2)} {currencySymbol}
                             </div>

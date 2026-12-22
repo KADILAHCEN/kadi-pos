@@ -379,30 +379,30 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
       .join('\n');
 
     return [
-      `📊 *فين مشى المحال — ${store}* (${todayYMD})`,
+      `*فين مشى المحال — ${store}* (${todayYMD})`,
       ``,
-      `🚶 *حركة المحال اليوم:*`,
+      `*حركة المحال اليوم:*`,
       `• دخلو اليوم: ${storePulse.visitors} كليان`,
       `• شراو: ${storePulse.buyers} (${storePulse.conversionPct.toFixed(0)}%)`,
       `• معدل الشراء: ${storePulse.avgSpend.toFixed(0)} ${currencySymbol} لكل كليان`,
       `• الخلاصة: ${storePulse.summaryText}`,
       ``,
-      `1️⃣ *اليوم:*`,
+      `1. *اليوم:*`,
       `• المبيعات: ${todayStats.sales.toFixed(2)} ${currencySymbol}`,
       `• المصاريف: ${todayStats.expenses.toFixed(2)} ${currencySymbol}`,
       `• الصافي (المبيعات - المصاريف): ${todayStats.netSalesMinusExpenses.toFixed(2)} ${currencySymbol}`,
       ``,
-      `2️⃣ *الصندوق دابا:* ${cashBoxSummary.cashNow.toFixed(2)} ${currencySymbol}`,
-      `3️⃣ *الكريدي عند الكليان:* ${creditSummary.totalCreditOwed.toFixed(2)} ${currencySymbol} (${creditSummary.debtorsCount} كليان)`,
-      `6️⃣ *ربح اليوم:* ${todayStats.trueProfit.toFixed(2)} ${currencySymbol}`,
-      `7️⃣ *الضريبة:* للدفع هاد الشهر ${taxSummary.toPayThisMonth.toFixed(2)} ${currencySymbol} | تخلصات ${taxSummary.alreadyPaid.toFixed(2)} ${currencySymbol}`,
-      `9️⃣ *مصاريف الشهر:* ${todayStats.monthExpensesTotal.toFixed(2)} ${currencySymbol}`,
+      `2. *الصندوق دابا:* ${cashBoxSummary.cashNow.toFixed(2)} ${currencySymbol}`,
+      `3. *الكريدي عند الكليان:* ${creditSummary.totalCreditOwed.toFixed(2)} ${currencySymbol} (${creditSummary.debtorsCount} كليان)`,
+      `6. *ربح اليوم:* ${todayStats.trueProfit.toFixed(2)} ${currencySymbol}`,
+      `7. *الضريبة:* للدفع هاد الشهر ${taxSummary.toPayThisMonth.toFixed(2)} ${currencySymbol} | تخلصات ${taxSummary.alreadyPaid.toFixed(2)} ${currencySymbol}`,
+      `9. *مصاريف الشهر:* ${todayStats.monthExpensesTotal.toFixed(2)} ${currencySymbol}`,
       ``,
-      `4️⃣ *البورصة (أهم 5 أثمنة اليوم):*\n${bourseLines || '  لا توجد سلع'}`,
+      `4. *البورصة (أهم 5 أثمنة اليوم):*\n${bourseLines || '  لا توجد سلع'}`,
       ``,
-      `5️⃣ *المخزون (الأكثر مبيعاً · السلع الناقصة: ${inventorySummary.lowStockCount}):*\n${stockLines || '  لا توجد مبيعات'}`,
+      `5. *المخزون (الأكثر مبيعاً · السلع الناقصة: ${inventorySummary.lowStockCount}):*\n${stockLines || '  لا توجد مبيعات'}`,
       ``,
-      `8️⃣ *الاشتراكات والفواتير هاد الشهر (للدفع: ${monthlyBillsSummary.totalBillsToPay.toFixed(0)} ${currencySymbol}):*\n${billsLines}`
+      `8. *الاشتراكات والفواتير هاد الشهر (للدفع: ${monthlyBillsSummary.totalBillsToPay.toFixed(0)} ${currencySymbol}):*\n${billsLines}`
     ].join('\n');
   }, [
     settings.storeName,
@@ -431,7 +431,7 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
     } catch {
       // Clipboard optional offline
     }
-    setActionToast('تم نسخ ملخص التقرير وفتح واتساب ✓');
+    setActionToast('تم نسخ ملخص التقرير وفتح واتساب');
     window.setTimeout(() => setActionToast(null), 3500);
   };
 
@@ -735,14 +735,14 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
           <button
             type="button"
             onClick={() => go('customers')}
-            className="lg:col-span-3 text-start rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-500 p-5 transition-colors flex flex-col justify-between gap-4"
+            className="lg:col-span-3 text-start rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-500 p-5 transition-colors flex flex-col justify-between gap-4"
           >
             <div className="flex items-center justify-between gap-2 w-full">
               <div className="flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-indigo-600 shrink-0" />
+                <CreditCard className="w-4 h-4 text-amber-600 shrink-0" />
                 <span className="text-sm font-black text-slate-900 dark:text-white">3. الكريدي</span>
               </div>
-              <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-1 whitespace-nowrap">
+              <span className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1 whitespace-nowrap">
                 <span>الكريدي</span>
                 <ArrowLeft className="w-3.5 h-3.5" />
               </span>

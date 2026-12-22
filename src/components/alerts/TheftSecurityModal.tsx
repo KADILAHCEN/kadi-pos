@@ -153,7 +153,7 @@ export const TheftSecurityModal: React.FC<TheftSecurityModalProps> = ({
         return;
       }
       setPinPromptTarget(null);
-      showTempFeedback(isAr ? 'تم اعتماد المراجعة برمز المدير ✓' : 'Verified & acknowledged ✓');
+      showTempFeedback(isAr ? 'تم اعتماد المراجعة برمز المدير' : 'Verified & acknowledged');
     } else {
       const res = acknowledgeAllTheftAlerts(managerPinInput);
       if (!res.success) {
@@ -161,7 +161,7 @@ export const TheftSecurityModal: React.FC<TheftSecurityModalProps> = ({
         return;
       }
       setPinPromptTarget(null);
-      showTempFeedback(isAr ? 'تم إغلاق جميع التنبيهات برمز المدير ✓' : 'All verified ✓');
+      showTempFeedback(isAr ? 'تم إغلاق جميع التنبيهات برمز المدير' : 'All verified');
     }
   };
 
@@ -171,10 +171,10 @@ export const TheftSecurityModal: React.FC<TheftSecurityModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in">
-      <div className="w-full max-w-4xl max-h-[90vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-slate-950/75 animate-in fade-in">
+      <div className="w-full max-w-4xl max-h-[90vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="p-5 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-l from-rose-950 via-slate-900 to-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+        <div className="p-5 border-b border-slate-200 dark:border-slate-800 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-2xl bg-rose-600/90 border border-rose-400/50 flex items-center justify-center shadow-lg">
               <ShieldAlert className="w-6 h-6 text-white" />
@@ -209,7 +209,7 @@ export const TheftSecurityModal: React.FC<TheftSecurityModalProps> = ({
               <button
                 type="button"
                 onClick={stopActiveSecuritySiren}
-                className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center gap-1.5 animate-pulse transition-colors"
+                className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center gap-1.5 transition-colors"
               >
                 <VolumeX className="w-4 h-4" />
                 <span>{isAr ? 'إيقاف الصافرة' : 'Stop Siren'}</span>
@@ -275,7 +275,7 @@ export const TheftSecurityModal: React.FC<TheftSecurityModalProps> = ({
                   triggerPanicTheftAlert(panicNote);
                   setPanicNote('');
                   showTempFeedback(
-                    isAr ? '🚨 تم إطلاق إنذار السرقة الفوري وتسجيله!' : '🚨 Emergency theft alarm triggered!'
+                    isAr ? 'تم إطلاق إنذار السرقة الفوري وتسجيله!' : 'Emergency theft alarm triggered!'
                   );
                 }}
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-1.5 shadow-md transition-colors"
@@ -356,7 +356,7 @@ export const TheftSecurityModal: React.FC<TheftSecurityModalProps> = ({
           {pinPromptTarget && (
             <form
               onSubmit={handleConfirmPinAction}
-              className="p-4 rounded-2xl bg-slate-900 text-white border border-rose-500/60 shadow-xl space-y-3 animate-in fade-in"
+              className="p-4 rounded-2xl bg-slate-900 text-white border border-rose-500/60 shadow-sm space-y-3 animate-in fade-in"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-black text-rose-300">
@@ -526,8 +526,8 @@ export const TheftSecurityModal: React.FC<TheftSecurityModalProps> = ({
                           >
                             {item.acknowledged
                               ? isAr
-                                ? '✓ تمت المراجعة'
-                                : '✓ Resolved'
+                                ? 'تمت المراجعة'
+                                : 'Resolved'
                               : isCritical
                               ? isAr
                                 ? 'خطير جداً'

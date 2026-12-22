@@ -182,19 +182,19 @@ export const ConnectedDevicesSection: React.FC = () => {
       : '100% Local Offline-First (Sync OFF)'
     : isConnectedAndSynced
     ? isAr
-      ? `${connectedAccountLabel} · متصل ومزامن مع ${count} أجهزة ✅`
-      : `${connectedAccountLabel} · Synced (${count}) ✅`
+      ? `${connectedAccountLabel} · متصل ومزامن مع ${count} أجهزة`
+      : `${connectedAccountLabel} · Synced (${count})`
     : !isOnline
     ? isAr
-      ? 'لا يوجد إنترنت (وضع محلي) ⚠️'
-      : 'Offline (Local Mode) ⚠️'
+      ? 'لا يوجد إنترنت (وضع محلي)'
+      : 'Offline (Local Mode)'
     : hasSyncError
     ? isAr
-      ? `توقف المزامنة: ${formatFriendlySyncError(cloudSyncState.lastError, true) || 'خطأ في الاتصال بـ Firestore'} ⚠️`
-      : `Sync Error: ${formatFriendlySyncError(cloudSyncState.lastError, false) || 'Firestore sync error'} ⚠️`
+      ? `توقف المزامنة: ${formatFriendlySyncError(cloudSyncState.lastError, true) || 'خطأ في الاتصال بـ Firestore'}`
+      : `Sync Error: ${formatFriendlySyncError(cloudSyncState.lastError, false) || 'Firestore sync error'}`
     : isAr
-    ? 'غير متصل بحساب Google ⚠️'
-    : 'Google Sign-In Required ⚠️';
+    ? 'غير متصل بحساب Google'
+    : 'Google Sign-In Required';
 
   const handleSignIn = async () => {
     setIsAuthBusy(true);
@@ -231,8 +231,8 @@ export const ConnectedDevicesSection: React.FC = () => {
       setActionMsg({
         type: 'ok',
         text: isAr
-          ? 'تم تفعيل المزامنة التلقائية بدون حساب Google بنجاح ✅'
-          : 'Anonymous sync activated successfully ✅'
+          ? 'تم تفعيل المزامنة التلقائية بدون حساب Google بنجاح'
+          : 'Anonymous sync activated successfully'
       });
     }
   };
@@ -377,7 +377,7 @@ export const ConnectedDevicesSection: React.FC = () => {
                 !cloudSyncEnabled
                   ? 'bg-slate-400'
                   : isConnectedAndSynced
-                  ? 'bg-emerald-500 animate-pulse'
+                  ? 'bg-emerald-500'
                   : 'bg-amber-500'
               }`}
             />
@@ -502,7 +502,7 @@ export const ConnectedDevicesSection: React.FC = () => {
           }`}
         >
           <span>{isAr ? '1. اتصال الإنترنت' : '1. Internet'}</span>
-          <span>{isOnline ? (isAr ? 'متصل ✅' : 'Online ✅') : isAr ? 'منقطع ⚠️' : 'Offline ⚠️'}</span>
+          <span>{isOnline ? (isAr ? 'متصل' : 'Online') : isAr ? 'منقطع' : 'Offline'}</span>
         </div>
 
         <div
@@ -518,10 +518,10 @@ export const ConnectedDevicesSection: React.FC = () => {
             title={`${connectedAccountLabel} · authDomain: ${authDomainInfo.authDomain}`}
           >
             {cloudSyncState.isSignedIn
-              ? `${connectedAccountLabel} ✅`
+              ? `${connectedAccountLabel}`
               : isAr
-              ? 'غير متصل بحساب Google ⚠️'
-              : 'Not connected ⚠️'}
+              ? 'غير متصل بحساب Google'
+              : 'Not connected'}
           </span>
         </div>
 
@@ -545,8 +545,8 @@ export const ConnectedDevicesSection: React.FC = () => {
                 : 'Syncing...'
               : isConnectedAndSynced
               ? isAr
-                ? 'متزامن لحظياً ✅'
-                : 'Live ✅'
+                ? 'متزامن لحظياً'
+                : 'Live'
               : hasSyncError
               ? formatFriendlySyncError(cloudSyncState.lastError, isAr) ||
                 (isAr ? 'خطأ غير معروف في المزامنة' : 'Unknown sync error')
@@ -563,7 +563,7 @@ export const ConnectedDevicesSection: React.FC = () => {
           {isAr ? 'نطاق المصادقة المعتمد (Authorized domain):' : 'Firebase Auth Domain:'}
         </span>
         <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400" dir="ltr">
-          {authDomainInfo.authDomain} {authDomainInfo.isExpectedAuthDomain ? '✅' : ''}
+          {authDomainInfo.authDomain}
         </span>
       </div>
 
@@ -650,7 +650,7 @@ export const ConnectedDevicesSection: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <Archive className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <Archive className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               <span>{isAr ? 'الأرشيف السحابي الشهري (تخفيف ضغط Firestore)' : 'Monthly Cloud Archives'}</span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
@@ -686,7 +686,7 @@ export const ConnectedDevicesSection: React.FC = () => {
                     setIsArchivingCloud(false);
                   }
                 }}
-                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-black text-[11px] flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 dark:bg-emerald-600 dark:hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-[11px] flex items-center gap-1.5"
               >
                 <Archive className="w-3.5 h-3.5" />
                 <span>
@@ -1205,7 +1205,7 @@ export const ConnectedDevicesSection: React.FC = () => {
                             className={`w-1.5 h-1.5 rounded-full ${
                               isWithinWindow
                                 ? isFresh
-                                  ? 'bg-emerald-500 animate-pulse'
+                                  ? 'bg-emerald-500'
                                   : 'bg-sky-500'
                                 : 'bg-slate-400'
                             }`}

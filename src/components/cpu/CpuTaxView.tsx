@@ -485,9 +485,9 @@ export const CpuTaxView: React.FC = () => {
     const remaining = Math.max(0, Math.round(active.remainingCaToCeiling));
     const msg = isAr
       ? projectedToCross && projPct >= 100
-        ? `⚠️ تنبيه العتبة: التوقع السنوي (${projectionAndThresholdAnalysis.projectedAnnualTurnover.toLocaleString('en-US')} ${currencySymbol}) سيتجاوز ${active.shortName} نحو ${next.shortName} (AMO سيرتفع إلى ${next.monthlyAmo} ${currencySymbol}/شهر).`
-        : `⚠️ تنبيه العتبة: رقم الأعمال يقترب من سقف ${active.shortName} (${Math.max(curPct, projPct).toFixed(0)}%) — متبقي ${remaining.toLocaleString('en-US')} ${currencySymbol} قبل الانتقال لـ ${next.shortName}.`
-      : `⚠️ Threshold Alert: Approaching ceiling of ${active.shortName} (${Math.max(curPct, projPct).toFixed(0)}%). ${remaining.toLocaleString('en-US')} ${currencySymbol} left before AMO rises to ${next.monthlyAmo}/mo.`;
+        ? `تنبيه العتبة: التوقع السنوي (${projectionAndThresholdAnalysis.projectedAnnualTurnover.toLocaleString('en-US')} ${currencySymbol}) سيتجاوز ${active.shortName} نحو ${next.shortName} (AMO سيرتفع إلى ${next.monthlyAmo} ${currencySymbol}/شهر).`
+        : `تنبيه العتبة: رقم الأعمال يقترب من سقف ${active.shortName} (${Math.max(curPct, projPct).toFixed(0)}%) — متبقي ${remaining.toLocaleString('en-US')} ${currencySymbol} قبل الانتقال لـ ${next.shortName}.`
+      : `Threshold Alert: Approaching ceiling of ${active.shortName} (${Math.max(curPct, projPct).toFixed(0)}%). ${remaining.toLocaleString('en-US')} ${currencySymbol} left before AMO rises to ${next.monthlyAmo}/mo.`;
 
     showToast(msg, false, true);
   }, [
@@ -770,7 +770,7 @@ export const CpuTaxView: React.FC = () => {
     if (settings.enableSoundEffects) playSound('success');
     showToast(
       isAr
-        ? `✅ تم نقل رقم المعاملات المحاكى (${effectiveSimQuarterlyTurnover.toLocaleString('en-US')} ${currencySymbol}) إلى نموذج التصريح!`
+        ? `تم نقل رقم المعاملات المحاكى (${effectiveSimQuarterlyTurnover.toLocaleString('en-US')} ${currencySymbol}) إلى نموذج التصريح!`
         : `Applied simulated turnover (${effectiveSimQuarterlyTurnover.toLocaleString('en-US')}) to form!`
     );
   };
@@ -809,7 +809,7 @@ export const CpuTaxView: React.FC = () => {
     );
     showToast(
       isAr
-        ? `✅ تم حساب وحفظ ${saved.year}-${saved.quarter}: المجموع الكلي ${saved.totalDue.toFixed(2)} ${currencySymbol}`
+        ? `تم حساب وحفظ ${saved.year}-${saved.quarter}: المجموع الكلي ${saved.totalDue.toFixed(2)} ${currencySymbol}`
         : `Saved ${saved.year}-${saved.quarter}: Total ${saved.totalDue.toFixed(2)} ${currencySymbol}`
     );
   };
@@ -843,7 +843,7 @@ export const CpuTaxView: React.FC = () => {
           : 'All Quarters'
     });
     if (settings.enableSoundEffects) playSound('success');
-    showToast(isAr ? `📄 تم تحميل تقرير PDF: ${res.filename}` : `Downloaded PDF: ${res.filename}`);
+    showToast(isAr ? `تم تحميل تقرير PDF: ${res.filename}` : `Downloaded PDF: ${res.filename}`);
   };
 
   const handleExportFec = async () => {
@@ -859,7 +859,7 @@ export const CpuTaxView: React.FC = () => {
       return;
     }
     if (settings.enableSoundEffects) playSound('success');
-    showToast('تم تصدير ملف FEC بنجاح ✅');
+    showToast('تم تصدير ملف FEC بنجاح');
   };
 
   const handleGlobalRetirementToggle = () => {
@@ -870,10 +870,10 @@ export const CpuTaxView: React.FC = () => {
     showToast(
       next
         ? isAr
-          ? '✅ تم تفعيل احتساب بريم التقاعد (CNSS × 1.57) في المجموع'
+          ? 'تم تفعيل احتساب بريم التقاعد (CNSS × 1.57) في المجموع'
           : 'Retirement calculation enabled'
         : isAr
-        ? '⏸️ تم إيقاف بريم التقاعد — لن يُحسب في المجموع الكلي'
+        ? 'تم إيقاف بريم التقاعد — لن يُحسب في المجموع الكلي'
         : 'Retirement calculation disabled'
     );
   };
@@ -893,7 +893,7 @@ export const CpuTaxView: React.FC = () => {
     });
     setFormRetirementEnabled(draftRetDefault);
     setSimRetirementOn(draftRetDefault);
-    showToast(isAr ? '✅ تم حفظ إعدادات ضرائبي CPU وجدول CNSS والرسم المهني بنجاح' : 'CPU & Patente settings saved');
+    showToast(isAr ? 'تم حفظ إعدادات ضرائبي CPU وجدول CNSS والرسم المهني بنجاح' : 'CPU & Patente settings saved');
   };
 
   const handleUpdateBracketField = (
@@ -961,7 +961,7 @@ export const CpuTaxView: React.FC = () => {
             onClick={handleGlobalRetirementToggle}
             className={`px-3.5 py-2 rounded-xl text-xs font-black border flex items-center gap-2 transition-colors ${
               formRetirementEnabled
-                ? 'bg-violet-50 dark:bg-violet-950/50 border-violet-300 dark:border-violet-800 text-violet-800 dark:text-violet-300'
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
                 : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-500'
             }`}
           >
@@ -981,7 +981,7 @@ export const CpuTaxView: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowAccountingModal(true)}
-            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap"
+            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-black flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap"
           >
             <FileSpreadsheet className="w-4 h-4" />
             <span>{isAr ? 'تصدير المحاسبة (TVA + ICE)' : 'Accounting Export (TVA + ICE)'}</span>
@@ -993,7 +993,8 @@ export const CpuTaxView: React.FC = () => {
             onClick={() => void handleExportFec()}
             className="px-4 py-2 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-black flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap"
           >
-            <span>📁 تصدير FEC</span>
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>تصدير FEC</span>
           </button>
 
           {/* PDF Export Button */}
@@ -1037,7 +1038,7 @@ export const CpuTaxView: React.FC = () => {
       {cpuAlerts.length > 0 && (
         <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start sm:items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 animate-pulse">
+            <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
               <BellRing className="w-5 h-5" />
             </div>
             <div>
@@ -1133,31 +1134,31 @@ export const CpuTaxView: React.FC = () => {
         <div
           className={`p-4 rounded-2xl border shadow-2xs transition-colors flex items-start gap-3 ${
             formRetirementEnabled
-              ? 'bg-white dark:bg-slate-900 border-violet-200 dark:border-violet-900/60'
+              ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
               : 'bg-slate-100/70 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 opacity-80'
           }`}
         >
-          <div className="w-11 h-11 rounded-xl bg-violet-100 dark:bg-violet-950/70 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+          <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-1 text-xs font-bold text-violet-700 dark:text-violet-300">
+            <div className="flex items-center justify-between gap-1 text-xs font-bold text-slate-700 dark:text-slate-300">
               <span className="truncate">{isAr ? `التقاعد (×${cpuSettings.retirementCoeff})` : 'CNSS Retirement'}</span>
               <button
                 type="button"
                 onClick={handleGlobalRetirementToggle}
                 className={`px-2 py-0.5 rounded-lg text-[10px] font-black border shrink-0 ${
                   formRetirementEnabled
-                    ? 'bg-violet-600 text-white border-violet-600'
+                    ? 'bg-emerald-600 text-white border-emerald-600'
                     : 'bg-white dark:bg-slate-800 text-slate-500 border-slate-300 dark:border-slate-700'
                 }`}
               >
-                {formRetirementEnabled ? (isAr ? 'مفعّل ✓' : 'ON') : isAr ? 'متوقف' : 'OFF'}
+                {formRetirementEnabled ? (isAr ? 'مفعّل' : 'ON') : isAr ? 'متوقف' : 'OFF'}
               </button>
             </div>
             <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 font-mono tabular-nums">
               {activePreviewCalc.quarterlyRetirement.toFixed(2)}{' '}
-              <span className="text-xs font-bold text-violet-600">{currencySymbol}</span>
+              <span className="text-xs font-bold text-slate-600 dark:text-slate-400">{currencySymbol}</span>
             </div>
             <div className="text-[11px] text-slate-500 mt-1 font-mono tabular-nums">
               {formRetirementEnabled
@@ -1275,19 +1276,19 @@ export const CpuTaxView: React.FC = () => {
               <div className="text-xs font-black text-slate-900 dark:text-white mt-0.5">
                 {projectionAndThresholdAnalysis.riskZone === 'danger'
                   ? isAr
-                    ? '⛔ خطر عالي - تجاوز / قرب العتبة القصوى'
-                    : '⛔ High Risk — Ceiling Reached'
+                    ? 'خطر عالي - تجاوز / قرب العتبة القصوى'
+                    : 'High Risk — Ceiling Reached'
                   : projectionAndThresholdAnalysis.riskZone === 'warning'
                   ? isAr
-                    ? '⚠️ خطر متوسط - قربتي للعتبة'
-                    : '⚠️ Warning — Approaching Limit'
+                    ? 'خطر متوسط - قربتي للعتبة'
+                    : 'Warning — Approaching Limit'
                   : projectionAndThresholdAnalysis.riskZone === 'moderate'
                   ? isAr
-                    ? '✅ خطر منخفض - نمو مزيان'
-                    : '✅ Low Risk — Healthy Growth'
+                    ? 'خطر منخفض - نمو مزيان'
+                    : 'Low Risk — Healthy Growth'
                   : isAr
-                  ? '✅ آمن 100% - بعيد عن العتبة'
-                  : '✅ 100% Safe'}
+                  ? 'آمن 100% - بعيد عن العتبة'
+                  : '100% Safe'}
               </div>
             </div>
           </div>
@@ -1483,7 +1484,7 @@ export const CpuTaxView: React.FC = () => {
                   type="button"
                   onClick={() => setFormRetirementEnabled((p) => !p)}
                   className={`w-12 h-6 rounded-full transition-colors relative shrink-0 ${
-                    formRetirementEnabled ? 'bg-violet-600' : 'bg-slate-300 dark:bg-slate-700'
+                    formRetirementEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
                   }`}
                 >
                   <div
@@ -1532,7 +1533,7 @@ export const CpuTaxView: React.FC = () => {
                       ? `التقاعد (${activePreviewCalc.monthlyRetirement.toFixed(2)} × 3 أشهر):`
                       : 'Retire (3 mo):'}
                   </span>
-                  <span className="font-mono font-bold text-violet-300">
+                  <span className="font-mono font-bold text-slate-200">
                     {formRetirementEnabled
                       ? `${activePreviewCalc.quarterlyRetirement.toFixed(2)} ${currencySymbol}`
                       : isAr
@@ -1745,11 +1746,11 @@ export const CpuTaxView: React.FC = () => {
 
                     const barColor =
                       row.statusTone === 'critical'
-                        ? 'bg-gradient-to-r from-rose-500 to-rose-600'
+                        ? 'bg-rose-600'
                         : row.statusTone === 'approaching'
-                        ? 'bg-gradient-to-r from-amber-400 to-amber-500'
+                        ? 'bg-amber-500'
                         : row.statusTone === 'safe'
-                        ? 'bg-gradient-to-r from-emerald-500 to-emerald-600'
+                        ? 'bg-emerald-600'
                         : row.statusTone === 'passed'
                         ? 'bg-emerald-600/75'
                         : 'bg-slate-400 dark:bg-slate-600';
@@ -1819,7 +1820,7 @@ export const CpuTaxView: React.FC = () => {
                               AMO: {row.monthlyAmo.toFixed(0)}/{isAr ? 'ش' : 'mo'}
                             </span>
                             <span className="text-slate-300 dark:text-slate-600">|</span>
-                            <span className="font-bold text-violet-700 dark:text-violet-300">
+                            <span className="font-bold text-slate-700 dark:text-slate-300">
                               {isAr ? 'تقاعد:' : 'Ret:'} {row.monthlyRet.toFixed(2)}/{isAr ? 'ش' : 'mo'}
                             </span>
                             <span className={`font-black ${pctTextTone}`}>
@@ -1947,7 +1948,7 @@ export const CpuTaxView: React.FC = () => {
                           <div className="text-[10px] font-sans text-slate-400">
                             {isAr ? 'تأثير التقاعد (شهر / 3ش)' : 'Ret (Mo / 3Mo)'}
                           </div>
-                          <div className="font-black text-violet-300 mt-0.5">
+                          <div className="font-black text-slate-200 mt-0.5">
                             {inspected.monthlyRet.toFixed(2)} / {inspected.quarterlyRet.toFixed(2)}
                           </div>
                           <div className="text-[10px] text-slate-300">
@@ -2017,7 +2018,7 @@ export const CpuTaxView: React.FC = () => {
               <div className="xl:col-span-5 p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-xs flex flex-col justify-between">
                 <div>
                   <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                    <BarChart3 className="w-4 h-4 text-violet-600" />
+                    <BarChart3 className="w-4 h-4 text-emerald-600" />
                     <span>
                       {isAr
                         ? 'مخطط الشطور الستة وموقع التوقع السنوي'
@@ -2045,10 +2046,10 @@ export const CpuTaxView: React.FC = () => {
                           if (!active || !payload || !payload.length) return null;
                           const row = payload[0].payload;
                           return (
-                            <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 font-mono border border-slate-700">
+                            <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 font-mono border border-slate-700">
                               <div className="font-sans font-bold text-slate-100">{row.fullLabel}</div>
                               <div className="text-amber-400">AMO: {row.amoMonthly} {currencySymbol}/{isAr ? 'ش' : 'mo'}</div>
-                              <div className="text-violet-300">{isAr ? 'التقاعد:' : 'Ret:'} {row.retMonthly} {currencySymbol}/{isAr ? 'ش' : 'mo'}</div>
+                              <div className="text-slate-300">{isAr ? 'التقاعد:' : 'Ret:'} {row.retMonthly} {currencySymbol}/{isAr ? 'ش' : 'mo'}</div>
                               <div className="text-emerald-400 font-black pt-1 border-t border-slate-700">
                                 {isAr ? 'المجموع الشهري:' : 'Total/mo:'} {row.totalMonthlyContrib} {currencySymbol}
                               </div>
@@ -2204,7 +2205,7 @@ export const CpuTaxView: React.FC = () => {
                       <td className="py-2.5 px-3 text-end text-amber-700 dark:text-amber-400 font-bold">
                         {projectionAndThresholdAnalysis.projectedCalc.monthlyAmo.toFixed(0)} {currencySymbol}
                       </td>
-                      <td className="py-2.5 px-3 text-end text-violet-700 dark:text-violet-300 font-bold">
+                      <td className="py-2.5 px-3 text-end text-slate-700 dark:text-slate-300 font-bold">
                         {projectionAndThresholdAnalysis.projectedCalc.monthlyRetirement.toFixed(2)} {currencySymbol}
                       </td>
                       <td className="py-2.5 px-3 text-end font-black text-slate-900 dark:text-white">
@@ -2238,7 +2239,7 @@ export const CpuTaxView: React.FC = () => {
                       <td className="py-2.5 px-3 text-end text-amber-700 dark:text-amber-400 font-black">
                         {projectionAndThresholdAnalysis.nextMonthCalc.monthlyAmo.toFixed(0)} {currencySymbol}
                       </td>
-                      <td className="py-2.5 px-3 text-end text-violet-700 dark:text-violet-300 font-black">
+                      <td className="py-2.5 px-3 text-end text-slate-700 dark:text-slate-300 font-black">
                         {projectionAndThresholdAnalysis.nextMonthCalc.monthlyRetirement.toFixed(2)} {currencySymbol}
                       </td>
                       <td className="py-2.5 px-3 text-end font-black text-sky-700 dark:text-sky-300">
@@ -2356,11 +2357,11 @@ export const CpuTaxView: React.FC = () => {
                     {taxContribDistribution.netProfitVal.toFixed(2)} {currencySymbol}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-2xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200/70 dark:border-violet-900/60">
-                  <div className="text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                <div className="p-2.5 rounded-2xl bg-slate-100/70 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
                     {isAr ? 'الإجمالي الكلي' : 'Grand Total'}
                   </div>
-                  <div className="font-mono font-black text-sm text-violet-700 dark:text-violet-400 mt-0.5 tabular-nums">
+                  <div className="font-mono font-black text-sm text-slate-900 dark:text-white mt-0.5 tabular-nums">
                     {taxContribDistribution.grandTotal.toFixed(2)} {currencySymbol}
                   </div>
                 </div>
@@ -2383,11 +2384,11 @@ export const CpuTaxView: React.FC = () => {
                             if (!active || !payload || !payload.length) return null;
                             const d = payload[0].payload;
                             return (
-                              <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 font-mono border border-slate-700">
+                              <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 font-mono border border-slate-700">
                                 <div className="font-bold text-slate-200 font-sans mb-1">{d.period}</div>
                                 <div className="text-sky-400">{isAr ? 'الضريبة CPU:' : 'Tax:'} {d.tax.toFixed(2)} {currencySymbol}</div>
                                 <div className="text-amber-400">{isAr ? 'اشتراك الصحة AMO:' : 'AMO:'} {d.amo.toFixed(2)} {currencySymbol}</div>
-                                <div className="text-violet-300">{isAr ? 'اشتراك التقاعد:' : 'Retirement:'} {d.retirement.toFixed(2)} {currencySymbol}</div>
+                                <div className="text-slate-300">{isAr ? 'اشتراك التقاعد:' : 'Retirement:'} {d.retirement.toFixed(2)} {currencySymbol}</div>
                                 <div className="pt-1 border-t border-slate-700 text-emerald-400 font-black">
                                   {isAr ? 'المجموع:' : 'Total:'} {d.totalDue.toFixed(2)} {currencySymbol}
                                 </div>
@@ -2434,11 +2435,11 @@ export const CpuTaxView: React.FC = () => {
                             if (!active || !payload || !payload.length) return null;
                             const d = payload[0].payload;
                             return (
-                              <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 font-mono border border-slate-700">
+                              <div className="bg-slate-900 text-white p-3 rounded-xl shadow-sm text-xs space-y-1 font-mono border border-slate-700">
                                 <div className="font-bold text-slate-200 font-sans mb-1">{d.period}</div>
                                 <div className="text-sky-400">{isAr ? 'الضريبة CPU:' : 'Tax:'} {d.tax.toFixed(2)} {currencySymbol}</div>
                                 <div className="text-amber-400">{isAr ? 'اشتراك الصحة AMO:' : 'AMO:'} {d.amo.toFixed(2)} {currencySymbol}</div>
-                                <div className="text-violet-300">{isAr ? 'اشتراك التقاعد:' : 'Retirement:'} {d.retirement.toFixed(2)} {currencySymbol}</div>
+                                <div className="text-slate-300">{isAr ? 'اشتراك التقاعد:' : 'Retirement:'} {d.retirement.toFixed(2)} {currencySymbol}</div>
                                 <div className="pt-1 border-t border-slate-700 text-emerald-400 font-black">
                                   {isAr ? 'المجموع:' : 'Total:'} {d.totalDue.toFixed(2)} {currencySymbol}
                                 </div>
@@ -2479,7 +2480,7 @@ export const CpuTaxView: React.FC = () => {
             <div className="lg:col-span-5 p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-xs flex flex-col justify-between">
               <div>
                 <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <PieChartIcon className="w-4 h-4 text-violet-600" />
+                  <PieChartIcon className="w-4 h-4 text-emerald-600" />
                   <span>
                     {isAr
                       ? 'توزيع الضريبة مقابل الاشتراكات'
@@ -2525,7 +2526,7 @@ export const CpuTaxView: React.FC = () => {
                                 ? ((entry.value / taxContribDistribution.grandTotal) * 100).toFixed(1)
                                 : '0';
                             return (
-                              <div className="bg-slate-900 text-white px-3 py-2 rounded-xl shadow-xl text-xs font-mono border border-slate-700">
+                              <div className="bg-slate-900 text-white px-3 py-2 rounded-xl shadow-sm text-xs font-mono border border-slate-700">
                                 <div className="font-sans font-bold text-slate-200">{entry.name}</div>
                                 <div className="font-black text-emerald-400 mt-0.5">
                                   {Number(entry.value).toFixed(2)} {currencySymbol} ({pct}%)
@@ -2570,8 +2571,8 @@ export const CpuTaxView: React.FC = () => {
                     id: 'ret',
                     label: isAr ? 'اشتراك التقاعد (CNSS)' : 'CNSS Retirement',
                     val: taxContribDistribution.totalRet,
-                    barClass: 'bg-violet-600',
-                    dotClass: 'bg-violet-600'
+                    barClass: 'bg-slate-600',
+                    dotClass: 'bg-slate-600'
                   },
                   {
                     id: 'net_profit',
@@ -2748,7 +2749,7 @@ export const CpuTaxView: React.FC = () => {
                   <div className="text-[10px] font-bold text-slate-500">
                     {isAr ? '(-) CPU + CNSS' : '(-) CPU + CNSS'}
                   </div>
-                  <div className="font-mono font-black text-indigo-700 dark:text-indigo-400 mt-0.5 tabular-nums">
+                  <div className="font-mono font-black text-slate-900 dark:text-white mt-0.5 tabular-nums">
                     -{pocketProfitSummary.totalCpuObligations.toFixed(2)}
                   </div>
                 </div>
@@ -2885,13 +2886,13 @@ export const CpuTaxView: React.FC = () => {
                             onClick={() => toggleCpuQuarterRetirement(r.id, !r.retirementEnabled)}
                             className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition-colors ${
                               r.retirementEnabled
-                                ? 'bg-violet-50 dark:bg-violet-950/50 border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
                                 : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
                             }`}
                           >
                             {r.retirementEnabled ? (
                               <span className="font-mono tabular-nums">
-                                {r.quarterlyRetirement.toFixed(2)} {currencySymbol} ✓
+                                {r.quarterlyRetirement.toFixed(2)} {currencySymbol}
                               </span>
                             ) : (
                               <span>{isAr ? 'متوقف (تشغيل)' : 'OFF (Enable)'}</span>
@@ -2922,7 +2923,7 @@ export const CpuTaxView: React.FC = () => {
                               onClick={() => markCpuQuarterPaid(r.id, true)}
                               className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black shadow-2xs transition-colors"
                             >
-                              {isAr ? '✓ لقد دفعت' : '✓ I Paid'}
+                              {isAr ? 'لقد دفعت' : 'I Paid'}
                             </button>
                           )}
                         </td>
@@ -3087,13 +3088,13 @@ export const CpuTaxView: React.FC = () => {
               </div>
 
               {/* Simulator Retirement Toggle + Savings Difference */}
-              <div className="p-3.5 rounded-2xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800 space-y-2">
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-xs font-black text-violet-900 dark:text-violet-200">
+                    <div className="text-xs font-black text-slate-900 dark:text-white">
                       {isAr ? 'محاكاة مع بريم التقاعد (اختياري)' : 'Simulate with CNSS Retirement'}
                     </div>
-                    <div className="text-[11px] text-violet-700 dark:text-violet-300">
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
                       {isAr ? `معامل × ${cpuSettings.retirementCoeff} من AMO` : `Coeff × ${cpuSettings.retirementCoeff}`}
                     </div>
                   </div>
@@ -3101,13 +3102,13 @@ export const CpuTaxView: React.FC = () => {
                     type="button"
                     onClick={() => setSimRetirementOn((v) => !v)}
                     className={`px-3 py-1 rounded-xl text-xs font-black ${
-                      simRetirementOn ? 'bg-violet-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                      simRetirementOn ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                     }`}
                   >
                     {simRetirementOn ? (isAr ? 'مفعّل' : 'ON') : isAr ? 'متوقف' : 'OFF'}
                   </button>
                 </div>
-                <div className="text-[11px] text-violet-800 dark:text-violet-300 font-mono flex items-center justify-between pt-1 border-t border-violet-200/70 dark:border-violet-800/60">
+                <div className="text-[11px] text-slate-700 dark:text-slate-300 font-mono flex items-center justify-between pt-1 border-t border-slate-200 dark:border-slate-700">
                   <span>{isAr ? 'الفرق عند إيقاف التقاعد:' : 'Retirement part:'}</span>
                   <span className="font-bold">
                     {simCalcWithRet.quarterlyRetirement.toFixed(2)} {currencySymbol}/{isAr ? 'تريمستر' : 'Q'}
@@ -3190,8 +3191,8 @@ export const CpuTaxView: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-violet-200 dark:border-violet-900/60">
-                  <div className="text-xs font-bold text-violet-700 dark:text-violet-300">
+                <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
                     {isAr ? 'بريم التقاعد المتوقع (AMO × ' + cpuSettings.retirementCoeff + ')' : 'Expected Retirement'}
                   </div>
                   <div className="text-2xl font-black text-slate-900 dark:text-white font-mono tabular-nums mt-1">
@@ -3264,7 +3265,7 @@ export const CpuTaxView: React.FC = () => {
                         <td className="py-2 px-3 text-end">{effectiveSimQuarterlyTurnover.toLocaleString('en-US')}</td>
                         <td className="py-2 px-3 text-end text-blue-600">{simCalcWithRet.quarterlyTax.toFixed(0)}</td>
                         <td className="py-2 px-3 text-end text-amber-600">{simCalcWithRet.quarterlyAmo.toFixed(0)}</td>
-                        <td className="py-2 px-3 text-end text-violet-600">{simCalcWithRet.quarterlyRetirement.toFixed(0)}</td>
+                        <td className="py-2 px-3 text-end text-slate-700 dark:text-slate-300">{simCalcWithRet.quarterlyRetirement.toFixed(0)}</td>
                         <td className="py-2 px-3 text-end text-emerald-700 dark:text-emerald-400">{simCalcWithRet.totalQuarterlyDue.toFixed(2)}</td>
                       </tr>
                       <tr>
@@ -3589,15 +3590,15 @@ export const CpuTaxView: React.FC = () => {
                           : 'Enter daily sales to calculate expense ratios vs 4% CA target'
                         : pTotalCa >= 4
                         ? isAr
-                          ? `⛔ Total فات 4% من CA (${pTotalCa.toFixed(2)}%) - رد البال`
-                          : `⛔ Total exceeded 4% of CA (${pTotalCa.toFixed(2)}%)`
+                          ? `Total فات 4% من CA (${pTotalCa.toFixed(2)}%) - رد البال`
+                          : `Total exceeded 4% of CA (${pTotalCa.toFixed(2)}%)`
                         : v9PctLimit >= 100
                         ? isAr
-                          ? `⚠️ Total تحت 4% (${pTotalCa.toFixed(2)}%) ولكن رقم الأعمال السنوي تجاوز العتبة القصوى للشطر 5!`
-                          : `⚠️ Under 4% CA (${pTotalCa.toFixed(2)}%) but Annual CA exceeded max ceiling`
+                          ? `Total تحت 4% (${pTotalCa.toFixed(2)}%) ولكن رقم الأعمال السنوي تجاوز العتبة القصوى للشطر 5!`
+                          : `Under 4% CA (${pTotalCa.toFixed(2)}%) but Annual CA exceeded max ceiling`
                         : isAr
-                        ? `✅ Total ${pTotalCa.toFixed(2)}% من CA - باقي تحت 4%، مزيان`
-                        : `✅ Total ${pTotalCa.toFixed(2)}% of CA — Safely under 4% target`}
+                        ? `Total ${pTotalCa.toFixed(2)}% من CA - باقي تحت 4%، مزيان`
+                        : `Total ${pTotalCa.toFixed(2)}% of CA — Safely under 4% target`}
                     </div>
                   </div>
 
@@ -3630,7 +3631,7 @@ export const CpuTaxView: React.FC = () => {
                           <td className="py-2.5 px-3 text-end">{pAmoProf.toFixed(2)}%</td>
                         </tr>
                         <tr>
-                          <td className="py-2.5 px-3 font-sans font-bold text-violet-700 dark:text-violet-300">
+                          <td className="py-2.5 px-3 font-sans font-bold text-slate-700 dark:text-slate-300">
                             {isAr ? 'تقاعد CNSS' : 'Retirement'}
                           </td>
                           <td className="py-2.5 px-3 text-end font-bold">{v9RetMonthly.toFixed(0)} {currencySymbol}</td>
@@ -3743,7 +3744,7 @@ export const CpuTaxView: React.FC = () => {
                             <td className="py-2.5 px-3 text-amber-700 dark:text-amber-400">
                               {r.amoP.toFixed(2)}%
                             </td>
-                            <td className="py-2.5 px-3 text-violet-700 dark:text-violet-300">
+                            <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">
                               {r.retP.toFixed(2)}%
                             </td>
                             <td
@@ -3780,8 +3781,8 @@ export const CpuTaxView: React.FC = () => {
       {subTab === 'retirement' && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="p-6 rounded-3xl bg-violet-600 text-white space-y-2 shadow-sm">
-              <div className="text-xs font-bold text-violet-100 flex items-center gap-2">
+            <div className="p-6 rounded-3xl bg-emerald-700 text-white space-y-2 shadow-sm">
+              <div className="text-xs font-bold text-emerald-100 flex items-center gap-2">
                 <Award className="w-4 h-4" />
                 <span>{isAr ? 'إجمالي أيام التقاعد المجمعة (CNSS)' : 'Total Accumulated CNSS Days'}</span>
               </div>
@@ -3789,7 +3790,7 @@ export const CpuTaxView: React.FC = () => {
                 {retirementProgress.totalAccumulatedDays.toLocaleString('en-US')}{' '}
                 <span className="text-base font-bold">{isAr ? 'يوم' : 'days'}</span>
               </div>
-              <div className="text-xs text-violet-100 font-mono">
+              <div className="text-xs text-emerald-100 font-mono">
                 {isAr
                   ? `السابقة: ${retirementProgress.priorDays} يوم + من التطبيق: ${retirementProgress.earnedFromAppDays} يوم (${retirementProgress.paidQuartersWithRetirement} تريمستر مدفوع)`
                   : `Prior: ${retirementProgress.priorDays}d + App: ${retirementProgress.earnedFromAppDays}d (${retirementProgress.paidQuartersWithRetirement} paid Q)`}
@@ -3868,24 +3869,24 @@ export const CpuTaxView: React.FC = () => {
             </div>
 
             {/* Milestone 2: 3240 Days */}
-            <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/60 space-y-4 shadow-xs">
+            <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-xs">
               <div className="flex items-center justify-between">
                 <div>
-                  <span className="px-2.5 py-0.5 rounded-lg bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 text-[11px] font-black">
+                  <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-black">
                     {isAr ? 'العتبة الثانية (المعاش الكامل)' : 'Threshold 2 (Full Pension)'}
                   </span>
                   <h4 className="text-lg font-black text-slate-900 dark:text-white mt-2">
                     {isAr ? 'هدف 3,240 يوم' : '3,240 Days Target'}
                   </h4>
                 </div>
-                <div className="text-2xl font-black font-mono text-indigo-600 dark:text-indigo-400 tabular-nums">
+                <div className="text-2xl font-black font-mono text-slate-800 dark:text-slate-200 tabular-nums">
                   {retirementProgress.pct3240}%
                 </div>
               </div>
 
               <div className="w-full h-4 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                 <div
-                  className="h-full bg-indigo-600 rounded-full transition-all duration-300"
+                  className="h-full bg-emerald-600 rounded-full transition-all duration-300"
                   style={{ width: `${retirementProgress.pct3240}%` }}
                 />
               </div>
@@ -3899,7 +3900,7 @@ export const CpuTaxView: React.FC = () => {
                 </div>
                 <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60">
                   <div className="text-slate-500">{isAr ? 'ما يعادل بالتريمسترات:' : 'Quarters Left:'}</div>
-                  <div className="text-lg font-black font-mono text-indigo-700 dark:text-indigo-400 mt-0.5 tabular-nums">
+                  <div className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
                     {retirementProgress.quartersLeftTo3240} {isAr ? 'تريمستر' : 'quarters'}
                   </div>
                 </div>
@@ -3953,7 +3954,7 @@ export const CpuTaxView: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-                        <ShieldCheck className="w-5 h-5 text-violet-600" />
+                        <ShieldCheck className="w-5 h-5 text-emerald-600" />
                         <span>
                           {isAr
                             ? 'لوحة الشطور الضريبية التفاعلية وبريمات AMO والتقاعد CNSS'
@@ -3973,7 +3974,7 @@ export const CpuTaxView: React.FC = () => {
                         onClick={handleGlobalRetirementToggle}
                         className={`px-3 py-1.5 rounded-xl text-xs font-black border flex items-center gap-1.5 transition-colors ${
                           cpuSettings.retirementEnabled
-                            ? 'bg-violet-50 dark:bg-violet-950/60 border-violet-300 dark:border-violet-800 text-violet-800 dark:text-violet-300'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
                             : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
                         }`}
                       >
@@ -4065,11 +4066,11 @@ export const CpuTaxView: React.FC = () => {
 
                       const barColor =
                         row.statusTone === 'critical'
-                          ? 'bg-gradient-to-r from-rose-500 to-rose-600'
+                          ? 'bg-rose-600'
                           : row.statusTone === 'approaching'
-                          ? 'bg-gradient-to-r from-amber-400 to-amber-500'
+                          ? 'bg-amber-500'
                           : row.statusTone === 'safe'
-                          ? 'bg-gradient-to-r from-emerald-500 to-emerald-600'
+                          ? 'bg-emerald-600'
                           : row.statusTone === 'passed'
                           ? 'bg-emerald-600/75'
                           : 'bg-slate-400 dark:bg-slate-600';
@@ -4099,7 +4100,7 @@ export const CpuTaxView: React.FC = () => {
                           }}
                           className={`cursor-pointer p-4 rounded-2xl border transition-all space-y-3 ${
                             isCurrent
-                              ? 'bg-violet-50/75 dark:bg-violet-950/25 border-violet-400 dark:border-violet-700 ring-2 ring-violet-200 dark:ring-violet-900/60 shadow-xs'
+                              ? 'bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-400 dark:border-emerald-700 ring-2 ring-emerald-200 dark:ring-emerald-900/60 shadow-xs'
                               : isInspected
                               ? 'bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-400 dark:border-emerald-700 ring-1 ring-emerald-200 dark:ring-emerald-900'
                               : row.isProjectedBracket
@@ -4115,7 +4116,7 @@ export const CpuTaxView: React.FC = () => {
                                   {b.label.split('(')[0].trim()}
                                 </span>
                                 {isCurrent && (
-                                  <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white text-[10px] font-black">
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-black">
                                     {isAr ? 'شريحتك الحالية' : 'Current'}
                                   </span>
                                 )}
@@ -4198,8 +4199,8 @@ export const CpuTaxView: React.FC = () => {
                                 {row.maxCa !== null
                                   ? row.isPassed
                                     ? isAr
-                                      ? '✓ تم تجاوز سقف هذا الشطر (100%)'
-                                      : '✓ Bracket Passed (100%)'
+                                      ? 'تم تجاوز سقف هذا الشطر (100%)'
+                                      : 'Bracket Passed (100%)'
                                     : isAr
                                     ? `المسافة المتبقية: ${row.remainingCaToCeiling.toLocaleString('en-US')} ${currencySymbol} رقم أعمال (${row.remainingCpuToCeiling.toFixed(0)} ${currencySymbol} CPU)`
                                     : `Remaining: ${row.remainingCaToCeiling.toLocaleString('en-US')} CA (${row.remainingCpuToCeiling.toFixed(0)} CPU)`
@@ -4238,7 +4239,7 @@ export const CpuTaxView: React.FC = () => {
                               <div
                                 className={`font-black mt-0.5 ${
                                   cpuSettings.retirementEnabled
-                                    ? 'text-violet-700 dark:text-violet-300'
+                                    ? 'text-slate-800 dark:text-slate-200'
                                     : 'text-slate-400 line-through'
                                 }`}
                               >
@@ -4256,7 +4257,7 @@ export const CpuTaxView: React.FC = () => {
                               <div
                                 className={`font-black mt-0.5 ${
                                   cpuSettings.retirementEnabled
-                                    ? 'text-indigo-700 dark:text-indigo-300'
+                                    ? 'text-slate-800 dark:text-slate-200'
                                     : 'text-slate-400'
                                 }`}
                               >
@@ -4272,7 +4273,7 @@ export const CpuTaxView: React.FC = () => {
                                     ? 'text-rose-600 dark:text-rose-400'
                                     : row.deltaQuarterlyContrib < 0
                                     ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-violet-600 dark:text-violet-400'
+                                    : 'text-slate-500 dark:text-slate-400'
                                 }`}
                               >
                                 {row.deltaQuarterlyContrib === 0
@@ -4309,7 +4310,7 @@ export const CpuTaxView: React.FC = () => {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="px-3 py-1.5 rounded-xl bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800 font-black text-violet-800 dark:text-violet-300 font-mono">
+                      <span className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-black text-slate-800 dark:text-slate-200 font-mono">
                         {isAr
                           ? `مجموع التقاعد المدفوع: ${totalPaidRetirementAmount.toFixed(2)} ${currencySymbol}`
                           : `Paid Retirement: ${totalPaidRetirementAmount.toFixed(2)} ${currencySymbol}`}
@@ -4362,21 +4363,21 @@ export const CpuTaxView: React.FC = () => {
                           <td className="py-3 px-3 font-mono font-black text-slate-700 dark:text-slate-300 tabular-nums">
                             {retirementProgress.priorDays} {isAr ? 'يوم' : 'd'}
                           </td>
-                          <td className="py-3 px-3 font-mono font-black text-violet-700 dark:text-violet-300 tabular-nums">
+                          <td className="py-3 px-3 font-mono font-black text-slate-900 dark:text-white tabular-nums">
                             {retirementProgress.priorDays.toLocaleString('en-US')} {isAr ? 'يوم' : 'd'}
                           </td>
                           <td className="py-3 px-3 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
                             {Math.max(0, 1320 - retirementProgress.priorDays) === 0
                               ? isAr
-                                ? 'مكتمل ✓'
-                                : 'Reached ✓'
+                                ? 'مكتمل'
+                                : 'Reached'
                               : `${Math.max(0, 1320 - retirementProgress.priorDays)} ${isAr ? 'يوم' : 'd'}`}
                           </td>
                           <td className="py-3 px-3 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
                             {Math.max(0, 3240 - retirementProgress.priorDays) === 0
                               ? isAr
-                                ? 'مكتمل ✓'
-                                : 'Reached ✓'
+                                ? 'مكتمل'
+                                : 'Reached'
                               : `${Math.max(0, 3240 - retirementProgress.priorDays)} ${isAr ? 'يوم' : 'd'}`}
                           </td>
                           <td className="py-3 px-3 text-end text-[11px] text-slate-400">
@@ -4419,7 +4420,7 @@ export const CpuTaxView: React.FC = () => {
                                 <span
                                   className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
                                     r.retirementEnabled
-                                      ? 'bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300'
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                                       : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
                                   }`}
                                 >
@@ -4435,7 +4436,7 @@ export const CpuTaxView: React.FC = () => {
                             </td>
                             <td className="py-3 px-3 font-mono font-bold tabular-nums">
                               {r.retirementEnabled ? (
-                                <span className="text-violet-700 dark:text-violet-300">
+                                <span className="text-slate-800 dark:text-slate-200">
                                   {r.quarterlyRetirement.toFixed(2)} {currencySymbol}
                                 </span>
                               ) : (
@@ -4457,7 +4458,7 @@ export const CpuTaxView: React.FC = () => {
                             <td className="py-3 px-3 font-mono tabular-nums">
                               {rem1320 === 0 ? (
                                 <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
-                                  {isAr ? 'تم بلوغ العتبة ✓' : 'Reached ✓'}
+                                  {isAr ? 'تم بلوغ العتبة' : 'Reached'}
                                 </span>
                               ) : (
                                 <span className="text-slate-700 dark:text-slate-300 font-bold">
@@ -4467,8 +4468,8 @@ export const CpuTaxView: React.FC = () => {
                             </td>
                             <td className="py-3 px-3 font-mono tabular-nums">
                               {rem3240 === 0 ? (
-                                <span className="px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-[10px] font-black">
-                                  {isAr ? 'المعاش الكامل ✓' : 'Full ✓'}
+                                <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                                  {isAr ? 'المعاش الكامل' : 'Full'}
                                 </span>
                               ) : (
                                 <span className="text-slate-700 dark:text-slate-300 font-bold">
@@ -4486,8 +4487,8 @@ export const CpuTaxView: React.FC = () => {
                                     showToast(
                                       isAr
                                         ? r.retirementEnabled
-                                          ? `✅ تم تأكيد دفع ${r.year}-${r.quarter} وإضافة +90 يوم لرصيد التقاعد`
-                                          : `✅ تم تأكيد دفع ${r.year}-${r.quarter}`
+                                          ? `تم تأكيد دفع ${r.year}-${r.quarter} وإضافة +90 يوم لرصيد التقاعد`
+                                          : `تم تأكيد دفع ${r.year}-${r.quarter}`
                                         : `Marked ${r.year}-${r.quarter} as paid`
                                     );
                                   }}
@@ -4506,7 +4507,7 @@ export const CpuTaxView: React.FC = () => {
                                 </button>
                               ) : (
                                 <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                                  ✓ {isAr ? 'محتسب' : 'Credited'}
+                                  {isAr ? 'محتسب' : 'Credited'}
                                 </span>
                               )}
                             </td>
@@ -4545,11 +4546,11 @@ export const CpuTaxView: React.FC = () => {
                   const est3240 = estimateTarget(retirementProgress.remainingTo3240);
 
                   return (
-                    <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-violet-200 dark:border-violet-900/60 space-y-4 shadow-xs">
+                    <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-xs">
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
                           <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-                            <Calendar className="w-5 h-5 text-violet-600" />
+                            <Calendar className="w-5 h-5 text-emerald-600" />
                             <span>
                               {isAr
                                 ? 'محاكي تاريخ التقاعد المتوقع وتكلفة المسار (CNSS)'
@@ -4576,7 +4577,7 @@ export const CpuTaxView: React.FC = () => {
                                   onClick={() => setEstQuartersPerYear(q)}
                                   className={`px-2.5 py-1 rounded-lg transition-colors ${
                                     quartersPerYear === q
-                                      ? 'bg-violet-600 text-white'
+                                      ? 'bg-emerald-600 text-white'
                                       : 'text-slate-600 dark:text-slate-400'
                                   }`}
                                 >
@@ -4613,7 +4614,7 @@ export const CpuTaxView: React.FC = () => {
                           </div>
                           {est1320.qNeeded === 0 ? (
                             <div className="text-sm font-black text-emerald-700 dark:text-emerald-300">
-                              {isAr ? '✅ مبروك! تم استيفاء شرط 1,320 يوم بالفعل' : '✅ Already reached 1,320 days!'}
+                              {isAr ? 'مبروك! تم استيفاء شرط 1,320 يوم بالفعل' : 'Already reached 1,320 days!'}
                             </div>
                           ) : (
                             <div className="grid grid-cols-2 gap-3 text-xs pt-1">
@@ -4639,18 +4640,18 @@ export const CpuTaxView: React.FC = () => {
                           )}
                         </div>
 
-                        <div className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-800/70 space-y-2">
+                        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-black text-indigo-800 dark:text-indigo-300">
+                            <span className="text-xs font-black text-slate-800 dark:text-slate-200">
                               {isAr ? 'تقدير بلوغ 3,240 يوم (المعاش الكامل)' : '3,240 Days Target Estimate'}
                             </span>
-                            <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-black font-mono">
+                            <span className="px-2 py-0.5 rounded-md bg-slate-800 dark:bg-slate-700 text-white text-[10px] font-black font-mono">
                               {est3240.qNeeded} {isAr ? 'تريمستر متبقي' : 'Q left'}
                             </span>
                           </div>
                           {est3240.qNeeded === 0 ? (
-                            <div className="text-sm font-black text-indigo-700 dark:text-indigo-300">
-                              {isAr ? '✅ مبروك! تم استيفاء شرط المعاش الكامل 3,240 يوم' : '✅ Already reached 3,240 days!'}
+                            <div className="text-sm font-black text-emerald-700 dark:text-emerald-300">
+                              {isAr ? 'مبروك! تم استيفاء شرط المعاش الكامل 3,240 يوم' : 'Already reached 3,240 days!'}
                             </div>
                           ) : (
                             <div className="grid grid-cols-2 gap-3 text-xs pt-1">
@@ -4665,7 +4666,7 @@ export const CpuTaxView: React.FC = () => {
                               </div>
                               <div>
                                 <div className="text-slate-500">{isAr ? 'التكلفة المتبقية للتقاعد:' : 'Est. Remaining Cost:'}</div>
-                                <div className="text-base font-black font-mono text-indigo-700 dark:text-indigo-400 mt-0.5 tabular-nums">
+                                <div className="text-base font-black font-mono text-slate-900 dark:text-white mt-0.5 tabular-nums">
                                   {est3240.remainingBudget.toLocaleString('en-US', { minimumFractionDigits: 2 })} {currencySymbol}
                                 </div>
                                 <div className="text-[11px] text-slate-500 font-mono">
@@ -4887,7 +4888,7 @@ export const CpuTaxView: React.FC = () => {
                             className="w-24 mx-auto block px-2 py-1.5 text-xs font-mono font-black text-center bg-amber-50/70 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-lg"
                           />
                         </td>
-                        <td className="py-2 px-3 text-center font-mono font-bold text-violet-700 dark:text-violet-300 tabular-nums">
+                        <td className="py-2 px-3 text-center font-mono font-bold text-slate-700 dark:text-slate-300 tabular-nums">
                           {retPreview} {currencySymbol}
                         </td>
                         <td className="py-2 px-3 text-center">

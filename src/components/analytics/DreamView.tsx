@@ -651,12 +651,12 @@ export const DreamView: React.FC = () => {
             <div className="text-[11px] text-amber-300 font-bold">شحال خاصك تبيع كل نهار (رقم المعاملات)</div>
             <div className="text-xl font-black font-mono tabular-nums text-white mt-1">
               {profitAnalytics.remainingMonthlyProfit <= 0
-                ? 'وصلتي للهدف! 🎉'
+                ? 'وصلتي للهدف!'
                 : `${profitAnalytics.requiredDailySalesTurnover.toLocaleString('en-US')} ${currencySymbol} / نهار`}
             </div>
             <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
               على أساس هامش ربح {profitAnalytics.effectiveMarginPct}% · بعتي اليوم {profitAnalytics.todaySales.toFixed(0)} {currencySymbol}
-              {todaySalesReachedTarget ? ' (تجاوزتي هدف اليوم ✓)' : ''}
+              {todaySalesReachedTarget ? ' (تجاوزتي هدف اليوم)' : ''}
             </div>
           </div>
 
@@ -794,7 +794,7 @@ export const DreamView: React.FC = () => {
         <div className="p-4 rounded-2xl bg-slate-950 border border-emerald-500/35 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-black text-emerald-400">
-              🧮 حاسبة الربح السريعة للحانوت: الربح = ثمن البيع (Vente) − ثمن الشراء (Achat)
+              حاسبة الربح السريعة للحانوت: الربح = ثمن البيع (Vente) − ثمن الشراء (Achat)
             </div>
             {calcSavedNotice && (
               <span className="px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 text-[11px] font-bold">
@@ -876,7 +876,7 @@ export const DreamView: React.FC = () => {
                       costPrice: calcNumAchat,
                       price: calcNumVente
                     });
-                    setCalcSavedNotice('✓ تحفظ الثمن فالمحال!');
+                    setCalcSavedNotice('تم حفظ الثمن في المحل');
                     setTimeout(() => setCalcSavedNotice(null), 2500);
                   }}
                   className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10px] font-black shrink-0"
@@ -1228,7 +1228,7 @@ export const DreamView: React.FC = () => {
         </div>
       </section>
 
-      {/* Big Bottom Action Button: "بدل الحلم ديالي ✏️" */}
+      {/* Big Bottom Action Button: "بدل الحلم ديالي" */}
       <div className="pt-2 pb-4">
         <button
           type="button"
@@ -1239,22 +1239,22 @@ export const DreamView: React.FC = () => {
             setDraftMonthlyTarget(String(monthlyTarget));
             setIsEditingDream(true);
           }}
-          className="w-full py-4 px-6 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-base sm:text-lg font-black flex items-center justify-center gap-2 transition-colors shadow-lg"
+          className="w-full py-4 px-6 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-base sm:text-lg font-black flex items-center justify-center gap-2 transition-colors shadow-sm"
         >
           <Pencil className="w-5 h-5" />
-          <span>بدل الحلم والهدف الشهري ✏️</span>
+          <span>بدل الحلم والهدف الشهري</span>
         </button>
       </div>
 
       {/* Dream Goal & Monthly Target Editor Modal */}
       {isEditingDream && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-xs p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
           <form
             onSubmit={saveDreamConfig}
             className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-5 space-y-4 text-white"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-black text-amber-400">تعديل الحلم والهدف الشهري ✏️</h2>
+              <h2 className="text-lg font-black text-amber-400">تعديل الحلم والهدف الشهري</h2>
               <button
                 type="button"
                 onClick={() => setIsEditingDream(false)}

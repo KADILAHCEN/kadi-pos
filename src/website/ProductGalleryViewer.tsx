@@ -104,7 +104,7 @@ export const ProductGalleryViewer: React.FC<ProductGalleryViewerProps> = ({
               type="button"
               onClick={isAr ? goNext : goPrev}
               aria-label={isAr ? 'الصورة التالية' : 'Previous photo'}
-              className="absolute start-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/55 hover:bg-black/75 text-white flex items-center justify-center shadow-md backdrop-blur-xs transition-colors cursor-pointer z-10"
+              className="absolute start-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center shadow-md transition-colors cursor-pointer z-10"
             >
               {isAr ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
             </button>
@@ -113,12 +113,12 @@ export const ProductGalleryViewer: React.FC<ProductGalleryViewerProps> = ({
               type="button"
               onClick={isAr ? goPrev : goNext}
               aria-label={isAr ? 'الصورة السابقة' : 'Next photo'}
-              className="absolute end-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/55 hover:bg-black/75 text-white flex items-center justify-center shadow-md backdrop-blur-xs transition-colors cursor-pointer z-10"
+              className="absolute end-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center shadow-md transition-colors cursor-pointer z-10"
             >
               {isAr ? <ChevronLeft className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
             </button>
 
-            <div className="absolute bottom-2.5 start-2.5 px-2.5 py-1 rounded-lg bg-black/65 text-white text-[11px] font-bold backdrop-blur-xs flex items-center gap-1.5 z-10">
+            <div className="absolute bottom-2.5 start-2.5 px-2.5 py-1 rounded-lg bg-black/70 text-white text-[11px] font-bold flex items-center gap-1.5 z-10">
               <span className="font-mono tabular-nums">
                 {safeIndex + 1}/{slides.length}
               </span>

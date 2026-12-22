@@ -160,12 +160,12 @@ export const DailyShopNotebookModal: React.FC = () => {
     const active = items.filter((it) => !it.done);
     const lines = [
       isAr
-        ? `*📝 مفكرة المحل اليومية - ${settings.storeName || 'Kadi POS'}*`
-        : `*📝 Daily Shop Notes - ${settings.storeName || 'Kadi POS'}*`
+        ? `*مفكرة المحل اليومية - ${settings.storeName || 'Kadi POS'}*`
+        : `*Daily Shop Notes - ${settings.storeName || 'Kadi POS'}*`
     ];
     active.forEach((it, idx) => {
       const cat = isAr ? categoryMeta[it.category].labelAr : categoryMeta[it.category].labelEn;
-      lines.push(`${idx + 1}. [${cat}] ${it.pinned ? '📌 ' : ''}${it.text}`);
+      lines.push(`${idx + 1}. [${cat}] ${it.pinned ? '[*] ' : ''}${it.text}`);
     });
     return lines.join('\n');
   }, [items, isAr, settings.storeName]);
@@ -184,8 +184,8 @@ export const DailyShopNotebookModal: React.FC = () => {
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150 overflow-y-auto">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-3.5 my-auto">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 animate-in fade-in duration-150 overflow-y-auto">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-4 sm:p-5 shadow-lg border border-slate-200 dark:border-slate-800 space-y-3.5 my-auto">
         {/* Header */}
         <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2">

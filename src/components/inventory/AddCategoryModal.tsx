@@ -200,7 +200,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
       });
 
       if (settings.enableSoundEffects) playSound('success');
-      setImageToast(isAr ? '✅ تم حفظ تعديلات الصنف بنجاح!' : 'Category updated successfully!');
+      setImageToast(isAr ? 'تم حفظ تعديلات الصنف بنجاح!' : 'Category updated successfully!');
       setTimeout(() => {
         setImageToast(null);
         if (initialCategoryId) {
@@ -259,7 +259,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75">
-      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -461,7 +461,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                   <span>{isAr ? 'تعديل أو إضافة صورة الصنف من الكاميرا أو الهاتف:' : 'Add/Update Photo from Camera or Phone:'}</span>
                 </label>
                 {isProcessingImage && (
-                  <span className="text-[10px] text-emerald-600 font-bold animate-pulse">
+                  <span className="text-[10px] text-emerald-600 font-bold">
                     {isAr ? 'جاري تحسين وضغط الصورة...' : 'Processing photo...'}
                   </span>
                 )}

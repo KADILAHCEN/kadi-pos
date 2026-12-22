@@ -141,7 +141,7 @@ export function detectCentimeChoices(
     const inDh = Number((cost / 100).toFixed(2));
     return {
       prompt: 'واش قصدتي السنتيم ولا الدرهم؟',
-      option1Label: `${inDh} د.م (${Math.round(cost)} سنتيم) ✅`,
+      option1Label: `${inDh} د.م (${Math.round(cost)} سنتيم)`,
       option1Patch: { costPrice: inDh },
       option2Label: `${cost} د.م`,
       option2Patch: { costPrice: cost }
@@ -165,7 +165,7 @@ export function detectCentimeChoices(
     const times100 = Math.round(sell * 100);
     return {
       prompt: 'واش قصدتي ثمن البيع بالدرهم؟',
-      option1Label: `${times100} د.م (${times100 * 20} ريال) ✅`,
+      option1Label: `${times100} د.م (${times100 * 20} ريال)`,
       option1Patch: { price: times100 },
       option2Label: `${sell.toFixed(2)} د.م (${times100} سنتيم)`,
       option2Patch: { price: Number(sell.toFixed(2)) }
@@ -293,7 +293,7 @@ export function recordPriceAlert(
     dispatchPriceAlertsChanged();
 
     const lossDiff = Math.max(0, entry.costPrice - entry.sellPrice).toFixed(2);
-    const notifTitle = '⚠️ تنبيه الأثمنة - Kadi POS';
+    const notifTitle = 'تنبيه الأثمنة - Kadi POS';
     const notifBody =
       entry.type === 'loss'
         ? `${entry.productName}: راك كتبيع بالخسارة (-${lossDiff} د.م) | الشراء ${entry.costPrice} / البيع ${entry.sellPrice}`

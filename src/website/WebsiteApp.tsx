@@ -751,7 +751,7 @@ export const WebsiteApp: React.FC = () => {
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAF8] dark:bg-slate-950 text-stone-900 dark:text-slate-100 font-sans">
       {/* Top Bar strictly following 3-zone contract */}
-      <header className="sticky top-0 z-40 bg-[#FAFAF8]/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-stone-200 dark:border-slate-800">
+      <header className="sticky top-0 z-40 bg-[#FAFAF8] dark:bg-slate-950 border-b border-stone-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Store Wordmark + Avatar */}
           <a
@@ -802,7 +802,7 @@ export const WebsiteApp: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsAiAssistantOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold transition-colors shadow-2xs whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs sm:text-sm font-bold transition-colors shadow-2xs whitespace-nowrap"
               title="المساعد الذكي (قراءة أرقام المتجر من Supabase و Gemini)"
             >
               <Bot className="w-4 h-4 shrink-0" />
@@ -834,7 +834,7 @@ export const WebsiteApp: React.FC = () => {
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent flex items-end justify-between gap-4 p-4 sm:p-6">
+              <div className="absolute inset-0 bg-black/45 flex items-end justify-between gap-4 p-4 sm:p-6">
                 <div className="text-white min-w-0">
                   <p className="text-xs text-stone-200 mb-0.5 truncate">
                     {storeAddress || 'عرض مباشر من قاعدة بيانات Supabase'}
@@ -843,7 +843,7 @@ export const WebsiteApp: React.FC = () => {
                     {storeName}
                   </p>
                 </div>
-                <div className="text-white/95 text-xs sm:text-sm font-bold bg-black/45 backdrop-blur-xs px-3 py-1.5 rounded-xl border border-white/15 shrink-0">
+                <div className="text-white/95 text-xs sm:text-sm font-bold bg-black/60 px-3 py-1.5 rounded-xl border border-white/15 shrink-0">
                   {storeStats.totalProducts > 0
                     ? `${storeStats.totalProducts} منتج معروض الآن`
                     : 'منتجات محدثة مباشرة'}
@@ -1165,7 +1165,7 @@ export const WebsiteApp: React.FC = () => {
                   key={idx}
                   className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
                 >
-                  <div className="aspect-[4/3] bg-stone-200 dark:bg-slate-800 animate-pulse" />
+                  <div className="aspect-[4/3] bg-stone-200 dark:bg-slate-800" />
                   <div className="p-5 space-y-3">
                     <div className="h-3 w-20 bg-stone-200 dark:bg-slate-800 rounded" />
                     <div className="h-5 w-44 bg-stone-200 dark:bg-slate-800 rounded" />
@@ -1250,7 +1250,7 @@ export const WebsiteApp: React.FC = () => {
                         className="transition-transform duration-300 group-hover:scale-[1.02]"
                       />
                       {slides.length > 1 && (
-                        <span className="absolute bottom-2 end-2 px-2 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-bold flex items-center gap-1 backdrop-blur-xs">
+                        <span className="absolute bottom-2 end-2 px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-bold flex items-center gap-1">
                           <Images className="w-3 h-3" />
                           <span>{slides.length} صور</span>
                         </span>
@@ -1402,11 +1402,11 @@ export const WebsiteApp: React.FC = () => {
       {/* Product Detail & Weight ("شحال بالكيلو") Modal */}
       {activeProduct && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60"
           onClick={() => setActiveProduct(null)}
         >
           <div
-            className="w-full max-w-2xl rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 overflow-hidden shadow-2xl"
+            className="w-full max-w-2xl rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 overflow-hidden shadow-lg"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="grid grid-cols-1 md:grid-cols-2">
@@ -1672,11 +1672,11 @@ export const WebsiteApp: React.FC = () => {
       {/* Slide-over Cart / Order Drawer */}
       {isCartOpen && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex justify-end bg-black/60"
           onClick={() => setIsCartOpen(false)}
         >
           <aside
-            className="w-full max-w-md h-full bg-white dark:bg-slate-900 border-r border-stone-200 dark:border-slate-800 flex flex-col shadow-2xl"
+            className="w-full max-w-md h-full bg-white dark:bg-slate-900 border-r border-stone-200 dark:border-slate-800 flex flex-col shadow-lg"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-5 border-b border-stone-200 dark:border-slate-800 flex items-center justify-between">
@@ -1832,8 +1832,8 @@ export const WebsiteApp: React.FC = () => {
 
       {/* AI Assistant Modal for Website */}
       {isAiAssistantOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="w-full max-w-5xl h-[88vh] flex flex-col bg-slate-50 dark:bg-slate-950 rounded-3xl overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-800">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 animate-in fade-in duration-200">
+          <div className="w-full max-w-5xl h-[88vh] flex flex-col bg-slate-50 dark:bg-slate-950 rounded-3xl overflow-hidden shadow-lg border border-slate-200 dark:border-slate-800">
             <AiAssistantView isModal onClose={() => setIsAiAssistantOpen(false)} />
           </div>
         </div>

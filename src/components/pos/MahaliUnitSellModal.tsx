@@ -215,18 +215,18 @@ export const MahaliUnitSellModal: React.FC<MahaliUnitSellModalProps> = ({
     const msg = res.createdProduct
       ? res.product.needsPriceSetup
         ? isAr
-          ? `✅ ${res.product.name} تسجلات ونقصات ${measurement.displayLabel} — عدل الثمن من التنبيه الفوق`
-          : `✅ ${res.product.name} registered (${measurement.displayLabel}) — set price above`
+          ? `${res.product.name} تسجلات ونقصات ${measurement.displayLabel} — عدل الثمن من التنبيه الفوق`
+          : `${res.product.name} registered (${measurement.displayLabel}) — set price above`
         : isAr
-        ? `✅ تسجلات وتباعات ${res.product.name} (${measurement.displayLabel}) بـ ${res.order.grandTotal.toFixed(2)} ${currencySymbol}`
-        : `✅ Sold ${res.product.name} (${measurement.displayLabel})`
+        ? `تسجلات وتباعات ${res.product.name} (${measurement.displayLabel}) بـ ${res.order.grandTotal.toFixed(2)} ${currencySymbol}`
+        : `Sold ${res.product.name} (${measurement.displayLabel})`
       : payMode === 'credit'
       ? isAr
-        ? `💳 تسجلات في الكريدي ديال ${res.order.customerName || 'زبون'}: ${res.order.grandTotal.toFixed(2)} ${currencySymbol}`
-        : `💳 Recorded credit sale: ${res.order.grandTotal.toFixed(2)} ${currencySymbol}`
+        ? `تسجلات في الكريدي ديال ${res.order.customerName || 'زبون'}: ${res.order.grandTotal.toFixed(2)} ${currencySymbol}`
+        : `Recorded credit sale: ${res.order.grandTotal.toFixed(2)} ${currencySymbol}`
       : isAr
-      ? `✅ تم البيع ونقص المخزون: ${res.product.name} (${measurement.displayLabel}) · ${res.order.grandTotal.toFixed(2)} ${currencySymbol}`
-      : `✅ Sold ${res.product.name} (${measurement.displayLabel})`;
+      ? `تم البيع ونقص المخزون: ${res.product.name} (${measurement.displayLabel}) · ${res.order.grandTotal.toFixed(2)} ${currencySymbol}`
+      : `Sold ${res.product.name} (${measurement.displayLabel})`;
 
     onSaleComplete?.(msg);
     onClose();
@@ -245,20 +245,20 @@ export const MahaliUnitSellModal: React.FC<MahaliUnitSellModalProps> = ({
     }
     onSaleComplete?.(
       isAr
-        ? `🛒 تزادت للسلة: ${resolvedName} (${measurement.displayLabel})`
-        : `🛒 Added to cart: ${resolvedName} (${measurement.displayLabel})`
+        ? `تزادت للسلة: ${resolvedName} (${measurement.displayLabel})`
+        : `Added to cart: ${resolvedName} (${measurement.displayLabel})`
     );
     onClose();
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/65 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden max-h-[92vh] flex flex-col"
+        className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-lg border border-slate-200 dark:border-slate-800 overflow-hidden max-h-[92vh] flex flex-col"
       >
         {/* Header */}
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2 shrink-0">
@@ -276,8 +276,8 @@ export const MahaliUnitSellModal: React.FC<MahaliUnitSellModalProps> = ({
                     ? `متوفر: ${product.stock} ${product.unitType} · الثمن: ${product.price.toFixed(2)} ${currencySymbol}`
                     : `Stock: ${product.stock} ${product.unitType}`
                   : isAr
-                  ? '🆕 سلعة جديدة غير مسجلة — غتتسجل وتتنقص تلقائياً'
-                  : '🆕 Unlisted item — will auto-register'}
+                  ? 'سلعة جديدة غير مسجلة — غتتسجل وتتنقص تلقائياً'
+                  : 'Unlisted item — will auto-register'}
               </p>
             </div>
           </div>
@@ -315,8 +315,8 @@ export const MahaliUnitSellModal: React.FC<MahaliUnitSellModalProps> = ({
                 }}
                 className={`py-2.5 px-2 rounded-xl text-xs font-black transition-colors ${
                   mainMode === m.id
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'bg-sky-600 hover:bg-sky-700 text-white opacity-85'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700'
                 }`}
               >
                 {m.label}
@@ -499,7 +499,7 @@ export const MahaliUnitSellModal: React.FC<MahaliUnitSellModalProps> = ({
                 }`}
               >
                 <Banknote className="w-4 h-4" />
-                <span>{isAr ? '💵 كاش' : 'Cash'}</span>
+                <span>{isAr ? 'كاش' : 'Cash'}</span>
               </button>
               <button
                 type="button"
@@ -511,7 +511,7 @@ export const MahaliUnitSellModal: React.FC<MahaliUnitSellModalProps> = ({
                 }`}
               >
                 <BookOpen className="w-4 h-4" />
-                <span>{isAr ? '💳 كريدي' : 'Credit'}</span>
+                <span>{isAr ? 'كريدي' : 'Credit'}</span>
               </button>
             </div>
 
@@ -562,10 +562,10 @@ export const MahaliUnitSellModal: React.FC<MahaliUnitSellModalProps> = ({
             <button
               type="button"
               onClick={handleConfirmDirectSale}
-              className="py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+              className="py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shadow-xs transition-colors"
             >
               <Check className="w-4 h-4 shrink-0" />
-              <span>{isAr ? '✅ بيع و نقص' : 'Sell & Deduct'}</span>
+              <span>{isAr ? 'بيع و نقص' : 'Sell & Deduct'}</span>
             </button>
 
             <button
@@ -574,7 +574,7 @@ export const MahaliUnitSellModal: React.FC<MahaliUnitSellModalProps> = ({
               className="py-3 px-4 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 border border-slate-700 transition-colors"
             >
               <ShoppingCart className="w-4 h-4 shrink-0" />
-              <span>{isAr ? '➕ أضف للفاتورة' : 'Add to Cart'}</span>
+              <span>{isAr ? 'أضف للفاتورة' : 'Add to Cart'}</span>
             </button>
           </div>
         </div>

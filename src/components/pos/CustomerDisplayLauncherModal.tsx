@@ -83,8 +83,8 @@ export const CustomerDisplayLauncherModal: React.FC<CustomerDisplayLauncherModal
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-5">
-      <div className="w-full max-w-5xl max-h-[94vh] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-3 sm:p-5">
+      <div className="w-full max-w-5xl max-h-[94vh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg flex flex-col overflow-hidden">
         {/* Top Launcher Controls */}
         <div className="px-5 py-3.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
@@ -131,7 +131,7 @@ export const CustomerDisplayLauncherModal: React.FC<CustomerDisplayLauncherModal
               onClick={() => setShowQrBox((prev) => !prev)}
               className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors ${
                 showQrBox
-                  ? 'bg-indigo-600 border-indigo-500 text-white'
+                  ? 'bg-emerald-600 border-emerald-500 text-white'
                   : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
               }`}
             >
@@ -151,10 +151,10 @@ export const CustomerDisplayLauncherModal: React.FC<CustomerDisplayLauncherModal
 
         {/* Optional QR Helper Strip for Connecting a Tablet / Second Browser Window */}
         {showQrBox && (
-          <div className="px-5 py-3 bg-indigo-50 dark:bg-indigo-950/30 border-b border-indigo-200 dark:border-indigo-900/60 flex flex-wrap items-center justify-between gap-4">
+          <div className="px-5 py-3 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-900/60 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
-              <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <div className="text-xs text-indigo-950 dark:text-indigo-200 space-y-0.5 min-w-0">
+              <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <div className="text-xs text-emerald-950 dark:text-emerald-200 space-y-0.5 min-w-0">
                 <div className="font-black">
                   {isAr
                     ? 'رابط الشاشة الثانوية المخصصة للعميل (نفس المتصفح / نفس الجهاز):'
@@ -165,7 +165,7 @@ export const CustomerDisplayLauncherModal: React.FC<CustomerDisplayLauncherModal
                 </div>
               </div>
             </div>
-            <div className="p-2 bg-white rounded-xl border border-indigo-200 shrink-0">
+            <div className="p-2 bg-white rounded-xl border border-emerald-200 shrink-0">
               <svg
                 viewBox={`0 0 ${qrMatrix.length} ${qrMatrix.length}`}
                 className="w-16 h-16"

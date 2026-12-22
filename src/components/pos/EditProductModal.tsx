@@ -316,7 +316,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     if (nextCost > 0 && nextPrice + 0.0001 < nextCost) {
       setEditFormError(
         isAr
-          ? '⚠️ ثمن البيع أقل من ثمن الشراء. المرجو تعديله قبل الحفظ.'
+          ? 'ثمن البيع أقل من ثمن الشراء. المرجو تعديله قبل الحفظ.'
           : 'Sell price cannot be lower than cost price.'
       );
       playSound('error');
@@ -468,7 +468,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75">
-      <div className="relative w-full max-w-2xl max-h-[92vh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden text-slate-900 dark:text-white">
+      <div className="relative w-full max-w-2xl max-h-[92vh] bg-white dark:bg-slate-900 rounded-2xl shadow-lg border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden text-slate-900 dark:text-white">
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-emerald-50/40 dark:bg-emerald-950/20">
           <div className="flex items-center gap-3">
@@ -527,7 +527,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                       type="button"
                       disabled={isLookingUpBarcode}
                       onClick={() => void handleLookupBarcode(barcode, true)}
-                      className="px-2 py-0.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-[10px] font-bold flex items-center gap-1 transition-colors"
+                      className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-60 text-white text-[10px] font-bold flex items-center gap-1 transition-colors"
                     >
                       {isLookingUpBarcode ? (
                         <Loader2 className="w-3 h-3 animate-spin" />
@@ -619,8 +619,8 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 {duplicateOtherProduct && (
                   <p className="mt-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300">
                     {isAr
-                      ? `⚠️ هذا الباركود موجود بالفعل للمنتج "${duplicateOtherProduct.name}" — الحفظ سيحدث بياناته.`
-                      : `⚠️ Barcode already exists for "${duplicateOtherProduct.name}" — saving will update it.`}
+                      ? `هذا الباركود موجود بالفعل للمنتج "${duplicateOtherProduct.name}" — الحفظ سيحدث بياناته.`
+                      : `Barcode already exists for "${duplicateOtherProduct.name}" — saving will update it.`}
                   </p>
                 )}
               </div>

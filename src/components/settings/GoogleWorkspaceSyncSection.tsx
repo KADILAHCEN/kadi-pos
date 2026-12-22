@@ -737,7 +737,7 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
               type="button"
               disabled={isBusy}
               onClick={() => setPendingAction({ type: 'upload_report' })}
-              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-2 shadow-2xs disabled:opacity-60 transition-colors"
+              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-2 shadow-xs disabled:opacity-60 transition-colors"
             >
               <FileText className="w-4 h-4" />
               <span>{isAr ? 'حفظ التقرير المالي في Drive' : 'Save Financial Report to Drive'}</span>
@@ -1031,8 +1031,8 @@ export const GoogleWorkspaceSyncSection: React.FC = () => {
       {pendingAction && (() => {
         const meta = renderConfirmDetails(pendingAction);
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-            <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+            <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg p-6 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <div

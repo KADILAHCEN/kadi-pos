@@ -79,8 +79,8 @@ export const StocktakePanel: React.FC = () => {
       setLastScannedProductId(created.id);
       setScanBanner({
         text: isAr
-          ? `✅ تمت إضافة "${created.name}" للمخزون وعدّها في الجرد`
-          : `✅ Added "${created.name}" & counted in stocktake`
+          ? `تمت إضافة "${created.name}" للمخزون وعدّها في الجرد`
+          : `Added "${created.name}" & counted in stocktake`
       });
     };
     window.addEventListener('kadi:quick-barcode-product-created', onQuickCreated);
@@ -126,7 +126,7 @@ export const StocktakePanel: React.FC = () => {
     );
     if (!matched) {
       setScanBanner({
-        text: isAr ? `⚠️ هذا الباركود غير موجود في السلع: ${code}` : `⚠️ Barcode not found: ${code}`,
+        text: isAr ? `هذا الباركود غير موجود في السلع: ${code}` : `Barcode not found: ${code}`,
         isError: true,
         unknownCode: code.trim()
       });
@@ -139,8 +139,8 @@ export const StocktakePanel: React.FC = () => {
     setLastScannedProductId(matched.id);
     setScanBanner({
       text: isAr
-        ? `📷 تم عدّ +${scanStep} لـ "${matched.name}" (العدّ الحالي: ${nextVal})`
-        : `📷 Counted +${scanStep} for "${matched.name}" (Total: ${nextVal})`
+        ? `تم عدّ +${scanStep} لـ "${matched.name}" (العدّ الحالي: ${nextVal})`
+        : `Counted +${scanStep} for "${matched.name}" (Total: ${nextVal})`
     });
     window.setTimeout(() => setScanBanner(null), 4000);
   };
@@ -295,8 +295,8 @@ export const StocktakePanel: React.FC = () => {
             <div>
               <div className="text-sm font-black text-emerald-900 dark:text-emerald-200">
                 {isAr
-                  ? `✅ تم اعتماد الجرد الحقيقي (${lastCompletedSession.sessionNumber}) وتحديث أرصدة الحانوت!`
-                  : `✅ Stocktake ${lastCompletedSession.sessionNumber} Applied!`}
+                  ? `تم اعتماد الجرد الحقيقي (${lastCompletedSession.sessionNumber}) وتحديث أرصدة الحانوت!`
+                  : `Stocktake ${lastCompletedSession.sessionNumber} Applied!`}
               </div>
               <div className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
                 {isAr
@@ -442,7 +442,7 @@ export const StocktakePanel: React.FC = () => {
             />
           </div>
 
-          <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 rounded-xl p-1">
+          <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-1">
             <span className="text-[10px] font-black text-slate-500 px-1.5">
               {isAr ? 'خطوة المسح:' : 'Step:'}
             </span>
@@ -453,7 +453,7 @@ export const StocktakePanel: React.FC = () => {
                 onClick={() => setScanStep(stepVal)}
                 className={`px-2 py-1 rounded-lg text-[11px] font-black font-mono tabular-nums transition-colors ${
                   scanStep === stepVal
-                    ? 'bg-indigo-600 text-white'
+                    ? 'bg-slate-900 dark:bg-emerald-600 text-white'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
@@ -465,7 +465,7 @@ export const StocktakePanel: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowScanner(true)}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-1.5 shadow-2xs transition-colors"
+            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 shadow-2xs transition-colors"
           >
             <Camera className="w-4 h-4" />
             <span>
@@ -532,7 +532,7 @@ export const StocktakePanel: React.FC = () => {
                 { id: 'all', label: isAr ? `الكل (${products.length})` : `All (${products.length})` },
                 { id: 'uncounted', label: isAr ? `لم يُجرد بعد (${summary.uncountedItems})` : `Uncounted (${summary.uncountedItems})` },
                 { id: 'variance', label: isAr ? `به فرق (${summary.discrepancyItems})` : `With Variance (${summary.discrepancyItems})` },
-                { id: 'matched', label: isAr ? `مطابق ✓ (${summary.matchedItems})` : `Matched (${summary.matchedItems})` }
+                { id: 'matched', label: isAr ? `مطابق (${summary.matchedItems})` : `Matched (${summary.matchedItems})` }
               ] as { id: StocktakeFilterMode; label: string }[]
             ).map((chip) => (
               <button
@@ -615,9 +615,9 @@ export const StocktakePanel: React.FC = () => {
 
       {/* Quick Mobile Card for Last Scanned Product */}
       {lastScannedProduct && (
-        <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-[10px] font-black text-indigo-600 dark:text-indigo-400">
+            <div className="text-[10px] font-black text-emerald-700 dark:text-emerald-400">
               {isAr ? 'آخر سلعة ممسوحة في الجرد:' : 'Last Scanned Item:'}
             </div>
             <div className="text-sm font-black text-slate-900 dark:text-white truncate">
@@ -626,7 +626,7 @@ export const StocktakePanel: React.FC = () => {
             <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
               {isAr ? 'في النظام:' : 'System:'} {lastScannedProduct.stock} ·{' '}
               {isAr ? 'العدّ الحالي:' : 'Counted:'}{' '}
-              <span className="text-indigo-700 dark:text-indigo-300 font-black">
+              <span className="text-emerald-700 dark:text-emerald-300 font-black">
                 {countsDraft[lastScannedProduct.id] ?? 0}
               </span>
             </div>
@@ -808,7 +808,7 @@ export const StocktakePanel: React.FC = () => {
                           <span className="text-slate-400 text-[11px]">—</span>
                         ) : variance === 0 ? (
                           <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px]">
-                            {isAr ? 'مقاد ✓' : 'Match ✓'}
+                            {isAr ? 'مقاد' : 'Match'}
                           </span>
                         ) : (
                           <span

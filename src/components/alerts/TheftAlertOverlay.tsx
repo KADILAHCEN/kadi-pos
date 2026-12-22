@@ -52,11 +52,11 @@ export const TheftAlertOverlay: React.FC = () => {
       aria-label={isAr ? 'تنبيهات السرقة والأمان الفورية' : 'Real-Time Anti-Theft Alerts'}
     >
       {isSirenActive && (
-        <div className="pointer-events-auto flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-rose-600 text-white border-2 border-rose-300 shadow-2xl animate-pulse">
+        <div className="pointer-events-auto flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-rose-600 text-white border-2 border-rose-300 shadow-md">
           <div className="flex items-center gap-2.5">
             <Siren className="w-5 h-5 shrink-0" />
             <span className="text-xs font-black">
-              {isAr ? '🚨 صافرة إنذار السرقة مفعّلة الآن!' : '🚨 Anti-Theft Siren Active!'}
+              {isAr ? 'صافرة إنذار السرقة مفعّلة الآن!' : 'Anti-Theft Siren Active!'}
             </span>
           </div>
           <button
@@ -75,7 +75,7 @@ export const TheftAlertOverlay: React.FC = () => {
         return (
           <div
             key={alert.id}
-            className={`pointer-events-auto rounded-2xl border-2 shadow-2xl p-4 backdrop-blur-md transition-all animate-in fade-in slide-in-from-top-3 ${
+            className={`pointer-events-auto rounded-2xl border-2 shadow-md p-4 transition-all animate-in fade-in slide-in-from-top-3 ${
               isCritical
                 ? 'bg-rose-950/95 text-white border-rose-500 ring-4 ring-rose-500/30'
                 : 'bg-slate-950/95 text-white border-amber-500 ring-2 ring-amber-500/25'
@@ -86,7 +86,7 @@ export const TheftAlertOverlay: React.FC = () => {
                 <div
                   className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                     isCritical
-                      ? 'bg-rose-600 text-white animate-pulse'
+                      ? 'bg-rose-600 text-white'
                       : 'bg-amber-500/25 text-amber-300 border border-amber-400/50'
                   }`}
                 >

@@ -556,7 +556,7 @@ export const ShiftsView: React.FC = () => {
     const diff = report.discrepancy ?? 0;
     const diffLabel =
       diff === 0
-        ? 'مقاد 100% ✅'
+        ? 'مقاد 100%'
         : diff > 0
         ? `فائض +${diff.toFixed(2)} ${currencySymbol}`
         : `عجز ${diff.toFixed(2)} ${currencySymbol}`;
@@ -564,25 +564,25 @@ export const ShiftsView: React.FC = () => {
       ? new Date(report.closedAt).toLocaleString('ar-MA')
       : new Date().toLocaleString('ar-MA');
     return [
-      `📊 تقرير إغلاق صندوق التاجر - ${storeTitle}`,
+      `تقرير إغلاق صندوق التاجر - ${storeTitle}`,
       `الوردية: #${report.shiftNumber} | المسؤول: ${report.cashierName}`,
       `تاريخ الإغلاق: ${closedAtStr}`,
       `-----------------------------`,
-      `💰 إجمالي المبيعات: ${(report.grossSales ?? 0).toFixed(2)} ${currencySymbol}`,
-      `📦 تكلفة السلعة: -${(report.totalCostOfGoods ?? 0).toFixed(2)} ${currencySymbol}`,
-      `🧾 مصاريف اليوم: -${(report.totalExpenses ?? 0).toFixed(2)} ${currencySymbol}`,
-      `📈 الربح الصافي: ${(report.netProfit ?? 0).toFixed(2)} ${currencySymbol}`,
+      `إجمالي المبيعات: ${(report.grossSales ?? 0).toFixed(2)} ${currencySymbol}`,
+      `تكلفة السلعة: -${(report.totalCostOfGoods ?? 0).toFixed(2)} ${currencySymbol}`,
+      `مصاريف اليوم: -${(report.totalExpenses ?? 0).toFixed(2)} ${currencySymbol}`,
+      `الربح الصافي: ${(report.netProfit ?? 0).toFixed(2)} ${currencySymbol}`,
       `-----------------------------`,
-      `💵 مبيعات الكاش: ${(report.totalCashSales ?? 0).toFixed(2)} ${currencySymbol}`,
-      `💳 مبيعات البطاقة: ${((report.totalCardSales ?? 0) + (report.totalApplePaySales ?? 0)).toFixed(2)} ${currencySymbol}`,
-      `📒 الكريدي الممنوح: ${(report.totalCreditSales ?? 0).toFixed(2)} ${currencySymbol}`,
-      `📥 المتوقع بالصندوق: ${(report.expectedCash ?? 0).toFixed(2)} ${currencySymbol}`,
-      `🧮 المعدود فعلياً: ${(report.actualCashCounted ?? 0).toFixed(2)} ${currencySymbol}`,
-      `⚖️ حالة الصندوق: ${diffLabel}`,
+      `مبيعات الكاش: ${(report.totalCashSales ?? 0).toFixed(2)} ${currencySymbol}`,
+      `مبيعات البطاقة: ${((report.totalCardSales ?? 0) + (report.totalApplePaySales ?? 0)).toFixed(2)} ${currencySymbol}`,
+      `الكريدي الممنوح: ${(report.totalCreditSales ?? 0).toFixed(2)} ${currencySymbol}`,
+      `المتوقع بالصندوق: ${(report.expectedCash ?? 0).toFixed(2)} ${currencySymbol}`,
+      `المعدود فعلياً: ${(report.actualCashCounted ?? 0).toFixed(2)} ${currencySymbol}`,
+      `حالة الصندوق: ${diffLabel}`,
       `-----------------------------`,
-      `🏦 فوندو الغد المتروك بالدرج: ${(report.retainedFloatForNextDay ?? 0).toFixed(2)} ${currencySymbol}`,
-      `🤝 الفلوس المسحوبة للتاجر: ${(report.merchantWithdrawnCash ?? 0).toFixed(2)} ${currencySymbol}`,
-      report.closingNotes ? `📝 ملاحظات: ${report.closingNotes}` : ''
+      `فوندو الغد المتروك بالدرج: ${(report.retainedFloatForNextDay ?? 0).toFixed(2)} ${currencySymbol}`,
+      `الفلوس المسحوبة للتاجر: ${(report.merchantWithdrawnCash ?? 0).toFixed(2)} ${currencySymbol}`,
+      report.closingNotes ? `ملاحظات: ${report.closingNotes}` : ''
     ]
       .filter(Boolean)
       .join('\n');
@@ -689,7 +689,7 @@ export const ShiftsView: React.FC = () => {
           <button
             type="button"
             onClick={handleGoToStocktake}
-            className="px-4 py-2 text-xs font-bold rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 transition-colors flex items-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0"
+            className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 transition-colors flex items-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0"
           >
             <ClipboardCheck className="w-4 h-4" />
             <span>{isAr ? 'جرد المخزون الحقيقي (الحانوت)' : 'Shop Stocktake'}</span>
@@ -1156,7 +1156,7 @@ export const ShiftsView: React.FC = () => {
                           if (active && payload && payload.length) {
                             const row = payload[0].payload as (typeof eodSummaryData.periodBuckets)[number];
                             return (
-                              <div className="bg-slate-900 text-white p-3.5 rounded-xl shadow-xl text-xs space-y-1.5 border border-slate-700 min-w-[190px]">
+                              <div className="bg-slate-900 text-white p-3.5 rounded-xl shadow-md text-xs space-y-1.5 border border-slate-700 min-w-[190px]">
                                 <div className="font-black text-slate-100 flex items-center justify-between gap-3">
                                   <span>{row.label}</span>
                                   <span className="text-[11px] font-mono text-slate-400">{row.timeRange}</span>
@@ -1262,7 +1262,7 @@ export const ShiftsView: React.FC = () => {
                           if (active && payload && payload.length) {
                             const row = payload[0].payload as (typeof eodSummaryData.categoryBuckets)[number];
                             return (
-                              <div className="bg-slate-900 text-white p-3 rounded-xl shadow-xl text-xs space-y-1 border border-slate-700">
+                              <div className="bg-slate-900 text-white p-3 rounded-xl shadow-md text-xs space-y-1 border border-slate-700">
                                 <div className="font-black text-slate-100">{row.name}</div>
                                 <div className="font-mono tabular-nums text-emerald-400 font-bold">
                                   {row.sales.toFixed(2)} {currencySymbol} ({row.sharePct}%)
@@ -1560,14 +1560,14 @@ export const ShiftsView: React.FC = () => {
                         <div className="text-slate-500">
                           {isAr ? 'فوندو:' : 'Float:'} {(sh.retainedFloatForNextDay ?? 0).toFixed(2)}
                         </div>
-                        <div className="font-bold text-indigo-600 dark:text-indigo-400">
+                        <div className="font-bold text-slate-800 dark:text-slate-200">
                           {isAr ? 'سحب:' : 'Take:'} {(sh.merchantWithdrawnCash ?? 0).toFixed(2)} {currencySymbol}
                         </div>
                       </td>
                       <td className="py-3 px-4">
                         {diff === 0 ? (
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                            {isAr ? '✅ مقاد 100%' : 'Balanced'}
+                            {isAr ? 'مقاد 100%' : 'Balanced'}
                           </span>
                         ) : diff > 0 ? (
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
@@ -1632,10 +1632,10 @@ export const ShiftsView: React.FC = () => {
 
       {/* Pay In Modal */}
       {showPayInModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70">
           <form
             onSubmit={handlePayIn}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-lg border border-slate-200 dark:border-slate-800 space-y-4"
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <h3 className="font-extrabold text-slate-900 dark:text-white text-base">
@@ -1686,10 +1686,10 @@ export const ShiftsView: React.FC = () => {
 
       {/* Pay Out Modal */}
       {showPayOutModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70">
           <form
             onSubmit={handlePayOut}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-lg border border-slate-200 dark:border-slate-800 space-y-4"
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <h3 className="font-extrabold text-slate-900 dark:text-white text-base">
@@ -1740,10 +1740,10 @@ export const ShiftsView: React.FC = () => {
 
       {/* Enhanced End-of-Day Close Shift Modal (تفاصيل المبيعات + طرق الدفع + المصاريف المسجلة + تصفير الصندوق لليوم التالي) */}
       {showCloseShiftModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75">
           <form
             onSubmit={handleCloseShift}
-            className="w-full max-w-2xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-5"
+            className="w-full max-w-2xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-lg border border-slate-200 dark:border-slate-800 space-y-5"
           >
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
               <div>
@@ -1838,7 +1838,7 @@ export const ShiftsView: React.FC = () => {
                   </div>
                   <div className="py-1.5 flex justify-between items-center text-slate-700 dark:text-slate-300">
                     <span>{isAr ? `دفع إلكتروني (${shiftMetrics.paymentCounts.apple_pay})` : `Digital Pay (${shiftMetrics.paymentCounts.apple_pay})`}</span>
-                    <span className="font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400">
+                    <span className="font-mono tabular-nums font-bold text-slate-700 dark:text-slate-200">
                       {shiftMetrics.liveApplePaySales.toFixed(2)} {currencySymbol}
                     </span>
                   </div>
@@ -1972,7 +1972,7 @@ export const ShiftsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setUseDenominationCounter((prev) => !prev)}
-                className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[11px] font-black flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-black flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Calculator className="w-3.5 h-3.5" />
                 <span>
@@ -2047,12 +2047,12 @@ export const ShiftsView: React.FC = () => {
               {liveDiscrepancy === 0 ? (
                 <>
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{isAr ? '✅ فلوس الصندوق مقادة 100% (لا عجز ولا فائض)' : 'Drawer Balanced 100%'}</span>
+                  <span>{isAr ? 'فلوس الصندوق مقادة 100% (لا عجز ولا فائض)' : 'Drawer Balanced 100%'}</span>
                 </>
               ) : liveDiscrepancy > 0 ? (
                 <span>
                   {isAr
-                    ? `🔵 الصندوق زايد (فائض) بـ +${liveDiscrepancy.toFixed(2)} ${currencySymbol}`
+                    ? `الصندوق زايد (فائض) بـ +${liveDiscrepancy.toFixed(2)} ${currencySymbol}`
                     : `Over by +${liveDiscrepancy.toFixed(2)} ${currencySymbol}`}
                 </span>
               ) : (
@@ -2060,7 +2060,7 @@ export const ShiftsView: React.FC = () => {
                   <AlertTriangle className="w-4 h-4" />
                   <span>
                     {isAr
-                      ? `⚠️ كاين عجز / نقص في الصندوق بـ ${liveDiscrepancy.toFixed(2)} ${currencySymbol}`
+                      ? `كاين عجز / نقص في الصندوق بـ ${liveDiscrepancy.toFixed(2)} ${currencySymbol}`
                       : `Short by ${liveDiscrepancy.toFixed(2)} ${currencySymbol}`}
                   </span>
                 </>
@@ -2068,10 +2068,10 @@ export const ShiftsView: React.FC = () => {
             </div>
 
             {/* Merchant Drawer Settlement & Zero-Reset for Next Day (تصفير الصندوق لليوم التالي) */}
-            <div className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-900/60 space-y-3">
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-black text-indigo-900 dark:text-indigo-200">
-                  <Wallet className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <div className="flex items-center gap-1.5 text-xs font-black text-slate-900 dark:text-slate-100">
+                  <Wallet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   <span>{isAr ? 'تصفية وتصفير الصندوق لليوم التالي' : 'Next-Day Drawer Reset & Settlement'}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2097,8 +2097,8 @@ export const ShiftsView: React.FC = () => {
                       onClick={() => setRetainedFloat(preset)}
                       className={`px-2 py-1 rounded-lg text-[10px] font-black border transition-colors ${
                         retainedFloat === preset
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-indigo-50'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                       }`}
                     >
                       {preset}
@@ -2118,24 +2118,24 @@ export const ShiftsView: React.FC = () => {
                     step="any"
                     value={retainedFloat}
                     onChange={(e) => setRetainedFloat(Math.max(0, parseFloat(e.target.value) || 0))}
-                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 font-mono tabular-nums font-black text-sm text-center"
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono tabular-nums font-black text-sm text-center"
                   />
                 </div>
-                <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-center">
+                <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center">
                   <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                     {isAr ? 'الفلوس المسحوبة للتاجر (للدار/البنك)' : 'Merchant Withdrawn Cash'}
                   </div>
-                  <div className="text-lg font-black font-mono tabular-nums text-indigo-700 dark:text-indigo-300 mt-0.5">
+                  <div className="text-lg font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
                     {merchantTakeHomeCash.toFixed(2)} {currencySymbol}
                   </div>
                 </div>
               </div>
 
-              <div className="text-[11px] font-bold text-indigo-800 dark:text-indigo-300">
+              <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
                 {retainedFloat === 0
                   ? isAr
-                    ? '✓ سيتم تصفير الصندوق بالكامل (0.00) لليوم التالي وسحب كل المبلغ المعدود.'
-                    : '✓ Drawer will be reset to 0.00 for the next day.'
+                    ? 'سيتم تصفير الصندوق بالكامل (0.00) لليوم التالي وسحب كل المبلغ المعدود.'
+                    : 'Drawer will be reset to 0.00 for the next day.'
                   : isAr
                   ? `سيبدأ اليوم التالي بفوندو قدره ${retainedFloat.toFixed(2)} ${currencySymbol}.`
                   : `Next day starts with a ${retainedFloat.toFixed(2)} ${currencySymbol} float.`}
@@ -2151,7 +2151,7 @@ export const ShiftsView: React.FC = () => {
                   type="checkbox"
                   checked={reopenNextShift}
                   onChange={(e) => setReopenNextShift(e.target.checked)}
-                  className="w-4 h-4 text-indigo-600 rounded"
+                  className="w-4 h-4 text-emerald-600 rounded"
                 />
               </label>
             </div>
@@ -2188,10 +2188,10 @@ export const ShiftsView: React.FC = () => {
 
       {/* Open Shift Modal */}
       {showOpenShiftModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70">
           <form
             onSubmit={handleOpenShift}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-lg border border-slate-200 dark:border-slate-800 space-y-4"
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <h3 className="font-extrabold text-slate-900 dark:text-white text-base">
@@ -2242,8 +2242,8 @@ export const ShiftsView: React.FC = () => {
 
       {/* Detailed End-of-Day Z-Report Modal */}
       {showReportModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-lg border border-slate-200 dark:border-slate-800 space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
               <h3 className="font-black text-slate-900 dark:text-white">
                 {isAr ? `تقرير إغلاق آخر النهار #${showReportModal.shiftNumber}` : `${t.z_report} #${showReportModal.shiftNumber}`}
@@ -2322,8 +2322,8 @@ export const ShiftsView: React.FC = () => {
                 >
                   {(showReportModal.discrepancy ?? 0) === 0
                     ? isAr
-                      ? 'مقاد 100% ✅'
-                      : 'Balanced ✅'
+                      ? 'مقاد 100%'
+                      : 'Balanced'
                     : `${(showReportModal.discrepancy ?? 0) > 0 ? '+' : ''}${(showReportModal.discrepancy ?? 0).toFixed(2)} ${currencySymbol}`}
                 </span>
               </div>
@@ -2332,7 +2332,7 @@ export const ShiftsView: React.FC = () => {
                   <span>{isAr ? 'فوندو الغد المتروك بالدرج:' : 'Retained Float:'}</span>
                   <span className="font-bold">{(showReportModal.retainedFloatForNextDay ?? 0).toFixed(2)} {currencySymbol}</span>
                 </div>
-                <div className="flex justify-between font-black text-indigo-600 dark:text-indigo-400">
+                <div className="flex justify-between font-black text-slate-900 dark:text-slate-100">
                   <span>{isAr ? 'الفلوس المسحوبة للتاجر:' : 'Merchant Withdrawn:'}</span>
                   <span>{(showReportModal.merchantWithdrawnCash ?? 0).toFixed(2)} {currencySymbol}</span>
                 </div>
@@ -2352,7 +2352,7 @@ export const ShiftsView: React.FC = () => {
                 {copiedReport ? (
                   <>
                     <Check className="w-4 h-4 text-emerald-600" />
-                    <span className="text-emerald-600">{isAr ? 'تم النسخ ✓' : 'Copied ✓'}</span>
+                    <span className="text-emerald-600">{isAr ? 'تم النسخ' : 'Copied'}</span>
                   </>
                 ) : (
                   <>
@@ -2364,7 +2364,7 @@ export const ShiftsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleDownloadZReport(showReportModal)}
-                className="py-2.5 px-3 rounded-xl font-bold text-xs bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 flex items-center justify-center gap-1.5 transition-colors"
+                className="py-2.5 px-3 rounded-xl font-bold text-xs bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Download className="w-4 h-4" />
                 <span>{isAr ? 'تحميل ملف التقرير' : 'Download TXT'}</span>

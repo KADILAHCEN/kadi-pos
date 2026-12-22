@@ -353,8 +353,8 @@ export const VoiceAssistantModal: React.FC = () => {
             appendLog({
               transcript: spokenTranscript,
               summary: cmd.amountDirham
-                ? `✓ تم تحديث سعر "${existingProd.name}" إلى ${cmd.amountDirham.toFixed(2)} ${currencySymbol}`
-                : `✓ السلعة "${existingProd.name}" مسجلة مسبقاً في المخزون`,
+                ? `تم تحديث سعر "${existingProd.name}" إلى ${cmd.amountDirham.toFixed(2)} ${currencySymbol}`
+                : `السلعة "${existingProd.name}" مسجلة مسبقاً في المخزون`,
               conversionBadge: riyalBadge,
               status: 'success'
             });
@@ -374,7 +374,7 @@ export const VoiceAssistantModal: React.FC = () => {
             });
             appendLog({
               transcript: spokenTranscript,
-              summary: `✓ تمت إضافة السلعة الجديدة "${cleanProd}" (${price.toFixed(2)} ${currencySymbol})`,
+              summary: `تمت إضافة السلعة الجديدة "${cleanProd}" (${price.toFixed(2)} ${currencySymbol})`,
               conversionBadge: riyalBadge,
               status: 'success'
             });
@@ -397,7 +397,7 @@ export const VoiceAssistantModal: React.FC = () => {
           if (existingCust) {
             appendLog({
               transcript: spokenTranscript,
-              summary: `✓ الزبون "${existingCust.name}" مسجل مسبقاً في كناش الكريدي`,
+              summary: `الزبون "${existingCust.name}" مسجل مسبقاً في كناش الكريدي`,
               status: 'success'
             });
           } else {
@@ -408,7 +408,7 @@ export const VoiceAssistantModal: React.FC = () => {
             });
             appendLog({
               transcript: spokenTranscript,
-              summary: `✓ تم تسجيل الزبون الجديد "${created.name}" في كناش الكريدي`,
+              summary: `تم تسجيل الزبون الجديد "${created.name}" في كناش الكريدي`,
               status: 'success'
             });
           }
@@ -450,7 +450,7 @@ export const VoiceAssistantModal: React.FC = () => {
           }
           appendLog({
             transcript: spokenTranscript,
-            summary: `✓ تم تسجيل تسديد ${cmd.amountDirham.toFixed(2)} ${currencySymbol} من الزبون "${targetCust.name}"`,
+            summary: `تم تسجيل تسديد ${cmd.amountDirham.toFixed(2)} ${currencySymbol} من الزبون "${targetCust.name}"`,
             conversionBadge: riyalBadge,
             status: 'success'
           });
@@ -470,7 +470,7 @@ export const VoiceAssistantModal: React.FC = () => {
           const costRes = updateProductPurchaseCostAndRecalculateProfit(cmd.productName, cmd.amountDirham);
           appendLog({
             transcript: spokenTranscript,
-            summary: `✓ تم تحديث ثمن الشراء لـ "${costRes.product.name}" إلى ${costRes.product.costPrice.toFixed(2)} ${currencySymbol} — ربح الوحدة: ${costRes.unitProfit.toFixed(2)} ${currencySymbol} (${costRes.marginPct}%)`,
+            summary: `تم تحديث ثمن الشراء لـ "${costRes.product.name}" إلى ${costRes.product.costPrice.toFixed(2)} ${currencySymbol} — ربح الوحدة: ${costRes.unitProfit.toFixed(2)} ${currencySymbol} (${costRes.marginPct}%)`,
             conversionBadge: riyalBadge,
             status: 'success'
           });
@@ -483,8 +483,8 @@ export const VoiceAssistantModal: React.FC = () => {
           appendLog({
             transcript: spokenTranscript,
             summary: cmd.productName
-              ? `📷 تم فتح الكاميرا لإضافة صورة لسلعة "${cmd.productName}"`
-              : '📷 تم فتح الكاميرا لتصوير السلعة',
+              ? `تم فتح الكاميرا لإضافة صورة لسلعة "${cmd.productName}"`
+              : 'تم فتح الكاميرا لتصوير السلعة',
             status: 'success'
           });
           setCommandText('');
@@ -495,7 +495,7 @@ export const VoiceAssistantModal: React.FC = () => {
           setInvoiceModalState({ open: true, tab: 'daily' });
           appendLog({
             transcript: spokenTranscript,
-            summary: '📄 تم عرض فاكتورة اليوم حسب الزبائن',
+            summary: 'تم عرض فاكتورة اليوم حسب الزبائن',
             status: 'success'
           });
           setCommandText('');
@@ -506,7 +506,7 @@ export const VoiceAssistantModal: React.FC = () => {
           setInvoiceModalState({ open: true, tab: 'monthly' });
           appendLog({
             transcript: spokenTranscript,
-            summary: '📊 تم عرض فاكتورة الشهر الكاملة',
+            summary: 'تم عرض فاكتورة الشهر الكاملة',
             status: 'success'
           });
           setCommandText('');
@@ -518,8 +518,8 @@ export const VoiceAssistantModal: React.FC = () => {
           appendLog({
             transcript: spokenTranscript,
             summary: cmd.customerName
-              ? `🧾 تم عرض فاكتورة الزبون "${cmd.customerName}" نهار بنهار`
-              : '🧾 تم عرض صفحة فاكتورة الزبون',
+              ? `تم عرض فاكتورة الزبون "${cmd.customerName}" نهار بنهار`
+              : 'تم عرض صفحة فاكتورة الزبون',
             status: 'success'
           });
           setCommandText('');
@@ -550,8 +550,8 @@ export const VoiceAssistantModal: React.FC = () => {
           appendLog({
             transcript: spokenTranscript,
             summary: isAr
-              ? `🎙️ تم حفظ التسجيل الصوتي: "${cleanNote}"`
-              : `🎙️ Voice note saved: "${cleanNote}"`,
+              ? `تم حفظ التسجيل الصوتي: "${cleanNote}"`
+              : `Voice note saved: "${cleanNote}"`,
             conversionBadge: riyalBadge,
             status: 'success'
           });
@@ -769,9 +769,9 @@ export const VoiceAssistantModal: React.FC = () => {
   return (
     <>
       {isOpen && (
-        <div className="fixed top-16 end-4 z-[55] w-[calc(100vw-2rem)] sm:w-[440px] max-h-[82vh] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-2">
+        <div className="fixed top-16 end-4 z-[55] w-[calc(100vw-2rem)] sm:w-[440px] max-h-[82vh] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-2">
           {/* Header */}
-          <div className="px-4 py-3 bg-gradient-to-r from-emerald-900 via-slate-900 to-teal-900 text-white flex items-center justify-between gap-2">
+          <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center">
                 <Volume2 className="w-4 h-4 text-emerald-300" />
@@ -833,8 +833,8 @@ export const VoiceAssistantModal: React.FC = () => {
               <Bot className="w-4 h-4 shrink-0 text-emerald-600" />
               <span>
                 {isAr
-                  ? '✓ تسجيل حر أو سؤال مباشر بالصوت — يجيبك الذكاء الاصطناعي فوراً بالصوت والكتابة!'
-                  : '✓ Speak commands or ask store questions — AI replies with both voice and text!'}
+                  ? 'تسجيل حر أو سؤال مباشر بالصوت — يجيبك الذكاء الاصطناعي فوراً بالصوت والكتابة!'
+                  : 'Speak commands or ask store questions — AI replies with both voice and text!'}
               </span>
             </div>
 
@@ -846,7 +846,7 @@ export const VoiceAssistantModal: React.FC = () => {
                 onClick={handleToggleWebSpeech}
                 className={`py-2.5 px-3 rounded-2xl text-xs font-black flex items-center justify-center gap-2 transition-all border ${
                   isListeningSpeech
-                    ? 'bg-rose-600 text-white border-rose-500 animate-pulse shadow-lg shadow-rose-500/30'
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
                     : hasWebSpeech
                     ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
@@ -870,7 +870,7 @@ export const VoiceAssistantModal: React.FC = () => {
                 onClick={handleToggleAudioRecorder}
                 className={`py-2.5 px-3 rounded-2xl text-xs font-black flex items-center justify-center gap-2 transition-all border ${
                   isRecordingAudio
-                    ? 'bg-amber-600 text-white border-amber-500 animate-pulse shadow-lg shadow-amber-500/30'
+                    ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
                     : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white border-slate-700'
                 }`}
               >
@@ -936,7 +936,7 @@ export const VoiceAssistantModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setInvoiceModalState({ open: true, tab: 'monthly' })}
-                className="px-2.5 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-200 text-[11px] font-black flex items-center justify-center gap-1 hover:bg-indigo-100"
+                className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-black flex items-center justify-center gap-1 hover:bg-slate-200"
               >
                 <CalendarDays className="w-3.5 h-3.5" />
                 <span>{isAr ? 'فاكتورة الشهر' : 'Monthly'}</span>
@@ -1037,8 +1037,8 @@ export const VoiceAssistantModal: React.FC = () => {
                         <span>{item.summary}</span>
                       </div>
                       {item.conversionBadge && (
-                        <div className="inline-block px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-mono text-[10px] font-black">
-                          💱 {item.conversionBadge}
+                        <div className="inline-block px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-mono text-[10px] font-black tabular-nums">
+                          {item.conversionBadge}
                         </div>
                       )}
                     </div>
@@ -1058,7 +1058,7 @@ export const VoiceAssistantModal: React.FC = () => {
         onSaved={(productName) => {
           appendLog({
             transcript: `تصويرة لـ ${productName}`,
-            summary: `✓ تم حفظ الصورة بنجاح على السلعة "${productName}"`,
+            summary: `تم حفظ الصورة بنجاح على السلعة "${productName}"`,
             status: 'success'
           });
         }}

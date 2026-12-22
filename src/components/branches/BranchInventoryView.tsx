@@ -176,7 +176,7 @@ export const BranchInventoryView: React.FC = () => {
     setDeviceInfo(updated);
     setIsEditingDeviceName(false);
     void pingBranchDevicePresence(branchKey, updated.deviceId, updated.deviceName);
-    showToast(`✅ تم تحديث اسم الجهاز إلى "${updated.deviceName}"`);
+    showToast(`تم تحديث اسم الجهاز إلى "${updated.deviceName}"`);
   };
 
   const handleAdjustStock = async (prod: BranchProductItem, delta: -1 | 1) => {
@@ -216,7 +216,7 @@ export const BranchInventoryView: React.FC = () => {
     setNewProdStock('20');
     setShowAddForm(false);
     if (settings.enableSoundEffects !== false) playSound('success');
-    showToast(`✅ تزاد المنتوج غير في ${branchConfig.labelAr}`);
+    showToast(`تزاد المنتوج غير في ${branchConfig.labelAr}`);
   };
 
   const handleSaveRtdbUrl = async (e: React.FormEvent) => {
@@ -243,7 +243,7 @@ export const BranchInventoryView: React.FC = () => {
     setRtdbUrlError(null);
     setRtdbReconnectTick((v) => v + 1);
     setShowRtdbModal(false);
-    showToast('✅ تم ربط Firebase Realtime Database بنجاح!');
+    showToast('تم ربط Firebase Realtime Database بنجاح');
   };
 
   const handleGoogleSignIn = async () => {
@@ -254,7 +254,7 @@ export const BranchInventoryView: React.FC = () => {
         return;
       }
       setRtdbReconnectTick((v) => v + 1);
-      showToast('✅ تم تسجيل الدخول بنجاح! جاري مزامنة الفروع...');
+      showToast('تم تسجيل الدخول بنجاح! جاري مزامنة الفروع...');
     } catch {
       showToast('تعذر إتمام تسجيل الدخول بـ Google', true);
     }
@@ -282,7 +282,7 @@ export const BranchInventoryView: React.FC = () => {
       {/* Floating feedback toast */}
       {toastMsg && (
         <div
-          className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-2xl shadow-2xl text-sm font-black flex items-center gap-2 animate-in fade-in slide-in-from-top-2 ${
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-2xl shadow-md text-sm font-black flex items-center gap-2 animate-in fade-in slide-in-from-top-2 ${
             toastMsg.isError
               ? 'bg-rose-600 text-white'
               : 'bg-slate-900 dark:bg-emerald-700 text-white'
@@ -328,7 +328,7 @@ export const BranchInventoryView: React.FC = () => {
               )}
               <span>
                 {syncState.rtdbConnected
-                  ? 'متصل بالمزامنة الفورية ✅'
+                  ? 'متصل بالمزامنة الفورية'
                   : isProbingRtdb
                   ? 'جاري الاتصال...'
                   : 'إعداد المزامنة السحابية'}
@@ -612,7 +612,7 @@ export const BranchInventoryView: React.FC = () => {
                       : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
                   }`}
                 >
-                  {isOut ? 'نفذ ❌' : isLow ? 'قريب يسالي' : 'متوفر ✅'}
+                  {isOut ? 'نفذ' : isLow ? 'قريب يسالي' : 'متوفر'}
                 </span>
               </div>
 
@@ -695,7 +695,7 @@ export const BranchInventoryView: React.FC = () => {
                     <div className="font-black text-sm text-slate-900 dark:text-white flex items-center gap-2">
                       <span
                         className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                          isMe || isRecentlyActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300 dark:bg-slate-600'
+                          isMe || isRecentlyActive ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
                         }`}
                       />
                       <span className="truncate">
@@ -737,7 +737,7 @@ export const BranchInventoryView: React.FC = () => {
               className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 hover:border-amber-300 text-slate-700 dark:text-slate-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
             >
               <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span>🔒 إرجاع مخزون {branchConfig.shortAr} للأصل (94/50/80/30)</span>
+              <span>إرجاع مخزون {branchConfig.shortAr} للأصل (94/50/80/30)</span>
             </button>
           </div>
         </div>
@@ -794,7 +794,7 @@ export const BranchInventoryView: React.FC = () => {
                           {entry.productName}
                         </div>
                         <div className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
-                          <span>📱 {entry.deviceName}</span>
+                          <span>{entry.deviceName}</span>
                           <span>·</span>
                           <span>المتبقي: {entry.stockAfter}</span>
                         </div>
@@ -819,13 +819,13 @@ export const BranchInventoryView: React.FC = () => {
       {/* Firebase Realtime Database URL Configuration Modal */}
       {showRtdbModal && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
           onClick={() => setShowRtdbModal(false)}
         >
           <form
             onSubmit={handleSaveRtdbUrl}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 sm:p-6 space-y-4"
+            className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 sm:p-6 space-y-4"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -953,10 +953,10 @@ export const BranchInventoryView: React.FC = () => {
       {/* PIN Lock & Confirmation Modal for Branch Stock Reset */}
       {resetModalStep !== 'closed' && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
           dir="rtl"
         >
-          <div className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800/70 rounded-3xl shadow-2xl w-full max-w-sm p-6 space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800/70 rounded-3xl shadow-sm w-full max-w-sm p-6 space-y-4">
             {resetModalStep === 'pin' ? (
               <form
                 onSubmit={(e) => {
@@ -967,7 +967,7 @@ export const BranchInventoryView: React.FC = () => {
                     setResetModalStep('confirm');
                   } else {
                     playSound('error');
-                    setResetPinError('الكود غالط ❌');
+                    setResetPinError('الكود غالط');
                   }
                 }}
                 className="space-y-4"
@@ -978,7 +978,7 @@ export const BranchInventoryView: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-base font-black text-slate-900 dark:text-white">
-                      هاد الزر مقفول 🔒
+                      هاد الزر مقفول
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                       دخل الكود باش ترجع مخزون {branchConfig.labelAr} للأصل:
@@ -1062,7 +1062,7 @@ export const BranchInventoryView: React.FC = () => {
                       setResetModalStep('closed');
                       setResetPinInput('');
                       setResetPinError(null);
-                      showToast(`تم تفريغ مخزون ${branchConfig.labelAr} ✅`);
+                      showToast(`تم تفريغ مخزون ${branchConfig.labelAr}`);
                     }}
                     className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-1.5"
                   >

@@ -246,7 +246,7 @@ export const QuickActionFloatingMenu: React.FC<QuickActionFloatingMenuProps> = (
                 className="fixed inset-0 z-40"
                 onClick={() => setIsOpen(false)}
               />
-              <div className="absolute top-full start-0 mt-1.5 z-50 w-52 p-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col gap-1.5 animate-in fade-in slide-in-from-top-2 duration-150">
+              <div className="absolute top-full start-0 mt-1.5 z-50 w-52 p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg flex flex-col gap-1.5 animate-in fade-in slide-in-from-top-2 duration-150">
                 {actionMenuItems}
               </div>
             </>
@@ -265,7 +265,7 @@ export const QuickActionFloatingMenu: React.FC<QuickActionFloatingMenuProps> = (
             onClick={() => setIsOpen((prev) => !prev)}
             aria-expanded={isOpen}
             aria-label={isAr ? 'إجراءات سريعة' : 'Quick Actions'}
-            className={`h-12 px-4 rounded-2xl shadow-xl font-black text-xs flex items-center gap-2 transition-all active:scale-95 border ${
+            className={`h-12 px-4 rounded-xl shadow-md font-bold text-xs flex items-center gap-2 transition-colors active:scale-95 border ${
               isOpen
                 ? 'bg-slate-900 dark:bg-slate-800 text-white border-slate-700'
                 : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500'
@@ -281,11 +281,11 @@ export const QuickActionFloatingMenu: React.FC<QuickActionFloatingMenuProps> = (
 
       {/* Add Customer Modal */}
       {activeModal === 'add_customer' && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
           <form
             noValidate
             onSubmit={handleCreateCustomerSubmit}
-            className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 sm:p-6 space-y-4"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg p-5 sm:p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -380,8 +380,8 @@ export const QuickActionFloatingMenu: React.FC<QuickActionFloatingMenuProps> = (
 
       {/* Quick Refund Modal */}
       {activeModal === 'quick_refund' && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg max-h-[85vh] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg max-h-[85vh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg flex flex-col overflow-hidden">
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 flex items-center justify-center">

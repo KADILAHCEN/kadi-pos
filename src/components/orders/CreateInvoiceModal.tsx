@@ -359,13 +359,13 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
   return (
     <div
       dir="rtl"
-      className="fixed inset-0 z-[75] flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-[75] flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/80 animate-in fade-in duration-150"
       onClick={onClose}
     >
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-3xl max-h-[94dvh] bg-slate-900 text-slate-100 rounded-3xl border border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-3xl max-h-[94dvh] bg-slate-900 text-slate-100 rounded-2xl border border-slate-800 shadow-sm flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 bg-slate-900/95 flex items-center justify-between gap-3 shrink-0">
@@ -491,7 +491,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
               />
 
               {showCustList && filteredCustomers.length > 0 && (
-                <div className="absolute z-30 start-3.5 end-3.5 top-[92px] max-h-44 overflow-y-auto rounded-xl bg-slate-900 border border-slate-700 shadow-2xl divide-y divide-slate-800">
+                <div className="absolute z-30 start-3.5 end-3.5 top-[92px] max-h-44 overflow-y-auto rounded-xl bg-slate-900 border border-slate-700 shadow-sm divide-y divide-slate-800">
                   {filteredCustomers.map((c) => (
                     <button
                       key={c.id}
@@ -700,7 +700,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                 </div>
 
                 {showProdDropdown && filteredProducts.length > 0 && (
-                  <div className="absolute z-30 mt-1 w-full max-h-52 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl shadow-2xl divide-y divide-slate-800">
+                  <div className="absolute z-30 mt-1 w-full max-h-52 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl shadow-sm divide-y divide-slate-800">
                     {filteredProducts.map((p) => (
                       <button
                         key={p.id}
@@ -892,7 +892,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
           <button
             type="submit"
             disabled={lines.length === 0}
-            className="min-h-[44px] px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-lg shadow-emerald-950/50"
+            className="min-h-[44px] px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-xs"
           >
             <Banknote className="w-4 h-4" />
             <span>حفظ الفاتورة</span>
