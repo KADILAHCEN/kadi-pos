@@ -3,10 +3,13 @@ import {
   AlertTriangle,
   Building2,
   Camera,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
+  Code2,
+  Copy,
   FileSpreadsheet,
   FileText,
   Loader2,
@@ -132,6 +135,9 @@ export const SmartInvoiceImportView: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [saveSummary, setSaveSummary] = useState<SaveSummaryState | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [jsonAlertText, setJsonAlertText] = useState('');
+  const [jsonAlertOpen, setJsonAlertOpen] = useState(false);
+  const [jsonCopied, setJsonCopied] = useState(false);
   const [historyData, setHistoryData] = useState<{
     invoices: Invoice[];
     lines: InvoiceLine[];
@@ -286,6 +292,9 @@ export const SmartInvoiceImportView: React.FC = () => {
     setCanOfferOfflineTextFallback(false);
     setSaveError('');
     setSaveSummary(null);
+    setJsonAlertText('');
+    setJsonAlertOpen(false);
+    setJsonCopied(false);
     if (cameraInputRef.current) cameraInputRef.current.value = '';
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -410,6 +419,11 @@ export const SmartInvoiceImportView: React.FC = () => {
         knownSupplierNames,
         catalogProductNames
       });
+
+      const formattedJson = JSON.stringify(sanitized, null, 2);
+      setJsonAlertText(formattedJson);
+      setJsonCopied(false);
+      setJsonAlertOpen(true);
 
       applyParsedResult(
         sanitized,
@@ -1004,9 +1018,24 @@ export const SmartInvoiceImportView: React.FC = () => {
       {hasPreview && (
         <div className="space-y-4">
           {analysisHint && (
-            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 px-4 py-2.5 text-xs font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>{analysisHint}</span>
+            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 px-4 py-2.5 text-xs font-bold text-emerald-800 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>{analysisHint}</span>
+              </div>
+              {jsonAlertText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJsonCopied(false);
+                    setJsonAlertOpen(true);
+                  }}
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-[11px] font-black flex items-center gap-1.5 hover:bg-emerald-50 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <Code2 className="w-3.5 h-3.5" />
+                  <span>عرض JSON</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -1568,6 +1597,88 @@ export const SmartInvoiceImportView: React.FC = () => {
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* In-App JSON Alert Dialog (safe replacement for blocked iframe window.alert) */}
+      {jsonAlertOpen && jsonAlertText && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="smart-invoice-json-alert-title"
+          className="fixed inset-0 z-[120] bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setJsonAlertOpen(false)}
+        >
+          <div
+            dir="rtl"
+            className="w-full max-w-xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-emerald-600/10 border border-emerald-600/25 flex items-center justify-center shrink-0">
+                  <Code2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                </div>
+                <h3
+                  id="smart-invoice-json-alert-title"
+                  className="text-sm sm:text-base font-black text-slate-900 dark:text-white"
+                >
+                  نتيجة قراءة الفاتورة (JSON)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setJsonAlertOpen(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                title="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-auto flex-1 bg-slate-50 dark:bg-slate-950">
+              <pre
+                dir="ltr"
+                className="text-xs font-mono text-slate-800 dark:text-emerald-200 whitespace-pre-wrap break-words leading-relaxed text-left select-all"
+              >
+                {jsonAlertText}
+              </pre>
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(jsonAlertText);
+                    setJsonCopied(true);
+                  } catch {
+                    setJsonCopied(false);
+                  }
+                }}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-black flex items-center gap-1.5 transition-colors"
+              >
+                {jsonCopied ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>تم النسخ</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4" />
+                    <span>نسخ JSON</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setJsonAlertOpen(false)}
+                className="min-h-[40px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black transition-colors"
+              >
+                موافق / متابعة المعاينة
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
