@@ -147,6 +147,7 @@ import {
   syncProductsWithSupabase,
   subscribeShopEarRequestsFromSupabase,
   pushCategoryToSupabase,
+  pushAllCategoriesToSupabase,
   deleteCategoryFromSupabase
 } from '../utils/supabaseSync';
 import {
@@ -790,6 +791,7 @@ interface PosContextType {
   // Supplier Purchase Invoices & Directory (فواتير ودليل وحسابات الموردين)
   supplierInvoices: SupplierInvoice[];
   addSupplierInvoice: (data: Omit<SupplierInvoice, 'id' | 'createdAt' | 'status'>) => SupplierInvoice;
+  updateSupplierInvoice: (invoiceId: string, updated: Partial<SupplierInvoice>) => void;
   paySupplierInvoice: (invoiceId: string, amount: number) => void;
   deleteSupplierInvoice: (invoiceId: string) => void;
   suppliers: SupplierProfile[];
@@ -6955,6 +6957,34 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return inv;
   };
 
+  const updateSupplierInvoice = (invoiceId: string, updated: Partial<SupplierInvoice>) => {
+    const nowTs = Date.now();
+    setSupplierInvoices((prev) => {
+      const next = prev.map((inv) => {
+        if (inv.id !== invoiceId) return inv;
+        const nextTotal = Math.max(
+          0,
+          updated.totalAmount !== undefined ? Number(updated.totalAmount) || 0 : inv.totalAmount
+        );
+        const rawPaid =
+          updated.paidAmount !== undefined ? Number(updated.paidAmount) || 0 : inv.paidAmount;
+        const nextPaid = Math.min(nextTotal, Math.max(0, rawPaid));
+        const nextStatus: SupplierInvoice['status'] =
+          nextPaid >= nextTotal && nextTotal > 0 ? 'paid' : nextPaid > 0 ? 'partial' : 'unpaid';
+        return {
+          ...inv,
+          ...updated,
+          totalAmount: Number(nextTotal.toFixed(2)),
+          paidAmount: Number(nextPaid.toFixed(2)),
+          status: updated.status || nextStatus,
+          updatedAt: nowTs
+        };
+      });
+      void saveSupplierInvoicesToIndexedDB(next);
+      return next;
+    });
+  };
+
   const paySupplierInvoice = (invoiceId: string, amount: number) => {
     const clean = Math.max(0, Number(amount) || 0);
     if (clean <= 0) return;
@@ -12393,6 +12423,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       : nextProducts.filter((p) => Boolean(p.is_published ?? p.published));
 
     const batchRes = await pushProductsBatchToSupabase(toPush);
+    const activeCats = latestCategoriesRef.current;
+    void pushAllCategoriesToSupabase(activeCats).then((catRes) => {
+      if (catRes.syncedCount > 0 && catRes.updatedCategories !== activeCats) {
+        setCategories(catRes.updatedCategories);
+      }
+    });
     const publishedList = nextProducts.filter((p) => Boolean(p.is_published ?? p.published));
     if (batchRes.cloudSynced) {
       liveWebsiteProductsRef.current = publishedList;
@@ -12605,22 +12641,45 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     let cloudSynced = false;
     let error: string | undefined;
 
+    const usedCatIds = new Set(productsToPublish.map((p) => p.categoryId).filter(Boolean));
+    const catsToPublish = activeCategories.filter(
+      (c) => c.id !== 'cat-all' && (usedCatIds.has(c.id) || Boolean(c.image))
+    );
+    if (catsToPublish.length > 0) {
+      void pushAllCategoriesToSupabase(catsToPublish).then((catRes) => {
+        if (catRes.syncedCount > 0) {
+          setCategories((prev) => {
+            const byId = new Map(catRes.updatedCategories.map((c) => [c.id, c]));
+            let changed = false;
+            const next = prev.map((c) => {
+              const updated = byId.get(c.id);
+              if (updated && updated.image !== c.image) {
+                changed = true;
+                return { ...c, image: updated.image };
+              }
+              return c;
+            });
+            return changed ? next : prev;
+          });
+        }
+      });
+    }
+
     if (productsToPublish.length === 1) {
       const pushRes = await pushSingleProductToSupabase(productsToPublish[0]);
       cloudSynced = pushRes.cloudSynced;
       error = pushRes.error;
-      if (pushRes.imageUrl) {
-        const syncedUrl = pushRes.imageUrl;
-        productsToPublish[0] = {
+      const syncedResolved = pushRes.resolvedProduct;
+      if (pushRes.imageUrl || syncedResolved) {
+        const syncedUrl = pushRes.imageUrl || syncedResolved?.image_url || syncedResolved?.imageUrl;
+        const patchedSingle: Product = {
           ...productsToPublish[0],
-          image: syncedUrl,
-          imageUrl: syncedUrl,
-          image_url: syncedUrl
+          ...(syncedResolved || {}),
+          ...(syncedUrl ? { image: syncedUrl, imageUrl: syncedUrl, image_url: syncedUrl } : {})
         };
+        productsToPublish[0] = patchedSingle;
         const withImg = nextLocalProducts.map((p) =>
-          p.id === productsToPublish[0].id
-            ? { ...p, image: syncedUrl, imageUrl: syncedUrl, image_url: syncedUrl }
-            : p
+          p.id === patchedSingle.id ? { ...p, ...patchedSingle } : p
         );
         skipNextSupabaseAutoPushRef.current = true;
         persistProductsNow(withImg);
@@ -12874,6 +12933,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     markCpuQuarterPaid,
     deleteCpuQuarterRecord,
     addSupplierInvoice,
+    updateSupplierInvoice,
     paySupplierInvoice,
     deleteSupplierInvoice,
     addSupplier,
@@ -13037,6 +13097,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     markCpuQuarterPaid,
     deleteCpuQuarterRecord,
     addSupplierInvoice,
+    updateSupplierInvoice,
     paySupplierInvoice,
     deleteSupplierInvoice,
     addSupplier,
@@ -13201,6 +13262,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       markCpuQuarterPaid: (...args: Parameters<PosContextType['markCpuQuarterPaid']>) => liveActionsRef.current.markCpuQuarterPaid(...args),
       deleteCpuQuarterRecord: (...args: Parameters<PosContextType['deleteCpuQuarterRecord']>) => liveActionsRef.current.deleteCpuQuarterRecord(...args),
       addSupplierInvoice: (...args: Parameters<PosContextType['addSupplierInvoice']>) => liveActionsRef.current.addSupplierInvoice(...args),
+      updateSupplierInvoice: (...args: Parameters<PosContextType['updateSupplierInvoice']>) => liveActionsRef.current.updateSupplierInvoice(...args),
       paySupplierInvoice: (...args: Parameters<PosContextType['paySupplierInvoice']>) => liveActionsRef.current.paySupplierInvoice(...args),
       deleteSupplierInvoice: (...args: Parameters<PosContextType['deleteSupplierInvoice']>) => liveActionsRef.current.deleteSupplierInvoice(...args),
       addSupplier: (...args: Parameters<PosContextType['addSupplier']>) => liveActionsRef.current.addSupplier(...args),

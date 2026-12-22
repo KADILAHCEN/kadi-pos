@@ -1010,6 +1010,84 @@ service cloud.firestore {
         && existing().userId == request.auth.uid;
     }
 
+    function isValidInvoiceAiMemory(data, memoryId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'sellMultiplier',
+          'aliases',
+          'suppliers',
+          'priceHistory',
+          'updatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'sellMultiplier',
+          'aliases',
+          'suppliers',
+          'priceHistory',
+          'updatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.ownerUid == memoryId
+        && data.sellMultiplier is number
+        && data.sellMultiplier >= 1.01
+        && data.sellMultiplier <= 10.0
+        && data.aliases is list
+        && data.aliases.size() <= 250
+        && (data.aliases.size() == 0 || data.aliases[0] is map)
+        && data.suppliers is list
+        && data.suppliers.size() <= 120
+        && (data.suppliers.size() == 0 || data.suppliers[0] is map)
+        && data.priceHistory is list
+        && data.priceHistory.size() <= 300
+        && (data.priceHistory.size() == 0 || data.priceHistory[0] is map)
+        && data.updatedAtMs is number
+        && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Per-merchant self-learning Gemini Vision invoice AI memory
+    match /invoice_ai_memory/{memoryId} {
+      allow get: if isVerifiedUser()
+        && isValidId(memoryId)
+        && memoryId == request.auth.uid
+        && (resource == null || existing().ownerUid == request.auth.uid);
+
+      allow list: if isVerifiedUser()
+        && existing().ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(memoryId)
+        && isValidInvoiceAiMemory(incoming(), memoryId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(memoryId)
+        && existing().ownerUid == request.auth.uid
+        && isValidInvoiceAiMemory(incoming(), memoryId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'sellMultiplier',
+          'aliases',
+          'suppliers',
+          'priceHistory',
+          'updatedAtMs',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(memoryId)
+        && existing().ownerUid == request.auth.uid;
+    }
+
     function canWritePublicStore(storeId) {
       return isSignedIn() && (
         storeId == 'storefront'

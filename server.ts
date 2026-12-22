@@ -653,10 +653,19 @@ If audio is provided, transcribe what was said verbatim into "transcript" in Ara
         imageBase64?: unknown;
         mimeType?: unknown;
         returnRawArray?: unknown;
+        learningContext?: {
+          sellMultiplier?: unknown;
+          aliases?: { invoiceText?: unknown; preferredName?: unknown; unitType?: unknown; barcode?: unknown }[];
+          knownSuppliers?: { name?: unknown; ice?: unknown; phone?: unknown; address?: unknown; city?: unknown }[];
+          preferredCatalogNames?: unknown[];
+        };
       };
       const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64 : '';
       const mimeType = typeof body.mimeType === 'string' ? body.mimeType : 'image/jpeg';
       const returnRawArray = Boolean(body.returnRawArray);
+      const learningContext = body.learningContext && typeof body.learningContext === 'object'
+        ? body.learningContext
+        : undefined;
 
       if (!imageBase64) {
         return res.status(400).json({ error: 'imageBase64 is required' });
@@ -672,24 +681,84 @@ If audio is provided, transcribe what was said verbatim into "transcript" in Ara
 
       const cleanBase64 = imageBase64.replace(/^data:[^;]+;base64,/, '');
 
-      const visionInvoiceInstruction = `You are a world-class multimodal document Vision AI specialized in reading ANY Moroccan invoice (photo or PDF), wholesale receipt, dairy delivery slip, thermal supermarket ticket, or handwritten hanout carnet/bon.
+      const safeAliases = Array.isArray(learningContext?.aliases)
+        ? learningContext.aliases
+            .slice(0, 60)
+            .map((a) => ({
+              from: String(a?.invoiceText || '').trim().slice(0, 80),
+              to: String(a?.preferredName || '').trim().slice(0, 80),
+              unit: String(a?.unitType || '').trim().slice(0, 16)
+            }))
+            .filter((a) => a.from && a.to)
+        : [];
+
+      const safeSuppliers = Array.isArray(learningContext?.knownSuppliers)
+        ? learningContext.knownSuppliers
+            .slice(0, 40)
+            .map((s) => ({
+              name: String(s?.name || '').trim().slice(0, 80),
+              ice: String(s?.ice || '').replace(/[^0-9]/g, '').slice(0, 15),
+              phone: String(s?.phone || '').trim().slice(0, 24),
+              address: String(s?.address || '').trim().slice(0, 120),
+              city: String(s?.city || '').trim().slice(0, 50)
+            }))
+            .filter((s) => s.name)
+        : [];
+
+      const safeCatalogNames = Array.isArray(learningContext?.preferredCatalogNames)
+        ? learningContext.preferredCatalogNames
+            .slice(0, 120)
+            .map((n) => String(n || '').trim().slice(0, 80))
+            .filter(Boolean)
+        : [];
+
+      const memoryGuidanceSections: string[] = [];
+      if (safeAliases.length > 0) {
+        memoryGuidanceSections.push(
+          `MERCHANT LEARNED PRODUCT MAPPINGS (ALWAYS obey these exact user corrections and use "to" as "nom" instead of raw abbreviated invoice text):\n${safeAliases
+            .map((a) => `- "${a.from}" => "${a.to}"${a.unit ? ` (unit: ${a.unit})` : ''}`)
+            .join('\n')}`
+        );
+      }
+      if (safeCatalogNames.length > 0) {
+        memoryGuidanceSections.push(
+          `MERCHANT PREFERRED STORE PRODUCT NAMES (when an invoice line refers to any of these store products, output the merchant's exact spelling in "nom"):\n${safeCatalogNames.join(' | ')}`
+        );
+      }
+      if (safeSuppliers.length > 0) {
+        memoryGuidanceSections.push(
+          `MERCHANT KNOWN SUPPLIERS (match header/stamp/ICE/phone to recognize supplier and fill missing Name/ICE/Phone/Address/City):\n${safeSuppliers
+            .map(
+              (s) =>
+                `- ${s.name}${s.ice ? ` | ICE: ${s.ice}` : ''}${s.phone ? ` | Tel: ${s.phone}` : ''}${
+                  s.address ? ` | Addr: ${s.address}` : ''
+                }${s.city ? ` | City: ${s.city}` : ''}`
+            )
+            .join('\n')}`
+        );
+      }
+
+      const visionInvoiceInstruction = `You are a world-class self-learning multimodal document Vision AI specialized in reading ANY Moroccan invoice (photo or PDF), wholesale receipt, dairy delivery slip, thermal supermarket ticket, or handwritten hanout carnet/bon.
 Understand the FULL document visually:
 1. AUTO-CORRECT SCENE & GEOMETRY:
    - The paper may be tilted, skewed, upside-down, crumpled, wrinkled, blurry, dark, cut off, folded, a multi-page PDF, or photographed on a patterned Moroccan carpet (زربية), wooden counter, or tiled floor.
    - Mentally straighten, crop, sharpen, and normalize contrast. Read the full document regardless of visual imperfections.
 2. ROBUST MULTILINGUAL SUPPORT (ARABIC, FRENCH & DARIJA):
-   - Flawlessly read Arabic (العربية), French, or mixed Darija terms (e.g. سنطرال، جبال، دانون، كولينور، جودة، شرقي، لوسيور، سكر، زيت، أتاي، فرينة، بيم، أسواق السلام، مرجان، أتاكاداو).
-   - Read printed text, dot-matrix receipts, thermal paper, and handwritten scripts.
+   - Flawlessly read Arabic (العربية), French, or mixed Darija terms (e.g. سنطرال، جبال، دانون، كولينور، جودة، شرقي، لوسيور، سكر، زيت، أتاي، فرينة، بيم، أسواق السلام، مرجان، أتاكاداو، خبز طاكوس، مطيشة معلبة).
+   - Read printed text, dot-matrix receipts, thermal paper, and handwritten cursive/Arabic scripts.
 3. RESILIENT EXTRACTION & NO-FAIL BEHAVIOR:
    - If any cell, product name, or price is torn, smudged, or partially illegible, DO NOT ABORT OR HALT the reading process.
    - Leave the unreadable field as empty string or 0, and set "unreadableNotice" to "ما تقراتش - عمرها يدوي" so the merchant can easily fill it manually.
-4. ITEM MATH & RECONCILIATION:
+4. ITEM MATH, CONSOLIDATION & ANOMALY DETECTION:
    - Extract every purchased product line: barcode (digits or empty if not printed), nom, quantite (>0, default 1), unitType ('piece' | 'kg' | 'liter' | 'box'), prix (unit cost MAD), total (line total MAD), tva (% or MAD if printed, else 0).
+   - If the SAME product appears twice on the invoice, consolidate it cleanly or extract exact lines so nothing is missed.
+   - Double-check line totals and handwritten digits against sum = TTC; if a digit looks like an off-by-10 decimal slip (e.g. 100 instead of 10), verify against lineTotal / quantite and optionally fill "suggestedAltPrice" + "suspectReason".
    - If "prix" is missing but "total" and "quantite" are visible, calculate prix = total / quantite.
    - If "total" is missing but "quantite" and "prix" are visible, calculate total = quantite * prix.
    - Skip summary/footer rows (TOTAL, TVA, SOUS-TOTAL, TIMBRE, ICE, NET A PAYER) from "items", placing them in "invoice".
 5. HEADER & SUPPLIER METADATA ("invoice"):
-   - Extract supplierName, supplierIce (15 digits if printed), supplierPhone, supplierAddress, supplierCity, invoiceNumber, invoiceDate (YYYY-MM-DD), paymentMethod ('cash' | 'cheque' | 'transfer' | 'credit'), discountAmount (remise), hasOfficialMarkers, isHandwritten, totalHt, tvaAmount, totalTtc, totalAmount.`;
+   - Extract supplierName, supplierIce (15 digits if printed), supplierPhone, supplierAddress, supplierCity, invoiceNumber, invoiceDate (YYYY-MM-DD), paymentMethod ('cash' | 'cheque' | 'transfer' | 'credit'), discountAmount (remise), hasOfficialMarkers, isHandwritten, totalHt, tvaAmount, totalTtc, totalAmount.
+${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}` : ''}`;
 
       const callUnifiedVision = () =>
         ai.models.generateContent({
@@ -703,7 +772,7 @@ Understand the FULL document visually:
                 }
               },
               {
-                text: 'Read the full Moroccan invoice document (photo or PDF: ATACADAO, dairy/الحليبة, wholesale, or handwritten bon; auto-correct tilt, blur, darkness, or wrinkles). Extract supplier/invoice details into "invoice" and all purchased lines into "items" with barcode, nom, quantite, unitType, prix, total, tva, and unreadableNotice if any field is unreadable.'
+                text: 'Read the full Moroccan invoice document (photo or PDF: ATACADAO, dairy/الحليبة, wholesale, or handwritten bon; auto-correct tilt, blur, darkness, or wrinkles). Apply any matching merchant product names & known suppliers. Extract supplier/invoice details into "invoice" and all purchased lines into "items" with barcode, nom, quantite, unitType, prix, total, tva, optional suggestedAltPrice / suspectReason, and unreadableNotice if any field is unreadable.'
               }
             ]
           },
@@ -745,7 +814,7 @@ Understand the FULL document visually:
                       },
                       nom: {
                         type: Type.STRING,
-                        description: 'Clean product name as written on the invoice'
+                        description: 'Clean product name preferring merchant naming conventions if matched'
                       },
                       quantite: {
                         type: Type.NUMBER,
@@ -766,6 +835,14 @@ Understand the FULL document visually:
                       tva: {
                         type: Type.NUMBER,
                         description: 'TVA percentage or line amount in MAD, or 0'
+                      },
+                      suggestedAltPrice: {
+                        type: Type.NUMBER,
+                        description: 'Optional alternative price if ink/decimal on invoice is ambiguous (e.g. 10 instead of 100)'
+                      },
+                      suspectReason: {
+                        type: Type.STRING,
+                        description: 'Optional short Darija/Arabic warning if price or quantity seems unusual'
                       },
                       unreadableNotice: {
                         type: Type.STRING,
@@ -801,6 +878,8 @@ Understand the FULL document visually:
         total?: unknown;
         unitType?: unknown;
         tva?: unknown;
+        suggestedAltPrice?: unknown;
+        suspectReason?: unknown;
         unreadableNotice?: unknown;
       };
 
@@ -866,11 +945,27 @@ Understand the FULL document visually:
               : 'piece';
 
           const tva = Number.isFinite(Number(it?.tva)) && Number(it?.tva) >= 0 ? Number(it?.tva) : 0;
+          const suggestedAltPrice =
+            Number.isFinite(Number(it?.suggestedAltPrice)) && Number(it?.suggestedAltPrice) > 0
+              ? Number(Number(it?.suggestedAltPrice).toFixed(2))
+              : undefined;
+          const suspectReason = String(it?.suspectReason || '').trim() || undefined;
           const unreadableNotice = String(it?.unreadableNotice || '').trim();
 
-          return { barcode, nom, quantite, prix, total, unitType, tva, unreadableNotice };
+          return {
+            barcode,
+            nom,
+            quantite,
+            prix,
+            total,
+            unitType,
+            tva,
+            ...(suggestedAltPrice ? { suggestedAltPrice } : {}),
+            ...(suspectReason ? { suspectReason } : {}),
+            unreadableNotice
+          };
         })
-        .filter((it) => it.nom.length > 0);
+        .filter((it) => it.nom.length > 0 || it.unreadableNotice.length > 0 || it.total > 0 || it.prix > 0);
 
       if (returnRawArray || req.query.raw === '1') {
         return res.json(normalizedItems);

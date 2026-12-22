@@ -685,7 +685,16 @@ export async function publishSingleProductToCatalog(params: {
   };
 
   const pushRes = await pushSingleProductToSupabase(posProductPayload);
+  const resolvedRemote = pushRes.resolvedProduct;
   const finalImg = pushRes.imageUrl || resolvedImageUrl;
+  const finalImgProduct =
+    resolvedRemote?.imageProduct || resolvedRemote?.image_2 || resolvedImgProduct;
+  const finalImgUsage =
+    resolvedRemote?.imageUsage || resolvedRemote?.image_3 || resolvedImgUsage;
+  const finalExtras =
+    Array.isArray(resolvedRemote?.additionalImages) && resolvedRemote.additionalImages.length > 0
+      ? resolvedRemote.additionalImages
+      : posProductPayload.additionalImages;
 
   const publishedProduct: StorefrontProduct = {
     id: p.id,
@@ -705,10 +714,10 @@ export async function publishSingleProductToCatalog(params: {
     isBestseller: preservedIsBestseller,
     is_bestseller: preservedIsBestseller,
     ...(finalImg ? { imageUrl: finalImg, image_url: finalImg, image: finalImg } : {}),
-    ...(resolvedImgProduct ? { imageProduct: resolvedImgProduct, image_2: resolvedImgProduct } : {}),
-    ...(resolvedImgUsage ? { imageUsage: resolvedImgUsage, image_3: resolvedImgUsage } : {}),
-    ...(Array.isArray(posProductPayload.additionalImages) && posProductPayload.additionalImages.length > 0
-      ? { additionalImages: posProductPayload.additionalImages }
+    ...(finalImgProduct ? { imageProduct: finalImgProduct, image_2: finalImgProduct } : {}),
+    ...(finalImgUsage ? { imageUsage: finalImgUsage, image_3: finalImgUsage } : {}),
+    ...(Array.isArray(finalExtras) && finalExtras.length > 0
+      ? { additionalImages: finalExtras }
       : {}),
     ...(p.color ? { color: p.color } : {}),
     ...(Array.isArray(p.variants) && p.variants.length > 0 ? { variants: p.variants } : {}),

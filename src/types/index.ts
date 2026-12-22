@@ -725,6 +725,12 @@ export interface SupplierInvoice {
   supplierName: string;
   supplierPhone?: string;
   supplierIce?: string;
+  supplierAddress?: string;
+  supplierCity?: string;
+  paymentMethod?: 'cash' | 'cheque' | 'transfer' | 'credit';
+  totalHt?: number;
+  tvaAmount?: number;
+  discountAmount?: number;
   invoiceType?: 'official_ice' | 'informal_noir';
   invoiceNumber: string;
   date: string; // YYYY-MM-DD
@@ -751,6 +757,7 @@ export interface SupplierProfile {
   ice?: string;
   category?: string;
   address?: string;
+  city?: string;
   notes?: string;
   createdAt: string;
   updatedAt?: string;

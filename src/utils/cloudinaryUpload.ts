@@ -59,11 +59,33 @@ export interface UploadProductToCloudinaryResult {
   convertedFromHeic?: boolean;
 }
 
+let clientCloudinarySeq = 0;
+
 export function sanitizeCloudinaryPublicId(
   barcode?: string,
   productId?: string,
   slotSuffix?: string
 ): string {
+  const cleanSlot = String(slotSuffix || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+
+  const cleanBarcode = String(barcode || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanId = String(productId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+
+  // Explicit slot keys (slot_1, slot_2, slot_3, extra_4+, category_thumb) ALWAYS get a unique
+  // `product_id + slot_N + timestamp` public_id so different slots can never collide or overwrite.
+  if (/^(slot_\d+|extra_\d+|category_thumb)$/i.test(cleanSlot)) {
+    clientCloudinarySeq = (clientCloudinarySeq + 1) % 10000;
+    const baseKey = cleanId || cleanBarcode || 'product';
+    const uniqueTs = `${Date.now()}_${clientCloudinarySeq}`;
+    return `${baseKey}_${cleanSlot.toLowerCase()}_${uniqueTs}`.slice(0, 110);
+  }
+
   const d = new Date();
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -72,20 +94,11 @@ export function sanitizeCloudinaryPublicId(
   const min = String(d.getMinutes()).padStart(2, '0');
   const timeStamp = `${yyyy}${mm}${dd}-${hh}${min}`;
 
-  const cleanSlot = String(slotSuffix || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '');
   const slotPart = cleanSlot && cleanSlot !== 'box' ? `-${cleanSlot}` : '';
 
-  const cleanBarcode = String(barcode || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '');
   if (cleanBarcode.length > 0) {
     return `${cleanBarcode}${slotPart}-${timeStamp}`.slice(0, 110);
   }
-  const cleanId = String(productId || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '');
   return `${cleanId || 'product'}${slotPart}-${timeStamp}`.slice(0, 110);
 }
 
@@ -391,7 +404,12 @@ export async function uploadProductImageToCloudinary(
   const effectiveCloudName = envStatus.cloudName;
   const publicId = sanitizeCloudinaryPublicId(params.barcode, params.productId, params.slotSuffix);
   const fileName = `${publicId}.jpg`;
-  const previousPublicId = extractCloudinaryPublicIdFromUrl(params.previousImageUrl);
+  const cleanSlotForDelete = String(params.slotSuffix || '').trim();
+  const isPrimaryOrCategorySlot =
+    !cleanSlotForDelete || /^(box|slot_1|category_thumb)$/i.test(cleanSlotForDelete);
+  const previousPublicId = isPrimaryOrCategorySlot
+    ? extractCloudinaryPublicIdFromUrl(params.previousImageUrl)
+    : '';
 
   // 1. If server API Key & Secret are configured, try signed `/api/cloudinary/upload` (fallback to unsigned preset on failure)
   if (typeof window !== 'undefined' && serverConfig.configured) {
@@ -584,7 +602,10 @@ export async function uploadAnyProductImageSafe(params: {
               barcode: params.barcode,
               productId: pid,
               slotSuffix: params.slotSuffix,
-              previousPublicId: extractCloudinaryPublicIdFromUrl(params.previousImageUrl),
+              previousPublicId:
+                !params.slotSuffix || /^(box|slot_1|category_thumb)$/i.test(params.slotSuffix)
+                  ? extractCloudinaryPublicIdFromUrl(params.previousImageUrl)
+                  : '',
               cloudNameOverride: envStatus.cloudName,
               folderOverride: envStatus.folder
             })

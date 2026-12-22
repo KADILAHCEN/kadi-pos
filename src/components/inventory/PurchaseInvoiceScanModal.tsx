@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { usePos } from '../../context/PosContext';
 import { auth } from '../../firebase';
-import { Product, SupplierInvoiceItemSnapshot, UnitType } from '../../types';
+import { Product, SupplierInvoiceItemSnapshot, SupplierProfile, UnitType } from '../../types';
 import { safeParseJsonResponse } from '../../utils/aiVoice';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
@@ -45,6 +45,31 @@ import {
   uploadInvoiceFileToGoogleDrive
 } from '../../utils/invoiceDriveArchive';
 import {
+  DEFAULT_SELL_MULTIPLIER,
+  InvoiceAiMemoryState,
+  LineAnomalyAlert,
+  SupplierPriceChangeInsight,
+  TtcDiscrepancyDiagnostic,
+  buildVisionLearningContext,
+  computeSmartSellPrice,
+  detectAnomalousLinePriceOrQty,
+  detectSupplierPriceChanges,
+  detectTtcDiscrepancy,
+  findHistoricalSupplierBuyPrice,
+  loadInvoiceAiMemoryFromFirestore,
+  loadInvoiceAiMemoryLocal,
+  matchLearnedProductCorrection,
+  mergeDuplicateInvoiceLines,
+  mergeInvoiceAiMemories,
+  normalizeInvoiceToken,
+  recognizeSupplier,
+  recordProductCorrection,
+  recordSupplierInvoiceMemory,
+  sanitizeSellMultiplier,
+  saveInvoiceAiMemoryLocal,
+  saveInvoiceAiMemoryToFirestore
+} from '../../utils/invoiceAiMemory';
+import {
   Camera,
   Upload,
   X,
@@ -83,17 +108,29 @@ import {
   RefreshCw,
   TrendingUp,
   TrendingDown,
-  Calendar
+  Calendar,
+  SlidersHorizontal,
+  Crop,
+  CreditCard,
+  MapPin,
+  Brain,
+  Wand2
 } from 'lucide-react';
 
 export type PurchaseInvoiceMode = 'official_ice' | 'informal_noir';
+export type PurchaseInvoicePaymentMethod = 'cash' | 'cheque' | 'transfer' | 'credit';
 
 export interface VisionInvoiceItem {
   barcode?: string;
   nom: string;
   quantite: number;
+  unitType?: string;
   prix: number;
   total: number;
+  tva?: number;
+  suggestedAltPrice?: number;
+  suspectReason?: string;
+  unreadableNotice?: string;
 }
 
 interface ScannedLineItem {
@@ -101,16 +138,71 @@ interface ScannedLineItem {
   include: boolean;
   barcode: string;
   rawName: string;
+  ocrOriginalName?: string;
   matchedProductId: string; // '' means create new catalog product
   quantity: number;
   unitCost: number;
+  tvaPct?: number;
   lineTotal: number;
   sellPrice: number;
   suggestedMarginPct?: number;
   unitType: UnitType;
   batchExpiryDate?: string;
+  suggestedAltPrice?: number;
+  suspectReason?: string;
+  marketBestSellPrice?: number;
+  bestOtherSupplierTip?: string;
+  unreadableNotice?: string;
   source?: 'vision' | 'manual';
   linePreviewDataUrl?: string;
+}
+
+interface AutoIngestLineSnapshot {
+  lineId: string;
+  productId: string;
+  createdNew: boolean;
+  qtyAdded: number;
+  prevStock: number;
+  prevCost: number;
+  prevPrice: number;
+  appliedCost: number;
+  appliedSell: number;
+  appliedName: string;
+  unitType: UnitType;
+}
+
+interface AutoIngestSummary {
+  ingestedAt: number;
+  invoiceId?: string;
+  invoiceNumber: string;
+  supplierName: string;
+  supplierRecognizedBy?: string;
+  driveFileId?: string;
+  driveFileName?: string;
+  driveWebViewLink?: string;
+  mergedDuplicatesCount: number;
+  addedUpdatedItems: {
+    lineId: string;
+    productId: string;
+    name: string;
+    qty: number;
+    oldCost: number;
+    newWeightedCost: number;
+    unitType: UnitType;
+  }[];
+  newlyCreatedItems: {
+    lineId: string;
+    productId: string;
+    name: string;
+    qty: number;
+    cost: number;
+    sellPrice: number;
+    unitType: UnitType;
+  }[];
+  lineSnapshots: AutoIngestLineSnapshot[];
+  supplierPriceAlerts: SupplierPriceChangeInsight[];
+  anomalyAlerts: LineAnomalyAlert[];
+  ttcDiagnostic: TtcDiscrepancyDiagnostic | null;
 }
 
 const INVOICE_SCAN_DRAFT_KEY = 'kadi_pos_invoice_scan_draft_v1';
@@ -122,8 +214,12 @@ interface ScannedInvoiceResponse {
     supplierName?: string;
     supplierIce?: string;
     supplierPhone?: string;
+    supplierAddress?: string;
+    supplierCity?: string;
     invoiceNumber?: string;
     invoiceDate?: string;
+    paymentMethod?: string;
+    discountAmount?: number;
     hasOfficialMarkers?: boolean;
     isHandwritten?: boolean;
     totalHt?: number;
@@ -239,10 +335,14 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     addProduct,
     addProductBatch,
     updateProduct,
-    updateProductPurchaseCostAndRecalculateProfit,
+    deleteProduct,
     addSupplierInvoice,
+    updateSupplierInvoice,
+    deleteSupplierInvoice,
     supplierInvoices,
     suppliers,
+    addSupplier,
+    updateSupplier,
     settings,
     updateSettings,
     currencySymbol,
@@ -322,17 +422,36 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
   const [supplierName, setSupplierName] = useState('');
   const [supplierIce, setSupplierIce] = useState('');
   const [supplierPhone, setSupplierPhone] = useState('');
+  const [supplierAddress, setSupplierAddress] = useState('');
+  const [supplierCity, setSupplierCity] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(todayStr);
   const [dueDate, setDueDate] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<PurchaseInvoicePaymentMethod>('cash');
+  const [manualHtAmount, setManualHtAmount] = useState('');
+  const [manualTvaAmount, setManualTvaAmount] = useState('');
+  const [discountAmount, setDiscountAmount] = useState('');
   const [manualTotalAmount, setManualTotalAmount] = useState('');
   const [paidAmount, setPaidAmount] = useState('');
   const [defaultSellPrice, setDefaultSellPrice] = useState<string>(() =>
     safeLocalStorageGet(INVOICE_DEFAULT_SELL_KEY, '')
   );
   const [scanEngineMode, setScanEngineMode] = useState<'auto' | 'tesseract'>('auto');
+  const [aiMemory, setAiMemory] = useState<InvoiceAiMemoryState>(() => loadInvoiceAiMemoryLocal());
+  const [autoIngestSummary, setAutoIngestSummary] = useState<AutoIngestSummary | null>(null);
+  const [hasPostIngestTableEdits, setHasPostIngestTableEdits] = useState(false);
+  const [inlineTeachRowId, setInlineTeachRowId] = useState<string | null>(null);
+  const [inlineTeachName, setInlineTeachName] = useState('');
+  const [inlineTeachProductId, setInlineTeachProductId] = useState('');
   const [invoiceNotes, setInvoiceNotes] = useState('');
   const [items, setItems] = useState<ScannedLineItem[]>([]);
+  const [showImageEditor, setShowImageEditor] = useState(false);
+  const [editorBrightness, setEditorBrightness] = useState(112);
+  const [editorContrast, setEditorContrast] = useState(124);
+  const [editorFineTiltDeg, setEditorFineTiltDeg] = useState(0);
+  const [editorCrop, setEditorCrop] = useState({ top: 0, right: 0, bottom: 0, left: 0 });
+  const [isApplyingImageEdit, setIsApplyingImageEdit] = useState(false);
+  const [pendingSaveConfirmation, setPendingSaveConfirmation] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -406,12 +525,29 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     setSupplierName('');
     setSupplierIce('');
     setSupplierPhone('');
+    setSupplierAddress('');
+    setSupplierCity('');
     setInvoiceNumber('');
     setInvoiceDate(getLocalTodayYMD());
     setDueDate('');
+    setPaymentMethod('cash');
+    setManualHtAmount('');
+    setManualTvaAmount('');
+    setDiscountAmount('');
     setManualTotalAmount('');
     setPaidAmount('');
     setInvoiceNotes('');
+    setShowImageEditor(false);
+    setEditorBrightness(112);
+    setEditorContrast(124);
+    setEditorFineTiltDeg(0);
+    setEditorCrop({ top: 0, right: 0, bottom: 0, left: 0 });
+    setPendingSaveConfirmation(false);
+    setAutoIngestSummary(null);
+    setHasPostIngestTableEdits(false);
+    setInlineTeachRowId(null);
+    setInlineTeachName('');
+    setInlineTeachProductId('');
     setItems(initialEntryMethod === 'manual' ? [buildEmptyManualRow()] : []);
   };
 
@@ -430,6 +566,8 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     const hasMeaningfulContent =
       supplierName.trim().length > 0 ||
       supplierIce.trim().length > 0 ||
+      supplierAddress.trim().length > 0 ||
+      supplierCity.trim().length > 0 ||
       invoiceNumber.trim().length > 0 ||
       manualTotalAmount.trim().length > 0 ||
       items.some((it) => it.rawName.trim() || it.matchedProductId || it.unitCost > 0);
@@ -445,9 +583,15 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
           supplierName,
           supplierIce,
           supplierPhone,
+          supplierAddress,
+          supplierCity,
           invoiceNumber,
           invoiceDate,
           dueDate,
+          paymentMethod,
+          manualHtAmount,
+          manualTvaAmount,
+          discountAmount,
           manualTotalAmount,
           paidAmount,
           invoiceNotes,
@@ -466,9 +610,15 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     supplierName,
     supplierIce,
     supplierPhone,
+    supplierAddress,
+    supplierCity,
     invoiceNumber,
     invoiceDate,
     dueDate,
+    paymentMethod,
+    manualHtAmount,
+    manualTvaAmount,
+    discountAmount,
     manualTotalAmount,
     paidAmount,
     invoiceNotes,
@@ -512,6 +662,21 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         setDriveUploadStatus({ type: 'error', text: errMsg });
       }
     );
+
+    // Sync self-learning AI memory from Firestore so learned aliases & suppliers follow the merchant across devices
+    void loadInvoiceAiMemoryFromFirestore(currentUser.uid)
+      .then((cloudMem) => {
+        if (!cloudMem) return;
+        setAiMemory((prev) => {
+          const merged = mergeInvoiceAiMemories(prev, cloudMem);
+          saveInvoiceAiMemoryLocal(merged);
+          return merged;
+        });
+      })
+      .catch(() => {
+        // Non-blocking fallback to local memory
+      });
+
     return () => unsub();
   }, [isOpen, wsUser?.uid]);
 
@@ -547,9 +712,15 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
             supplierName?: string;
             supplierIce?: string;
             supplierPhone?: string;
+            supplierAddress?: string;
+            supplierCity?: string;
             invoiceNumber?: string;
             invoiceDate?: string;
             dueDate?: string;
+            paymentMethod?: PurchaseInvoicePaymentMethod;
+            manualHtAmount?: string;
+            manualTvaAmount?: string;
+            discountAmount?: string;
             manualTotalAmount?: string;
             paidAmount?: string;
             invoiceNotes?: string;
@@ -561,9 +732,15 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
             if (parsedDraft.supplierName) setSupplierName(parsedDraft.supplierName);
             if (parsedDraft.supplierIce) setSupplierIce(parsedDraft.supplierIce);
             if (parsedDraft.supplierPhone) setSupplierPhone(parsedDraft.supplierPhone);
+            if (parsedDraft.supplierAddress) setSupplierAddress(parsedDraft.supplierAddress);
+            if (parsedDraft.supplierCity) setSupplierCity(parsedDraft.supplierCity);
             if (parsedDraft.invoiceNumber) setInvoiceNumber(parsedDraft.invoiceNumber);
             if (parsedDraft.invoiceDate) setInvoiceDate(parsedDraft.invoiceDate);
             if (parsedDraft.dueDate) setDueDate(parsedDraft.dueDate);
+            if (parsedDraft.paymentMethod) setPaymentMethod(parsedDraft.paymentMethod);
+            if (parsedDraft.manualHtAmount) setManualHtAmount(parsedDraft.manualHtAmount);
+            if (parsedDraft.manualTvaAmount) setManualTvaAmount(parsedDraft.manualTvaAmount);
+            if (parsedDraft.discountAmount) setDiscountAmount(parsedDraft.discountAmount);
             if (parsedDraft.manualTotalAmount) setManualTotalAmount(parsedDraft.manualTotalAmount);
             if (parsedDraft.paidAmount) setPaidAmount(parsedDraft.paidAmount);
             if (parsedDraft.invoiceNotes) setInvoiceNotes(parsedDraft.invoiceNotes);
@@ -991,11 +1168,99 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     () =>
       Number(
         items
-          .filter((it) => it.include && (it.rawName.trim() || it.matchedProductId))
+          .filter((it) => it.include && (it.rawName.trim() || it.matchedProductId || Number(it.lineTotal) > 0))
+          .reduce(
+            (sum, it) =>
+              sum +
+              (Number(it.lineTotal) > 0
+                ? Number(it.lineTotal)
+                : (Number(it.quantity) || 0) * (Number(it.unitCost) || 0)),
+            0
+          )
+          .toFixed(2)
+      ),
+    [items]
+  );
+
+  const computedRowsHt = useMemo(
+    () =>
+      Number(
+        items
+          .filter((it) => it.include && (it.rawName.trim() || it.matchedProductId || Number(it.unitCost) > 0))
           .reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unitCost) || 0), 0)
           .toFixed(2)
       ),
     [items]
+  );
+
+  const computedRowsTva = useMemo(
+    () =>
+      Number(
+        items
+          .filter((it) => it.include && (it.rawName.trim() || it.matchedProductId || Number(it.unitCost) > 0))
+          .reduce(
+            (sum, it) =>
+              sum +
+              (Number(it.quantity) || 0) *
+                (Number(it.unitCost) || 0) *
+                ((Number(it.tvaPct) || 0) / 100),
+            0
+          )
+          .toFixed(2)
+      ),
+    [items]
+  );
+
+  const effectiveHtTotal = useMemo(
+    () =>
+      manualHtAmount.trim() !== ''
+        ? Math.max(0, Number(manualHtAmount) || 0)
+        : computedRowsHt > 0
+        ? computedRowsHt
+        : extractedTaxInfo?.totalHt ?? 0,
+    [manualHtAmount, computedRowsHt, extractedTaxInfo]
+  );
+
+  const effectiveTvaTotal = useMemo(
+    () =>
+      manualTvaAmount.trim() !== ''
+        ? Math.max(0, Number(manualTvaAmount) || 0)
+        : computedRowsTva > 0
+        ? computedRowsTva
+        : extractedTaxInfo?.tvaAmount ?? 0,
+    [manualTvaAmount, computedRowsTva, extractedTaxInfo]
+  );
+
+  const effectiveDiscountVal = useMemo(
+    () => Math.max(0, Number(discountAmount) || 0),
+    [discountAmount]
+  );
+
+  const computedNetTtc = useMemo(
+    () => Math.max(0, Number((effectiveHtTotal + effectiveTvaTotal - effectiveDiscountVal).toFixed(2))),
+    [effectiveHtTotal, effectiveTvaTotal, effectiveDiscountVal]
+  );
+
+  const effectiveInvoiceTtc = useMemo(() => {
+    const manualTtc = Number(manualTotalAmount);
+    if (manualTotalAmount.trim() !== '' && Number.isFinite(manualTtc) && manualTtc >= 0) {
+      return Number(manualTtc.toFixed(2));
+    }
+    if (computedNetTtc > 0) return computedNetTtc;
+    return computedItemsTotal;
+  }, [manualTotalAmount, computedNetTtc, computedItemsTotal]);
+
+  const effectivePaidVal = useMemo(() => {
+    if (paidAmount.trim() === '') {
+      return paymentMethod === 'credit' ? 0 : effectiveInvoiceTtc;
+    }
+    const raw = Math.max(0, Number(paidAmount) || 0);
+    return effectiveInvoiceTtc > 0 ? Math.min(effectiveInvoiceTtc, raw) : raw;
+  }, [paidAmount, paymentMethod, effectiveInvoiceTtc]);
+
+  const effectiveRemainingVal = useMemo(
+    () => Number(Math.max(0, effectiveInvoiceTtc - effectivePaidVal).toFixed(2)),
+    [effectiveInvoiceTtc, effectivePaidVal]
   );
 
   const activeItemsCount = useMemo(
@@ -1006,31 +1271,61 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     [items]
   );
 
-  // Supplier Price Change Watchdog: detect wholesale cost increases/decreases vs catalog
-  const priceChangeAlerts = useMemo(() => {
-    return items
-      .filter((it) => it.include && it.matchedProductId && Number(it.unitCost) > 0)
-      .map((it) => {
-        const prod = products.find((p) => p.id === it.matchedProductId);
-        if (!prod || !(prod.costPrice > 0)) return null;
-        const delta = Number((Number(it.unitCost) - prod.costPrice).toFixed(2));
-        if (Math.abs(delta) < 0.01) return null;
-        const pct = Number(((delta / prod.costPrice) * 100).toFixed(1));
-        const marginRatio = prod.price > prod.costPrice ? prod.price / prod.costPrice : 1.2;
-        const suggestedSellPrice = Number((Number(it.unitCost) * marginRatio).toFixed(2));
+  // Supplier Price Change Watchdog: compare wholesale cost vs supplier history & catalog
+  const priceChangeAlerts = useMemo(
+    () =>
+      detectSupplierPriceChanges(
+        items,
+        supplierName,
+        supplierIce,
+        products,
+        supplierInvoices,
+        aiMemory,
+        aiMemory.sellMultiplier
+      ).map((ins) => ({
+        lineId: ins.lineId,
+        productName: ins.productName,
+        oldCost: ins.oldBuyPrice,
+        newCost: ins.newBuyPrice,
+        delta: ins.delta,
+        pct: ins.pct,
+        currentSell: ins.currentSellPrice,
+        suggestedSellPrice: ins.recommendedSellPrice,
+        alertMessageAr: ins.alertMessageAr,
+        bestMarketSupplierName: ins.bestMarketSupplierName,
+        bestMarketBuyPrice: ins.bestMarketBuyPrice
+      })),
+    [items, supplierName, supplierIce, products, supplierInvoices, aiMemory]
+  );
+
+  const persistAiMemory = (updater: (prev: InvoiceAiMemoryState) => InvoiceAiMemoryState) => {
+    setAiMemory((prev) => {
+      const next = saveInvoiceAiMemoryLocal(updater(prev));
+      if (auth.currentUser?.emailVerified) {
+        void saveInvoiceAiMemoryToFirestore(next, auth.currentUser.uid).catch(() => {});
+      }
+      return next;
+    });
+  };
+
+  const handleUpdateSellMultiplier = (rawMultiplier: number) => {
+    const cleanMult = sanitizeSellMultiplier(rawMultiplier);
+    persistAiMemory((prev) => ({
+      ...prev,
+      sellMultiplier: cleanMult,
+      updatedAtMs: Date.now()
+    }));
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.matchedProductId || !(it.unitCost > 0)) return it;
         return {
-          lineId: it.id,
-          productName: prod.name,
-          oldCost: prod.costPrice,
-          newCost: Number(it.unitCost),
-          delta,
-          pct,
-          currentSell: prod.price,
-          suggestedSellPrice
+          ...it,
+          sellPrice: computeSmartSellPrice(it.unitCost, cleanMult),
+          suggestedMarginPct: Math.round((cleanMult - 1) * 100)
         };
       })
-      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-  }, [items, products]);
+    );
+  };
 
   const applyAllMarginPreservingPrices = () => {
     if (priceChangeAlerts.length === 0) return;
@@ -1039,12 +1334,29 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       prev.map((it) => {
         const alert = alertMap.get(it.id);
         if (!alert || alert.delta <= 0) return it;
+        const nextSell = Math.max(Number(it.sellPrice) || 0, alert.suggestedSellPrice);
+        if (it.matchedProductId && autoIngestSummary) {
+          updateProduct(it.matchedProductId, { price: nextSell });
+        }
         return {
           ...it,
-          sellPrice: Math.max(Number(it.sellPrice) || 0, alert.suggestedSellPrice)
+          sellPrice: nextSell
         };
       })
     );
+    if (autoIngestSummary) {
+      setAutoIngestSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              supplierPriceAlerts: prev.supplierPriceAlerts.map((al) => ({
+                ...al,
+                currentSellPrice: Math.max(al.currentSellPrice, al.recommendedSellPrice)
+              }))
+            }
+          : prev
+      );
+    }
   };
 
   const filteredQuickProducts = useMemo(() => {
@@ -1068,6 +1380,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     matchedProductId: '',
     quantity: 1,
     unitCost: 0,
+    tvaPct: 0,
     lineTotal: 0,
     sellPrice: 0,
     suggestedMarginPct: 20,
@@ -1076,6 +1389,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
   });
 
   const addManualLineAndFocus = () => {
+    if (autoIngestSummary) setHasPostIngestTableEdits(true);
     setItems((prev) => [...prev, buildEmptyManualRow()]);
     window.setTimeout(() => {
       itemsTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1084,6 +1398,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
   };
 
   const quickAddCatalogProduct = (prod: Product) => {
+    if (autoIngestSummary) setHasPostIngestTableEdits(true);
     setItems((prev) => {
       const existingIdx = prev.findIndex((it) => it.matchedProductId === prod.id);
       if (existingIdx !== -1) {
@@ -1117,10 +1432,588 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
   };
 
   /**
+   * Reverts a prior auto-ingested scan cleanly (reversing stock increments, cost/sell updates, and invoice record)
+   * so "Re-read invoice" or post-ingest line swaps never double-count inventory.
+   */
+  const revertAutoIngestSnapshot = (snapshot: AutoIngestSummary | null) => {
+    if (!snapshot) return;
+    snapshot.lineSnapshots.forEach((snap) => {
+      if (!snap.productId) return;
+      if (snap.createdNew) {
+        deleteProduct(snap.productId);
+      } else {
+        if (snap.qtyAdded > 0) {
+          adjustStock(
+            snap.productId,
+            -snap.qtyAdded,
+            `إلغاء / إعادة قراءة فاتورة #${snapshot.invoiceNumber}`,
+            'audit_adjustment'
+          );
+        }
+        updateProduct(snap.productId, {
+          costPrice: snap.prevCost,
+          price: snap.prevPrice
+        });
+      }
+    });
+    if (snapshot.invoiceId) {
+      deleteSupplierInvoice(snapshot.invoiceId);
+    }
+    setAutoIngestSummary(null);
+  };
+
+  /**
+   * Automatic Scan-to-Stock & Self-Learning Ingest Pipeline ("ما تسولنيش قبل الإدخال — دخل ونبهني"):
+   * 1. Resolves learned aliases + known suppliers (Name, ICE, Phone, Address, City)
+   * 2. Merges duplicate product lines into single consolidated rows
+   * 3. Computes smart 1.5x sell pricing & market recommendations
+   * 4. Immediately ingests stock + weighted average cost + SupplierInvoice + Drive/Firestore archive (when connected)
+   * 5. Builds an actionable alert summary so merchant fixes only what needs attention
+   */
+  const resolveAndAutoIngestExtractedInvoice = async (params: {
+    rawItems: {
+      barcode?: string;
+      nom: string;
+      quantite: number;
+      unitType?: string;
+      prix: number;
+      total: number;
+      tva?: number;
+      suggestedAltPrice?: number;
+      suspectReason?: string;
+      unreadableNotice?: string;
+      linePreviewDataUrl?: string;
+    }[];
+    header: {
+      supplierName?: string;
+      supplierIce?: string;
+      supplierPhone?: string;
+      supplierAddress?: string;
+      supplierCity?: string;
+      invoiceNumber?: string;
+      invoiceDate?: string;
+      paymentMethod?: string;
+      discountAmount?: number;
+      hasOfficialMarkers?: boolean;
+      totalHt?: number;
+      tvaAmount?: number;
+      totalTtc?: number;
+    };
+    sourceBlob?: Blob | null;
+    idPrefix: string;
+  }) => {
+    // Revert any earlier auto-ingest from the exact same scan modal session before applying fresh read
+    if (autoIngestSummary) {
+      revertAutoIngestSnapshot(autoIngestSummary);
+    }
+
+    const currentMem = aiMemory;
+    const sellMult = sanitizeSellMultiplier(currentMem.sellMultiplier || DEFAULT_SELL_MULTIPLIER);
+
+    // 1. Recognize supplier automatically from memory, directory, and invoice history
+    const recognizedSup = recognizeSupplier(
+      {
+        name: params.header.supplierName,
+        ice: params.header.supplierIce,
+        phone: params.header.supplierPhone,
+        address: params.header.supplierAddress,
+        city: params.header.supplierCity
+      },
+      suppliers,
+      supplierInvoices,
+      currentMem
+    );
+
+    const resolvedSupplierName =
+      recognizedSup.name ||
+      params.header.supplierName?.trim() ||
+      (isAr ? 'مورد غير محدد (فاتورة مصورة)' : 'Scanned Supplier');
+    const resolvedIce = (recognizedSup.ice || params.header.supplierIce || '')
+      .replace(/[^0-9]/g, '')
+      .slice(0, 15);
+    const resolvedPhone = recognizedSup.phone || params.header.supplierPhone?.trim() || '';
+    const resolvedAddress = recognizedSup.address || params.header.supplierAddress?.trim() || '';
+    const resolvedCity = recognizedSup.city || params.header.supplierCity?.trim() || '';
+
+    const resolvedMode: PurchaseInvoiceMode =
+      invoiceMode === 'informal_noir' && !resolvedIce && !params.header.hasOfficialMarkers
+        ? 'informal_noir'
+        : 'official_ice';
+
+    const resolvedInvoiceNum =
+      params.header.invoiceNumber?.trim() || `INV-${Date.now().toString().slice(-5)}`;
+    const resolvedDate =
+      params.header.invoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(params.header.invoiceDate)
+        ? params.header.invoiceDate
+        : todayStr;
+    const rawPay = (params.header.paymentMethod || '').toLowerCase().trim();
+    const resolvedPaymentMethod: PurchaseInvoicePaymentMethod =
+      rawPay === 'cheque' || rawPay === 'transfer' || rawPay === 'credit' || rawPay === 'cash'
+        ? rawPay
+        : 'cash';
+
+    const resolvedDiscount = Math.max(0, Number(params.header.discountAmount) || 0);
+    const resolvedHt = Math.max(0, Number(params.header.totalHt) || 0);
+    const resolvedTva = Math.max(0, Number(params.header.tvaAmount) || 0);
+    const resolvedTtc = Math.max(0, Number(params.header.totalTtc) || 0);
+
+    // Update form fields visibly
+    setInvoiceMode(resolvedMode);
+    setSupplierName(resolvedSupplierName);
+    setSupplierIce(resolvedIce);
+    setSupplierPhone(resolvedPhone);
+    setSupplierAddress(resolvedAddress);
+    setSupplierCity(resolvedCity);
+    setInvoiceNumber(resolvedInvoiceNum);
+    setInvoiceDate(resolvedDate);
+    setPaymentMethod(resolvedPaymentMethod);
+    if (resolvedPaymentMethod === 'credit') setPaidAmount('0');
+    if (resolvedDiscount > 0) setDiscountAmount(resolvedDiscount.toFixed(2));
+    if (resolvedHt > 0) setManualHtAmount(resolvedHt.toFixed(2));
+    if (resolvedTva > 0) setManualTvaAmount(resolvedTva.toFixed(2));
+    if (resolvedTtc > 0) setManualTotalAmount(resolvedTtc.toFixed(2));
+    setExtractedTaxInfo(
+      resolvedHt > 0 || resolvedTva > 0 || resolvedTtc > 0
+        ? {
+            totalHt: resolvedHt > 0 ? resolvedHt : undefined,
+            tvaAmount: resolvedTva > 0 ? resolvedTva : undefined,
+            totalTtc: resolvedTtc > 0 ? resolvedTtc : undefined
+          }
+        : null
+    );
+
+    // 2. Map every raw line through Learned Corrections FIRST, then Catalog match
+    const parsedDefSell = Number(defaultSellPrice);
+    const mappedRows: ScannedLineItem[] = params.rawItems.map((raw, idx) => {
+      const ocrText = String(raw.nom || '').trim();
+      const barcode = String(raw.barcode || '').replace(/[^0-9A-Za-z-]/g, '').trim();
+      const learnedMatch = matchLearnedProductCorrection(ocrText, barcode, currentMem, products);
+      const matched =
+        learnedMatch?.product || findBestCatalogProduct(ocrText, products, barcode);
+
+      const qty = Math.max(0.01, Number(raw.quantite) || 1);
+      const rawPrix = Number(raw.prix);
+      const rawTotal = Number(raw.total);
+      const tvaPct = Number.isFinite(Number(raw.tva)) && Number(raw.tva) > 0 ? Number(raw.tva) : 0;
+
+      const unitCost =
+        Number.isFinite(rawPrix) && rawPrix > 0
+          ? Number(rawPrix.toFixed(2))
+          : Number.isFinite(rawTotal) && rawTotal > 0
+          ? Number((rawTotal / qty).toFixed(2))
+          : matched
+          ? matched.costPrice
+          : 0;
+
+      const lineTotal =
+        Number.isFinite(rawTotal) && rawTotal > 0
+          ? Number(rawTotal.toFixed(2))
+          : Number((qty * unitCost * (1 + tvaPct / 100)).toFixed(2));
+
+      // Prefer user's own catalog name or learned canonical name instead of raw invoice label
+      const preferredName =
+        matched?.name || learnedMatch?.preferredName || ocrText;
+
+      const normProd = normalizeInvoiceToken(preferredName);
+      const marketSellRefs = products
+        .filter((p) => normalizeInvoiceToken(p.name) === normProd || p.id === matched?.id)
+        .map((p) => p.price)
+        .filter((v) => v > 0);
+      const smartMultiplierSell = computeSmartSellPrice(unitCost, sellMult, marketSellRefs);
+
+      const otherSupplierOffers = currentMem.priceHistory
+        .filter(
+          (h) =>
+            normalizeInvoiceToken(h.productName) === normProd &&
+            normalizeInvoiceToken(h.supplierName) !== normalizeInvoiceToken(resolvedSupplierName) &&
+            h.lastBuyPrice > 0
+        )
+        .sort((a, b) => a.lastBuyPrice - b.lastBuyPrice);
+      const cheapestOffer = otherSupplierOffers[0];
+
+      const resolvedSell = matched
+        ? matched.price
+        : Number.isFinite(parsedDefSell) && parsedDefSell > 0
+        ? Number(parsedDefSell.toFixed(2))
+        : smartMultiplierSell > 0
+        ? smartMultiplierSell
+        : 0;
+
+      const resolvedUnit: UnitType =
+        learnedMatch?.unitType ||
+        (matched ? matched.unitType : undefined) ||
+        (raw.unitType ? normalizeUnitType(raw.unitType) : normalizeUnitType(preferredName));
+
+      const needsManualNotice =
+        String(raw.unreadableNotice || '').trim() ||
+        (!preferredName || unitCost <= 0 ? 'ما تقراتش - عمرها يدوي' : '');
+
+      return {
+        id: `${params.idPrefix}-${Date.now()}-${idx}`,
+        include: true,
+        barcode: barcode || matched?.barcode || '',
+        rawName: preferredName,
+        ocrOriginalName: ocrText || undefined,
+        matchedProductId: matched?.id || '',
+        quantity: Number(qty.toFixed(3)),
+        unitCost,
+        tvaPct,
+        lineTotal,
+        sellPrice: resolvedSell,
+        suggestedMarginPct: matched ? undefined : Math.round((sellMult - 1) * 100),
+        unitType: resolvedUnit,
+        suggestedAltPrice: raw.suggestedAltPrice,
+        suspectReason: raw.suspectReason,
+        marketBestSellPrice: smartMultiplierSell > 0 ? smartMultiplierSell : undefined,
+        bestOtherSupplierTip:
+          cheapestOffer && cheapestOffer.lastBuyPrice < unitCost
+            ? `${cheapestOffer.supplierName}: ${cheapestOffer.lastBuyPrice.toFixed(2)} ${currencySymbol}`
+            : undefined,
+        unreadableNotice: needsManualNotice || undefined,
+        source: 'vision',
+        linePreviewDataUrl: raw.linePreviewDataUrl
+      };
+    });
+
+    // 3. Auto-consolidate duplicate products on the same invoice into a single merged row
+    const { merged: consolidatedRows, mergedCount } = mergeDuplicateInvoiceLines(mappedRows);
+
+    // 4. Collect diagnostics: TTC diff, suspect prices/quantities, supplier price hikes
+    const itemsSum = Number(
+      consolidatedRows
+        .filter((r) => r.include)
+        .reduce((s, r) => s + (r.lineTotal || r.quantity * r.unitCost), 0)
+        .toFixed(2)
+    );
+    const ttcDiagnostic = detectTtcDiscrepancy(itemsSum, resolvedTtc, resolvedDiscount);
+
+    const anomalyAlerts: LineAnomalyAlert[] = [];
+    for (const row of consolidatedRows) {
+      const matched = row.matchedProductId
+        ? products.find((p) => p.id === row.matchedProductId)
+        : undefined;
+      const histCost = findHistoricalSupplierBuyPrice(
+        row.rawName,
+        matched?.id,
+        resolvedSupplierName,
+        resolvedIce,
+        products,
+        supplierInvoices,
+        currentMem
+      );
+      const localAnom = detectAnomalousLinePriceOrQty(row, matched, histCost);
+      if (localAnom) {
+        anomalyAlerts.push(localAnom);
+      } else if (
+        row.suggestedAltPrice &&
+        row.suggestedAltPrice > 0 &&
+        Math.abs(row.suggestedAltPrice - row.unitCost) >= 1
+      ) {
+        anomalyAlerts.push({
+          lineId: row.id,
+          productName: row.rawName || 'السلعة',
+          kind: 'suspect_price',
+          currentValue: row.unitCost,
+          suggestedValue: row.suggestedAltPrice,
+          messageAr:
+            row.suspectReason ||
+            `هاد الثمن باين غالط (${row.rawName}: ${row.unitCost.toFixed(2)})، واش هو ${row.suggestedAltPrice.toFixed(2)}؟`
+        });
+      }
+    }
+
+    const supplierPriceAlerts = detectSupplierPriceChanges(
+      consolidatedRows,
+      resolvedSupplierName,
+      resolvedIce,
+      products,
+      supplierInvoices,
+      currentMem,
+      sellMult
+    );
+
+    // 5. PROACTIVE AUTO-INGEST TO INVENTORY + SUPPLIER + INVOICE + DRIVE/FIRESTORE (Zero prompt!)
+    const lineSnapshots: AutoIngestLineSnapshot[] = [];
+    const addedUpdatedItems: AutoIngestSummary['addedUpdatedItems'] = [];
+    const newlyCreatedItems: AutoIngestSummary['newlyCreatedItems'] = [];
+    const summarySnapshot: SupplierInvoiceItemSnapshot[] = [];
+
+    const restockReason =
+      resolvedMode === 'official_ice'
+        ? `فاتورة ذكية #${resolvedInvoiceNum} (${resolvedSupplierName})`
+        : 'إدخال تلقائي للمخزون (بون/نوار)';
+
+    const finalizedRows = consolidatedRows.map((row, idx) => {
+      const qty = Math.max(0.01, Number(row.quantity) || 1);
+      const unitCost = Math.max(0, Number(row.unitCost) || 0);
+      const existing = row.matchedProductId
+        ? products.find((p) => p.id === row.matchedProductId)
+        : undefined;
+
+      if (existing) {
+        const oldStock = Math.max(0, Number(existing.stock) || 0);
+        const oldCost = Math.max(0, Number(existing.costPrice) || 0);
+        const weightedAvgCost =
+          unitCost > 0
+            ? oldStock + qty > 0
+              ? Number((((oldStock * oldCost) + (qty * unitCost)) / (oldStock + qty)).toFixed(2))
+              : Number(unitCost.toFixed(2))
+            : oldCost;
+
+        adjustStock(existing.id, qty, restockReason, 'restock');
+        const productPatch: Partial<Product> = {};
+        if (unitCost > 0 && Math.abs(weightedAvgCost - oldCost) > 0.001) {
+          productPatch.costPrice = weightedAvgCost;
+        }
+        if (!existing.barcode && row.barcode.trim()) {
+          productPatch.barcode = row.barcode.trim();
+        }
+        if (Object.keys(productPatch).length > 0) {
+          updateProduct(existing.id, productPatch);
+        }
+
+        lineSnapshots.push({
+          lineId: row.id,
+          productId: existing.id,
+          createdNew: false,
+          qtyAdded: qty,
+          prevStock: oldStock,
+          prevCost: oldCost,
+          prevPrice: existing.price,
+          appliedCost: weightedAvgCost,
+          appliedSell: existing.price,
+          appliedName: existing.name,
+          unitType: existing.unitType
+        });
+        addedUpdatedItems.push({
+          lineId: row.id,
+          productId: existing.id,
+          name: existing.name,
+          qty,
+          oldCost,
+          newWeightedCost: weightedAvgCost,
+          unitType: existing.unitType
+        });
+        summarySnapshot.push({
+          productName: existing.name,
+          quantity: qty,
+          unitCost: weightedAvgCost,
+          unitType: existing.unitType
+        });
+        return row;
+      } else {
+        const cleanName = row.rawName.trim() || `${isAr ? 'سلعة جديدة' : 'New Item'} #${idx + 1}`;
+        const cleanBarcode = row.barcode.trim();
+        const skuCode = cleanBarcode || `SC-${Date.now().toString().slice(-5)}-${idx + 1}`;
+        const computedSell =
+          row.sellPrice > 0
+            ? Number(row.sellPrice.toFixed(2))
+            : unitCost > 0
+            ? computeSmartSellPrice(unitCost, sellMult)
+            : 1;
+
+        const addRes = addProduct({
+          name: cleanName,
+          nameEn: cleanName,
+          sku: skuCode,
+          barcode: cleanBarcode,
+          categoryId: categories[0]?.id || 'cat-1',
+          price: Math.max(unitCost, computedSell),
+          costPrice: Number(unitCost.toFixed(2)),
+          stock: qty,
+          lowStockThreshold: Math.max(2, Math.round(qty * 0.2)),
+          unitType: row.unitType
+        });
+        const createdId = addRes.product?.id || '';
+        const finalSell = addRes.product?.price || Math.max(unitCost, computedSell);
+
+        lineSnapshots.push({
+          lineId: row.id,
+          productId: createdId,
+          createdNew: !addRes.updatedExisting,
+          qtyAdded: qty,
+          prevStock: 0,
+          prevCost: 0,
+          prevPrice: finalSell,
+          appliedCost: Number(unitCost.toFixed(2)),
+          appliedSell: finalSell,
+          appliedName: cleanName,
+          unitType: row.unitType
+        });
+        newlyCreatedItems.push({
+          lineId: row.id,
+          productId: createdId,
+          name: cleanName,
+          qty,
+          cost: Number(unitCost.toFixed(2)),
+          sellPrice: finalSell,
+          unitType: row.unitType
+        });
+        summarySnapshot.push({
+          productName: cleanName,
+          quantity: qty,
+          unitCost,
+          unitType: row.unitType
+        });
+        return {
+          ...row,
+          matchedProductId: createdId || row.matchedProductId,
+          sellPrice: finalSell
+        };
+      }
+    });
+
+    setItems(finalizedRows);
+
+    // Enrich or register supplier in POS directory
+    const existingSupplierProfile = suppliers.find(
+      (s) =>
+        (resolvedIce && (s.ice || '').replace(/[^0-9]/g, '') === resolvedIce) ||
+        normalizeInvoiceToken(s.name) === normalizeInvoiceToken(resolvedSupplierName)
+    );
+    if (existingSupplierProfile) {
+      const supPatch: Partial<SupplierProfile> = {};
+      if (!existingSupplierProfile.ice && resolvedIce) supPatch.ice = resolvedIce;
+      if (!existingSupplierProfile.phone && resolvedPhone) supPatch.phone = resolvedPhone;
+      if (!existingSupplierProfile.address && resolvedAddress) supPatch.address = resolvedAddress;
+      if (!existingSupplierProfile.city && resolvedCity) supPatch.city = resolvedCity;
+      if (Object.keys(supPatch).length > 0) {
+        updateSupplier(existingSupplierProfile.id, supPatch);
+      }
+    } else if (resolvedMode === 'official_ice' && resolvedSupplierName) {
+      addSupplier({
+        name: resolvedSupplierName,
+        phone: resolvedPhone || undefined,
+        ice: resolvedIce || undefined,
+        address: resolvedAddress || undefined,
+        city: resolvedCity || undefined
+      });
+    }
+
+    // Teach AI memory this invoice's supplier & historical prices automatically
+    persistAiMemory((prev) =>
+      recordSupplierInvoiceMemory(
+        prev,
+        {
+          name: resolvedSupplierName,
+          rawAliasName: params.header.supplierName,
+          ice: resolvedIce,
+          phone: resolvedPhone,
+          address: resolvedAddress,
+          city: resolvedCity
+        },
+        finalizedRows.map((r) => ({
+          productName: r.rawName,
+          matchedProductId: r.matchedProductId || undefined,
+          unitCost: r.unitCost
+        }))
+      )
+    );
+
+    // Auto-archive photo to Google Drive + Firestore when connected
+    let linkedDrive = uploadedDriveRecord;
+    const blobToArchive = params.sourceBlob || lastCapturedBlobRef.current;
+    if (
+      resolvedMode === 'official_ice' &&
+      !linkedDrive &&
+      autoSaveToDriveOnConfirm &&
+      blobToArchive &&
+      getWorkspaceAccessToken() &&
+      auth.currentUser?.emailVerified
+    ) {
+      const origName = blobToArchive instanceof File ? blobToArchive.name : undefined;
+      linkedDrive = await uploadBlobToDriveAndFirestore(blobToArchive, origName, resolvedInvoiceNum);
+    }
+
+    // Record SupplierInvoice automatically
+    let createdInvoiceId: string | undefined;
+    if (resolvedMode === 'official_ice') {
+      const finalTtc = resolvedTtc > 0 ? resolvedTtc : Math.max(0, itemsSum - resolvedDiscount);
+      const initialPaid = resolvedPaymentMethod === 'credit' ? 0 : finalTtc;
+      const savedInv = addSupplierInvoice({
+        supplierName: resolvedSupplierName,
+        supplierPhone: resolvedPhone || undefined,
+        supplierIce: resolvedIce || undefined,
+        supplierAddress: resolvedAddress || undefined,
+        supplierCity: resolvedCity || undefined,
+        paymentMethod: resolvedPaymentMethod,
+        totalHt: resolvedHt > 0 ? resolvedHt : itemsSum,
+        tvaAmount: resolvedTva > 0 ? resolvedTva : 0,
+        discountAmount: resolvedDiscount > 0 ? resolvedDiscount : 0,
+        invoiceType: 'official_ice',
+        invoiceNumber: resolvedInvoiceNum,
+        date: resolvedDate,
+        totalAmount: Number(finalTtc.toFixed(2)),
+        paidAmount: Number(initialPaid.toFixed(2)),
+        itemsCount: finalizedRows.length || undefined,
+        itemsSummary: summarySnapshot.length > 0 ? summarySnapshot : undefined,
+        scannedViaCamera: true,
+        driveFileId: linkedDrive?.driveFileId,
+        driveFileName: linkedDrive?.fileName,
+        driveWebViewLink: linkedDrive?.webViewLink,
+        notes: `إدخال ذكي تلقائي (${finalizedRows.length} سلع)${resolvedCity ? ` · ${resolvedCity}` : ''}`
+      });
+      createdInvoiceId = savedInv.id;
+    }
+
+    const nextSummary: AutoIngestSummary = {
+      ingestedAt: Date.now(),
+      invoiceId: createdInvoiceId,
+      invoiceNumber: resolvedInvoiceNum,
+      supplierName: resolvedSupplierName,
+      supplierRecognizedBy: recognizedSup.recognized ? recognizedSup.matchedBy : undefined,
+      driveFileId: linkedDrive?.driveFileId,
+      driveFileName: linkedDrive?.fileName,
+      driveWebViewLink: linkedDrive?.webViewLink,
+      mergedDuplicatesCount: mergedCount,
+      addedUpdatedItems,
+      newlyCreatedItems,
+      lineSnapshots,
+      supplierPriceAlerts,
+      anomalyAlerts,
+      ttcDiagnostic
+    };
+    setAutoIngestSummary(nextSummary);
+    setHasPostIngestTableEdits(false);
+
+    if (compressionInfo && resolvedMode === 'official_ice') {
+      void saveCompressedOcrScanToIndexedDB({
+        id: `ocr-scan-${Date.now()}`,
+        createdAt: new Date().toISOString(),
+        supplierName: resolvedSupplierName,
+        invoiceNumber: resolvedInvoiceNum,
+        date: resolvedDate,
+        totalAmount: resolvedTtc > 0 ? resolvedTtc : itemsSum,
+        itemsCount: finalizedRows.length,
+        originalBytes: compressionInfo.originalBytes,
+        compressedBytes: compressionInfo.compressedBytes,
+        width: compressionInfo.width,
+        height: compressionInfo.height,
+        imageDataUrl: compressionInfo.dataUrl,
+        thumbnailDataUrl: compressionInfo.thumbnailDataUrl
+      });
+    }
+
+    const problemsCount =
+      anomalyAlerts.length + supplierPriceAlerts.length + (ttcDiagnostic ? 1 : 0);
+    setScanNotice(
+      isAr
+        ? `✅ تدخلات الفاتورة للمخزون تلقائياً (${addedUpdatedItems.length} تزاد، ${newlyCreatedItems.length} جديد${
+            problemsCount > 0 ? `، ${problemsCount} تنبيه للمراجعة` : ''
+          })${linkedDrive ? ' + تحفظات فـ Drive و Firestore' : ''}.`
+        : `✅ Auto-ingested to stock (${addedUpdatedItems.length} updated, ${newlyCreatedItems.length} new${
+            problemsCount > 0 ? `, ${problemsCount} alert(s)` : ''
+          }).`
+    );
+    clearSavedDraft();
+    if (settings.enableSoundEffects) playSound('success');
+  };
+
+  /**
    * Meta AI-style Gemini Vision Pipeline:
    * - Accepts ANY Moroccan invoice (Atacadao, Marjane, Carrefour, Bim, Metro, wholesale, handwritten bons)
-   * - No white table or straight paper required — reads full scene even if tilted, wrinkled, or on a carpet
-   * - Extracts clean JSON: [{"nom": "...", "quantite": 0, "prix": 0, "total": 0}]
+   * - Auto-crops table/carpet borders, brightens dark scenes, sharpens text before calling Gemini Vision
+   * - Passes learned merchant memory & auto-ingests immediately into POS inventory + Drive/Firestore
    */
   const analyzeImageBlob = async (
     blob: Blob,
@@ -1159,31 +2052,13 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         const xmlText = await blob.text();
         const xmlResult = parsePurchaseInvoiceXml(xmlText);
 
-        if (xmlResult.supplierName) setSupplierName(xmlResult.supplierName);
-        if (xmlResult.supplierPhone) setSupplierPhone(xmlResult.supplierPhone);
-        if (xmlResult.supplierIce) setSupplierIce(xmlResult.supplierIce);
-        if (xmlResult.invoiceNumber) setInvoiceNumber(xmlResult.invoiceNumber);
-        if (xmlResult.invoiceDate) setInvoiceDate(xmlResult.invoiceDate);
-        if (xmlResult.totalTtc > 0) {
-          setManualTotalAmount(xmlResult.totalTtc.toFixed(2));
-        }
-        if (xmlResult.totalHt > 0 || xmlResult.tvaAmount > 0 || xmlResult.totalTtc > 0) {
-          setExtractedTaxInfo({
-            totalHt: xmlResult.totalHt > 0 ? xmlResult.totalHt : undefined,
-            tvaAmount: xmlResult.tvaAmount > 0 ? xmlResult.tvaAmount : undefined,
-            totalTtc: xmlResult.totalTtc > 0 ? xmlResult.totalTtc : undefined
-          });
-        } else {
-          setExtractedTaxInfo(null);
-        }
-        if (
-          invoiceMode !== 'informal_noir' &&
-          (xmlResult.supplierIce || xmlResult.invoiceNumber || xmlResult.supplierName)
-        ) {
-          setInvoiceMode('official_ice');
-        }
-
         if (xmlResult.items.length === 0) {
+          if (xmlResult.supplierName) setSupplierName(xmlResult.supplierName);
+          if (xmlResult.supplierPhone) setSupplierPhone(xmlResult.supplierPhone);
+          if (xmlResult.supplierIce) setSupplierIce(xmlResult.supplierIce);
+          if (xmlResult.invoiceNumber) setInvoiceNumber(xmlResult.invoiceNumber);
+          if (xmlResult.invoiceDate) setInvoiceDate(xmlResult.invoiceDate);
+          if (xmlResult.totalTtc > 0) setManualTotalAmount(xmlResult.totalTtc.toFixed(2));
           setScanError(
             isAr
               ? 'تقراو معلومات الفاتورة من ملف XML ولكن ما تلقاوش سلع (<Item> / <InvoiceLine> / <Ligne>). تقدر تزيدهم يدوياً لتحت.'
@@ -1193,66 +2068,34 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
           return;
         }
 
-        const xmlRows: ScannedLineItem[] = xmlResult.items.map((raw, idx) => {
-          const name = String(raw.nom || '').trim();
-          const barcode = String(raw.barcode || '')
-            .replace(/[^0-9A-Za-z-]/g, '')
-            .trim();
-          const qty = Math.max(0.01, Number(raw.quantite) || 1);
-          const rawPrix = Number(raw.prix);
-          const rawTotal = Number(raw.total);
-          const matched = findBestCatalogProduct(name, products, barcode);
-
-          const unitCost =
-            Number.isFinite(rawPrix) && rawPrix > 0
-              ? rawPrix
-              : Number.isFinite(rawTotal) && rawTotal > 0
-              ? rawTotal / qty
-              : matched
-              ? matched.costPrice
-              : 0;
-
-          const lineTotal =
-            Number.isFinite(rawTotal) && rawTotal > 0
-              ? rawTotal
-              : Number((qty * unitCost).toFixed(2));
-
-          const marginPct = suggestMoroccanMarginPercent(name);
-          const suggestedSell = matched
-            ? matched.price
-            : unitCost > 0
-            ? Number((unitCost * (1 + marginPct / 100)).toFixed(2))
-            : 0;
-
-          return {
-            id: `xml-${Date.now()}-${idx}`,
-            include: true,
-            barcode: barcode || matched?.barcode || '',
-            rawName: name,
-            matchedProductId: matched?.id || '',
-            quantity: Number(qty.toFixed(3)),
-            unitCost: Number(Math.max(0, unitCost).toFixed(2)),
-            lineTotal: Number(Math.max(0, lineTotal).toFixed(2)),
-            sellPrice: suggestedSell,
-            suggestedMarginPct: matched ? undefined : marginPct,
-            unitType: matched ? matched.unitType : normalizeUnitType(name),
-            source: 'vision'
-          };
+        await resolveAndAutoIngestExtractedInvoice({
+          rawItems: xmlResult.items.map((raw) => ({
+            barcode: raw.barcode,
+            nom: raw.nom,
+            quantite: raw.quantite,
+            prix: raw.prix,
+            total: raw.total
+          })),
+          header: {
+            supplierName: xmlResult.supplierName,
+            supplierPhone: xmlResult.supplierPhone,
+            supplierIce: xmlResult.supplierIce,
+            invoiceNumber: xmlResult.invoiceNumber,
+            invoiceDate: xmlResult.invoiceDate,
+            totalHt: xmlResult.totalHt,
+            tvaAmount: xmlResult.tvaAmount,
+            totalTtc: xmlResult.totalTtc
+          },
+          sourceBlob: blob,
+          idPrefix: 'xml'
         });
-
-        setItems(xmlRows);
-        setScanNotice(
-          isAr
-            ? `✅ تقرا ملف XML بنجاح وجبد ${xmlRows.length} سلع (الإسم + الكمية + الثمن${xmlResult.supplierIce ? ` · ICE: ${xmlResult.supplierIce}` : ''}).`
-            : `✅ Parsed XML invoice cleanly (${xmlRows.length} items extracted offline).`
-        );
-        if (settings.enableSoundEffects) playSound('success');
         setIsScanning(false);
         return;
       }
 
       let base64 = '';
       let requestMimeType = 'image/jpeg';
+      let preparedBlobForArchive: Blob = blob;
       setSharpnessNotice(null);
 
       if (isPdfFile) {
@@ -1276,33 +2119,36 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         setUploadedPdfName(null);
         setUploadedDocKind(null);
         const prepared = await compressInvoiceOcrImage(blob, {
-          maxDim: 1650,
-          targetMaxBytes: 280 * 1024,
+          maxDim: 1750,
+          targetMaxBytes: 310 * 1024,
           rotationDeg: nextRotation,
           enhanceContrast: true,
-          autoBrightenDarkScene: true
+          autoBrightenDarkScene: true,
+          autoCropBorders: true,
+          autoSharpen: true
         });
         base64 = prepared.base64;
+        preparedBlobForArchive = prepared.blob;
         lastCapturedBlobRef.current = prepared.blob;
         setCompressionInfo(prepared);
         setPreviewDataUrl(prepared.dataUrl);
 
-        // Quick client-side image sharpness & lighting audit (helps merchants retake blurry/dark shots)
+        // Quick client-side image sharpness & lighting audit
         try {
           const checkImg = await loadBlobToImage(blob);
           const sharpness = assessImageSharpness(checkImg);
           const isTooDark = sharpness.reason === 'dark' || sharpness.meanLuminance < 65;
-          if (sharpness.isBlurry || isTooDark) {
+          if ((sharpness.isBlurry || isTooDark) && !prepared.autoBrightened) {
             setSharpnessNotice({
               isBlurry: sharpness.isBlurry,
               isTooDark,
               message: isTooDark
                 ? isAr
-                  ? 'الصورة مظلمة شوية — شغّل الفلاش باش تكون الأرقام أوضح.'
-                  : 'Photo looks dark — turn on Flash for clearer invoice digits.'
+                  ? 'الصورة كانت مظلمة ووضحناها أوتوماتيك — إلا بقات ناقصة شغّل الفلاش.'
+                  : 'Dark photo auto-brightened — use Flash if digits are still faint.'
                 : isAr
-                ? 'الصورة مهزوزة شوية — إلا كانت الأرقام ما واضحاش عاود صورها قريبة وثابتة.'
-                : 'Photo looks slightly blurry — retake closer and steady if numbers look off.'
+                ? 'الصورة مهزوزة شوية ووضحنا الحروف تلقائياً — تقدر تعاودها إلا بان ليك فرق.'
+                : 'Photo auto-sharpened — retake steady if digits look off.'
             });
           }
         } catch {
@@ -1310,140 +2156,58 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         }
       }
 
-      const resolveDefaultOrSuggestedSell = (
-        matched: Product | undefined,
-        rawName: string,
-        unitCost: number
-      ): { sellPrice: number; suggestedMarginPct?: number } => {
-        if (matched) {
-          return { sellPrice: matched.price, suggestedMarginPct: undefined };
-        }
-        const parsedDefSell = Number(defaultSellPrice);
-        if (Number.isFinite(parsedDefSell) && parsedDefSell > 0) {
-          return { sellPrice: Number(parsedDefSell.toFixed(2)), suggestedMarginPct: undefined };
-        }
-        const marginPct = suggestMoroccanMarginPercent(rawName);
-        const suggested =
-          unitCost > 0 ? Number((unitCost * (1 + marginPct / 100)).toFixed(2)) : 0;
-        return { sellPrice: suggested, suggestedMarginPct: marginPct };
-      };
-
-      const runTesseractLocalScan = async (
-        ocrSource: Blob | string,
-        reasonPrefixAr: string,
-        reasonPrefixEn: string
-      ): Promise<boolean> => {
-        if (isPdfFile) return false;
-        try {
-          const tesseractRes = await runTesseractInvoiceOcr(ocrSource);
-          if (tesseractRes.supplierHint && !supplierName.trim()) {
-            setSupplierName(tesseractRes.supplierHint);
-          }
-          if (tesseractRes.detectedTotal > 0 && !manualTotalAmount) {
-            setManualTotalAmount(tesseractRes.detectedTotal.toFixed(2));
-          }
-          if (tesseractRes.items.length > 0) {
-            const rows: ScannedLineItem[] = tesseractRes.items.map((raw, idx) => {
-              const matched = findBestCatalogProduct(raw.name, products);
-              const unitCost =
-                raw.unitCost > 0
-                  ? raw.unitCost
-                  : matched
-                  ? matched.costPrice
-                  : 0;
-              const lineTotal =
-                raw.lineTotal > 0
-                  ? raw.lineTotal
-                  : Number((raw.quantity * unitCost).toFixed(2));
-              const { sellPrice, suggestedMarginPct } = resolveDefaultOrSuggestedSell(
-                matched,
-                raw.name,
-                unitCost
-              );
-              return {
-                id: `tess-${Date.now()}-${idx}`,
-                include: true,
-                barcode: matched?.barcode || '',
-                rawName: matched ? matched.name : raw.name,
-                matchedProductId: matched?.id || '',
-                quantity: Math.max(0.01, Number(raw.quantity) || 1),
-                unitCost: Number(Math.max(0, unitCost).toFixed(2)),
-                lineTotal: Number(Math.max(0, lineTotal).toFixed(2)),
-                sellPrice,
-                suggestedMarginPct,
-                unitType: matched ? matched.unitType : normalizeUnitType(raw.name),
-                source: 'vision'
-              };
-            });
-            setItems(rows);
-            setScanNotice(
-              isAr
-                ? `${reasonPrefixAr} — تقراو ${rows.length} سلع محلياً (عربي / فرنسي / إنجليزي) مع تذكّر ثمن البيع.`
-                : `${reasonPrefixEn} — Extracted ${rows.length} items locally with Tesseract (ara+fra+eng).`
-            );
-            if (settings.enableSoundEffects) playSound('success');
-            setIsScanning(false);
-            return true;
-          }
-        } catch {
-          // Fall through cleanly to bitmap numeric OCR
-        }
-        return false;
-      };
-
       const tryOfflineOcrFallback = async (reasonPrefixAr: string, reasonPrefixEn: string): Promise<boolean> => {
         if (isPdfFile) return false;
-        const tessOk = await runTesseractLocalScan(
-          previewDataUrl || blob,
-          '📖 قراءة Tesseract محلية (عربي/فرنسي)',
-          '📖 Local Tesseract OCR'
-        );
-        if (tessOk) return true;
         try {
-          const img = await loadBlobToImage(blob);
-          const offlineResult = await runOfflineInvoiceNumberOcr(img);
-          if (offlineResult.detectedTotal > 0 && !manualTotalAmount) {
-            setManualTotalAmount(offlineResult.detectedTotal.toFixed(2));
-          }
-          if (offlineResult.rows.length > 0) {
-            const parsedDefSell = Number(defaultSellPrice);
-            const offlineRows: ScannedLineItem[] = offlineResult.rows.map((row, idx) => {
-              const cost = row.unitCost > 0 ? row.unitCost : row.lineTotal / Math.max(1, row.quantity);
-              const total = row.lineTotal > 0 ? row.lineTotal : Number((row.quantity * cost).toFixed(2));
-              const suggestedSell =
-                Number.isFinite(parsedDefSell) && parsedDefSell > 0
-                  ? Number(parsedDefSell.toFixed(2))
-                  : cost > 0
-                  ? Number((cost * 1.2).toFixed(2))
-                  : 0;
-              return {
-                id: `offline-ocr-${Date.now()}-${idx}`,
-                include: true,
-                barcode: '',
-                rawName: '',
-                matchedProductId: '',
-                quantity: Math.max(1, Number(row.quantity) || 1),
-                unitCost: Number(Math.max(0, cost).toFixed(2)),
-                lineTotal: Number(Math.max(0, total).toFixed(2)),
-                sellPrice: suggestedSell,
-                suggestedMarginPct: Number.isFinite(parsedDefSell) && parsedDefSell > 0 ? undefined : 20,
-                unitType: 'piece',
-                source: 'vision',
-                linePreviewDataUrl: row.linePreviewDataUrl
-              };
+          const tessRes = await runTesseractInvoiceOcr(previewDataUrl || preparedBlobForArchive);
+          if (tessRes.items.length > 0) {
+            await resolveAndAutoIngestExtractedInvoice({
+              rawItems: tessRes.items.map((r) => ({
+                nom: r.name,
+                quantite: r.quantity,
+                prix: r.unitCost,
+                total: r.lineTotal
+              })),
+              header: {
+                supplierName: tessRes.supplierHint || supplierName,
+                totalTtc: tessRes.detectedTotal || Number(manualTotalAmount) || 0
+              },
+              sourceBlob: preparedBlobForArchive,
+              idPrefix: 'tess'
             });
-            setItems(offlineRows);
-            setScanNotice(
-              isAr
-                ? `${reasonPrefixAr} — تقراو ${offlineRows.length} سطور بالأرقام محلياً (اختار سمية كل سلعة من القائمة بجانب الصورة).`
-                : `${reasonPrefixEn} — Extracted ${offlineRows.length} numeric rows locally (pick each product name next to its snippet).`
-            );
-            if (settings.enableSoundEffects) playSound('success');
+            setScanNotice((prev) => `${reasonPrefixAr} — ${prev || ''}`);
             setIsScanning(false);
             return true;
           }
         } catch {
-          // ignore offline OCR fallback errors
+          // fall through to numeric OCR
+        }
+
+        try {
+          const img = await loadBlobToImage(preparedBlobForArchive);
+          const offlineResult = await runOfflineInvoiceNumberOcr(img);
+          if (offlineResult.rows.length > 0) {
+            await resolveAndAutoIngestExtractedInvoice({
+              rawItems: offlineResult.rows.map((row) => ({
+                nom: '',
+                quantite: Math.max(1, Number(row.quantity) || 1),
+                prix: row.unitCost > 0 ? row.unitCost : row.lineTotal / Math.max(1, row.quantity),
+                total: row.lineTotal,
+                unreadableNotice: 'ما تقراتش - عمرها يدوي',
+                linePreviewDataUrl: row.linePreviewDataUrl
+              })),
+              header: {
+                totalTtc: offlineResult.detectedTotal || Number(manualTotalAmount) || 0
+              },
+              sourceBlob: preparedBlobForArchive,
+              idPrefix: 'offline-ocr'
+            });
+            setScanNotice((prev) => `${reasonPrefixEn} — ${prev || ''}`);
+            setIsScanning(false);
+            return true;
+          }
+        } catch {
+          // ignore
         }
         return false;
       };
@@ -1465,13 +2229,16 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         return;
       }
 
+      const learningContext = buildVisionLearningContext(aiMemory, products, suppliers);
+
       const res = await fetch('/api/ai/scan-purchase-invoice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
           imageBase64: base64,
-          mimeType: requestMimeType
+          mimeType: requestMimeType,
+          learningContext
         })
       });
 
@@ -1500,38 +2267,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         ? payload
         : payload.items || payload.invoice?.items || [];
 
-      if (!Array.isArray(payload) && payload.invoice) {
-        const inv = payload.invoice;
-        const extractedIce = (inv.supplierIce || '').replace(/[^0-9]/g, '').slice(0, 15);
-        if (inv.supplierName) setSupplierName(inv.supplierName.trim());
-        if (inv.supplierPhone) setSupplierPhone(inv.supplierPhone.trim());
-        if (extractedIce) setSupplierIce(extractedIce);
-        if (inv.invoiceNumber) setInvoiceNumber(inv.invoiceNumber.trim());
-        if (inv.invoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(inv.invoiceDate)) {
-          setInvoiceDate(inv.invoiceDate);
-        }
-        const resolvedTtc =
-          Number(inv.totalTtc) > 0
-            ? Number(inv.totalTtc)
-            : Number(inv.totalAmount) > 0
-            ? Number(inv.totalAmount)
-            : 0;
-        if (resolvedTtc > 0) {
-          setManualTotalAmount(resolvedTtc.toFixed(2));
-        }
-        if ((Number(inv.totalHt) || 0) > 0 || (Number(inv.tvaAmount) || 0) > 0 || resolvedTtc > 0) {
-          setExtractedTaxInfo({
-            totalHt: Number(inv.totalHt) > 0 ? Number(inv.totalHt) : undefined,
-            tvaAmount: Number(inv.tvaAmount) >= 0 && Number(inv.tvaAmount) > 0 ? Number(inv.tvaAmount) : undefined,
-            totalTtc: resolvedTtc > 0 ? resolvedTtc : undefined
-          });
-        } else {
-          setExtractedTaxInfo(null);
-        }
-        if (invoiceMode !== 'informal_noir' && (extractedIce || inv.hasOfficialMarkers)) {
-          setInvoiceMode('official_ice');
-        }
-      }
+      const invMeta = !Array.isArray(payload) && payload.invoice ? payload.invoice : {};
 
       if (visionItems.length === 0) {
         const offlineRecovered = await tryOfflineOcrFallback(
@@ -1539,69 +2275,42 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
           '⚡ Local Numeric Fallback'
         );
         if (offlineRecovered) return;
-        setScanError(
+        const fallbackRow: ScannedLineItem = {
+          ...buildEmptyManualRow(),
+          id: `unreadable-${Date.now()}`,
+          unreadableNotice: 'ما تقراتش - عمرها يدوي',
+          source: 'vision'
+        };
+        setItems([fallbackRow]);
+        setScanNotice(
           isAr
-            ? 'ما قراش السلع واضحين. عاود صور الفاتورة قريبة، من الفوق، فالضو — ولا اضغط "دخل يدوياً".'
-            : 'No invoice items detected — capture closer from above in good light, or enter manually.'
+            ? '⚠️ تعذر استخراج أسطر واضحة أوتوماتيكياً — جرب "تعديل / قص وتوضيح الصورة" أو عمّر السطر يدوياً ("ما تقراتش - عمرها يدوي").'
+            : '⚠️ Could not extract clear line items — adjust/crop the image or fill the row manually.'
         );
         setIsScanning(false);
         return;
       }
 
-      const extractedRows: ScannedLineItem[] = visionItems.map((raw, idx) => {
-        const name = String(raw.nom || '').trim();
-        const barcode = String(raw.barcode || '')
-          .replace(/[^0-9A-Za-z-]/g, '')
-          .trim();
-        const qty = Math.max(0.01, Number(raw.quantite) || 1);
-        const rawPrix = Number(raw.prix);
-        const rawTotal = Number(raw.total);
-        const matched = findBestCatalogProduct(name, products, barcode);
-
-        const unitCost =
-          Number.isFinite(rawPrix) && rawPrix > 0
-            ? rawPrix
-            : Number.isFinite(rawTotal) && rawTotal > 0
-            ? rawTotal / qty
-            : matched
-            ? matched.costPrice
-            : 0;
-
-        const lineTotal =
-          Number.isFinite(rawTotal) && rawTotal > 0
-            ? rawTotal
-            : Number((qty * unitCost).toFixed(2));
-
-        const marginPct = suggestMoroccanMarginPercent(name);
-        const suggestedSell = matched
-          ? matched.price
-          : unitCost > 0
-          ? Number((unitCost * (1 + marginPct / 100)).toFixed(2))
-          : 0;
-
-        return {
-          id: `vision-${Date.now()}-${idx}`,
-          include: true,
-          barcode: barcode || matched?.barcode || '',
-          rawName: name,
-          matchedProductId: matched?.id || '',
-          quantity: Number(qty.toFixed(3)),
-          unitCost: Number(Math.max(0, unitCost).toFixed(2)),
-          lineTotal: Number(Math.max(0, lineTotal).toFixed(2)),
-          sellPrice: suggestedSell,
-          suggestedMarginPct: matched ? undefined : marginPct,
-          unitType: matched ? matched.unitType : normalizeUnitType(name),
-          source: 'vision'
-        };
+      await resolveAndAutoIngestExtractedInvoice({
+        rawItems: visionItems,
+        header: {
+          supplierName: invMeta.supplierName,
+          supplierIce: invMeta.supplierIce,
+          supplierPhone: invMeta.supplierPhone,
+          supplierAddress: invMeta.supplierAddress,
+          supplierCity: invMeta.supplierCity,
+          invoiceNumber: invMeta.invoiceNumber,
+          invoiceDate: invMeta.invoiceDate,
+          paymentMethod: invMeta.paymentMethod,
+          discountAmount: invMeta.discountAmount,
+          hasOfficialMarkers: invMeta.hasOfficialMarkers,
+          totalHt: invMeta.totalHt,
+          tvaAmount: invMeta.tvaAmount,
+          totalTtc: Number(invMeta.totalTtc) > 0 ? Number(invMeta.totalTtc) : Number(invMeta.totalAmount) || 0
+        },
+        sourceBlob: preparedBlobForArchive,
+        idPrefix: 'vision'
       });
-
-      setItems(extractedRows);
-      setScanNotice(
-        isAr
-          ? `✅ قرا Gemini Vision التصويرة كاملة وجبد ${extractedRows.length} سلع (الإسم + الكمية + ثمن الوحدة + المجموع).`
-          : `✅ Gemini Vision extracted ${extractedRows.length} items from full invoice.`
-      );
-      if (settings.enableSoundEffects) playSound('success');
       setIsScanning(false);
     } catch (err) {
       if (controller.signal.aborted) {
@@ -1628,6 +2337,76 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     }
   };
 
+  const handleApplyImageEditAndRescan = async () => {
+    const sourceInput = lastCapturedBlobRef.current || previewDataUrl;
+    if (!sourceInput || isApplyingImageEdit) return;
+    setIsApplyingImageEdit(true);
+    try {
+      const img = await loadBlobToImage(
+        sourceInput instanceof Blob ? sourceInput : await (await fetch(sourceInput)).blob()
+      );
+      const natW = Math.max(1, img.naturalWidth || img.width || 1);
+      const natH = Math.max(1, img.naturalHeight || img.height || 1);
+      const cropX = Math.round((Math.min(40, Math.max(0, editorCrop.left)) / 100) * natW);
+      const cropY = Math.round((Math.min(40, Math.max(0, editorCrop.top)) / 100) * natH);
+      const cropRightPx = Math.round((Math.min(40, Math.max(0, editorCrop.right)) / 100) * natW);
+      const cropBottomPx = Math.round((Math.min(40, Math.max(0, editorCrop.bottom)) / 100) * natH);
+      const srcCropW = Math.max(40, natW - cropX - cropRightPx);
+      const srcCropH = Math.max(40, natH - cropY - cropBottomPx);
+
+      const maxDim = 1800;
+      const scale = Math.min(1, maxDim / Math.max(srcCropW, srcCropH));
+      const outW = Math.max(1, Math.round(srcCropW * scale));
+      const outH = Math.max(1, Math.round(srcCropH * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.save();
+      ctx.translate(outW / 2, outH / 2);
+      if (editorFineTiltDeg !== 0) {
+        ctx.rotate((editorFineTiltDeg * Math.PI) / 180);
+      }
+      if ('filter' in ctx) {
+        ctx.filter = `brightness(${editorBrightness}%) contrast(${editorContrast}%)`;
+      }
+      ctx.drawImage(img, cropX, cropY, srcCropW, srcCropH, -outW / 2, -outH / 2, outW, outH);
+      ctx.restore();
+
+      const editedBlob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => {
+            canvas.width = 0;
+            canvas.height = 0;
+            if (b) resolve(b);
+            else reject(new Error('Failed to render edited image'));
+          },
+          'image/jpeg',
+          0.92
+        );
+      });
+
+      setShowImageEditor(false);
+      setRotationDeg(0);
+      await analyzeImageBlob(editedBlob, 0);
+    } catch (err) {
+      setScanError(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'تعذر تعديل الصورة — حاول مرة أخرى.'
+          : 'Could not adjust image.'
+      );
+    } finally {
+      setIsApplyingImageEdit(false);
+    }
+  };
+
   const handleRetryScan = () => {
     if (!lastCapturedBlobRef.current) return;
     void analyzeImageBlob(lastCapturedBlobRef.current, rotationDeg);
@@ -1641,58 +2420,33 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     try {
       const sourceInput = previewDataUrl || lastCapturedBlobRef.current;
       const res = await runTesseractInvoiceOcr(sourceInput);
-      if (res.supplierHint && !supplierName.trim()) {
-        setSupplierName(res.supplierHint);
-      }
-      if (res.detectedTotal > 0 && !manualTotalAmount) {
-        setManualTotalAmount(res.detectedTotal.toFixed(2));
-      }
       if (res.items.length === 0) {
+        if (res.supplierHint && !supplierName.trim()) {
+          setSupplierName(res.supplierHint);
+        }
+        if (res.detectedTotal > 0 && !manualTotalAmount) {
+          setManualTotalAmount(res.detectedTotal.toFixed(2));
+        }
         setScanError(
           isAr
             ? 'ما لقاوش سطور واضحين بقراءة Tesseract — عاود صور بوضوح أو استعمل Gemini Vision.'
             : 'No clear line items detected by Tesseract — try clearer lighting or Gemini Vision.'
         );
       } else {
-        const parsedDefSell = Number(defaultSellPrice);
-        const rows: ScannedLineItem[] = res.items.map((raw, idx) => {
-          const matched = findBestCatalogProduct(raw.name, products);
-          const unitCost = raw.unitCost > 0 ? raw.unitCost : matched ? matched.costPrice : 0;
-          const lineTotal =
-            raw.lineTotal > 0 ? raw.lineTotal : Number((raw.quantity * unitCost).toFixed(2));
-          const marginPct = suggestMoroccanMarginPercent(raw.name);
-          const sellPrice = matched
-            ? matched.price
-            : Number.isFinite(parsedDefSell) && parsedDefSell > 0
-            ? Number(parsedDefSell.toFixed(2))
-            : unitCost > 0
-            ? Number((unitCost * (1 + marginPct / 100)).toFixed(2))
-            : 0;
-          return {
-            id: `tess-manual-${Date.now()}-${idx}`,
-            include: true,
-            barcode: matched?.barcode || '',
-            rawName: matched ? matched.name : raw.name,
-            matchedProductId: matched?.id || '',
-            quantity: Math.max(0.01, Number(raw.quantity) || 1),
-            unitCost: Number(Math.max(0, unitCost).toFixed(2)),
-            lineTotal: Number(Math.max(0, lineTotal).toFixed(2)),
-            sellPrice,
-            suggestedMarginPct:
-              matched || (Number.isFinite(parsedDefSell) && parsedDefSell > 0)
-                ? undefined
-                : marginPct,
-            unitType: matched ? matched.unitType : normalizeUnitType(raw.name),
-            source: 'vision'
-          };
+        await resolveAndAutoIngestExtractedInvoice({
+          rawItems: res.items.map((r) => ({
+            nom: r.name,
+            quantite: r.quantity,
+            prix: r.unitCost,
+            total: r.lineTotal
+          })),
+          header: {
+            supplierName: res.supplierHint || supplierName,
+            totalTtc: res.detectedTotal > 0 ? res.detectedTotal : Number(manualTotalAmount) || 0
+          },
+          sourceBlob: lastCapturedBlobRef.current,
+          idPrefix: 'tess-manual'
         });
-        setItems(rows);
-        setScanNotice(
-          isAr
-            ? `✅ قراءة Tesseract (عربي + فرنسي + إنجليزي) جبدات ${rows.length} سلع محلياً!`
-            : `✅ Local Tesseract OCR (ara+fra+eng) extracted ${rows.length} items!`
-        );
-        if (settings.enableSoundEffects) playSound('success');
       }
     } catch {
       setScanError(
@@ -1856,17 +2610,33 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
   };
 
   const updateLine = (id: string, patch: Partial<ScannedLineItem>) => {
+    if (autoIngestSummary) setHasPostIngestTableEdits(true);
     setItems((prev) =>
       prev.map((it) => {
         if (it.id !== id) return it;
         const merged = { ...it, ...patch };
+        const tvaMult = 1 + (Number(merged.tvaPct) || 0) / 100;
         if (patch.lineTotal !== undefined && patch.unitCost === undefined) {
           const q = Math.max(0.01, Number(merged.quantity) || 1);
-          merged.unitCost = Number((Math.max(0, Number(patch.lineTotal) || 0) / q).toFixed(2));
-        } else if (patch.quantity !== undefined || patch.unitCost !== undefined) {
-          merged.lineTotal = Number(
-            ((Number(merged.quantity) || 0) * (Number(merged.unitCost) || 0)).toFixed(2)
+          merged.unitCost = Number(
+            (Math.max(0, Number(patch.lineTotal) || 0) / (q * tvaMult)).toFixed(2)
           );
+        } else if (
+          patch.quantity !== undefined ||
+          patch.unitCost !== undefined ||
+          patch.tvaPct !== undefined
+        ) {
+          merged.lineTotal = Number(
+            ((Number(merged.quantity) || 0) * (Number(merged.unitCost) || 0) * tvaMult).toFixed(2)
+          );
+        }
+        if (
+          patch.rawName !== undefined &&
+          String(patch.rawName).trim().length > 0 &&
+          merged.unreadableNotice &&
+          merged.unitCost > 0
+        ) {
+          merged.unreadableNotice = undefined;
         }
         return merged;
       })
@@ -1874,7 +2644,24 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
   };
 
   const handleSelectCatalogMatch = (lineId: string, productId: string) => {
+    if (autoIngestSummary) setHasPostIngestTableEdits(true);
     const prod = products.find((p) => p.id === productId);
+    const currentLine = items.find((it) => it.id === lineId);
+    if (prod && currentLine) {
+      const teachKey = currentLine.ocrOriginalName || currentLine.rawName;
+      if (teachKey.trim() && normalizeInvoiceToken(teachKey) !== normalizeInvoiceToken(prod.name)) {
+        persistAiMemory((prev) =>
+          recordProductCorrection(prev, {
+            rawInvoiceName: teachKey,
+            preferredName: prod.name,
+            targetProductId: prod.id,
+            barcode: currentLine.barcode || prod.barcode,
+            unitType: prod.unitType,
+            correctedBuyPrice: currentLine.unitCost
+          })
+        );
+      }
+    }
     setItems((prev) =>
       prev.map((it) => {
         if (it.id !== lineId) return it;
@@ -1882,19 +2669,414 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
           return { ...it, matchedProductId: '' };
         }
         const cost = it.unitCost > 0 ? it.unitCost : prod.costPrice;
+        const tvaMult = 1 + (Number(it.tvaPct) || 0) / 100;
         return {
           ...it,
           matchedProductId: prod.id,
           barcode: it.barcode || prod.barcode || '',
           rawName: prod.name,
           unitCost: cost,
-          lineTotal: Number((it.quantity * cost).toFixed(2)),
+          lineTotal: Number((it.quantity * cost * tvaMult).toFixed(2)),
           sellPrice: prod.price,
           suggestedMarginPct: undefined,
-          unitType: prod.unitType
+          unitType: prod.unitType,
+          unreadableNotice: cost > 0 ? undefined : it.unreadableNotice
         };
       })
     );
+  };
+
+  /**
+   * 1-Click TTC Discrepancy Re-read: rolls back auto-ingested quantities cleanly before re-scanning
+   */
+  const handleRescanFromTtcAlert = () => {
+    if (!lastCapturedBlobRef.current || isScanning) return;
+    if (autoIngestSummary) {
+      revertAutoIngestSnapshot(autoIngestSummary);
+    }
+    void analyzeImageBlob(lastCapturedBlobRef.current, rotationDeg);
+  };
+
+  /**
+   * 1-Click Fix Anomaly from Alert Card ("هاد الثمن باين غالط، واش هو 10؟" -> fixes table, stock, cost, & teaches memory)
+   */
+  const handleFixAnomalyFromAlert = (alert: LineAnomalyAlert) => {
+    const row = items.find((r) => r.id === alert.lineId);
+    if (!row) return;
+    const sellMult = sanitizeSellMultiplier(aiMemory.sellMultiplier || DEFAULT_SELL_MULTIPLIER);
+    const fixedVal = Math.max(0.01, Number(alert.suggestedValue) || 1);
+    const tvaMult = 1 + (Number(row.tvaPct) || 0) / 100;
+
+    const nextQty = alert.kind === 'suspect_qty' ? fixedVal : row.quantity;
+    const nextCost = alert.kind === 'suspect_price' ? fixedVal : row.unitCost;
+    const nextLineTotal = Number((nextQty * nextCost * tvaMult).toFixed(2));
+    const nextRows = items.map((r) =>
+      r.id === row.id
+        ? {
+            ...r,
+            quantity: nextQty,
+            unitCost: nextCost,
+            lineTotal: nextLineTotal,
+            suggestedAltPrice: undefined,
+            suspectReason: undefined,
+            ...(alert.kind === 'suspect_price' &&
+            (!r.matchedProductId || autoIngestSummary?.lineSnapshots.find((s) => s.lineId === row.id)?.createdNew)
+              ? { sellPrice: computeSmartSellPrice(nextCost, sellMult) }
+              : {})
+          }
+        : r
+    );
+    setItems(nextRows);
+
+    // Teach AI memory the corrected cost
+    if (alert.kind === 'suspect_price') {
+      persistAiMemory((prev) =>
+        recordProductCorrection(prev, {
+          rawInvoiceName: row.ocrOriginalName || row.rawName,
+          preferredName: row.rawName,
+          targetProductId: row.matchedProductId || undefined,
+          barcode: row.barcode,
+          unitType: row.unitType,
+          correctedBuyPrice: fixedVal
+        })
+      );
+    }
+
+    if (autoIngestSummary) {
+      const snap = autoIngestSummary.lineSnapshots.find((s) => s.lineId === row.id);
+      if (snap?.productId) {
+        if (alert.kind === 'suspect_qty') {
+          const qtyDiff = Number((fixedVal - snap.qtyAdded).toFixed(3));
+          if (Math.abs(qtyDiff) > 0.001) {
+            adjustStock(
+              snap.productId,
+              qtyDiff,
+              `تصحيح تلقائي للكمية #${autoIngestSummary.invoiceNumber}`,
+              'audit_adjustment'
+            );
+          }
+          snap.qtyAdded = fixedVal;
+        } else {
+          const newWeighted = snap.createdNew
+            ? fixedVal
+            : snap.prevStock + snap.qtyAdded > 0
+            ? Number(
+                (
+                  ((snap.prevStock * snap.prevCost) + (snap.qtyAdded * fixedVal)) /
+                  (snap.prevStock + snap.qtyAdded)
+                ).toFixed(2)
+              )
+            : fixedVal;
+          const newSell = snap.createdNew
+            ? computeSmartSellPrice(fixedVal, sellMult)
+            : snap.appliedSell;
+          updateProduct(snap.productId, {
+            costPrice: newWeighted,
+            ...(snap.createdNew ? { price: newSell } : {})
+          });
+          snap.appliedCost = newWeighted;
+          snap.appliedSell = newSell;
+        }
+      }
+
+      const newItemsSum = Number(
+        nextRows
+          .filter((r) => r.include)
+          .reduce((s, r) => s + (r.lineTotal || r.quantity * r.unitCost), 0)
+          .toFixed(2)
+      );
+      const nextTtcDiagnostic = detectTtcDiscrepancy(
+        newItemsSum,
+        Number(manualTotalAmount) || extractedTaxInfo?.totalTtc || 0,
+        effectiveDiscountVal
+      );
+
+      if (autoIngestSummary.invoiceId) {
+        updateSupplierInvoice(autoIngestSummary.invoiceId, {
+          itemsSummary: nextRows
+            .filter((r) => r.include)
+            .map((r) => ({
+              productName: r.rawName,
+              quantity: r.quantity,
+              unitCost: r.unitCost,
+              unitType: r.unitType
+            }))
+        });
+      }
+
+      setAutoIngestSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              anomalyAlerts: prev.anomalyAlerts.filter((a) => a.lineId !== alert.lineId),
+              addedUpdatedItems: prev.addedUpdatedItems.map((it) =>
+                it.lineId === row.id
+                  ? {
+                      ...it,
+                      qty: nextQty,
+                      newWeightedCost: snap ? snap.appliedCost : it.newWeightedCost
+                    }
+                  : it
+              ),
+              newlyCreatedItems: prev.newlyCreatedItems.map((it) =>
+                it.lineId === row.id
+                  ? {
+                      ...it,
+                      qty: nextQty,
+                      cost: nextCost,
+                      sellPrice: snap ? snap.appliedSell : it.sellPrice
+                    }
+                  : it
+              ),
+              ttcDiagnostic: nextTtcDiagnostic
+            }
+          : prev
+      );
+      setScanNotice(
+        isAr
+          ? `✅ تصلح المشكل وتحدث المخزون + تحفظات القاعدة فذاكرة Gemini (${row.rawName}).`
+          : `✅ Fixed anomaly, updated inventory & taught AI memory (${row.rawName}).`
+      );
+    }
+    if (settings.enableSoundEffects) playSound('success');
+  };
+
+  /**
+   * 1-Click Apply Recommended Sell Price from Supplier Price Hike Alert
+   */
+  const handleApplySupplierSellSuggestion = (alert: SupplierPriceChangeInsight) => {
+    const row = items.find((r) => r.id === alert.lineId);
+    const nextSell = alert.recommendedSellPrice;
+    if (row) {
+      setItems((prev) => prev.map((it) => (it.id === row.id ? { ...it, sellPrice: nextSell } : it)));
+    }
+    const targetProdId =
+      row?.matchedProductId ||
+      autoIngestSummary?.lineSnapshots.find((s) => s.lineId === alert.lineId)?.productId;
+    if (targetProdId && autoIngestSummary) {
+      updateProduct(targetProdId, { price: nextSell });
+    }
+    if (autoIngestSummary) {
+      setAutoIngestSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              supplierPriceAlerts: prev.supplierPriceAlerts.map((al) =>
+                al.lineId === alert.lineId ? { ...al, currentSellPrice: nextSell } : al
+              ),
+              newlyCreatedItems: prev.newlyCreatedItems.map((it) =>
+                it.lineId === alert.lineId ? { ...it, sellPrice: nextSell } : it
+              )
+            }
+          : prev
+      );
+    }
+    setScanNotice(
+      isAr
+        ? `✅ تحديث ثمن البيع ديال "${alert.productName}" لـ ${nextSell.toFixed(2)} ${currencySymbol}.`
+        : `✅ Updated retail sell price for "${alert.productName}" to ${nextSell.toFixed(2)} ${currencySymbol}.`
+    );
+    if (settings.enableSoundEffects) playSound('success');
+  };
+
+  /**
+   * Self-learning inline teach ("هادي ماشي مطيشة، هادي مطيشة معلبة"):
+   * - Teaches Gemini & local matcher forever
+   * - Swaps auto-ingested stock from mistaken item to the real catalog/new item without double-counting
+   */
+  const handleTeachAliasAndRemapLine = (
+    lineId: string,
+    newNameRaw: string,
+    explicitTargetId?: string
+  ) => {
+    const row = items.find((r) => r.id === lineId);
+    const preferredInput = newNameRaw.trim();
+    if (!row || !preferredInput) return;
+
+    const targetCatalog = explicitTargetId
+      ? products.find((p) => p.id === explicitTargetId)
+      : findBestCatalogProduct(preferredInput, products, row.barcode);
+
+    const finalPreferredName = targetCatalog?.name || preferredInput;
+    const rawLabelToLearn = (row.ocrOriginalName || row.rawName || finalPreferredName).trim();
+    const sellMult = sanitizeSellMultiplier(aiMemory.sellMultiplier || DEFAULT_SELL_MULTIPLIER);
+
+    persistAiMemory((prev) =>
+      recordProductCorrection(prev, {
+        rawInvoiceName: rawLabelToLearn,
+        preferredName: finalPreferredName,
+        targetProductId: targetCatalog?.id,
+        barcode: row.barcode || targetCatalog?.barcode,
+        unitType: targetCatalog?.unitType || row.unitType,
+        correctedBuyPrice: row.unitCost
+      })
+    );
+
+    let nextProdId = targetCatalog?.id || row.matchedProductId;
+    let nextSell = targetCatalog?.price || row.sellPrice || computeSmartSellPrice(row.unitCost, sellMult);
+
+    if (autoIngestSummary) {
+      const snapIdx = autoIngestSummary.lineSnapshots.findIndex((s) => s.lineId === lineId);
+      const oldSnap = snapIdx >= 0 ? autoIngestSummary.lineSnapshots[snapIdx] : undefined;
+      if (oldSnap?.productId) {
+        if (oldSnap.createdNew) {
+          deleteProduct(oldSnap.productId);
+        } else {
+          if (oldSnap.qtyAdded > 0) {
+            adjustStock(
+              oldSnap.productId,
+              -oldSnap.qtyAdded,
+              `تصحيح تسمية السلعة #${autoIngestSummary.invoiceNumber}`,
+              'audit_adjustment'
+            );
+          }
+          updateProduct(oldSnap.productId, {
+            costPrice: oldSnap.prevCost,
+            price: oldSnap.prevPrice
+          });
+        }
+      }
+
+      const qty = Math.max(0.01, Number(row.quantity) || 1);
+      const unitCost = Math.max(0, Number(row.unitCost) || 0);
+      let updatedSnap: AutoIngestLineSnapshot;
+
+      if (targetCatalog) {
+        const baseStock =
+          oldSnap && !oldSnap.createdNew && oldSnap.productId === targetCatalog.id
+            ? oldSnap.prevStock
+            : Math.max(0, targetCatalog.stock);
+        const baseCost =
+          oldSnap && !oldSnap.createdNew && oldSnap.productId === targetCatalog.id
+            ? oldSnap.prevCost
+            : Math.max(0, targetCatalog.costPrice);
+        const newWeighted =
+          unitCost > 0 && baseStock + qty > 0
+            ? Number((((baseStock * baseCost) + (qty * unitCost)) / (baseStock + qty)).toFixed(2))
+            : baseCost;
+        adjustStock(
+          targetCatalog.id,
+          qty,
+          `تصحيح ذكي من الفاتورة #${autoIngestSummary.invoiceNumber}`,
+          'restock'
+        );
+        updateProduct(targetCatalog.id, { costPrice: newWeighted });
+        nextProdId = targetCatalog.id;
+        nextSell = targetCatalog.price;
+        updatedSnap = {
+          lineId,
+          productId: targetCatalog.id,
+          createdNew: false,
+          qtyAdded: qty,
+          prevStock: baseStock,
+          prevCost: baseCost,
+          prevPrice: targetCatalog.price,
+          appliedCost: newWeighted,
+          appliedSell: targetCatalog.price,
+          appliedName: targetCatalog.name,
+          unitType: targetCatalog.unitType
+        };
+      } else {
+        const addRes = addProduct({
+          name: finalPreferredName,
+          nameEn: finalPreferredName,
+          sku: row.barcode.trim() || `SC-${Date.now().toString().slice(-5)}`,
+          barcode: row.barcode.trim(),
+          categoryId: categories[0]?.id || 'cat-1',
+          price: Math.max(unitCost, nextSell),
+          costPrice: Number(unitCost.toFixed(2)),
+          stock: qty,
+          lowStockThreshold: Math.max(2, Math.round(qty * 0.2)),
+          unitType: row.unitType
+        });
+        nextProdId = addRes.product?.id || '';
+        nextSell = addRes.product?.price || nextSell;
+        updatedSnap = {
+          lineId,
+          productId: nextProdId,
+          createdNew: !addRes.updatedExisting,
+          qtyAdded: qty,
+          prevStock: 0,
+          prevCost: 0,
+          prevPrice: nextSell,
+          appliedCost: Number(unitCost.toFixed(2)),
+          appliedSell: nextSell,
+          appliedName: finalPreferredName,
+          unitType: row.unitType
+        };
+      }
+
+      const nextSnapshots = [...autoIngestSummary.lineSnapshots];
+      if (snapIdx >= 0) nextSnapshots[snapIdx] = updatedSnap;
+      else nextSnapshots.push(updatedSnap);
+
+      setAutoIngestSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              lineSnapshots: nextSnapshots,
+              addedUpdatedItems: prev.addedUpdatedItems
+                .filter((x) => x.lineId !== lineId)
+                .concat(
+                  updatedSnap.createdNew
+                    ? []
+                    : [
+                        {
+                          lineId,
+                          productId: updatedSnap.productId,
+                          name: updatedSnap.appliedName,
+                          qty: updatedSnap.qtyAdded,
+                          oldCost: updatedSnap.prevCost,
+                          newWeightedCost: updatedSnap.appliedCost,
+                          unitType: updatedSnap.unitType
+                        }
+                      ]
+                ),
+              newlyCreatedItems: prev.newlyCreatedItems
+                .filter((x) => x.lineId !== lineId)
+                .concat(
+                  updatedSnap.createdNew
+                    ? [
+                        {
+                          lineId,
+                          productId: updatedSnap.productId,
+                          name: updatedSnap.appliedName,
+                          qty: updatedSnap.qtyAdded,
+                          cost: updatedSnap.appliedCost,
+                          sellPrice: updatedSnap.appliedSell,
+                          unitType: updatedSnap.unitType
+                        }
+                      ]
+                    : []
+                )
+            }
+          : prev
+      );
+    }
+
+    setItems((prev) =>
+      prev.map((it) =>
+        it.id === lineId
+          ? {
+              ...it,
+              rawName: finalPreferredName,
+              matchedProductId: nextProdId,
+              sellPrice: nextSell,
+              unitType: targetCatalog?.unitType || it.unitType,
+              unreadableNotice: undefined
+            }
+          : it
+      )
+    );
+    setInlineTeachRowId(null);
+    setInlineTeachName('');
+    setInlineTeachProductId('');
+    setScanNotice(
+      isAr
+        ? `🧠 تفكرها Gemini! من دابا "${rawLabelToLearn}" غادي تتقرا مباشرة "${finalPreferredName}".`
+        : `🧠 Learned! "${rawLabelToLearn}" will automatically map to "${finalPreferredName}".`
+    );
+    if (settings.enableSoundEffects) playSound('success');
   };
 
   const extractedJsonList: VisionInvoiceItem[] = useMemo(
@@ -1905,15 +3087,24 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
           ...(it.barcode.trim() ? { barcode: it.barcode.trim() } : {}),
           nom: it.rawName.trim(),
           quantite: Number(it.quantity) || 0,
+          unitType: it.unitType,
           prix: Number(it.unitCost) || 0,
-          total: Number((it.lineTotal ?? it.quantity * it.unitCost).toFixed(2))
+          tva: Number(it.tvaPct) || 0,
+          total: Number((it.lineTotal ?? it.quantity * it.unitCost).toFixed(2)),
+          ...(it.unreadableNotice ? { unreadableNotice: it.unreadableNotice } : {})
         })),
     [items]
   );
 
-  const handleConfirmRestock = async (e: React.FormEvent) => {
+  const handleConfirmRestock = (e: React.FormEvent) => {
     e.preventDefault();
     setScanError(null);
+
+    // If auto-ingested scan has no extra manual table edits, primary button simply closes
+    if (autoIngestSummary && !hasPostIngestTableEdits) {
+      closeModal();
+      return;
+    }
 
     const activeRows = items.filter(
       (it) => it.include && (it.rawName.trim() || it.matchedProductId) && Number(it.quantity) > 0
@@ -1923,7 +3114,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
     const canSaveHeaderOnlyInvoice =
       invoiceMode === 'official_ice' &&
       supplierName.trim().length > 0 &&
-      manualTotalVal > 0 &&
+      (manualTotalVal > 0 || effectiveInvoiceTtc > 0) &&
       activeRows.length === 0;
 
     if (activeRows.length === 0 && !canSaveHeaderOnlyInvoice) {
@@ -1977,6 +3168,29 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         return;
       }
     }
+
+    // For manual / edited invoices, confirm before overwriting or saving
+    if (autoIngestSummary && hasPostIngestTableEdits) {
+      void executeConfirmedRestock();
+      return;
+    }
+    setPendingSaveConfirmation(true);
+  };
+
+  const executeConfirmedRestock = async () => {
+    setPendingSaveConfirmation(false);
+    setScanError(null);
+
+    // Rollback prior auto-ingest cleanly before applying edited table rows so stock is never double-counted
+    if (autoIngestSummary) {
+      revertAutoIngestSnapshot(autoIngestSummary);
+    }
+
+    const activeRows = items.filter(
+      (it) => it.include && (it.rawName.trim() || it.matchedProductId) && Number(it.quantity) > 0
+    );
+
+    const manualTotalVal = Math.max(0, Number(manualTotalAmount) || 0);
 
     let updatedExistingCount = 0;
     let createdNewCount = 0;
@@ -2050,6 +3264,15 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         : undefined;
 
       if (existing) {
+        const oldStock = Math.max(0, Number(existing.stock) || 0);
+        const oldCost = Math.max(0, Number(existing.costPrice) || 0);
+        const weightedAvgCost =
+          unitCost > 0
+            ? oldStock + qty > 0
+              ? Number((((oldStock * oldCost) + (qty * unitCost)) / (oldStock + qty)).toFixed(2))
+              : Number(unitCost.toFixed(2))
+            : oldCost;
+
         adjustStock(existing.id, qty, restockReason, 'restock');
         if (cleanBatchExpiry) {
           addProductBatch(
@@ -2063,21 +3286,28 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
             { skipStockIncrement: true }
           );
         }
-        if (unitCost > 0 && Math.abs(unitCost - existing.costPrice) > 0.001) {
-          updateProductPurchaseCostAndRecalculateProfit(existing.id, unitCost);
+        const productPatch: Partial<Product> = {};
+        if (unitCost > 0 && Math.abs(weightedAvgCost - existing.costPrice) > 0.001) {
+          productPatch.costPrice = weightedAvgCost;
         }
         if (
           invoiceMode !== 'informal_noir' &&
           Number(row.sellPrice) > 0 &&
           Math.abs(Number(row.sellPrice) - existing.price) > 0.001
         ) {
-          updateProduct(existing.id, { price: Number(Number(row.sellPrice).toFixed(2)) });
+          productPatch.price = Number(Number(row.sellPrice).toFixed(2));
+        }
+        if (!existing.barcode && row.barcode.trim()) {
+          productPatch.barcode = row.barcode.trim();
+        }
+        if (Object.keys(productPatch).length > 0) {
+          updateProduct(existing.id, productPatch);
         }
         updatedExistingCount += 1;
         summarySnapshot.push({
           productName: existing.name,
           quantity: qty,
-          unitCost,
+          unitCost: weightedAvgCost,
           unitType: existing.unitType
         });
       } else {
@@ -2127,12 +3357,14 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       const totalVal =
         manualTotalVal > 0
           ? manualTotalVal
-          : computedItemsTotal > 0
-          ? computedItemsTotal
+          : effectiveInvoiceTtc > 0
+          ? effectiveInvoiceTtc
           : Math.max(0, Number(paidAmount) || 0);
       const paidVal =
         paidAmount.trim() === ''
-          ? totalVal
+          ? paymentMethod === 'credit'
+            ? 0
+            : totalVal
           : Math.min(totalVal, Math.max(0, Number(paidAmount) || 0));
 
       // Auto-upload captured image to Google Drive + save metadata to Firestore if connected
@@ -2162,24 +3394,41 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         }
       }
 
-      const taxBreakdownSuffix =
-        extractedTaxInfo && (extractedTaxInfo.totalHt || extractedTaxInfo.tvaAmount)
-          ? ` · HT: ${(extractedTaxInfo.totalHt || 0).toFixed(2)} | TVA: ${(extractedTaxInfo.tvaAmount || 0).toFixed(2)}`
+      const paymentLabelAr =
+        paymentMethod === 'cheque'
+          ? 'شيك'
+          : paymentMethod === 'transfer'
+          ? 'تحويل'
+          : paymentMethod === 'credit'
+          ? 'كريدي'
+          : 'كاش';
+
+      const locationSuffix =
+        supplierAddress.trim() || supplierCity.trim()
+          ? ` · ${[supplierAddress.trim(), supplierCity.trim()].filter(Boolean).join(' - ')}`
           : '';
+
+      const taxBreakdownSuffix = ` · الدفع: ${paymentLabelAr} | HT: ${effectiveHtTotal.toFixed(2)} | TVA: ${effectiveTvaTotal.toFixed(2)}${effectiveDiscountVal > 0 ? ` | تخفيض: ${effectiveDiscountVal.toFixed(2)}` : ''} | الباقي: ${Math.max(0, totalVal - paidVal).toFixed(2)}`;
 
       const defaultNote =
         activeRows.length > 0
           ? isAr
-            ? `أرشيف رسمي (${activeRows.length} سلع) · ICE: ${normalizedSupplierIce}${taxBreakdownSuffix}`
-            : `Official ICE archive (${activeRows.length} items) · ICE: ${normalizedSupplierIce}`
+            ? `أرشيف رسمي (${activeRows.length} سلع) · ICE: ${normalizedSupplierIce}${locationSuffix}${taxBreakdownSuffix}`
+            : `Official ICE archive (${activeRows.length} items) · ICE: ${normalizedSupplierIce}${taxBreakdownSuffix}`
           : isAr
-          ? `فاتورة مسجلة (${totalVal.toFixed(2)} ${currencySymbol}) · ICE: ${normalizedSupplierIce}${taxBreakdownSuffix}`
+          ? `فاتورة مسجلة (${totalVal.toFixed(2)} ${currencySymbol}) · ICE: ${normalizedSupplierIce}${locationSuffix}${taxBreakdownSuffix}`
           : `Recorded invoice (${totalVal.toFixed(2)} ${currencySymbol})`;
 
       addSupplierInvoice({
         supplierName: supplierName.trim(),
         supplierPhone: supplierPhone.trim() || undefined,
         supplierIce: normalizedSupplierIce || undefined,
+        supplierAddress: supplierAddress.trim() || undefined,
+        supplierCity: supplierCity.trim() || undefined,
+        paymentMethod,
+        totalHt: Number(effectiveHtTotal.toFixed(2)),
+        tvaAmount: Number(effectiveTvaTotal.toFixed(2)),
+        discountAmount: Number(effectiveDiscountVal.toFixed(2)),
         invoiceType: 'official_ice',
         invoiceNumber: cleanInvNum,
         date: invoiceDate || todayStr,
@@ -2193,7 +3442,41 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         driveFileId: linkedDriveRecord?.driveFileId,
         driveFileName: linkedDriveRecord?.fileName,
         driveWebViewLink: linkedDriveRecord?.webViewLink,
-        notes: invoiceNotes.trim() || defaultNote
+        notes: invoiceNotes.trim() ? `${invoiceNotes.trim()}${taxBreakdownSuffix}` : defaultNote
+      });
+
+      // Learn supplier profile + historical buy prices + any OCR corrections made by the user
+      persistAiMemory((prev) => {
+        let nextMem = recordSupplierInvoiceMemory(
+          prev,
+          {
+            name: supplierName.trim(),
+            ice: normalizedSupplierIce,
+            phone: supplierPhone.trim(),
+            address: supplierAddress.trim(),
+            city: supplierCity.trim()
+          },
+          activeRows.map((r) => ({
+            productName: r.rawName,
+            matchedProductId: r.matchedProductId || undefined,
+            unitCost: r.unitCost
+          }))
+        );
+        for (const row of activeRows) {
+          const ocrOrig = row.ocrOriginalName?.trim();
+          const finalName = row.rawName.trim();
+          if (ocrOrig && finalName && normalizeInvoiceToken(ocrOrig) !== normalizeInvoiceToken(finalName)) {
+            nextMem = recordProductCorrection(nextMem, {
+              rawInvoiceName: ocrOrig,
+              preferredName: finalName,
+              targetProductId: row.matchedProductId || undefined,
+              barcode: row.barcode,
+              unitType: row.unitType,
+              correctedBuyPrice: row.unitCost
+            });
+          }
+        }
+        return nextMem;
       });
 
       if (compressionInfo) {
@@ -2215,6 +3498,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       }
     }
 
+    setHasPostIngestTableEdits(false);
     const doneText =
       invoiceMode === 'official_ice'
         ? activeRows.length > 0
@@ -3247,8 +4531,186 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                       <RotateCw className="w-3 h-3" />
                       <span>{isAr ? 'تدوير 90°' : 'Rotate 90°'}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowImageEditor((v) => !v)}
+                      className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-black flex items-center gap-1 ${
+                        showImageEditor
+                          ? 'bg-amber-400 border-amber-500 text-slate-950'
+                          : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 hover:bg-slate-100 text-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      <span>{isAr ? 'قص وتوضيح الصورة' : 'Crop & Enhance'}</span>
+                    </button>
                   </div>
                 )}
+              </div>
+            )}
+
+            {showImageEditor && previewDataUrl && (
+              <div className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-slate-950 text-white p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-black flex items-center gap-1.5 text-amber-300">
+                    <Crop className="w-4 h-4" />
+                    <span>
+                      {isAr
+                        ? 'تصحيح تلقائي أو يدوي (الضوء / التباين / الدوران / القص) قبل قراءة Gemini Vision'
+                        : 'Enhance Brightness, Contrast, Tilt & Crop before Gemini Vision OCR'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditorBrightness(128);
+                        setEditorContrast(145);
+                        setEditorFineTiltDeg(0);
+                        setEditorCrop({ top: 0, right: 0, bottom: 0, left: 0 });
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-amber-300"
+                    >
+                      {isAr ? 'توضيح تلقائي قوي' : 'Auto Boost'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowImageEditor(false)}
+                      className="p-1 text-slate-400 hover:text-white"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                  <div className="relative overflow-hidden rounded-xl border border-slate-700 bg-black flex items-center justify-center max-h-60">
+                    <img
+                      src={previewDataUrl}
+                      alt="Invoice adjust preview"
+                      className="max-h-60 w-auto object-contain transition-transform"
+                      style={{
+                        filter: `brightness(${editorBrightness}%) contrast(${editorContrast}%)`,
+                        transform: `rotate(${editorFineTiltDeg}deg)`,
+                        clipPath: `inset(${editorCrop.top}% ${editorCrop.right}% ${editorCrop.bottom}% ${editorCrop.left}%)`
+                      }}
+                    />
+                  </div>
+
+                  <div className="space-y-2 text-[11px]">
+                    <div>
+                      <div className="flex justify-between mb-0.5 text-slate-300 font-bold">
+                        <span>{isAr ? 'الإضاءة (للصور المظلمة)' : 'Brightness'}</span>
+                        <span className="font-mono">{editorBrightness}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={70}
+                        max={190}
+                        value={editorBrightness}
+                        onChange={(e) => setEditorBrightness(Number(e.target.value))}
+                        className="w-full accent-amber-400"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between mb-0.5 text-slate-300 font-bold">
+                        <span>{isAr ? 'وضوح النص (Contrast)' : 'Contrast'}</span>
+                        <span className="font-mono">{editorContrast}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={80}
+                        max={210}
+                        value={editorContrast}
+                        onChange={(e) => setEditorContrast(Number(e.target.value))}
+                        className="w-full accent-amber-400"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between mb-0.5 text-slate-300 font-bold">
+                        <span>{isAr ? 'تعديل الميلان (Tilt)' : 'Straighten Tilt'}</span>
+                        <span className="font-mono">{editorFineTiltDeg}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-25}
+                        max={25}
+                        value={editorFineTiltDeg}
+                        onChange={(e) => setEditorFineTiltDeg(Number(e.target.value))}
+                        className="w-full accent-amber-400"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div>
+                        <span className="text-slate-400 block">{isAr ? 'قص من الفوق' : 'Crop Top'} ({editorCrop.top}%)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={35}
+                          value={editorCrop.top}
+                          onChange={(e) => setEditorCrop((c) => ({ ...c, top: Number(e.target.value) }))}
+                          className="w-full accent-emerald-400"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">{isAr ? 'قص من التحت' : 'Crop Bottom'} ({editorCrop.bottom}%)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={35}
+                          value={editorCrop.bottom}
+                          onChange={(e) => setEditorCrop((c) => ({ ...c, bottom: Number(e.target.value) }))}
+                          className="w-full accent-emerald-400"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">{isAr ? 'قص من اليسار' : 'Crop Left'} ({editorCrop.left}%)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={35}
+                          value={editorCrop.left}
+                          onChange={(e) => setEditorCrop((c) => ({ ...c, left: Number(e.target.value) }))}
+                          className="w-full accent-emerald-400"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">{isAr ? 'قص من اليمين' : 'Crop Right'} ({editorCrop.right}%)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={35}
+                          value={editorCrop.right}
+                          onChange={(e) => setEditorCrop((c) => ({ ...c, right: Number(e.target.value) }))}
+                          className="w-full accent-emerald-400"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditorBrightness(112);
+                          setEditorContrast(124);
+                          setEditorFineTiltDeg(0);
+                          setEditorCrop({ top: 0, right: 0, bottom: 0, left: 0 });
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold"
+                      >
+                        {isAr ? 'إعادة ضبط' : 'Reset'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isApplyingImageEdit}
+                        onClick={() => void handleApplyImageEditAndRescan()}
+                        className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-60"
+                      >
+                        {isApplyingImageEdit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                        <span>{isAr ? 'تطبيق وإعادة القراءة بـ Gemini Vision' : 'Apply & Re-scan'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -3585,6 +5047,246 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
             </div>
           )}
 
+          {/* ACTIONABLE SELF-LEARNING AUTO-INGEST ALERT SUMMARY */}
+          {autoIngestSummary && (
+            <div className="p-4 rounded-2xl bg-slate-900 dark:bg-slate-950 text-white border border-emerald-500/50 shadow-lg space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center shrink-0">
+                    <Brain className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs sm:text-sm font-black text-white">
+                      {isAr
+                        ? 'ملخص الإدخال التلقائي والتنبيهات الذكية'
+                        : 'Auto-Ingest Summary & Smart Alerts'}
+                    </h4>
+                    <div className="text-[11px] text-slate-300 flex flex-wrap items-center gap-1.5">
+                      <span>{autoIngestSummary.supplierName}</span>
+                      <span>· #{autoIngestSummary.invoiceNumber}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-black">
+                  {autoIngestSummary.supplierRecognizedBy && (
+                    <span className="px-2 py-1 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-400/40">
+                      {isAr ? '✓ مورد معروف تلقائياً' : '✓ Known Supplier'}
+                    </span>
+                  )}
+                  {autoIngestSummary.mergedDuplicatesCount > 0 && (
+                    <span className="px-2 py-1 rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-400/40">
+                      {isAr
+                        ? `تم دمج ${autoIngestSummary.mergedDuplicatesCount} مكرر`
+                        : `Merged ${autoIngestSummary.mergedDuplicatesCount} dup(s)`}
+                    </span>
+                  )}
+                  {autoIngestSummary.driveFileId ? (
+                    <span className="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                      {isAr ? '✓ Drive + Firestore' : '✓ Drive + Firestore'}
+                    </span>
+                  ) : (
+                    <span className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">
+                      {isAr ? 'محفوظ فالمخزون + محلياً' : 'Saved locally + Stock'}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* 3-Column Digest: Added, New, Problems */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+                {/* 1. What got added/updated */}
+                <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-700/60 space-y-1">
+                  <div className="font-black text-emerald-300 flex items-center justify-between">
+                    <span>{isAr ? '📦 شنو تزاد للمخزون:' : '📦 Added to existing:'}</span>
+                    <span className="font-mono">{autoIngestSummary.addedUpdatedItems.length}</span>
+                  </div>
+                  {autoIngestSummary.addedUpdatedItems.length === 0 ? (
+                    <div className="text-slate-400 text-[10px]">
+                      {isAr ? 'لا توجد سلع قديمة محدثة' : 'No existing items matched'}
+                    </div>
+                  ) : (
+                    <ul className="space-y-1 max-h-24 overflow-y-auto text-emerald-100">
+                      {autoIngestSummary.addedUpdatedItems.map((it) => (
+                        <li key={it.lineId} className="flex items-center justify-between gap-1">
+                          <span className="truncate font-bold">{it.name}</span>
+                          <span className="font-mono text-[10px] text-emerald-300 shrink-0">
+                            +{it.qty} ({it.newWeightedCost.toFixed(2)})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                {/* 2. What's new */}
+                <div className="p-2.5 rounded-xl bg-sky-950/60 border border-sky-700/60 space-y-1">
+                  <div className="font-black text-sky-300 flex items-center justify-between">
+                    <span>{isAr ? '✨ شنو جديد تسجل:' : '✨ New products:'}</span>
+                    <span className="font-mono">{autoIngestSummary.newlyCreatedItems.length}</span>
+                  </div>
+                  {autoIngestSummary.newlyCreatedItems.length === 0 ? (
+                    <div className="text-slate-400 text-[10px]">
+                      {isAr ? 'كل السلع كانت فالحانوت' : 'All items already existed'}
+                    </div>
+                  ) : (
+                    <ul className="space-y-1 max-h-24 overflow-y-auto text-sky-100">
+                      {autoIngestSummary.newlyCreatedItems.map((it) => (
+                        <li key={it.lineId} className="flex items-center justify-between gap-1">
+                          <span className="truncate font-bold">{it.name}</span>
+                          <span className="font-mono text-[10px] text-sky-300 shrink-0">
+                            +{it.qty} | بيع {it.sellPrice.toFixed(2)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                {/* 3. What needs attention */}
+                <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-700/60 space-y-1">
+                  <div className="font-black text-amber-300 flex items-center justify-between">
+                    <span>{isAr ? '⚠️ شنو فيه مشكل:' : '⚠️ Needs attention:'}</span>
+                    <span className="font-mono">
+                      {(autoIngestSummary.ttcDiagnostic ? 1 : 0) +
+                        autoIngestSummary.anomalyAlerts.length +
+                        autoIngestSummary.supplierPriceAlerts.length +
+                        items.filter((r) => Boolean(r.unreadableNotice)).length}
+                    </span>
+                  </div>
+                  {!autoIngestSummary.ttcDiagnostic &&
+                  autoIngestSummary.anomalyAlerts.length === 0 &&
+                  autoIngestSummary.supplierPriceAlerts.length === 0 &&
+                  !items.some((r) => Boolean(r.unreadableNotice)) ? (
+                    <div className="text-emerald-300 text-[10px] font-bold">
+                      {isAr
+                        ? 'كلشي مزيان ومطابق مع TTC ✓'
+                        : 'Everything verified and balanced ✓'}
+                    </div>
+                  ) : (
+                    <div className="text-[10px] text-amber-200 leading-relaxed">
+                      {isAr
+                        ? 'صحح غير السطور اللي تحت بنقرة وحدة وGemini غادي يتعلم للمرات الجاية.'
+                        : 'Resolve alerts below with 1 click and Gemini remembers for next time.'}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* TTC Discrepancy Alert + 1-Click Re-read */}
+              {autoIngestSummary.ttcDiagnostic && (
+                <div className="p-3 rounded-xl bg-rose-950/80 border border-rose-500/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-start gap-2 text-rose-100">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <span className="font-bold">{autoIngestSummary.ttcDiagnostic.promptAr}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {lastCapturedBlobRef.current && (
+                      <button
+                        type="button"
+                        onClick={handleRescanFromTtcAlert}
+                        disabled={isScanning}
+                        className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-500 text-slate-950 text-[11px] font-black flex items-center gap-1"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'عاود القراءة دابا' : 'Re-read Now'}</span>
+                      </button>
+                    )}
+                    {previewDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setShowImageEditor(true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[11px] font-bold"
+                      >
+                        {isAr ? 'قص/وضّح الصورة' : 'Crop / Boost'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Suspect Price / Qty Alerts */}
+              {autoIngestSummary.anomalyAlerts.map((al) => (
+                <div
+                  key={`anom-${al.lineId}`}
+                  className="p-2.5 rounded-xl bg-amber-950/70 border border-amber-500/70 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-start gap-2 text-amber-100">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <span className="font-bold">{al.messageAr}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleFixAnomalyFromAlert(al)}
+                      className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black"
+                    >
+                      {isAr
+                        ? `آه، صلحو لـ ${al.suggestedValue}`
+                        : `Fix to ${al.suggestedValue}`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const row = items.find((r) => r.id === al.lineId);
+                        setInlineTeachRowId(al.lineId);
+                        setInlineTeachName(row?.rawName || '');
+                        setInlineTeachProductId(row?.matchedProductId || '');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 text-[11px] font-bold"
+                    >
+                      {isAr ? 'تصحيح الإسم' : 'Rename Item'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+              {/* Supplier Price Change Alerts + Suggested New Sell Price */}
+              {autoIngestSummary.supplierPriceAlerts.map((al) => (
+                <div
+                  key={`sup-price-${al.lineId}`}
+                  className="p-2.5 rounded-xl bg-orange-950/70 border border-orange-500/70 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="space-y-0.5 text-orange-100">
+                    <div className="font-bold flex items-center gap-1.5">
+                      {al.delta > 0 ? (
+                        <TrendingUp className="w-4 h-4 text-orange-400 shrink-0" />
+                      ) : (
+                        <TrendingDown className="w-4 h-4 text-emerald-400 shrink-0" />
+                      )}
+                      <span>{al.alertMessageAr}</span>
+                    </div>
+                    <div className="text-[10px] text-orange-200/90 flex flex-wrap items-center gap-2">
+                      <span>
+                        {isAr
+                          ? `البيع الحالي: ${al.currentSellPrice.toFixed(2)} ${currencySymbol} → المقترح (×${aiMemory.sellMultiplier}): ${al.recommendedSellPrice.toFixed(2)} ${currencySymbol}`
+                          : `Sell: ${al.currentSellPrice.toFixed(2)} → Suggested (×${aiMemory.sellMultiplier}): ${al.recommendedSellPrice.toFixed(2)}`}
+                      </span>
+                      {al.bestMarketSupplierName && al.bestMarketBuyPrice !== undefined && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
+                          {isAr
+                            ? `أرخص عند "${al.bestMarketSupplierName}": ${al.bestMarketBuyPrice.toFixed(2)}`
+                            : `Cheaper at ${al.bestMarketSupplierName}: ${al.bestMarketBuyPrice.toFixed(2)}`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {al.delta > 0 && al.recommendedSellPrice > al.currentSellPrice && (
+                    <button
+                      type="button"
+                      onClick={() => handleApplySupplierSellSuggestion(al)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-500 text-slate-950 text-[11px] font-black shrink-0"
+                    >
+                      {isAr
+                        ? `حدّث البيع لـ ${al.recommendedSellPrice.toFixed(2)}`
+                        : `Update Sell → ${al.recommendedSellPrice.toFixed(2)}`}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* 3. OFFICIAL ICE METADATA VS NOIR STOCK-ONLY BANNER */}
           {invoiceMode === 'official_ice' ? (
             <div className="p-4 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/70 space-y-3">
@@ -3750,9 +5452,38 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   />
                 </div>
 
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    {isAr ? 'عنوان المورد (Adresse)' : 'Supplier Address'}
+                  </label>
+                  <div className="relative">
+                    <MapPin className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={supplierAddress}
+                      onChange={(e) => setSupplierAddress(e.target.value)}
+                      placeholder={isAr ? 'الحي الصناعي / العنوان الكامل...' : 'Street / industrial zone...'}
+                      className="w-full ps-8 pe-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {isAr ? 'رقم الفاتورة' : 'Invoice #'}
+                    {isAr ? 'المدينة (Ville)' : 'City'}
+                  </label>
+                  <input
+                    type="text"
+                    value={supplierCity}
+                    onChange={(e) => setSupplierCity(e.target.value)}
+                    placeholder={isAr ? 'الدار البيضاء / فاس / طنجة...' : 'City'}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    {isAr ? 'رقم الفاتورة (N° Facture)' : 'Invoice #'}
                   </label>
                   <input
                     type="text"
@@ -3787,11 +5518,93 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   />
                 </div>
 
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
+                    <CreditCard className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>{isAr ? 'طريقة الخلاص (Mode de paiement)' : 'Payment Method'}</span>
+                  </label>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        { id: 'cash', ar: 'كاش', en: 'Cash' },
+                        { id: 'cheque', ar: 'شيك', en: 'Cheque' },
+                        { id: 'transfer', ar: 'تحويل', en: 'Transfer' },
+                        { id: 'credit', ar: 'كريدي', en: 'Credit' }
+                      ] as const
+                    ).map((pm) => (
+                      <button
+                        key={pm.id}
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod(pm.id);
+                          if (pm.id === 'credit' && paidAmount.trim() === '') {
+                            setPaidAmount('0');
+                          } else if (pm.id !== 'credit' && paidAmount === '0') {
+                            setPaidAmount('');
+                          }
+                        }}
+                        className={`py-2 px-2 rounded-xl text-[11px] font-black border transition-colors ${
+                          paymentMethod === pm.id
+                            ? pm.id === 'credit'
+                              ? 'bg-rose-600 text-white border-rose-600'
+                              : 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isAr ? pm.ar : pm.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Complete Editable Totals & Balance Breakdown: HT, TVA, Remise, TTC, Paid, Remaining */}
+              <div className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/80 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
                 <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {isAr
-                      ? `مجموع الفاتورة TTC (${currencySymbol})`
-                      : `Invoice Total TTC (${currencySymbol})`}
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    {isAr ? `مجموع HT (${currencySymbol})` : `Total HT (${currencySymbol})`}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={manualHtAmount}
+                    onChange={(e) => setManualHtAmount(e.target.value)}
+                    placeholder={effectiveHtTotal.toFixed(2)}
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    {isAr ? `مجموع TVA (${currencySymbol})` : `Total TVA (${currencySymbol})`}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={manualTvaAmount}
+                    onChange={(e) => setManualTvaAmount(e.target.value)}
+                    placeholder={effectiveTvaTotal.toFixed(2)}
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    {isAr ? `التخفيض / Remise` : `Discount (${currencySymbol})`}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={discountAmount}
+                    onChange={(e) => setDiscountAmount(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold text-amber-700 dark:text-amber-300"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-black text-emerald-700 dark:text-emerald-300 mb-1">
+                    {isAr ? `مجموع TTC (${currencySymbol})` : `Total TTC (${currencySymbol})`}
                   </label>
                   <input
                     type="number"
@@ -3799,38 +5612,13 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                     min="0"
                     value={manualTotalAmount}
                     onChange={(e) => setManualTotalAmount(e.target.value)}
-                    placeholder={
-                      computedItemsTotal > 0 ? computedItemsTotal.toFixed(2) : '0.00'
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-700 font-mono font-black text-emerald-700 dark:text-emerald-300"
+                    placeholder={effectiveInvoiceTtc.toFixed(2)}
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-400 dark:border-emerald-700 font-mono font-black text-emerald-800 dark:text-emerald-300"
                   />
                 </div>
-              </div>
-
-              {extractedTaxInfo && (extractedTaxInfo.totalHt || extractedTaxInfo.tvaAmount) && (
-                <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
-                  {extractedTaxInfo.totalHt !== undefined && (
-                    <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 font-bold text-slate-700 dark:text-slate-200 tabular-nums">
-                      Total HT: {extractedTaxInfo.totalHt.toFixed(2)} {currencySymbol}
-                    </span>
-                  )}
-                  {extractedTaxInfo.tvaAmount !== undefined && (
-                    <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 font-bold text-slate-700 dark:text-slate-200 tabular-nums">
-                      TVA: {extractedTaxInfo.tvaAmount.toFixed(2)} {currencySymbol}
-                    </span>
-                  )}
-                  {extractedTaxInfo.totalTtc !== undefined && (
-                    <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-black tabular-nums">
-                      Total TTC: {extractedTaxInfo.totalTtc.toFixed(2)} {currencySymbol}
-                    </span>
-                  )}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 text-xs items-center">
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="font-bold text-slate-700 dark:text-slate-300">
-                    {isAr ? `الخلاص المؤدى (${currencySymbol}):` : `Paid (${currencySymbol}):`}
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? `المؤدى / Payé (${currencySymbol})` : `Paid (${currencySymbol})`}
                   </label>
                   <input
                     type="number"
@@ -3838,29 +5626,34 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                     min="0"
                     value={paidAmount}
                     onChange={(e) => setPaidAmount(e.target.value)}
-                    placeholder={
-                      String(
-                        (Number(manualTotalAmount) > 0
-                          ? Number(manualTotalAmount)
-                          : computedItemsTotal) || 0
-                      )
-                    }
-                    className="w-28 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono font-bold text-slate-900 dark:text-white"
+                    placeholder={paymentMethod === 'credit' ? '0.00' : effectiveInvoiceTtc.toFixed(2)}
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono font-bold text-slate-900 dark:text-white"
                   />
-                  <span className="text-[11px] text-slate-500">
-                    {isAr ? '(خليه خاوي = مخلّصة كاملة)' : '(Blank = fully paid)'}
+                </div>
+                <div className="flex flex-col justify-between">
+                  <span className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    {isAr ? `الباقي / Reste` : 'Remaining'}
                   </span>
+                  <div
+                    className={`px-2.5 py-1.5 rounded-xl font-mono font-black text-center tabular-nums border ${
+                      effectiveRemainingVal > 0
+                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300'
+                        : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {effectiveRemainingVal.toFixed(2)} {currencySymbol}
+                  </div>
                 </div>
+              </div>
 
-                <div>
-                  <input
-                    type="text"
-                    value={invoiceNotes}
-                    onChange={(e) => setInvoiceNotes(e.target.value)}
-                    placeholder={isAr ? 'ملاحظات حول الفاتورة أو الدفع (اختياري)...' : 'Invoice notes (optional)...'}
-                    className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
+              <div className="pt-0.5">
+                <input
+                  type="text"
+                  value={invoiceNotes}
+                  onChange={(e) => setInvoiceNotes(e.target.value)}
+                  placeholder={isAr ? 'ملاحظات حول الفاتورة أو الدفع (اختياري)...' : 'Invoice notes (optional)...'}
+                  className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                />
               </div>
             </div>
           ) : (
@@ -3874,13 +5667,44 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
             </div>
           )}
 
-          {/* OCR ENGINE MODE & REMEMBERED DEFAULT SELL PRICE */}
-          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-3 items-center text-xs">
+          {/* OCR ENGINE MODE, SMART 1.5x MULTIPLIER & DEFAULT SELL PRICE */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-3 gap-3 items-center text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="font-black text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                {isAr ? 'معامل البيع الذكي:' : 'Smart Markup:'}
+              </label>
+              <input
+                type="number"
+                step="0.05"
+                min="1.05"
+                max="5"
+                value={aiMemory.sellMultiplier}
+                onChange={(e) => handleUpdateSellMultiplier(Number(e.target.value))}
+                className="w-18 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 font-mono font-black text-emerald-700 dark:text-emerald-300 text-center"
+              />
+              <div className="flex items-center gap-1">
+                {[1.25, 1.5, 2].map((mult) => (
+                  <button
+                    key={mult}
+                    type="button"
+                    onClick={() => handleUpdateSellMultiplier(mult)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-black border ${
+                      Math.abs(aiMemory.sellMultiplier - mult) < 0.01
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    ×{mult}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center gap-2">
               <label className="font-black text-slate-700 dark:text-slate-200 whitespace-nowrap">
                 {isAr
-                  ? 'ثمن البيع الافتراضي (للسلع الجديدة):'
-                  : 'Default Sell Price (New items):'}
+                  ? 'ثمن بيع ثابت (اختياري):'
+                  : 'Fixed Default Sell:'}
               </label>
               <input
                 type="number"
@@ -3892,12 +5716,12 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   setDefaultSellPrice(val);
                   safeLocalStorageSet(INVOICE_DEFAULT_SELL_KEY, val);
                 }}
-                placeholder={isAr ? 'مثال: 10 (غادي يعقل عليه)' : 'e.g. 10 (remembered)'}
-                className="w-36 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono font-bold text-slate-900 dark:text-white"
+                placeholder={isAr ? 'مثال: 10' : 'e.g. 10'}
+                className="w-28 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono font-bold text-slate-900 dark:text-white"
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-start md:justify-end gap-1.5">
+            <div className="flex flex-wrap items-center justify-start lg:justify-end gap-1.5">
               <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                 {isAr ? 'محرك القراءة:' : 'OCR Engine:'}
               </span>
@@ -4066,6 +5890,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                     <th className="py-2 px-2.5 text-start">
                       {isAr ? 'الربط مع الحانوت' : 'Catalog Link'}
                     </th>
+                    <th className="py-2 px-2.5 text-center">{isAr ? 'الوحدة' : 'Unit'}</th>
                     <th className="py-2 px-2.5 text-center">{isAr ? 'الكمية (+)' : 'Qty (+)'}</th>
                     <th className="py-2 px-2.5 text-end">
                       {invoiceMode === 'informal_noir'
@@ -4076,6 +5901,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                         ? 'الشراء'
                         : 'Buy Cost'}
                     </th>
+                    <th className="py-2 px-2.5 text-center">TVA %</th>
                     <th className="py-2 px-2.5 text-end">
                       {isAr ? 'المجموع' : 'Total'}
                     </th>
@@ -4095,7 +5921,7 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   {items.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={8}
+                        colSpan={10}
                         className="py-7 px-4 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2"
                       >
                         <div>
@@ -4116,11 +5942,29 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                   ) : (
                     items.map((it, idx) => {
                       const costAlert = priceChangeAlerts.find((a) => a.lineId === it.id);
+                      const matchedProd = it.matchedProductId
+                        ? products.find((p) => p.id === it.matchedProductId)
+                        : undefined;
+                      const previewWeightedCost =
+                        matchedProd && it.unitCost > 0
+                          ? Number(
+                              (
+                                ((Math.max(0, matchedProd.stock) * Math.max(0, matchedProd.costPrice)) +
+                                  it.quantity * it.unitCost) /
+                                Math.max(0.01, Math.max(0, matchedProd.stock) + it.quantity)
+                              ).toFixed(2)
+                            )
+                          : null;
+
                       return (
                       <tr
                         key={it.id}
                         className={
-                          !it.include ? 'opacity-45 bg-slate-50 dark:bg-slate-800/30' : ''
+                          !it.include
+                            ? 'opacity-45 bg-slate-50 dark:bg-slate-800/30'
+                            : it.unreadableNotice
+                            ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                            : ''
                         }
                       >
                         <td className="py-2 px-2.5 text-center">
@@ -4139,6 +5983,12 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                               className="w-full h-8 object-contain rounded bg-white border border-slate-200 dark:border-slate-700 mb-1"
                             />
                           )}
+                          {it.unreadableNotice && (
+                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[10px] font-black text-amber-800 dark:text-amber-300">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>{it.unreadableNotice}</span>
+                            </div>
+                          )}
                           <input
                             ref={idx === 0 ? firstRowInputRef : undefined}
                             type="text"
@@ -4153,9 +6003,115 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                                 suggestedMarginPct: nextMargin
                               });
                             }}
-                            placeholder={isAr ? 'كتب إسم السلعة...' : 'Product name'}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white"
+                            placeholder={
+                              it.unreadableNotice
+                                ? 'ما تقراتش - عمرها يدوي...'
+                                : isAr
+                                ? 'كتب إسم السلعة...'
+                                : 'Product name'
+                            }
+                            className={`w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border font-bold text-slate-900 dark:text-white ${
+                              !it.rawName.trim()
+                                ? 'border-amber-400 dark:border-amber-600'
+                                : 'border-slate-200 dark:border-slate-700'
+                            }`}
                           />
+                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (inlineTeachRowId === it.id) {
+                                  setInlineTeachRowId(null);
+                                } else {
+                                  setInlineTeachRowId(it.id);
+                                  setInlineTeachName(it.rawName);
+                                  setInlineTeachProductId(it.matchedProductId);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 border border-indigo-200 dark:border-indigo-800 text-[10px] font-black text-indigo-700 dark:text-indigo-300"
+                              title={
+                                isAr
+                                  ? 'صحح الاسم وعلّم Gemini باش يعقل عليه المرات الجاية'
+                                  : 'Correct & teach Gemini for future scans'
+                              }
+                            >
+                              <Wand2 className="w-2.5 h-2.5" />
+                              <span>
+                                {it.ocrOriginalName &&
+                                normalizeInvoiceToken(it.ocrOriginalName) !== normalizeInvoiceToken(it.rawName)
+                                  ? isAr
+                                    ? `تعلم من "${it.ocrOriginalName.slice(0, 14)}"`
+                                    : 'Alias taught'
+                                  : isAr
+                                  ? 'هادي ماشي هادي؟ علّم Gemini'
+                                  : 'Teach AI Name'}
+                              </span>
+                            </button>
+                            {it.bestOtherSupplierTip && (
+                              <span className="text-[9px] font-bold text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800">
+                                {isAr ? `أرخص: ${it.bestOtherSupplierTip}` : `Best: ${it.bestOtherSupplierTip}`}
+                              </span>
+                            )}
+                          </div>
+
+                          {inlineTeachRowId === it.id && (
+                            <div className="mt-1 p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-300 dark:border-indigo-700 space-y-1.5">
+                              <div className="text-[10px] font-black text-indigo-900 dark:text-indigo-200">
+                                {isAr
+                                  ? `هادي ماشي "${it.ocrOriginalName || it.rawName}" — شنو سميتها الصحيحة عندك؟`
+                                  : `What should "${it.ocrOriginalName || it.rawName}" map to?`}
+                              </div>
+                              <input
+                                type="text"
+                                value={inlineTeachName}
+                                onChange={(e) => setInlineTeachName(e.target.value)}
+                                placeholder={isAr ? 'مثال: مطيشة معلبة...' : 'Correct product name...'}
+                                className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-[11px] font-bold text-slate-900 dark:text-white"
+                              />
+                              <select
+                                value={inlineTeachProductId}
+                                onChange={(e) => {
+                                  const nextId = e.target.value;
+                                  setInlineTeachProductId(nextId);
+                                  const p = products.find((pr) => pr.id === nextId);
+                                  if (p) setInlineTeachName(p.name);
+                                }}
+                                className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-[10px] font-bold text-slate-800 dark:text-slate-200"
+                              >
+                                <option value="">
+                                  {isAr ? '-- أو اختار من سلع الحانوت --' : '-- Or pick existing product --'}
+                                </option>
+                                {products.slice(0, 200).map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setInlineTeachRowId(null)}
+                                  className="px-2 py-1 rounded-md text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:bg-white/60"
+                                >
+                                  {isAr ? 'إلغاء' : 'Cancel'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleTeachAliasAndRemapLine(
+                                      it.id,
+                                      inlineTeachName,
+                                      inlineTeachProductId || undefined
+                                    )
+                                  }
+                                  className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black"
+                                >
+                                  {isAr ? 'حفظ وعلّم Gemini' : 'Save & Teach'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
                           <div className="flex items-center gap-1">
                             <input
                               type="text"
@@ -4199,6 +6155,21 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                                 {p.name} ({isAr ? `كاين: ${p.stock}` : `cur: ${p.stock}`})
                               </option>
                             ))}
+                          </select>
+                        </td>
+                        <td className="py-2 px-2">
+                          <select
+                            value={it.unitType}
+                            onChange={(e) =>
+                              updateLine(it.id, { unitType: e.target.value as UnitType })
+                            }
+                            className="px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-200"
+                          >
+                            <option value="piece">{isAr ? 'قطعة' : 'piece'}</option>
+                            <option value="kg">kg</option>
+                            <option value="liter">L</option>
+                            <option value="box">{isAr ? 'كرتون' : 'box'}</option>
+                            <option value="gram">{isAr ? 'غرام' : 'g'}</option>
                           </select>
                         </td>
                         <td className="py-2 px-2.5">
@@ -4254,13 +6225,20 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                                 })
                               }
                               className={`w-18 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border text-end font-mono tabular-nums font-bold ${
-                                costAlert && costAlert.delta > 0
+                                it.unitCost <= 0 && it.unreadableNotice
+                                  ? 'border-amber-400 dark:border-amber-600'
+                                  : costAlert && costAlert.delta > 0
                                   ? 'border-rose-400 dark:border-rose-700 text-rose-700 dark:text-rose-300'
                                   : costAlert && costAlert.delta < 0
                                   ? 'border-emerald-400 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
                                   : 'border-slate-200 dark:border-slate-700'
                               }`}
                             />
+                            {previewWeightedCost !== null && matchedProd && Math.abs(previewWeightedCost - matchedProd.costPrice) > 0.01 && (
+                              <span className="text-[9px] font-bold text-sky-600 dark:text-sky-400 tabular-nums">
+                                {isAr ? `معدل: ${previewWeightedCost.toFixed(2)}` : `avg: ${previewWeightedCost.toFixed(2)}`}
+                              </span>
+                            )}
                             {costAlert && (
                               <span
                                 className={`inline-flex items-center gap-0.5 text-[9px] font-black tabular-nums ${
@@ -4281,6 +6259,21 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                               </span>
                             )}
                           </div>
+                        </td>
+                        <td className="py-2 px-2 text-center">
+                          <input
+                            type="number"
+                            step="1"
+                            min="0"
+                            max="100"
+                            value={it.tvaPct ?? 0}
+                            onChange={(e) =>
+                              updateLine(it.id, {
+                                tvaPct: Math.max(0, Math.min(100, Number(e.target.value) || 0))
+                              })
+                            }
+                            className="w-14 px-1.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center font-mono text-[11px] tabular-nums"
+                          />
                         </td>
                         <td className="py-2 px-2.5 text-end">
                           <input
@@ -4339,9 +6332,10 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
                         <td className="py-2 px-2.5 text-center">
                           <button
                             type="button"
-                            onClick={() =>
-                              setItems((prev) => prev.filter((row) => row.id !== it.id))
-                            }
+                            onClick={() => {
+                              if (autoIngestSummary) setHasPostIngestTableEdits(true);
+                              setItems((prev) => prev.filter((row) => row.id !== it.id));
+                            }}
                             className="p-1 text-slate-400 hover:text-rose-600"
                             title={isAr ? 'حذف' : 'Remove'}
                           >
@@ -4364,18 +6358,19 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
               onClick={closeModal}
               className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
             >
-              {isAr ? 'إلغاء' : 'Cancel'}
+              {isAr ? (autoIngestSummary ? 'سد' : 'إلغاء') : autoIngestSummary ? 'Close' : 'Cancel'}
             </button>
 
             <button
               type="submit"
               disabled={
                 isScanning ||
-                (activeItemsCount === 0 &&
+                (!autoIngestSummary &&
+                  activeItemsCount === 0 &&
                   !(
                     invoiceMode === 'official_ice' &&
                     supplierName.trim().length > 0 &&
-                    Number(manualTotalAmount) > 0
+                    effectiveInvoiceTtc > 0
                   ))
               }
               className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 transition-colors disabled:opacity-50 ${
@@ -4386,16 +6381,24 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>
-                {invoiceMode === 'official_ice'
+                {autoIngestSummary && !hasPostIngestTableEdits
+                  ? isAr
+                    ? 'تم الإدخال التلقائي ✓ — سد'
+                    : 'Auto-Ingested ✓ — Done'
+                  : autoIngestSummary && hasPostIngestTableEdits
+                  ? isAr
+                    ? `حفظ التعديلات وتحديث المخزون (${activeItemsCount})`
+                    : `Save Edits & Update Stock (${activeItemsCount})`
+                  : invoiceMode === 'official_ice'
                   ? activeItemsCount > 0
                     ? isAr
-                      ? `تأكيد وتسجيل الفاتورة + المخزون (${activeItemsCount})`
+                      ? `حفظ الفاتورة والمخزون (${activeItemsCount})`
                       : `Save Invoice & Stock (${activeItemsCount})`
                     : isAr
-                    ? 'تسجيل الفاتورة في الأرشيف'
+                    ? 'حفظ الفاتورة في الأرشيف'
                     : 'Save Invoice to Archive'
                   : isAr
-                  ? `تأكيد: زيد للمخزون فقط - نوار/بوار (${activeItemsCount})`
+                  ? `حفظ: زيد للمخزون فقط - نوار (${activeItemsCount})`
                   : `Add to Inventory Only - Noir (${activeItemsCount})`}
               </span>
             </button>
@@ -4410,6 +6413,102 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
         onChange={(e) => void handleDirectDriveFilePick(e)}
         className="hidden"
       />
+
+      {/* Explicit Confirmation Modal Before Saving & Mutating Inventory */}
+      {pendingSaveConfirmation && (
+        <div className="fixed inset-0 z-60 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
+                  <PackagePlus className="w-5 h-5" />
+                </div>
+                <h4 className="font-black text-sm text-slate-900 dark:text-white">
+                  {isAr ? 'تأكيد حفظ الفاتورة وتحديث المخزون' : 'Confirm Save Invoice & Update Stock'}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingSaveConfirmation(false)}
+                className="p-1 text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 space-y-1.5 text-xs">
+              {invoiceMode === 'official_ice' && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">{isAr ? 'المورد:' : 'Supplier:'}</span>
+                  <span className="font-black text-slate-900 dark:text-white">{supplierName.trim() || '-'}</span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-slate-500">{isAr ? 'النوع:' : 'Type:'}</span>
+                <span className="font-bold">
+                  {invoiceMode === 'official_ice'
+                    ? isAr
+                      ? 'فاتورة رسمية (ICE)'
+                      : 'Official (ICE)'
+                    : isAr
+                    ? 'نوار (بدون أرقام)'
+                    : 'Noir (Stock Only)'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">{isAr ? 'عدد السلع المفعلين:' : 'Active Items:'}</span>
+                <span className="font-mono font-black text-emerald-700 dark:text-emerald-400">{activeItemsCount}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">{isAr ? 'المجموع TTC:' : 'Total TTC:'}</span>
+                <span className="font-mono font-black text-slate-900 dark:text-white">
+                  {effectiveInvoiceTtc.toFixed(2)} {currencySymbol}
+                </span>
+              </div>
+              {invoiceMode === 'official_ice' && (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">{isAr ? 'الخلاص المؤدى:' : 'Paid:'}</span>
+                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                      {effectivePaidVal.toFixed(2)} {currencySymbol}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">{isAr ? 'الباقي:' : 'Remaining:'}</span>
+                    <span className={`font-mono font-black ${effectiveRemainingVal > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                      {effectiveRemainingVal.toFixed(2)} {currencySymbol}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isAr
+                ? 'واش متأكد من جميع المعطيات؟ عند التأكيد غادي تزاد الكميات للمخزون ويتحسب معدل ثمن الشراء الجديد أوتوماتيكياً للسلع الموجودة.'
+                : 'Confirm to add quantities to stock and recalculate weighted average purchase cost for existing products?'}
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingSaveConfirmation(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                {isAr ? 'مراجعة / تعديل' : 'Review & Edit'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void executeConfirmedRestock()}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isAr ? 'تأكيد وحفظ في المخزون' : 'Confirm & Save to Stock'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Explicit React Confirmation Dialog for Deleting Archived Invoice from Google Drive & Firestore */}
       {pendingDeleteDriveRecord && (

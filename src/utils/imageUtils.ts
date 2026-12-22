@@ -847,6 +847,8 @@ export interface InvoiceOcrCompressionOptions {
   rotationDeg?: 0 | 90 | 180 | 270;
   enhanceContrast?: boolean;
   autoBrightenDarkScene?: boolean;
+  autoCropBorders?: boolean;
+  autoSharpen?: boolean;
   thumbnailMaxDim?: number;
 }
 
@@ -861,6 +863,8 @@ export interface CompressedInvoiceOcrResult {
   height: number;
   qualityUsed: number;
   savedPercent: number;
+  autoCropped?: boolean;
+  autoBrightened?: boolean;
 }
 
 export function formatCompactBytes(bytes: number): string {
@@ -952,6 +956,147 @@ async function inputToBlob(input: Blob | File | string): Promise<Blob> {
  * - Adaptively tunes JPEG quality (and steps down dimensions only if still oversized)
  *   to keep typical phone invoices ~120KB–280KB instead of 4–12MB before saving to IndexedDB / Drive / Firestore.
  */
+function detectDocumentBoundingBox(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): { sx: number; sy: number; sw: number; sh: number; cropped: boolean } {
+  const defaultRect = { sx: 0, sy: 0, sw: width, sh: height, cropped: false };
+  if (width < 120 || height < 120) return defaultRect;
+
+  try {
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const px = imgData.data;
+
+    // Sample outer 3% border luminance to check if paper is surrounded by a darker table/carpet surface
+    let borderLumSum = 0;
+    let borderCount = 0;
+    let centerLumSum = 0;
+    let centerCount = 0;
+    const stepX = Math.max(2, Math.floor(width / 120));
+    const stepY = Math.max(2, Math.floor(height / 120));
+
+    for (let y = 0; y < height; y += stepY) {
+      for (let x = 0; x < width; x += stepX) {
+        const idx = (y * width + x) * 4;
+        const lum = 0.299 * px[idx] + 0.587 * px[idx + 1] + 0.114 * px[idx + 2];
+        const isEdge = x < width * 0.04 || x > width * 0.96 || y < height * 0.04 || y > height * 0.96;
+        const isCore = x > width * 0.25 && x < width * 0.75 && y > height * 0.25 && y < height * 0.75;
+        if (isEdge) {
+          borderLumSum += lum;
+          borderCount++;
+        } else if (isCore) {
+          centerLumSum += lum;
+          centerCount++;
+        }
+      }
+    }
+
+    const borderMean = borderCount > 0 ? borderLumSum / borderCount : 128;
+    const centerMean = centerCount > 0 ? centerLumSum / centerCount : 128;
+
+    // Only auto-crop if the surrounding background is noticeably darker than the paper center
+    if (centerMean - borderMean < 24) {
+      return defaultRect;
+    }
+
+    const paperThreshold = Math.max(borderMean + (centerMean - borderMean) * 0.36, borderMean + 16);
+
+    const rowPaperRatio = (y: number): number => {
+      let bright = 0;
+      let total = 0;
+      for (let x = 0; x < width; x += stepX) {
+        const idx = (y * width + x) * 4;
+        const lum = 0.299 * px[idx] + 0.587 * px[idx + 1] + 0.114 * px[idx + 2];
+        if (lum >= paperThreshold) bright++;
+        total++;
+      }
+      return total > 0 ? bright / total : 1;
+    };
+
+    const colPaperRatio = (x: number): number => {
+      let bright = 0;
+      let total = 0;
+      for (let y = 0; y < height; y += stepY) {
+        const idx = (y * width + x) * 4;
+        const lum = 0.299 * px[idx] + 0.587 * px[idx + 1] + 0.114 * px[idx + 2];
+        if (lum >= paperThreshold) bright++;
+        total++;
+      }
+      return total > 0 ? bright / total : 1;
+    };
+
+    let top = 0;
+    while (top < height * 0.32 && rowPaperRatio(top) < 0.2) top += stepY;
+    let bottom = height - 1;
+    while (bottom > height * 0.68 && rowPaperRatio(bottom) < 0.2) bottom -= stepY;
+    let left = 0;
+    while (left < width * 0.32 && colPaperRatio(left) < 0.2) left += stepX;
+    let right = width - 1;
+    while (right > width * 0.68 && colPaperRatio(right) < 0.2) right -= stepX;
+
+    // Pad slightly outward so we never clip edge characters or receipt numbers
+    const padX = Math.round(width * 0.02);
+    const padY = Math.round(height * 0.02);
+    const sx = Math.max(0, left - padX);
+    const sy = Math.max(0, top - padY);
+    const ex = Math.min(width, right + padX);
+    const ey = Math.min(height, bottom + padY);
+    const sw = ex - sx;
+    const sh = ey - sy;
+
+    if (sw < width * 0.45 || sh < height * 0.45) {
+      return defaultRect;
+    }
+    const areaSaved = 1 - (sw * sh) / (width * height);
+    if (areaSaved < 0.07) {
+      return defaultRect;
+    }
+
+    return { sx, sy, sw, sh, cropped: true };
+  } catch {
+    return defaultRect;
+  }
+}
+
+function applyGentleDocumentSharpen(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  if (width * height > 3_200_000) return; // keep fast on mobile
+  try {
+    const srcData = ctx.getImageData(0, 0, width, height);
+    const src = srcData.data;
+    const out = new Uint8ClampedArray(src.length);
+    const amount = 0.28; // crisp text edges without halo artifacts
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
+          out[i] = src[i];
+          out[i + 1] = src[i + 1];
+          out[i + 2] = src[i + 2];
+          out[i + 3] = 255;
+          continue;
+        }
+        const up = ((y - 1) * width + x) * 4;
+        const dn = ((y + 1) * width + x) * 4;
+        const lf = (y * width + (x - 1)) * 4;
+        const rt = (y * width + (x + 1)) * 4;
+        for (let c = 0; c < 3; c++) {
+          const avgNeighbor = (src[up + c] + src[dn + c] + src[lf + c] + src[rt + c]) * 0.25;
+          const sharpened = src[i + c] + amount * (src[i + c] - avgNeighbor);
+          out[i + c] = Math.max(0, Math.min(255, Math.round(sharpened)));
+        }
+        out[i + 3] = 255;
+      }
+    }
+
+    srcData.data.set(out);
+    ctx.putImageData(srcData, 0, 0);
+  } catch {
+    // Safe fallback
+  }
+}
+
 export async function compressInvoiceOcrImage(
   input: Blob | File | string,
   options: InvoiceOcrCompressionOptions = {}
@@ -964,6 +1109,8 @@ export async function compressInvoiceOcrImage(
     rotationDeg = 0,
     enhanceContrast = true,
     autoBrightenDarkScene = true,
+    autoCropBorders = true,
+    autoSharpen = true,
     thumbnailMaxDim = 420
   } = options;
 
@@ -1035,7 +1182,7 @@ export async function compressInvoiceOcrImage(
         ctx.rotate((rotationDeg * Math.PI) / 180);
       }
       if (enhanceContrast && 'filter' in ctx) {
-        ctx.filter = 'contrast(1.22) brightness(1.06)';
+        ctx.filter = 'contrast(1.24) brightness(1.06)';
       }
       const drawW = Math.round(wSrc * sc);
       const drawH = Math.round(hSrc * sc);
@@ -1068,30 +1215,70 @@ export async function compressInvoiceOcrImage(
     ctx.fillRect(0, 0, outW, outH);
     ctx.restore();
 
+    let didAutoCrop = false;
+    if (autoCropBorders) {
+      const bbox = detectDocumentBoundingBox(ctx, outW, outH);
+      if (bbox.cropped) {
+        const cropCanvas = document.createElement('canvas');
+        cropCanvas.width = bbox.sw;
+        cropCanvas.height = bbox.sh;
+        const cCtx = cropCanvas.getContext('2d');
+        if (cCtx) {
+          cCtx.fillStyle = '#FFFFFF';
+          cCtx.fillRect(0, 0, bbox.sw, bbox.sh);
+          cCtx.drawImage(canvas, bbox.sx, bbox.sy, bbox.sw, bbox.sh, 0, 0, bbox.sw, bbox.sh);
+          outW = bbox.sw;
+          outH = bbox.sh;
+          canvas.width = outW;
+          canvas.height = outH;
+          ctx.drawImage(cropCanvas, 0, 0);
+          didAutoCrop = true;
+        }
+        cropCanvas.width = 0;
+        cropCanvas.height = 0;
+      }
+    }
+
+    let didAutoBrighten = false;
     if (autoBrightenDarkScene) {
       try {
         const sampleStep = 4;
         const imgData = ctx.getImageData(0, 0, outW, outH);
         const px = imgData.data;
         let lumSum = 0;
+        let minLum = 255;
+        let maxLum = 0;
         let samples = 0;
         for (let i = 0; i < px.length; i += 4 * sampleStep) {
-          lumSum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+          const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+          lumSum += lum;
+          if (lum < minLum) minLum = lum;
+          if (lum > maxLum) maxLum = lum;
           samples++;
         }
         const meanLum = samples > 0 ? lumSum / samples : 128;
-        if (meanLum < 88) {
-          const gain = Math.min(1.55, 118 / Math.max(25, meanLum));
+        const dynamicRange = maxLum - minLum;
+        if (meanLum < 102 || (dynamicRange > 20 && dynamicRange < 135)) {
+          const gain =
+            meanLum < 102
+              ? Math.min(1.65, 128 / Math.max(24, meanLum))
+              : Math.min(1.45, 225 / Math.max(40, dynamicRange));
+          const blackFloor = Math.max(0, minLum - 6);
           for (let i = 0; i < px.length; i += 4) {
-            px[i] = Math.min(255, Math.round((px[i] - 12) * gain + 18));
-            px[i + 1] = Math.min(255, Math.round((px[i + 1] - 12) * gain + 18));
-            px[i + 2] = Math.min(255, Math.round((px[i + 2] - 12) * gain + 18));
+            px[i] = Math.max(0, Math.min(255, Math.round((px[i] - blackFloor) * gain + 16)));
+            px[i + 1] = Math.max(0, Math.min(255, Math.round((px[i + 1] - blackFloor) * gain + 16)));
+            px[i + 2] = Math.max(0, Math.min(255, Math.round((px[i + 2] - blackFloor) * gain + 16)));
           }
           ctx.putImageData(imgData, 0, 0);
+          didAutoBrighten = true;
         }
       } catch {
         // Safe no-op
       }
+    }
+
+    if (autoSharpen) {
+      applyGentleDocumentSharpen(ctx, outW, outH);
     }
 
     // Adaptive JPEG quality step-down preserving sharp OCR text resolution first
@@ -1180,7 +1367,9 @@ export async function compressInvoiceOcrImage(
       width: outW,
       height: outH,
       qualityUsed,
-      savedPercent
+      savedPercent,
+      autoCropped: didAutoCrop,
+      autoBrightened: didAutoBrighten
     };
   } finally {
     closeBitmap?.();

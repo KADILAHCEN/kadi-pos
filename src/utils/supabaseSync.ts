@@ -1350,9 +1350,9 @@ export function applyRemoteProductImagesToProducts(
 
     for (const row of sorted) {
       const url = row.image_url;
-      if (row.slot === 'product') {
+      if (row.slot === 'product' || row.slot === 'slot_2') {
         slot2 = url;
-      } else if (row.slot === 'usage') {
+      } else if (row.slot === 'usage' || row.slot === 'slot_3') {
         slot3 = url;
       } else if (row.slot === 'extra') {
         if (!extras.includes(url)) extras.push(url);
@@ -1507,7 +1507,7 @@ async function resolveCloudinaryCategoryImage(
     try {
       const uploaded = await uploadProductImageToCloudinary({
         fileOrDataUrl: clean,
-        barcode: `cat_${categoryId}`,
+        barcode: '',
         productId: categoryId,
         slotSuffix: 'category_thumb'
       });
@@ -1577,6 +1577,45 @@ export async function pushCategoryToSupabase(
   } catch (err) {
     return { synced: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/**
+ * Syncs multiple categories (including their uploaded photos) to Supabase `kadi_categories`.
+ */
+export async function pushAllCategoriesToSupabase(
+  categories: Category[]
+): Promise<{ syncedCount: number; updatedCategories: Category[] }> {
+  const valid = (categories || []).filter(
+    (c) => c && c.id && c.id !== 'cat-all' && String(c.name || '').trim().length > 0
+  );
+  if (valid.length === 0) return { syncedCount: 0, updatedCategories: categories || [] };
+
+  let syncedCount = 0;
+  const updatedById = new Map<string, string>();
+  const CHUNK = 5;
+  for (let i = 0; i < valid.length; i += CHUNK) {
+    const batch = valid.slice(i, i + CHUNK);
+    const results = await Promise.allSettled(
+      batch.map(async (cat) => {
+        const res = await pushCategoryToSupabase(cat);
+        return { id: cat.id, res };
+      })
+    );
+    for (const item of results) {
+      if (item.status === 'fulfilled' && item.value.res.synced) {
+        syncedCount += 1;
+        if (item.value.res.imageUrl) {
+          updatedById.set(item.value.id, item.value.res.imageUrl);
+        }
+      }
+    }
+  }
+
+  const updatedCategories = (categories || []).map((c) => {
+    const nextImg = updatedById.get(c.id);
+    return nextImg && nextImg !== c.image ? { ...c, image: nextImg } : c;
+  });
+  return { syncedCount, updatedCategories };
 }
 
 /**
@@ -1771,6 +1810,7 @@ export async function pushSingleProductToSupabase(product: Product): Promise<{
   cloudSynced: boolean;
   imageBase64?: string;
   imageUrl?: string;
+  resolvedProduct?: Product;
   error?: string;
 }> {
   if (!product?.id || isSyntheticOrDemoProduct(product)) {
@@ -1824,6 +1864,7 @@ export async function pushSingleProductToSupabase(product: Product): Promise<{
 
     return {
       cloudSynced: true,
+      resolvedProduct: readyProduct,
       ...(resolvedHttp ? { imageUrl: resolvedHttp } : {}),
       ...(resolvedBase64 ? { imageBase64: resolvedBase64 } : {})
     };
@@ -1900,6 +1941,7 @@ export async function uploadEditedProductImageAndWait(params: {
           fileOrDataUrl: sourceInput,
           barcode: params.barcode,
           productId: params.productId,
+          slotSuffix: 'slot_1',
           previousImageUrl: cleanPrev || undefined
         });
         if (safeRes.cloudUrl && isHttpImageUrl(safeRes.cloudUrl)) {
@@ -1918,6 +1960,7 @@ export async function uploadEditedProductImageAndWait(params: {
           fileOrDataUrl: sourceInput,
           barcode: params.barcode,
           productId: params.productId,
+          slotSuffix: 'slot_1',
           previousImageUrl: cleanPrev || undefined
         });
         if (uploaded?.image_url) {
@@ -2148,10 +2191,10 @@ export async function saveProductEditDirectToSupabase(params: {
           pendingFile: params.pendingFile
         }),
         resolvedLocalImg2 && isInlineBase64Image(resolvedLocalImg2)
-          ? resolveCloudinarySecondarySlot(prod, resolvedLocalImg2, 'product')
+          ? resolveCloudinarySecondarySlot(prod, resolvedLocalImg2, 'slot_2')
           : Promise.resolve(resolvedLocalImg2 || undefined),
         resolvedLocalImg3 && isInlineBase64Image(resolvedLocalImg3)
-          ? resolveCloudinarySecondarySlot(prod, resolvedLocalImg3, 'usage')
+          ? resolveCloudinarySecondarySlot(prod, resolvedLocalImg3, 'slot_3')
           : Promise.resolve(resolvedLocalImg3 || undefined),
         resolvedLocalExtras
           ? Promise.all(

@@ -13,6 +13,8 @@ export interface CloudinaryRouterOptions {
   fetchImpl?: typeof fetch;
 }
 
+let serverCloudinarySeq = 0;
+
 export function sanitizeCloudinaryPublicId(
   barcode?: string,
   productId?: string,
@@ -21,17 +23,25 @@ export function sanitizeCloudinaryPublicId(
   const cleanSlot = String(slotSuffix || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '');
-  const slotPart = cleanSlot && cleanSlot !== 'box' ? `-${cleanSlot}` : '';
 
   const rawBarcode = String(barcode || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '');
-  if (rawBarcode.length > 0) {
-    return `${rawBarcode.slice(0, 70)}${slotPart}`.slice(0, 96);
-  }
   const rawId = String(productId || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '');
+
+  if (/^(slot_\d+|extra_\d+|category_thumb)$/i.test(cleanSlot)) {
+    serverCloudinarySeq = (serverCloudinarySeq + 1) % 10000;
+    const baseKey = rawId.slice(0, 50) || rawBarcode.slice(0, 50) || 'product';
+    return `${baseKey}_${cleanSlot.toLowerCase()}_${Date.now()}_${serverCloudinarySeq}`.slice(0, 110);
+  }
+
+  const slotPart = cleanSlot && cleanSlot !== 'box' ? `-${cleanSlot}` : '';
+
+  if (rawBarcode.length > 0) {
+    return `${rawBarcode.slice(0, 70)}${slotPart}`.slice(0, 96);
+  }
   return `${(rawId || `product_${Date.now()}`).slice(0, 70)}${slotPart}`.slice(0, 96);
 }
 
@@ -256,11 +266,13 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
         });
       }
 
-      // Delete existing image(s) before uploading replacement with the same barcode filename
+      const slotSuffixStr = typeof body.slotSuffix === 'string' ? body.slotSuffix.trim() : '';
+      const isSecondarySlot = /^(product|usage|slot_[2-9]|extra_\d+)$/i.test(slotSuffixStr);
+      // Delete existing image(s) only for primary slot replacement, never touching slot 1 when uploading slot 2/3/extra
       const previousFullId = sanitizeFullPublicId(
         typeof body.previousPublicId === 'string' ? body.previousPublicId : ''
       );
-      if (previousFullId && previousFullId !== fullPublicId) {
+      if (!isSecondarySlot && previousFullId && previousFullId !== fullPublicId) {
         await destroyCloudinaryAsset({
           fetchFn,
           cloudName: env.cloudName,

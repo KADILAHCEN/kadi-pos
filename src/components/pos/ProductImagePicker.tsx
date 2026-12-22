@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { Image as ImageIcon, Loader2, Smartphone, Upload, X } from 'lucide-react';
 import { ProductImageThumb } from './ProductImageThumb';
 import { SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
@@ -43,9 +43,13 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
   onImageChange,
   onClearImage,
   fallbackIcon,
-  galleryInputId = 'kadi-product-gallery-upload',
-  cameraInputId = 'kadi-product-camera-upload'
+  galleryInputId,
+  cameraInputId
 }) => {
+  const reactUid = useId();
+  const resolvedGalleryInputId = galleryInputId || `kadi-product-gallery-upload-${reactUid}`;
+  const resolvedCameraInputId = cameraInputId || `kadi-product-camera-upload-${reactUid}`;
+  const isPrimarySlot = !slotSuffix || slotSuffix === 'box' || slotSuffix === 'slot_1';
   const [isUploading, setIsUploading] = useState(false);
   const [uploadSizeKb, setUploadSizeKb] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -63,8 +67,8 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
         fileOrDataUrl: file,
         barcode: barcode?.trim() || undefined,
         productId: productId || `prod-${Date.now()}`,
-        previousImageUrl: imageSrc || undefined,
-        slotSuffix
+        previousImageUrl: isPrimarySlot ? imageSrc || undefined : undefined,
+        slotSuffix: slotSuffix || 'slot_1'
       });
 
       const resolvedUrl = result.cloudUrl || result.previewDataUrl || result.displayUrl;
@@ -160,7 +164,11 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
           ) : imageSrc ? (
             <ProductImageThumb
               src={imageSrc}
-              productId={imageSrc && !imageSrc.startsWith('data:image/') ? productId : undefined}
+              productId={
+                isPrimarySlot && imageSrc && !imageSrc.startsWith('data:image/')
+                  ? productId
+                  : undefined
+              }
               alt={productName || titleLabel || 'Product photo'}
               color={color}
               fallbackIcon={fallbackIcon || <ImageIcon className="w-6 h-6 text-slate-400" />}
@@ -215,7 +223,7 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <label
-              htmlFor={galleryInputId}
+              htmlFor={resolvedGalleryInputId}
               className={`relative overflow-hidden py-2 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer select-none ${
                 isUploading ? 'opacity-60 pointer-events-none' : ''
               }`}
@@ -225,7 +233,7 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
               <span>{isAr ? 'اختيار صورة' : 'Choose Photo'}</span>
               <input
                 ref={galleryInputRef}
-                id={galleryInputId}
+                id={resolvedGalleryInputId}
                 type="file"
                 aria-label={isAr ? 'اختيار صورة' : 'Choose image'}
                 accept={SAFE_RASTER_IMAGE_ACCEPT}
@@ -238,7 +246,7 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
             </label>
 
             <label
-              htmlFor={cameraInputId}
+              htmlFor={resolvedCameraInputId}
               className={`relative overflow-hidden py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer select-none ${
                 isUploading ? 'opacity-60 pointer-events-none' : ''
               }`}
@@ -248,7 +256,7 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
               <span>{isAr ? 'كاميرا الهاتف' : 'Camera'}</span>
               <input
                 ref={cameraInputRef}
-                id={cameraInputId}
+                id={resolvedCameraInputId}
                 type="file"
                 aria-label={isAr ? 'التقاط صورة بالكاميرا' : 'Take photo with camera'}
                 accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.avif"

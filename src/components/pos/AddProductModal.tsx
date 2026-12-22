@@ -596,7 +596,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 fileOrDataUrl: pendingImageFileRef.current || finalImage,
                 barcode: finalBarcode,
                 productId: targetProdIdForUpload,
-                slotSuffix: 'box'
+                slotSuffix: 'slot_1'
               })
             : Promise.resolve(null),
           hasLocalProductImgToUpload
@@ -604,7 +604,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 fileOrDataUrl: finalImageProduct,
                 barcode: finalBarcode,
                 productId: targetProdIdForUpload,
-                slotSuffix: 'product'
+                slotSuffix: 'slot_2'
               })
             : Promise.resolve(null),
           hasLocalUsageImgToUpload
@@ -612,7 +612,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 fileOrDataUrl: finalImageUsage,
                 barcode: finalBarcode,
                 productId: targetProdIdForUpload,
-                slotSuffix: 'usage'
+                slotSuffix: 'slot_3'
               })
             : Promise.resolve(null)
         ]);
@@ -1695,7 +1695,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 productName={name}
                 isAr={isAr}
                 compact
-                slotSuffix="box"
+                slotSuffix="slot_1"
                 slotNumber={1}
                 titleLabel={isAr ? '1 - التصويرة الرئيسية ديال العلبة' : '1 - Main Box / Packaging Photo'}
                 subtitle={isAr ? 'تظهر كصورة رئيسية في المتجر والكتالوج' : 'Primary storefront & catalog image'}
@@ -1724,7 +1724,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 productName={name}
                 isAr={isAr}
                 compact
-                slotSuffix="product"
+                slotSuffix="slot_2"
                 slotNumber={2}
                 titleLabel={isAr ? '2 - تصويرة المنتج بوحدو' : '2 - Product Alone Photo'}
                 subtitle={isAr ? 'المنتج خارج العلبة أو عن قرب (اختياري)' : 'Unboxed / standalone product view (optional)'}
@@ -1749,7 +1749,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 productName={name}
                 isAr={isAr}
                 compact
-                slotSuffix="usage"
+                slotSuffix="slot_3"
                 slotNumber={3}
                 titleLabel={isAr ? '3 - تصويرة كيفاش كتلبس / كتستعمل' : '3 - How It Is Worn / Used Photo'}
                 subtitle={isAr ? 'المنتج أثناء اللبس أو الاستعمال (اختياري)' : 'Lifestyle / usage view (optional)'}

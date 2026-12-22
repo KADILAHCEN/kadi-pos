@@ -968,6 +968,59 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "InvoiceAiMemory": {
+      "title": "InvoiceAiMemory",
+      "description": "Per-merchant self-learning Gemini Vision invoice AI memory storing product alias mappings, known suppliers, historical supplier wholesale prices, and target markup multiplier.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase UID owning this AI learning memory."
+        },
+        "sellMultiplier": {
+          "type": "number",
+          "description": "Target retail markup multiplier (default 1.5)."
+        },
+        "aliases": {
+          "type": "array",
+          "description": "Learned product name corrections and unit preferences (max 250)."
+        },
+        "suppliers": {
+          "type": "array",
+          "description": "Recognized supplier metadata records with Name, ICE, Phone, Address, City (max 120)."
+        },
+        "priceHistory": {
+          "type": "array",
+          "description": "Per-supplier product historical purchase prices (max 300)."
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Client epoch millisecond timestamp of latest memory update."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server last-updated timestamp."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "sellMultiplier",
+        "aliases",
+        "suppliers",
+        "priceHistory",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1018,6 +1071,12 @@
         "$ref": "#/entities/PublicCatalogProduct"
       },
       "description": "Secondary mirror of individual published product documents with compressed <300KB imageBase64."
+    },
+    "/invoice_ai_memory/{memoryId}": {
+      "schema": {
+        "$ref": "#/entities/InvoiceAiMemory"
+      },
+      "description": "Per-merchant self-learning Gemini Vision invoice memory document keyed by user UID."
     }
   }
 }

@@ -1150,7 +1150,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 productName={name}
                 isAr={isAr}
                 compact
-                slotSuffix="box"
+                slotSuffix="slot_1"
                 slotNumber={1}
                 titleLabel={isAr ? '1 - التصويرة الرئيسية ديال العلبة' : '1 - Main Box / Packaging Photo'}
                 subtitle={isAr ? 'تظهر كصورة رئيسية في المتجر والكتالوج' : 'Primary storefront & catalog image'}
@@ -1180,7 +1180,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 productName={name}
                 isAr={isAr}
                 compact
-                slotSuffix="product"
+                slotSuffix="slot_2"
                 slotNumber={2}
                 titleLabel={isAr ? '2 - تصويرة المنتج بوحدو' : '2 - Product Alone Photo'}
                 subtitle={isAr ? 'المنتج خارج العلبة أو عن قرب (اختياري)' : 'Unboxed / standalone product view (optional)'}
@@ -1208,7 +1208,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 productName={name}
                 isAr={isAr}
                 compact
-                slotSuffix="usage"
+                slotSuffix="slot_3"
                 slotNumber={3}
                 titleLabel={isAr ? '3 - تصويرة كيفاش كتلبس / كتستعمل' : '3 - How It Is Worn / Used Photo'}
                 subtitle={isAr ? 'المنتج أثناء اللبس أو الاستعمال (اختياري)' : 'Lifestyle / usage view (optional)'}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Category } from '../../types';
 import {
@@ -20,11 +20,11 @@ import {
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
 import {
-  compressImageFile,
   detectImageFormatLabel,
   formatImageTypeLabelMessage,
   SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
+import { uploadAnyProductImageSafe } from '../../utils/cloudinaryUpload';
 import { resolveProductImageUrl } from '../../utils/productImages';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
 
@@ -61,36 +61,43 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [imageToast, setImageToast] = useState<string | null>(null);
   const [pendingDeleteCategory, setPendingDeleteCategory] = useState<Category | null>(null);
+  const lastInitKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      if (initialCategoryId) {
-        const found = categories.find((c) => c.id === initialCategoryId);
-        if (found && found.id !== 'cat-all') {
-          setEditingCategoryId(found.id);
-          setName(found.name);
-          setNameEn(found.nameEn || found.name);
-          setNameFr(found.nameFr || found.nameEn || '');
-          setSelectedColor(found.color || '#059669');
-          setSelectedImage(found.image ? resolveProductImageUrl(found.image) : '');
-          setActiveTab('create');
-          setPendingDeleteCategory(null);
-          setIsProcessingImage(false);
-          setImageToast(null);
-          return;
-        }
-      }
-      setActiveTab(initialTab);
-      setEditingCategoryId(null);
-      setPendingDeleteCategory(null);
-      setName('');
-      setNameEn('');
-      setNameFr('');
-      setSelectedColor('#059669');
-      setSelectedImage('');
-      setIsProcessingImage(false);
-      setImageToast(null);
+    if (!isOpen) {
+      lastInitKeyRef.current = null;
+      return;
     }
+    const initKey = `${initialTab}:${initialCategoryId || 'none'}`;
+    if (lastInitKeyRef.current === initKey) return;
+    lastInitKeyRef.current = initKey;
+
+    if (initialCategoryId) {
+      const found = categories.find((c) => c.id === initialCategoryId);
+      if (found && found.id !== 'cat-all') {
+        setEditingCategoryId(found.id);
+        setName(found.name);
+        setNameEn(found.nameEn || found.name);
+        setNameFr(found.nameFr || found.nameEn || '');
+        setSelectedColor(found.color || '#059669');
+        setSelectedImage(found.image ? resolveProductImageUrl(found.image) : '');
+        setActiveTab('create');
+        setPendingDeleteCategory(null);
+        setIsProcessingImage(false);
+        setImageToast(null);
+        return;
+      }
+    }
+    setActiveTab(initialTab);
+    setEditingCategoryId(null);
+    setPendingDeleteCategory(null);
+    setName('');
+    setNameEn('');
+    setNameFr('');
+    setSelectedColor('#059669');
+    setSelectedImage('');
+    setIsProcessingImage(false);
+    setImageToast(null);
   }, [isOpen, initialTab, initialCategoryId, categories]);
 
 
@@ -108,7 +115,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Handle image upload from Gallery or Phone Camera
+  // Handle image upload from Gallery or Phone Camera (with immediate Cloudinary upload when online)
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -116,10 +123,25 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
 
     try {
       setIsProcessingImage(true);
-      const dataUrl = await compressImageFile(file, 300, 300, 0.7);
-      setSelectedImage(dataUrl);
+      const result = await uploadAnyProductImageSafe({
+        fileOrDataUrl: file,
+        productId: editingCategoryId || `cat_${Date.now()}`,
+        slotSuffix: 'category_thumb'
+      });
+      const resolvedUrl = result.cloudUrl || result.previewDataUrl || result.displayUrl;
+      if (resolvedUrl) {
+        setSelectedImage(resolvedUrl);
+      }
       playSound('beep');
-      setImageToast(isAr ? 'تم تحميل وتحديث صورة الصنف من الهاتف بنجاح' : 'Category photo updated from phone');
+      setImageToast(
+        result.cloudUrl
+          ? isAr
+            ? 'تم رفع وتحديث صورة الصنف بنجاح'
+            : 'Category photo uploaded successfully'
+          : isAr
+          ? 'تم تحميل وتحديث صورة الصنف من الهاتف بنجاح'
+          : 'Category photo updated from phone'
+      );
       setTimeout(() => setImageToast(null), 3000);
     } catch (err) {
       console.warn('Image compression error:', err);

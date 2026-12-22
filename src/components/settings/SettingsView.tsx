@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { formatConnectedAccountName } from '../../utils/firestoreSync';
 import { getT } from '../../utils/translations';
@@ -97,6 +97,9 @@ export const SettingsView: React.FC = () => {
     restoreLocalSnapshot,
     products,
     categories,
+    orders,
+    creditTransactions,
+    supplierInvoices,
     remoteOrders,
     invoicesTrashState,
     language,
@@ -120,6 +123,7 @@ export const SettingsView: React.FC = () => {
     unresolvedTheftAlerts,
     currentUser,
     verifyManagerPin,
+    verifyUserPin,
     verifyMahalPin,
     updateMahalPin,
     cloudSyncState,
@@ -190,6 +194,11 @@ export const SettingsView: React.FC = () => {
   const [showClearAllInvoicesModal, setShowClearAllInvoicesModal] = useState(false);
   const [showInvoicesTrashModal, setShowInvoicesTrashModal] = useState(false);
 
+  // Data Base Backups PIN-locked modal state
+  const [dbBackupsModalStep, setDbBackupsModalStep] = useState<'closed' | 'pin' | 'unlocked'>('closed');
+  const [dbBackupsPinInput, setDbBackupsPinInput] = useState('');
+  const [dbBackupsPinError, setDbBackupsPinError] = useState<string | null>(null);
+
   useEffect(() => {
     return bluetoothPrinter.subscribe(setBtPrinterState);
   }, []);
@@ -213,6 +222,102 @@ export const SettingsView: React.FC = () => {
   const [copiedStoreQr, setCopiedStoreQr] = useState(false);
   const [currency, setCurrency] = useState<CurrencyCode>(settings.currency);
   const [currencySymbol, setCurrencySymbol] = useState(settings.currencySymbol);
+
+  const latestMovementsSummary = useMemo(() => {
+    const formatTs = (ts: number | string) => {
+      try {
+        return new Date(ts).toLocaleString(isAr ? 'ar-MA' : 'fr-FR', {
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit'
+        });
+      } catch {
+        return new Date(ts).toISOString();
+      }
+    };
+
+    const parseTime = (raw: unknown): number => {
+      if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+      if (typeof raw === 'string' && raw.trim()) {
+        const parsed = Date.parse(raw);
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      return 0;
+    };
+
+    let lastSale: { ts: number; label: string } | null = null;
+    for (const o of orders || []) {
+      const ts = Math.max(parseTime(o.updatedAt), parseTime(o.date));
+      if (ts > (lastSale?.ts ?? 0)) {
+        lastSale = {
+          ts,
+          label: `${o.orderNumber || o.id} · ${Number(o.grandTotal || 0).toFixed(2)} ${currencySymbol}`
+        };
+      }
+    }
+
+    let lastPurchase: { ts: number; label: string } | null = null;
+    for (const inv of supplierInvoices || []) {
+      const ts = Math.max(parseTime(inv.updatedAt), parseTime(inv.createdAt), parseTime(inv.date));
+      if (ts > (lastPurchase?.ts ?? 0)) {
+        lastPurchase = {
+          ts,
+          label: `${inv.supplierName || 'مورد'} · ${inv.invoiceNumber || inv.id} · ${Number(inv.totalAmount || 0).toFixed(2)} ${currencySymbol}`
+        };
+      }
+    }
+
+    let lastProduct: { ts: number; label: string; kind: 'إضافة' | 'تعديل' } | null = null;
+    for (const p of products || []) {
+      const ts = parseTime(p.updatedAt);
+      if (ts > (lastProduct?.ts ?? 0)) {
+        lastProduct = {
+          ts,
+          kind: 'تعديل',
+          label: `${p.name} · ${Number(p.price || 0).toFixed(2)} ${currencySymbol} (${p.stock})`
+        };
+      }
+    }
+
+    let lastCredit: { ts: number; label: string } | null = null;
+    for (const tx of creditTransactions || []) {
+      const ts = Math.max(parseTime(tx.updatedAt), parseTime(tx.date));
+      if (ts > (lastCredit?.ts ?? 0)) {
+        const kindLabel = tx.type === 'payment' ? 'دفعة' : 'دين';
+        lastCredit = {
+          ts,
+          label: `${tx.customerName || 'زبون'} (${kindLabel}) · ${Number(tx.amount || 0).toFixed(2)} ${currencySymbol}`
+        };
+      }
+    }
+
+    const candidates: Array<{ ts: number; kindAr: string; detail: string }> = [];
+    if (lastSale) candidates.push({ ts: lastSale.ts, kindAr: 'بيع', detail: lastSale.label });
+    if (lastPurchase) candidates.push({ ts: lastPurchase.ts, kindAr: 'شراء', detail: lastPurchase.label });
+    if (lastProduct) candidates.push({ ts: lastProduct.ts, kindAr: lastProduct.kind, detail: lastProduct.label });
+    if (lastCredit) candidates.push({ ts: lastCredit.ts, kindAr: 'كريدي', detail: lastCredit.label });
+
+    candidates.sort((a, b) => b.ts - a.ts);
+    const overall = candidates[0] || null;
+    const overallHeadline = overall
+      ? `آخر حركة: ${formatTs(overall.ts)} - ${overall.kindAr}`
+      : localSnapshotAt
+      ? `آخر حركة: ${formatTs(localSnapshotAt)} - نقطة حفظ`
+      : 'آخر حركة: لا توجد حركات مسجلة بعد';
+
+    return {
+      formatTs,
+      lastSale,
+      lastPurchase,
+      lastProduct,
+      lastCredit,
+      overall,
+      overallHeadline
+    };
+  }, [orders, supplierInvoices, products, creditTransactions, currencySymbol, isAr, localSnapshotAt]);
   const [taxRate, setTaxRate] = useState(settings.taxRate);
   const [loyaltyEnabled, setLoyaltyEnabled] = useState<boolean>(settings.loyaltyEnabled ?? true);
   const [loyaltyPointsPer100, setLoyaltyPointsPer100] = useState<number>(settings.loyaltyPointsPer100 ?? 10);
@@ -3878,6 +3983,20 @@ export const SettingsView: React.FC = () => {
                     </button>
                   </>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDbBackupsPinInput('');
+                    setDbBackupsPinError(null);
+                    setDbBackupsModalStep('pin');
+                  }}
+                  className="px-4 py-2 text-xs font-black rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center gap-1.5 shadow-sm active:scale-95"
+                  title="Data Base Backups 🔒"
+                >
+                  <span>🔒</span>
+                  <span>Data Base Backups</span>
+                </button>
               </div>
 
               <button
@@ -4365,6 +4484,182 @@ export const SettingsView: React.FC = () => {
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>{isAr ? 'تأكيد الاستعادة' : 'Confirm Restore'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* PIN-Locked Data Base Backups Modal */}
+      {dbBackupsModalStep !== 'closed' && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          dir={isAr ? 'rtl' : 'ltr'}
+        >
+          <div className="bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-800 rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
+            {dbBackupsModalStep === 'pin' ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const cleanPin = dbBackupsPinInput.trim();
+                  const isValidUserPin = currentUser
+                    ? verifyUserPin(currentUser.id, cleanPin)
+                    : users.some((u) => u.active !== false && verifyUserPin(u.id, cleanPin));
+                  if (isValidUserPin) {
+                    playSound('beep');
+                    setDbBackupsPinError(null);
+                    setDbBackupsModalStep('unlocked');
+                  } else {
+                    playSound('error');
+                    setDbBackupsPinError('الكود غالط');
+                  }
+                }}
+                className="space-y-4"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <Lock className="w-6 h-6" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-base font-black text-slate-900 dark:text-white">
+                      🔒 Data Base Backups
+                    </h4>
+                    <p className="text-xs font-bold text-slate-600 dark:text-slate-300 mt-1">
+                      دخل الكود باش تحل القفل
+                    </p>
+                  </div>
+                </div>
+
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  value={dbBackupsPinInput}
+                  onChange={(e) => {
+                    setDbBackupsPinInput(e.target.value.replace(/\D/g, '').slice(0, 8));
+                    setDbBackupsPinError(null);
+                  }}
+                  placeholder="••••"
+                  autoFocus
+                  className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-center font-mono text-lg font-black tracking-widest text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-hidden"
+                />
+
+                {dbBackupsPinError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-xs font-black text-rose-700 dark:text-rose-300 text-center">
+                    {dbBackupsPinError}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDbBackupsModalStep('closed');
+                      setDbBackupsPinInput('');
+                      setDbBackupsPinError(null);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>حل القفل</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-6 h-6" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-base font-black text-slate-900 dark:text-white">
+                      Data Base Backups 🔓
+                    </h4>
+                    <p className="text-xs font-black text-emerald-700 dark:text-emerald-300 mt-1">
+                      {latestMovementsSummary.overallHeadline}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-500 dark:text-slate-400">آخر بيع:</span>
+                    <span className="font-bold text-slate-900 dark:text-white truncate">
+                      {latestMovementsSummary.lastSale
+                        ? `${latestMovementsSummary.formatTs(latestMovementsSummary.lastSale.ts)} · ${latestMovementsSummary.lastSale.label}`
+                        : 'لا يوجد'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-500 dark:text-slate-400">آخر شراء:</span>
+                    <span className="font-bold text-slate-900 dark:text-white truncate">
+                      {latestMovementsSummary.lastPurchase
+                        ? `${latestMovementsSummary.formatTs(latestMovementsSummary.lastPurchase.ts)} · ${latestMovementsSummary.lastPurchase.label}`
+                        : 'لا يوجد'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-500 dark:text-slate-400">آخر سلعة / آخر تعديل:</span>
+                    <span className="font-bold text-slate-900 dark:text-white truncate">
+                      {latestMovementsSummary.lastProduct
+                        ? `${latestMovementsSummary.formatTs(latestMovementsSummary.lastProduct.ts)} · ${latestMovementsSummary.lastProduct.label}`
+                        : 'لا يوجد'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-500 dark:text-slate-400">آخر كريدي:</span>
+                    <span className="font-bold text-slate-900 dark:text-white truncate">
+                      {latestMovementsSummary.lastCredit
+                        ? `${latestMovementsSummary.formatTs(latestMovementsSummary.lastCredit.ts)} · ${latestMovementsSummary.lastCredit.label}`
+                        : 'لا يوجد'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-black text-amber-900 dark:text-amber-200">
+                  واش متأكد بغيتي ترجع لآخر حركة؟
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDbBackupsModalStep('closed');
+                      setDbBackupsPinInput('');
+                      setDbBackupsPinError(null);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                  >
+                    لا
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await restoreLocalSnapshot();
+                      setDbBackupsModalStep('closed');
+                      setDbBackupsPinInput('');
+                      setDbBackupsPinError(null);
+                      if (ok) {
+                        playSound('success');
+                        setImportError(null);
+                        setImportSuccess('✅ تم الرجوع لآخر نقطة حفظ بنجاح');
+                      } else {
+                        playSound('error');
+                        setImportError('⚠️ لا توجد نقطة حفظ محفوظة بعد — اضغط على نقطة استعادة سريعة أولاً.');
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>آه، رجع لآخر حركة</span>
                   </button>
                 </div>
               </div>
