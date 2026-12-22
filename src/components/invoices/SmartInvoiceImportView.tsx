@@ -824,45 +824,51 @@ export const SmartInvoiceImportView: React.FC = () => {
   }, [customers]);
 
   return (
-    <div dir="rtl" className="max-w-6xl mx-auto p-3 sm:p-5 space-y-4 pb-24">
-      {/* Header */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-emerald-600/10 border border-emerald-600/25 flex items-center justify-center shrink-0">
-            <FileSpreadsheet className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-          </div>
-          <div>
-            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-              استيراد فاتورة ذكي
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              يدعم أي شركة وأي شكل فاتورة: صورة، PDF، أو نص منسوخ من واتساب عبر Gemini Vision.
-            </p>
-          </div>
-        </div>
+    <div
+      dir="rtl"
+      className="flex-1 flex flex-col w-full h-full min-h-0 min-w-0 overflow-hidden bg-slate-50 dark:bg-slate-950"
+    >
+      {/* Scrollable Body (keeps fixed action bar pinned above MobileBottomNav with zero scroll clipping) */}
+      <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden">
+        <div className="w-full max-w-full lg:max-w-5xl lg:mx-auto px-0 lg:px-5 pt-0 lg:pt-4 pb-6 space-y-2 lg:space-y-4">
+          {/* Header */}
+          <div className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-none lg:rounded-2xl border-x-0 border-b lg:border border-slate-200 dark:border-slate-800 px-3 py-2.5 lg:p-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="w-9 h-9 lg:w-11 lg:h-11 rounded-xl bg-emerald-600/10 border border-emerald-600/25 flex items-center justify-center shrink-0">
+                <FileSpreadsheet className="w-4 h-4 lg:w-5 lg:h-5 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h1 className="text-base lg:text-xl font-black text-slate-900 dark:text-white truncate">
+                  استيراد فاتورة ذكي
+                </h1>
+                <p className="text-[11px] lg:text-xs text-slate-500 dark:text-slate-400 truncate">
+                  صورة، PDF، أو نص واتساب عبر Gemini Vision
+                </p>
+              </div>
+            </div>
 
-        {(hasPreview || saveSummary || selectedFile || rawText) && (
-          <button
-            type="button"
-            onClick={resetAll}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>فاتورة جديدة</span>
-          </button>
-        )}
-      </div>
+            {(hasPreview || saveSummary || selectedFile || rawText) && (
+              <button
+                type="button"
+                onClick={resetAll}
+                className="shrink-0 min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>جديدة</span>
+              </button>
+            )}
+          </div>
 
       {/* Save Success Summary */}
       {saveSummary && (
-        <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-700/60 p-4 sm:p-5 space-y-3">
-          <div className="flex items-start gap-2.5">
+        <div className="w-full min-w-0 bg-emerald-50 dark:bg-emerald-950/35 rounded-none lg:rounded-2xl border-x-0 border-y lg:border border-emerald-200 dark:border-emerald-700/60 px-3 py-3 lg:p-5 space-y-2.5">
+          <div className="flex items-start gap-2">
             <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-            <div className="space-y-1 flex-1">
-              <h2 className="text-sm font-black text-emerald-900 dark:text-emerald-200">
+            <div className="space-y-1 min-w-0 flex-1">
+              <h2 className="text-sm font-black text-emerald-900 dark:text-emerald-200 break-words">
                 تم حفظ الفاتورة رقم {saveSummary.invoiceNumber} بنجاح
               </h2>
-              <p className="text-xs text-emerald-800 dark:text-emerald-300">
+              <p className="text-xs text-emerald-800 dark:text-emerald-300 break-words">
                 المورد: <span className="font-black">{saveSummary.supplierName}</span>
                 {saveSummary.supplierCreated ? ' (أُنشئ تلقائياً)' : ''}
                 {saveSummary.customerName
@@ -875,26 +881,26 @@ export const SmartInvoiceImportView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+            <div className="w-full min-w-0 rounded-xl bg-white/85 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
               <div className="text-slate-500 dark:text-slate-400 font-bold">عدد السطور</div>
               <div className="font-black font-mono text-slate-900 dark:text-white mt-0.5 tabular-nums">
                 {saveSummary.linesCount}
               </div>
             </div>
-            <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
+            <div className="w-full min-w-0 rounded-xl bg-white/85 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
               <div className="text-slate-500 dark:text-slate-400 font-bold">منتوجات محدّثة</div>
               <div className="font-black font-mono text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
                 {saveSummary.updatedProductsCount}
               </div>
             </div>
-            <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
+            <div className="w-full min-w-0 rounded-xl bg-white/85 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
               <div className="text-slate-500 dark:text-slate-400 font-bold">منتوجات جديدة</div>
               <div className="font-black font-mono text-slate-900 dark:text-white mt-0.5 tabular-nums">
                 {saveSummary.createdProductsCount}
               </div>
             </div>
-            <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
+            <div className="w-full min-w-0 rounded-xl bg-white/85 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/50 p-2.5">
               <div className="text-slate-500 dark:text-slate-400 font-bold">المجموع الكلي</div>
               <div className="font-black font-mono text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
                 {saveSummary.total.toFixed(2)} {currencySymbol}
@@ -906,8 +912,9 @@ export const SmartInvoiceImportView: React.FC = () => {
 
       {/* Step 1: Input Area (Image / PDF / WhatsApp Text) */}
       {!hasPreview && (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+        <div className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-none lg:rounded-2xl border-x-0 border-y lg:border border-slate-200 dark:border-slate-800 px-3 py-3 lg:p-5 space-y-3">
+          {/* Source Tabs - 100% width */}
+          <div className="w-full grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
             <button
               type="button"
               onClick={() => {
@@ -915,14 +922,14 @@ export const SmartInvoiceImportView: React.FC = () => {
                 setAnalysisError('');
                 setCanOfferOfflineTextFallback(false);
               }}
-              className={`min-h-[42px] rounded-lg text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors ${
+              className={`w-full min-w-0 min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 transition-colors ${
                 sourceTab === 'file'
                   ? 'bg-emerald-600 text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
               }`}
             >
               <Upload className="w-4 h-4 shrink-0" />
-              <span>صورة أو ملف PDF</span>
+              <span className="truncate">صورة / PDF</span>
             </button>
             <button
               type="button"
@@ -931,19 +938,19 @@ export const SmartInvoiceImportView: React.FC = () => {
                 setAnalysisError('');
                 setCanOfferOfflineTextFallback(false);
               }}
-              className={`min-h-[42px] rounded-lg text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors ${
+              className={`w-full min-w-0 min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 transition-colors ${
                 sourceTab === 'text'
                   ? 'bg-emerald-600 text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
               }`}
             >
               <ClipboardPaste className="w-4 h-4 shrink-0" />
-              <span>نص منسوخ (واتساب)</span>
+              <span className="truncate">نص واتساب</span>
             </button>
           </div>
 
           {sourceTab === 'file' ? (
-            <div className="space-y-3">
+            <div className="w-full min-w-0 space-y-2.5">
               <input
                 ref={cameraInputRef}
                 type="file"
@@ -961,17 +968,17 @@ export const SmartInvoiceImportView: React.FC = () => {
               />
 
               {selectedFile ? (
-                <div className="space-y-3">
-                  {/* Large clear uploaded invoice preview */}
-                  <div className="rounded-2xl border-2 border-emerald-500/50 bg-slate-50 dark:bg-slate-950 overflow-hidden">
-                    <div className="px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex items-center gap-2">
+                <div className="w-full min-w-0 space-y-2">
+                  {/* Uploaded image preview strictly capped at 200px height on mobile, tablet & desktop */}
+                  <div className="w-full min-w-0 rounded-xl border border-emerald-500/50 bg-slate-50 dark:bg-slate-950 overflow-hidden">
+                    <div className="w-full px-3 py-2 bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-1.5 flex-1">
                         <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="text-xs font-black text-emerald-900 dark:text-emerald-200 truncate">
-                            تم رفع الصورة: {selectedFile.name}
+                            {selectedFile.name}
                           </div>
-                          <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
+                          <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-mono truncate">
                             {(selectedFile.size / 1024).toFixed(0)} KB · {selectedFile.type || 'image'}
                           </div>
                         </div>
@@ -989,8 +996,7 @@ export const SmartInvoiceImportView: React.FC = () => {
                             setFilePreviewUrl('');
                           }
                         }}
-                        className="shrink-0 min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-                        title="تغيير أو إزالة الملف"
+                        className="shrink-0 min-h-[32px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black flex items-center gap-1 disabled:opacity-50"
                       >
                         <X className="w-3.5 h-3.5" />
                         <span>إزالة</span>
@@ -998,177 +1004,120 @@ export const SmartInvoiceImportView: React.FC = () => {
                     </div>
 
                     {filePreviewUrl && !previewImgFailed ? (
-                      <div className="bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-2">
+                      <div className="w-full h-[200px] max-h-[200px] bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-2 overflow-hidden">
                         <img
                           src={filePreviewUrl}
                           alt="معاينة الفاتورة المرفوعة"
                           onError={() => setPreviewImgFailed(true)}
-                          className="max-h-[320px] w-auto rounded-xl object-contain border border-slate-200 dark:border-slate-800"
+                          className="h-full max-h-[184px] max-w-full w-auto rounded-lg object-contain border border-slate-200 dark:border-slate-800"
                         />
                       </div>
                     ) : (
-                      <div className="p-5 flex items-center justify-center gap-3 text-slate-600 dark:text-slate-300">
-                        <FileText className="w-8 h-8 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <span className="text-xs sm:text-sm font-bold">
+                      <div className="w-full h-[120px] flex items-center justify-center gap-2.5 px-3 text-slate-600 dark:text-slate-300">
+                        <FileText className="w-7 h-7 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span className="text-xs font-bold truncate">
                           الملف جاهز للتحليل ({selectedFile.name})
                         </span>
                       </div>
                     )}
                   </div>
 
-                  {/* Secondary quick replace actions */}
-                  <div className="grid grid-cols-2 gap-2">
+                  {/* Full-width replace buttons */}
+                  <div className="w-full grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       disabled={isAnalyzing}
                       onClick={() => cameraInputRef.current?.click()}
-                      className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                      className="w-full min-w-0 min-h-[42px] px-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
                     >
-                      <Camera className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      <span>تصوير أخرى</span>
+                      <Camera className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="truncate">تصوير أخرى</span>
                     </button>
                     <button
                       type="button"
                       disabled={isAnalyzing}
                       onClick={() => fileInputRef.current?.click()}
-                      className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                      className="w-full min-w-0 min-h-[42px] px-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
                     >
-                      <Upload className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      <span>تغيير الصورة / PDF</span>
+                      <Upload className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="truncate">تغيير الملف</span>
                     </button>
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => cameraInputRef.current?.click()}
-                    className="min-h-[104px] p-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50 dark:bg-slate-950/60 flex flex-col items-center justify-center gap-2 transition-colors"
+                    className="w-full min-h-[88px] px-3 py-3 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50 dark:bg-slate-950/60 flex flex-col items-center justify-center gap-1.5 transition-colors"
                   >
                     <Camera className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
                     <span className="text-sm font-black text-slate-900 dark:text-white">
                       التقاط صورة بالكاميرا
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      فاتورة ورقية، تيكي، أو بون مكتوب باليد
+                      فاتورة، تيكي، أو بون باليد
                     </span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="min-h-[104px] p-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50 dark:bg-slate-950/60 flex flex-col items-center justify-center gap-2 transition-colors"
+                    className="w-full min-h-[88px] px-3 py-3 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50 dark:bg-slate-950/60 flex flex-col items-center justify-center gap-1.5 transition-colors"
                   >
                     <FileText className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
                     <span className="text-sm font-black text-slate-900 dark:text-white">
                       رفع صورة أو PDF
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      من الهاتف أو الحاسوب (JPG, PNG, WEBP, PDF)
+                      JPG, PNG, WEBP, PDF
                     </span>
                   </button>
                 </div>
               )}
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="w-full min-w-0 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                  الصق نص الفاتورة أو رسالة واتساب كما هي
+                <label className="text-xs font-bold text-slate-600 dark:text-slate-300 truncate">
+                  الصق نص الفاتورة أو رسالة واتساب
                 </label>
                 <button
                   type="button"
                   onClick={handlePasteFromClipboard}
-                  className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5"
+                  className="shrink-0 min-h-[34px] px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5"
                 >
                   <ClipboardPaste className="w-3.5 h-3.5" />
                   <span>لصق</span>
                 </button>
               </div>
               <textarea
-                rows={7}
+                rows={6}
                 value={rawText}
                 data-barcode-allow-input="true"
                 onChange={(e) => {
                   setRawText(e.target.value);
                   setAnalysisError('');
                 }}
-                placeholder="مثال:\nشركة الأطلس للتوزيع\nالزبون: محل الكادي\nعميل التوصيل: كريم بنعلي\n6111245678901 حليب 2 كرطونة 110\nزيت المائدة 5 لتر 92.50"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                placeholder="مثال:\nشركة الأطلس للتوزيع\nالزبون: محل الكادي\n6111245678901 حليب 2 كرطونة 110\nزيت المائدة 5 لتر 92.50"
+                className="w-full min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
           )}
 
-          {/* Always-visible big green Analyze button directly beneath the uploaded image / text */}
-          <div ref={analyzeSectionRef} className="space-y-3 pt-1">
-            <button
-              type="button"
-              disabled={isAnalyzing}
-              onClick={handleAnalyzeWithGemini}
-              className={`w-full min-h-[58px] px-5 py-3.5 rounded-2xl text-white text-base font-black flex items-center justify-center gap-2.5 transition-all shadow-md ${
-                isAnalyzing
-                  ? 'bg-emerald-700 cursor-wait'
-                  : (sourceTab === 'file' ? Boolean(selectedFile) : Boolean(rawText.trim()))
-                  ? 'bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] ring-2 ring-emerald-500/30'
-                  : 'bg-slate-400 hover:bg-slate-500 dark:bg-slate-700 dark:hover:bg-slate-600'
-              }`}
-            >
-              {isAnalyzing ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
-                  <span>{analysisStage || 'جاري التحليل...'}</span>
-                </>
-              ) : (
-                <>
-                  <FileSpreadsheet className="w-5 h-5 shrink-0" />
-                  <span>تحليل الفاتورة الآن</span>
-                </>
-              )}
-            </button>
-
-            {isAnalyzing && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 px-4 py-3 text-xs sm:text-sm font-black text-emerald-900 dark:text-emerald-200 flex items-center gap-2.5"
-              >
-                <Loader2 className="w-4 h-4 animate-spin text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>{analysisStage || 'جاري التحليل...'} — المرجو الانتظار حتى تظهر النتيجة أو أي خطأ.</span>
-              </div>
-            )}
-
-            {analysisError && (
-              <div
-                role="alert"
-                className="rounded-xl bg-rose-50 dark:bg-rose-950/45 border-2 border-rose-300 dark:border-rose-700 p-3.5 space-y-2.5 text-xs sm:text-sm text-rose-900 dark:text-rose-100"
-              >
-                <div className="flex items-start gap-2 font-black">
-                  <AlertTriangle className="w-5 h-5 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
-                  <span className="break-words whitespace-pre-wrap">{analysisError}</span>
-                </div>
-                {canOfferOfflineTextFallback && (
-                  <button
-                    type="button"
-                    onClick={handleOfflineTextFallback}
-                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 text-xs font-black"
-                  >
-                    تحليل النص محلياً بدون إنترنت
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          {/* Anchor ref for scroll hint if needed */}
+          <div ref={analyzeSectionRef} />
         </div>
       )}
 
       {/* Step 2: Editable Preview Table with Separated Identities */}
       {hasPreview && (
-        <div className="space-y-4">
+        <div className="w-full min-w-0 space-y-2 lg:space-y-4">
           {analysisHint && (
-            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 px-4 py-2.5 text-xs font-bold text-emerald-800 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+            <div className="w-full min-w-0 bg-emerald-50 dark:bg-emerald-950/35 rounded-none lg:rounded-xl border-x-0 border-y lg:border border-emerald-200 dark:border-emerald-800/60 px-3 py-2.5 text-xs font-bold text-emerald-800 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                <span>{analysisHint}</span>
+                <span className="break-words">{analysisHint}</span>
               </div>
               {jsonAlertText && (
                 <button
@@ -1177,7 +1126,7 @@ export const SmartInvoiceImportView: React.FC = () => {
                     setJsonCopied(false);
                     setJsonAlertOpen(true);
                   }}
-                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-[11px] font-black flex items-center gap-1.5 hover:bg-emerald-50 dark:hover:bg-slate-800 transition-colors"
+                  className="shrink-0 min-h-[34px] px-3 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-[11px] font-black flex items-center gap-1.5"
                 >
                   <Code2 className="w-3.5 h-3.5" />
                   <span>عرض JSON</span>
@@ -1186,24 +1135,24 @@ export const SmartInvoiceImportView: React.FC = () => {
             </div>
           )}
 
-          {/* Separated Entity Header Cards: Supplier | Customer | Delivery Person */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* Separated Entity Header Cards: full-width stacked on mobile, 3-col on desktop */}
+          <div className="w-full min-w-0 grid grid-cols-1 lg:grid-cols-3 gap-0 lg:gap-3 divide-y divide-slate-200 dark:divide-slate-800 lg:divide-y-0 border-y lg:border-0 border-slate-200 dark:border-slate-800">
             {/* Supplier */}
-            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+            <div className="w-full min-w-0 bg-white dark:bg-slate-900 lg:rounded-2xl lg:border lg:border-slate-200 lg:dark:border-slate-800 px-3 py-3 lg:p-3.5 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <Building2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>المورد (الشركة بأعلى الفاتورة) *</span>
+                <label className="text-xs font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5 min-w-0 truncate">
+                  <Building2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="truncate">المورد *</span>
                 </label>
                 {supplierName.trim() && (
                   <span
-                    className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                    className={`shrink-0 text-[10px] font-black px-2 py-0.5 rounded-md ${
                       matchedSupplier
                         ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300'
                         : 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300'
                     }`}
                   >
-                    {matchedSupplier ? 'مورد موجود' : 'سيُنشأ تلقائياً'}
+                    {matchedSupplier ? 'مورد موجود' : 'سيُنشأ'}
                   </span>
                 )}
               </div>
@@ -1217,7 +1166,7 @@ export const SmartInvoiceImportView: React.FC = () => {
                   setSaveError('');
                 }}
                 placeholder="اسم الشركة / المورد"
-                className={`w-full min-h-[42px] px-3 rounded-xl border bg-slate-50 dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                className={`w-full min-w-0 min-h-[42px] px-3 rounded-xl border bg-slate-50 dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
                   supplierMatchesDelivery
                     ? 'border-rose-500 focus:ring-rose-500'
                     : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-500'
@@ -1226,21 +1175,21 @@ export const SmartInvoiceImportView: React.FC = () => {
             </div>
 
             {/* Customer */}
-            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+            <div className="w-full min-w-0 bg-white dark:bg-slate-900 lg:rounded-2xl lg:border lg:border-slate-200 lg:dark:border-slate-800 px-3 py-3 lg:p-3.5 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <User className="w-4 h-4 text-slate-600 dark:text-slate-400" />
-                  <span>الزبون (إن وجد)</span>
+                <label className="text-xs font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5 min-w-0 truncate">
+                  <User className="w-4 h-4 text-slate-600 dark:text-slate-400 shrink-0" />
+                  <span className="truncate">الزبون (اختياري)</span>
                 </label>
                 {customerName.trim() && (
                   <span
-                    className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                    className={`shrink-0 text-[10px] font-black px-2 py-0.5 rounded-md ${
                       matchedCustomer
                         ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300'
                         : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                     }`}
                   >
-                    {matchedCustomer ? 'زبون موجود' : 'سيُنشأ تلقائياً'}
+                    {matchedCustomer ? 'زبون موجود' : 'سيُنشأ'}
                   </span>
                 )}
               </div>
@@ -1250,20 +1199,20 @@ export const SmartInvoiceImportView: React.FC = () => {
                 data-barcode-allow-input="true"
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="اختياري — من خانة الزبون فقط"
-                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                placeholder="من خانة الزبون فقط"
+                className="w-full min-w-0 min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
 
             {/* Delivery Person (strictly metadata only) */}
-            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+            <div className="w-full min-w-0 bg-white dark:bg-slate-900 lg:rounded-2xl lg:border lg:border-slate-200 lg:dark:border-slate-800 px-3 py-3 lg:p-3.5 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <Truck className="w-4 h-4 text-slate-500" />
-                  <span>عميل التوصيل</span>
+                <label className="text-xs font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5 min-w-0 truncate">
+                  <Truck className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span className="truncate">عميل التوصيل</span>
                 </label>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                  لا يُحفظ كسلعة أو مورد
+                <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  معلومة فقط
                 </span>
               </div>
               <input
@@ -1272,15 +1221,15 @@ export const SmartInvoiceImportView: React.FC = () => {
                 data-barcode-allow-input="true"
                 value={deliveryPerson}
                 onChange={(e) => setDeliveryPerson(e.target.value)}
-                placeholder="اختياري — اسم الموزع / السائق"
-                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                placeholder="اسم الموزع / السائق"
+                className="w-full min-w-0 min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
           </div>
 
           {/* Invoice Metadata Row */}
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
+          <div className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-none lg:rounded-2xl border-x-0 border-y lg:border border-slate-200 dark:border-slate-800 px-3 py-3 lg:p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="w-full min-w-0">
               <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                 رقم الفاتورة
               </label>
@@ -1291,10 +1240,10 @@ export const SmartInvoiceImportView: React.FC = () => {
                 value={invoiceNumber}
                 onChange={(e) => setInvoiceNumber(e.target.value)}
                 placeholder="INV-..."
-                className="mt-1 w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="mt-1 w-full min-w-0 min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
-            <div>
+            <div className="w-full min-w-0">
               <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                 التاريخ
               </label>
@@ -1303,10 +1252,10 @@ export const SmartInvoiceImportView: React.FC = () => {
                 dir="ltr"
                 value={invoiceDate}
                 onChange={(e) => setInvoiceDate(e.target.value)}
-                className="mt-1 w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="mt-1 w-full min-w-0 min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3.5 py-2 flex items-center justify-between">
+            <div className="w-full min-w-0 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center justify-between">
               <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
                 المجموع الكلي (TTC)
               </span>
@@ -1316,9 +1265,9 @@ export const SmartInvoiceImportView: React.FC = () => {
             </div>
           </div>
 
-          {/* Editable Lines Table */}
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          {/* Editable Lines Table - 100% width, zero side border/overflow on mobile */}
+          <div className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-none lg:rounded-2xl border-x-0 border-y lg:border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="w-full px-3 py-3 lg:px-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-black text-slate-900 dark:text-white">
                   معاينة المنتوجات ({lines.length})
@@ -1654,59 +1603,17 @@ export const SmartInvoiceImportView: React.FC = () => {
             )}
           </div>
 
-          {saveError && (
-            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-4 py-3 text-xs font-bold text-rose-800 dark:text-rose-200 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
-              <span>{saveError}</span>
-            </div>
-          )}
-
-          {/* Bottom Save Bar */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setHasPreview(false)}
-              className="min-h-[46px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-black transition-colors"
-            >
-              رجوع للمصدر
-            </button>
-            <button
-              type="button"
-              disabled={
-                isSaving ||
-                invalidCount > 0 ||
-                pendingFuzzyCount > 0 ||
-                supplierMatchesDelivery ||
-                lines.length === 0
-              }
-              onClick={handleSaveAll}
-              className="flex-1 min-h-[48px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white text-sm font-black flex items-center justify-center gap-2 transition-colors"
-            >
-              {isSaving ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>جاري الحفظ وإنشاء المورد والمنتوجات...</span>
-                </>
-              ) : (
-                <>
-                  <Save className="w-4 h-4" />
-                  <span>
-                    تأكيد وحفظ الفاتورة ({totalAmount.toFixed(2)} {currencySymbol})
-                  </span>
-                </>
-              )}
-            </button>
-          </div>
+          {/* Bottom inline save bar removed — now pinned permanently at bottom of screen */}
         </div>
       )}
 
       {/* Normalized Imported Invoices Archive (Supplier -> Customer -> Invoice -> InvoiceLine) */}
       {historyData.invoices.length > 0 && (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+        <div className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-none lg:rounded-2xl border-x-0 border-y lg:border border-slate-200 dark:border-slate-800 overflow-hidden">
           <button
             type="button"
             onClick={() => setShowHistory((prev) => !prev)}
-            className="w-full px-4 py-3 flex items-center justify-between text-start hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+            className="w-full px-3 py-3 lg:px-4 flex items-center justify-between text-start hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
           >
             <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
               سجل الفواتير المستوردة ({historyData.invoices.length})
@@ -1746,6 +1653,124 @@ export const SmartInvoiceImportView: React.FC = () => {
           )}
         </div>
       )}
+        </div>
+      </div>
+
+      {/* Pinned Bottom Action Bar — always visible on 390px phone, tablet, and desktop (zero scroll needed) */}
+      <div className="shrink-0 w-full bg-white dark:bg-slate-900 border-t-2 border-slate-200 dark:border-slate-800 px-3 py-2.5 lg:px-5 lg:py-3 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] z-20">
+        <div className="w-full max-w-full lg:max-w-5xl lg:mx-auto space-y-2">
+          {!hasPreview ? (
+            <>
+              {isAnalyzing && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="w-full rounded-xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-800/70 px-3 py-2 text-xs font-black text-emerald-900 dark:text-emerald-200 flex items-center gap-2"
+                >
+                  <Loader2 className="w-4 h-4 animate-spin text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="truncate">
+                    {analysisStage || 'جاري التحليل...'} — المرجو الانتظار
+                  </span>
+                </div>
+              )}
+
+              {analysisError && (
+                <div
+                  role="alert"
+                  className="w-full max-h-[110px] overflow-y-auto rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 px-3 py-2 space-y-1.5 text-xs text-rose-900 dark:text-rose-100"
+                >
+                  <div className="flex items-start gap-1.5 font-black">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
+                    <span className="break-words whitespace-pre-wrap">{analysisError}</span>
+                  </div>
+                  {canOfferOfflineTextFallback && (
+                    <button
+                      type="button"
+                      onClick={handleOfflineTextFallback}
+                      className="w-full min-h-[34px] rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 text-xs font-black"
+                    >
+                      تحليل النص محلياً بدون إنترنت
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={isAnalyzing}
+                onClick={handleAnalyzeWithGemini}
+                className={`w-full min-h-[54px] px-4 py-3 rounded-xl text-white text-base font-black flex items-center justify-center gap-2 transition-colors shadow-sm ${
+                  isAnalyzing
+                    ? 'bg-emerald-700 cursor-wait'
+                    : (sourceTab === 'file' ? Boolean(selectedFile) : Boolean(rawText.trim()))
+                    ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800'
+                    : 'bg-emerald-600/85 hover:bg-emerald-600'
+                }`}
+              >
+                {isAnalyzing ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                    <span>{analysisStage || 'جاري التحليل...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <FileSpreadsheet className="w-5 h-5 shrink-0" />
+                    <span>تحليل الفاتورة الآن</span>
+                  </>
+                )}
+              </button>
+            </>
+          ) : (
+            <>
+              {saveError && (
+                <div
+                  role="alert"
+                  className="w-full max-h-[88px] overflow-y-auto rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 px-3 py-2 text-xs font-bold text-rose-800 dark:text-rose-200 flex items-start gap-1.5"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
+                  <span className="break-words">{saveError}</span>
+                </div>
+              )}
+
+              <div className="w-full flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setHasPreview(false)}
+                  className="shrink-0 min-h-[52px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-black transition-colors"
+                >
+                  رجوع
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    isSaving ||
+                    invalidCount > 0 ||
+                    pendingFuzzyCount > 0 ||
+                    supplierMatchesDelivery ||
+                    lines.length === 0
+                  }
+                  onClick={handleSaveAll}
+                  className="flex-1 min-w-0 min-h-[52px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white text-sm font-black flex items-center justify-center gap-2 transition-colors"
+                >
+                  {isSaving ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span className="truncate">جاري الحفظ...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-4 h-4 shrink-0" />
+                      <span className="truncate">
+                        حفظ الفاتورة ({totalAmount.toFixed(2)} {currencySymbol})
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
 
       {/* In-App JSON Alert Dialog (safe replacement for blocked iframe window.alert) */}
       {jsonAlertOpen && jsonAlertText && (
