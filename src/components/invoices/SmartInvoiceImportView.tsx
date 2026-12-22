@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -8,7 +8,9 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
+  CloudUpload,
   Code2,
+  Contrast,
   Copy,
   FileSpreadsheet,
   FileText,
@@ -17,8 +19,10 @@ import {
   PackagePlus,
   Plus,
   RotateCcw,
+  RotateCw,
   Save,
   ScanBarcode,
+  SlidersHorizontal,
   Trash2,
   Truck,
   Upload,
@@ -49,7 +53,17 @@ import {
   validateSmartInvoiceLine
 } from '../../utils/invoiceDataModel';
 import { parsePastedInvoiceText } from '../../utils/invoiceImportParser';
-import { compressInvoiceOcrImage, SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
+import { SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
+import {
+  enhanceInvoiceImage,
+  type EnhancedInvoiceImageResult,
+  type InvoiceEnhanceMode
+} from '../../utils/invoiceImageEnhance';
+import {
+  callScanInvoiceEdgeFunction,
+  saveScannedInvoiceToSupabase,
+  uploadInvoiceImageToCloudinary
+} from '../../utils/scanInvoiceService';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { playSound } from '../../utils/audio';
 
@@ -82,18 +96,13 @@ interface SaveSummaryState {
   createdProductsCount: number;
   linesCount: number;
   total: number;
+  cloudinaryUrl?: string;
+  supabaseSaved: boolean;
+  supabaseError?: string;
 }
 
 const makeRowId = (idx: number) =>
   `sline-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
-
-const fileToBase64 = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('تعذر قراءة الملف المختار.'));
-    reader.readAsDataURL(file);
-  });
 
 export const SmartInvoiceImportView: React.FC = () => {
   const {
@@ -119,11 +128,16 @@ export const SmartInvoiceImportView: React.FC = () => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [filePreviewUrl, setFilePreviewUrl] = useState<string>('');
   const [previewImgFailed, setPreviewImgFailed] = useState(false);
+  const [enhanceMode, setEnhanceMode] = useState<InvoiceEnhanceMode>('enhanced');
+  const [rotationDeg, setRotationDeg] = useState<number>(0);
+  const [autoDeskew, setAutoDeskew] = useState<boolean>(true);
+  const [isEnhancing, setIsEnhancing] = useState(false);
+  const [enhancedResult, setEnhancedResult] = useState<EnhancedInvoiceImageResult | null>(null);
+  const [uploadedCloudinaryUrl, setUploadedCloudinaryUrl] = useState<string>('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisStage, setAnalysisStage] = useState('');
   const [analysisError, setAnalysisError] = useState('');
   const [analysisHint, setAnalysisHint] = useState('');
-  const [canOfferOfflineTextFallback, setCanOfferOfflineTextFallback] = useState(false);
 
   // Separated editable preview state
   const [hasPreview, setHasPreview] = useState(false);
@@ -276,6 +290,46 @@ export const SmartInvoiceImportView: React.FC = () => {
     return Boolean(s && d && s === d);
   }, [supplierName, deliveryPerson]);
 
+  // Re-run client-side contrast / B&W / deskew / rotation enhancement whenever image or settings change
+  useEffect(() => {
+    if (!selectedFile) {
+      setEnhancedResult(null);
+      return;
+    }
+    const isPdf =
+      selectedFile.type === 'application/pdf' || /\.pdf$/i.test(selectedFile.name || '');
+    if (isPdf) {
+      setEnhancedResult(null);
+      return;
+    }
+
+    let cancelled = false;
+    setIsEnhancing(true);
+    enhanceInvoiceImage(selectedFile, {
+      mode: enhanceMode,
+      rotationDeg,
+      autoDeskew
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setEnhancedResult(res);
+          setPreviewImgFailed(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setEnhancedResult(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsEnhancing(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedFile, enhanceMode, rotationDeg, autoDeskew]);
+
   const resetAll = () => {
     setHasPreview(false);
     setSupplierName('');
@@ -291,10 +345,14 @@ export const SmartInvoiceImportView: React.FC = () => {
       setFilePreviewUrl('');
     }
     setPreviewImgFailed(false);
+    setEnhanceMode('enhanced');
+    setRotationDeg(0);
+    setAutoDeskew(true);
+    setEnhancedResult(null);
+    setUploadedCloudinaryUrl('');
     setAnalysisStage('');
     setAnalysisError('');
     setAnalysisHint('');
-    setCanOfferOfflineTextFallback(false);
     setSaveError('');
     setSaveSummary(null);
     setJsonAlertText('');
@@ -337,10 +395,12 @@ export const SmartInvoiceImportView: React.FC = () => {
     setAnalysisError('');
     setAnalysisStage('');
     setAnalysisHint('');
-    setCanOfferOfflineTextFallback(false);
     setSaveError('');
     setSaveSummary(null);
     setSelectedFile(file);
+    setEnhancedResult(null);
+    setUploadedCloudinaryUrl('');
+    setRotationDeg(0);
     setPreviewImgFailed(false);
 
     if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
@@ -379,180 +439,147 @@ export const SmartInvoiceImportView: React.FC = () => {
     }
   };
 
-  const handleAnalyzeWithGemini = async () => {
+  const handleAnalyzeInvoice = async () => {
     setAnalysisError('');
     setAnalysisHint('');
-    setCanOfferOfflineTextFallback(false);
     setSaveError('');
     setSaveSummary(null);
 
     const isTextMode = sourceTab === 'text';
-    if (isTextMode && !rawText.trim()) {
-      setAnalysisError('الصق نص الفاتورة أو رسالة واتساب أولاً ثم اضغط «تحليل الفاتورة الآن».');
+    if (isTextMode) {
+      if (!rawText.trim()) {
+        setAnalysisError('الصق نص الفاتورة أو رسالة واتساب أولاً ثم اضغط «تحليل الفاتورة الآن».');
+        return;
+      }
+      // Text/WhatsApp mode runs locally without calling /api/* or Gemini from the browser
+      const parsed = parsePastedInvoiceText(rawText, {
+        knownCustomerNames,
+        knownSupplierNames,
+        catalogProductNames
+      });
+      const converted: GeminiSmartInvoiceResult = sanitizeGeminiSmartInvoiceResult(
+        {
+          supplierName: parsed.partyName || '',
+          customerName: '',
+          deliveryPerson: '',
+          invoiceNumber: parsed.invoiceNumber || '',
+          date: parsed.invoiceDate || getLocalTodayYMD(),
+          items: parsed.items.map((it) => ({
+            barcode: '',
+            productName: it.name,
+            qty: it.quantity,
+            unit: normalizeSmartUnit(it.unitLabel),
+            priceWithVAT: it.unitPrice
+          }))
+        },
+        {
+          knownCustomerNames,
+          knownSupplierNames,
+          catalogProductNames
+        }
+      );
+      const compactJson = converted.items.map((it) => ({
+        name: it.productName,
+        barcode: it.barcode,
+        qty: it.qty,
+        price: it.priceWithVAT
+      }));
+      setJsonAlertText(JSON.stringify(compactJson, null, 2));
+      setJsonCopied(false);
+      applyParsedResult(
+        converted,
+        'تم تحليل نص واتساب محلياً — راجع المورد والباركود والأسطر قبل الحفظ.'
+      );
+      if (settings.enableSoundEffects) playSound('success');
       return;
     }
-    if (!isTextMode && !selectedFile) {
-      setAnalysisError('اختر صورة الفاتورة أو ملف PDF أولاً ثم اضغط «تحليل الفاتورة الآن».');
+
+    if (!selectedFile) {
+      setAnalysisError('اختر صورة الفاتورة أو التقطها بالكاميرا أولاً ثم اضغط «تحليل الفاتورة الآن».');
       return;
     }
 
     setIsAnalyzing(true);
-    setAnalysisStage(isTextMode ? 'جاري التحليل...' : 'جاري تجهيز الصورة...');
-
-    const controller = new AbortController();
-    const requestTimeout = window.setTimeout(() => controller.abort(), 65_000);
-
     try {
-      const payload: {
-        rawText?: string;
-        fileBase64?: string;
-        mimeType?: string;
-        knownCustomerNames: string[];
-        knownSupplierNames: string[];
-      } = {
-        knownCustomerNames: knownCustomerNames.slice(0, 60),
-        knownSupplierNames: knownSupplierNames.slice(0, 60)
-      };
+      const isPdf =
+        selectedFile.type === 'application/pdf' || /\.pdf$/i.test(selectedFile.name || '');
 
-      if (isTextMode) {
-        payload.rawText = rawText.trim();
-      } else if (selectedFile) {
-        const isPdf =
-          selectedFile.type === 'application/pdf' || /\.pdf$/i.test(selectedFile.name || '');
-        if (isPdf) {
-          payload.fileBase64 = await fileToBase64(selectedFile);
-          payload.mimeType = 'application/pdf';
-        } else {
-          // Time-box client compression so mobile HEIC/large photos never stall silently
+      let uploadBlob: Blob = selectedFile;
+      let skewNote = '';
+
+      if (!isPdf) {
+        setAnalysisStage('جاري تحسين الصورة (تباين / أبيض وأسود / تصحيح الميلان)...');
+        let readyEnhanced = enhancedResult;
+        if (!readyEnhanced) {
           try {
-            const compressed = await Promise.race([
-              compressInvoiceOcrImage(selectedFile),
+            readyEnhanced = await Promise.race([
+              enhanceInvoiceImage(selectedFile, {
+                mode: enhanceMode,
+                rotationDeg,
+                autoDeskew
+              }),
               new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error('image-compression-timeout')), 12_000)
+                setTimeout(() => reject(new Error('enhance-timeout')), 14_000)
               )
             ]);
-            payload.fileBase64 = compressed.dataUrl;
-            const mimeMatch = compressed.dataUrl.match(/^data:([^;]+);/);
-            payload.mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+            setEnhancedResult(readyEnhanced);
           } catch {
-            payload.fileBase64 = await fileToBase64(selectedFile);
-            const fallbackMime = selectedFile.type?.startsWith('image/')
-              ? selectedFile.type
-              : 'image/jpeg';
-            payload.mimeType = fallbackMime;
+            readyEnhanced = null;
+          }
+        }
+        if (readyEnhanced) {
+          uploadBlob = readyEnhanced.blob;
+          if (readyEnhanced.detectedSkewDeg !== 0) {
+            skewNote = ` (تم تصحيح الميلان ${readyEnhanced.detectedSkewDeg}°)`;
           }
         }
       }
 
-      setAnalysisStage('جاري التحليل...');
+      // Step 2: Upload enhanced image directly to Cloudinary (no /api/* call)
+      setAnalysisStage('جاري رفع الصورة إلى Cloudinary...');
+      const cloudRes = await uploadInvoiceImageToCloudinary(uploadBlob, selectedFile.name);
+      setUploadedCloudinaryUrl(cloudRes.secureUrl);
 
-      const response = await fetch('/api/ai/parse-invoice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
+      // Step 3: Call Supabase Edge Function `scan-invoice` (reads GEMINI_API_KEY from Supabase Secrets)
+      setAnalysisStage('جاري قراءة الفاتورة عبر scan-invoice...');
+      const edgeRes = await callScanInvoiceEdgeFunction(cloudRes.secureUrl);
 
-      const rawResponseText = await response.text();
-      let data: Record<string, unknown> = {};
-      let parsedSuccessfully = false;
-      if (rawResponseText.trim()) {
-        try {
-          const parsedBody = JSON.parse(rawResponseText);
-          if (parsedBody && typeof parsedBody === 'object') {
-            data = parsedBody as Record<string, unknown>;
-            parsedSuccessfully = true;
-          }
-        } catch {
-          parsedSuccessfully = false;
-        }
-      }
-
-      if (!response.ok) {
-        const serverMsg =
-          (typeof data?.error === 'string' && data.error.trim()) ||
-          (typeof data?.message === 'string' && data.message.trim()) ||
-          rawResponseText.trim().slice(0, 600) ||
-          `HTTP ${response.status} ${response.statusText || ''}`.trim();
-        const fullError = `فشل التحليل (HTTP ${response.status}): ${serverMsg}`;
-        setAnalysisError(fullError);
-        if (isTextMode) setCanOfferOfflineTextFallback(true);
-        return;
-      }
-
-      if (!parsedSuccessfully) {
-        setAnalysisError(
-          `استجابة غير صالحة من الخادم (ليست JSON): ${rawResponseText.trim().slice(0, 500) || 'استجابة فارغة'}`
-        );
-        if (isTextMode) setCanOfferOfflineTextFallback(true);
-        return;
-      }
-
-      const sanitized = sanitizeGeminiSmartInvoiceResult(data, {
-        knownCustomerNames,
-        knownSupplierNames,
-        catalogProductNames
-      });
-
-      const formattedJson = JSON.stringify(sanitized, null, 2);
+      const formattedJson = JSON.stringify(edgeRes.items, null, 2);
       setJsonAlertText(formattedJson);
       setJsonCopied(false);
       setJsonAlertOpen(true);
 
-      applyParsedResult(
-        sanitized,
-        sanitized.items.length > 0
-          ? `تم تحليل الفاتورة وفصل المورد والزبون وعميل التوصيل عن ${sanitized.items.length} منتوج عبر Gemini Vision.`
-          : 'اكتمل التحليل لكن لم تُستخرج أسطر سلع واضحة — راجع JSON أو أضف الأسطر يدوياً في جدول المعاينة.'
+      setSupplierName((prev) => prev || '');
+      setInvoiceDate((prev) => prev || getLocalTodayYMD());
+      setLines(
+        edgeRes.items.map((it, idx) => ({
+          id: makeRowId(idx),
+          barcode: it.barcode || '',
+          productName: it.name || '',
+          qty: it.qty > 0 ? it.qty : 1,
+          unit: 'حبات',
+          price: Number.isFinite(it.price) && it.price >= 0 ? it.price : 0
+        }))
       );
+      setAnalysisHint(
+        edgeRes.items.length > 0
+          ? `تمت قراءة ${edgeRes.items.length} منتوج عبر Cloudinary + scan-invoice${skewNote}.`
+          : `اكتملت القراءة عبر scan-invoice${skewNote} لكن لم تظهر أسطر سلع — أضفها أو جرّب نمط «أبيض وأسود».`
+      );
+      setHasPreview(true);
+      setSaveSummary(null);
+      setSaveError('');
       if (settings.enableSoundEffects) playSound('success');
     } catch (err) {
-      const isTimeout = err instanceof Error && err.name === 'AbortError';
-      const detail = isTimeout
-        ? 'انتهت مهلة انتظار Gemini (أكثر من 65 ثانية). جرّب صورة أوضح أو أعد المحاولة.'
-        : err instanceof Error && err.message
-        ? `${err.name}: ${err.message}`
-        : String(err || 'خطأ غير معروف أثناء الاتصال بـ Gemini API.');
-      setAnalysisError(`فشل الاتصال أو التحليل: ${detail}`);
-      if (isTextMode) setCanOfferOfflineTextFallback(true);
+      const detail =
+        err instanceof Error && err.message
+          ? err.message
+          : String(err || 'خطأ غير معروف أثناء رفع أو تحليل الفاتورة.');
+      setAnalysisError(detail);
     } finally {
-      window.clearTimeout(requestTimeout);
       setIsAnalyzing(false);
       setAnalysisStage('');
     }
-  };
-
-  const handleOfflineTextFallback = () => {
-    const parsed = parsePastedInvoiceText(rawText, {
-      knownCustomerNames,
-      knownSupplierNames,
-      catalogProductNames
-    });
-    const converted: GeminiSmartInvoiceResult = sanitizeGeminiSmartInvoiceResult(
-      {
-        supplierName: parsed.partyName || '',
-        customerName: '',
-        deliveryPerson: '',
-        invoiceNumber: parsed.invoiceNumber || '',
-        date: parsed.invoiceDate || getLocalTodayYMD(),
-        items: parsed.items.map((it) => ({
-          barcode: '',
-          productName: it.name,
-          qty: it.quantity,
-          unit: normalizeSmartUnit(it.unitLabel),
-          priceWithVAT: it.unitPrice
-        }))
-      },
-      {
-        knownCustomerNames,
-        knownSupplierNames,
-        catalogProductNames
-      }
-    );
-    applyParsedResult(
-      converted,
-      'تم التحليل محلياً بدون إنترنت — راجع اسم المورد والزبون والأسطر قبل الحفظ.'
-    );
   };
 
   const updateLine = (id: string, patch: Partial<EditableSmartLine>) => {
@@ -580,19 +607,15 @@ export const SmartInvoiceImportView: React.FC = () => {
     setSaveError('');
   };
 
-  const handleSaveAll = () => {
+  const handleSaveAll = async () => {
     setSaveError('');
 
-    const cleanSupplierName = supplierName.trim();
+    const cleanSupplierName = supplierName.trim() || 'مورد فاتورة مصوّرة';
     const cleanCustomerName = customerName.trim();
     const cleanDelivery = deliveryPerson.trim();
     const cleanInvoiceNo = invoiceNumber.trim() || `INV-${Date.now().toString().slice(-6)}`;
     const cleanDate = invoiceDate || getLocalTodayYMD();
 
-    if (!cleanSupplierName) {
-      setSaveError('أدخل اسم المورد (الشركة الموجودة في أعلى الفاتورة) قبل الحفظ.');
-      return;
-    }
     if (supplierMatchesDelivery) {
       setSaveError('اسم المورد لا يمكن أن يكون نفسه اسم عميل التوصيل.');
       return;
@@ -684,22 +707,23 @@ export const SmartInvoiceImportView: React.FC = () => {
 
         if (targetExisting) {
           const prevStock = Math.max(0, Number(targetExisting.stock) || 0);
-          const prevCost = Math.max(0, Number(targetExisting.costPrice) || priceWithVat);
           const nextStock = Number((prevStock + qty).toFixed(3));
-          const weightedCost =
-            nextStock > 0
-              ? Number(((prevStock * prevCost + qty * priceWithVat) / nextStock).toFixed(2))
-              : priceWithVat;
+          const isBarcodeExact = stepResolution.mode === 'barcode_exact';
 
-          // Rule 1: Update ONLY quantity & cost price (and fill missing barcode if empty).
-          // Keep original saved name UNLESS user explicitly confirmed renaming!
+          // Strict rule: if barcode already exists, increment quantity ONLY.
+          // Keep original saved name & prices untouched unless user explicitly confirms renaming.
           const shouldRename = Boolean(line.confirmRenameExisting && cleanName.length >= 2);
-          const nextPatch: Partial<Product> = {
-            stock: nextStock,
-            costPrice: priceWithVat > 0 ? weightedCost : targetExisting.costPrice,
-            ...(!targetExisting.barcode && cleanBarcode ? { barcode: cleanBarcode } : {}),
-            ...(shouldRename ? { name: cleanName, nameEn: cleanName } : {})
-          };
+          const nextPatch: Partial<Product> = isBarcodeExact
+            ? {
+                stock: nextStock,
+                ...(shouldRename ? { name: cleanName, nameEn: cleanName } : {})
+              }
+            : {
+                stock: nextStock,
+                costPrice: priceWithVat > 0 ? priceWithVat : targetExisting.costPrice,
+                ...(!targetExisting.barcode && cleanBarcode ? { barcode: cleanBarcode } : {}),
+                ...(shouldRename ? { name: cleanName, nameEn: cleanName } : {})
+              };
 
           updateProduct(targetExisting.id, nextPatch);
 
@@ -786,6 +810,23 @@ export const SmartInvoiceImportView: React.FC = () => {
         notes: cleanDelivery ? `عميل التوصيل: ${cleanDelivery}` : undefined
       });
 
+      // 6. Save scanned invoice & lines into Supabase tables (`scanned_invoices`, `scanned_invoice_items`)
+      const supabaseSaveRes = await saveScannedInvoiceToSupabase({
+        imageUrl: uploadedCloudinaryUrl,
+        supplierName: resolvedSupplier.name,
+        customerName: resolvedCustomer?.name || '',
+        deliveryPerson: cleanDelivery || '',
+        invoiceNumber: cleanInvoiceNo,
+        invoiceDate: cleanDate,
+        totalAmount: invoice.total,
+        items: normalizedLines.map((l) => ({
+          name: l.productName,
+          barcode: l.barcode || '',
+          qty: l.qty,
+          price: l.price
+        }))
+      });
+
       setHistoryData(loadNormalizedInvoicesFromStorage());
       setSaveSummary({
         invoiceId: invoice.id,
@@ -798,7 +839,10 @@ export const SmartInvoiceImportView: React.FC = () => {
         updatedProductsCount,
         createdProductsCount,
         linesCount: normalizedLines.length,
-        total: invoice.total
+        total: invoice.total,
+        cloudinaryUrl: uploadedCloudinaryUrl || undefined,
+        supabaseSaved: supabaseSaveRes.ok,
+        supabaseError: supabaseSaveRes.ok ? undefined : supabaseSaveRes.error
       });
       setHasPreview(false);
       if (settings.enableSoundEffects) playSound('success');
@@ -842,7 +886,7 @@ export const SmartInvoiceImportView: React.FC = () => {
                   استيراد فاتورة ذكي
                 </h1>
                 <p className="text-[11px] lg:text-xs text-slate-500 dark:text-slate-400 truncate">
-                  صورة، PDF، أو نص واتساب عبر Gemini Vision
+                  تحسين الصورة ← Cloudinary ← scan-invoice (Supabase)
                 </p>
               </div>
             </div>
@@ -907,6 +951,18 @@ export const SmartInvoiceImportView: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {saveSummary.supabaseSaved ? (
+            <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+              <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+              <span>تم حفظ الفاتورة والمنتوجات في جدول Supabase بنجاح.</span>
+            </div>
+          ) : saveSummary.supabaseError ? (
+            <div className="text-[11px] font-bold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg px-2.5 py-2 flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <span className="break-words">{saveSummary.supabaseError}</span>
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -920,7 +976,6 @@ export const SmartInvoiceImportView: React.FC = () => {
               onClick={() => {
                 setSourceTab('file');
                 setAnalysisError('');
-                setCanOfferOfflineTextFallback(false);
               }}
               className={`w-full min-w-0 min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 transition-colors ${
                 sourceTab === 'file'
@@ -936,7 +991,6 @@ export const SmartInvoiceImportView: React.FC = () => {
               onClick={() => {
                 setSourceTab('text');
                 setAnalysisError('');
-                setCanOfferOfflineTextFallback(false);
               }}
               className={`w-full min-w-0 min-h-[42px] px-2 rounded-lg text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 transition-colors ${
                 sourceTab === 'text'
@@ -988,6 +1042,9 @@ export const SmartInvoiceImportView: React.FC = () => {
                         disabled={isAnalyzing}
                         onClick={() => {
                           setSelectedFile(null);
+                          setEnhancedResult(null);
+                          setUploadedCloudinaryUrl('');
+                          setRotationDeg(0);
                           setPreviewImgFailed(false);
                           setAnalysisError('');
                           setAnalysisStage('');
@@ -1003,14 +1060,25 @@ export const SmartInvoiceImportView: React.FC = () => {
                       </button>
                     </div>
 
-                    {filePreviewUrl && !previewImgFailed ? (
-                      <div className="w-full h-[200px] max-h-[200px] bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-2 overflow-hidden">
+                    {(enhancedResult?.dataUrl || filePreviewUrl) && !previewImgFailed ? (
+                      <div className="relative w-full h-[200px] max-h-[200px] bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-2 overflow-hidden">
                         <img
-                          src={filePreviewUrl}
+                          src={enhancedResult?.dataUrl || filePreviewUrl}
                           alt="معاينة الفاتورة المرفوعة"
                           onError={() => setPreviewImgFailed(true)}
                           className="h-full max-h-[184px] max-w-full w-auto rounded-lg object-contain border border-slate-200 dark:border-slate-800"
                         />
+                        {isEnhancing && (
+                          <div className="absolute inset-0 bg-slate-950/35 flex items-center justify-center text-white text-xs font-black gap-1.5">
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>جاري تحسين الصورة...</span>
+                          </div>
+                        )}
+                        {!isEnhancing && enhancedResult && enhancedResult.detectedSkewDeg !== 0 && (
+                          <span className="absolute bottom-2 start-2 px-2 py-0.5 rounded-md bg-emerald-700/90 text-white text-[10px] font-black">
+                            تصحيح ميلان {enhancedResult.detectedSkewDeg}°
+                          </span>
+                        )}
                       </div>
                     ) : (
                       <div className="w-full h-[120px] flex items-center justify-center gap-2.5 px-3 text-slate-600 dark:text-slate-300">
@@ -1018,6 +1086,71 @@ export const SmartInvoiceImportView: React.FC = () => {
                         <span className="text-xs font-bold truncate">
                           الملف جاهز للتحليل ({selectedFile.name})
                         </span>
+                      </div>
+                    )}
+
+                    {/* Pre-OCR Image Enhancement Controls (Contrast / B&W / Rotate / Auto-Deskew) */}
+                    {!(selectedFile.type === 'application/pdf' || /\.pdf$/i.test(selectedFile.name || '')) && (
+                      <div className="w-full px-2.5 py-2 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isAnalyzing}
+                          onClick={() => setEnhanceMode('enhanced')}
+                          className={`min-h-[34px] px-2 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 border transition-colors ${
+                            enhanceMode === 'enhanced'
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">تباين عالي</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isAnalyzing}
+                          onClick={() => setEnhanceMode('bw')}
+                          className={`min-h-[34px] px-2 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 border transition-colors ${
+                            enhanceMode === 'bw'
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          <Contrast className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">أبيض وأسود</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isAnalyzing}
+                          onClick={() => setEnhanceMode('color')}
+                          className={`min-h-[34px] px-2 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 border transition-colors ${
+                            enhanceMode === 'color'
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          <span className="truncate">أصلي</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isAnalyzing}
+                          onClick={() => setRotationDeg((prev) => (prev + 90) % 360)}
+                          className="min-h-[34px] px-2 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 border bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                        >
+                          <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">تدوير {rotationDeg ? `${rotationDeg}°` : '90°'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isAnalyzing}
+                          onClick={() => setAutoDeskew((prev) => !prev)}
+                          className={`col-span-2 sm:col-span-1 min-h-[34px] px-2 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 border transition-colors ${
+                            autoDeskew
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <span className="truncate">تصحيح الميلان</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -1142,7 +1275,7 @@ export const SmartInvoiceImportView: React.FC = () => {
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5 min-w-0 truncate">
                   <Building2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span className="truncate">المورد *</span>
+                  <span className="truncate">المورد (اختياري)</span>
                 </label>
                 {supplierName.trim() && (
                   <span
@@ -1677,28 +1810,19 @@ export const SmartInvoiceImportView: React.FC = () => {
               {analysisError && (
                 <div
                   role="alert"
-                  className="w-full max-h-[110px] overflow-y-auto rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 px-3 py-2 space-y-1.5 text-xs text-rose-900 dark:text-rose-100"
+                  className="w-full max-h-[120px] overflow-y-auto rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 px-3 py-2 space-y-1.5 text-xs text-rose-900 dark:text-rose-100"
                 >
                   <div className="flex items-start gap-1.5 font-black">
                     <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
                     <span className="break-words whitespace-pre-wrap">{analysisError}</span>
                   </div>
-                  {canOfferOfflineTextFallback && (
-                    <button
-                      type="button"
-                      onClick={handleOfflineTextFallback}
-                      className="w-full min-h-[34px] rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 text-xs font-black"
-                    >
-                      تحليل النص محلياً بدون إنترنت
-                    </button>
-                  )}
                 </div>
               )}
 
               <button
                 type="button"
                 disabled={isAnalyzing}
-                onClick={handleAnalyzeWithGemini}
+                onClick={handleAnalyzeInvoice}
                 className={`w-full min-h-[54px] px-4 py-3 rounded-xl text-white text-base font-black flex items-center justify-center gap-2 transition-colors shadow-sm ${
                   isAnalyzing
                     ? 'bg-emerald-700 cursor-wait'
