@@ -95,30 +95,67 @@ function sanitizeBarcode(raw: unknown): string {
 }
 
 function sanitizeItems(raw: unknown): ScannedInvoiceItem[] {
-  const arr = Array.isArray(raw)
-    ? raw
-    : raw && typeof raw === 'object' && Array.isArray((raw as { items?: unknown }).items)
-    ? (raw as { items: unknown[] }).items
-    : [];
+  let arr: unknown[] = [];
+  if (Array.isArray(raw)) {
+    arr = raw;
+  } else if (raw && typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>;
+    for (const key of ['items', 'products', 'lines', 'line_items', 'articles', 'data', 'result']) {
+      if (Array.isArray(rec[key])) {
+        arr = rec[key] as unknown[];
+        break;
+      }
+    }
+  }
 
   const result: ScannedInvoiceItem[] = [];
   for (const entry of arr) {
     if (!entry || typeof entry !== 'object') continue;
     const obj = entry as Record<string, unknown>;
-    const rawName = String(obj.name ?? obj.productName ?? obj.product_name ?? '').trim();
+    const rawName = String(
+      obj.name ??
+        obj.productName ??
+        obj.product_name ??
+        obj.itemName ??
+        obj.item_name ??
+        obj.title ??
+        obj.label ??
+        obj.designation ??
+        obj.description ??
+        obj.nom ??
+        ''
+    ).trim();
     if (!rawName || rawName.length < 2) continue;
     // Skip placeholder lines
     if (/^(?:سلعة\s*جديدة|منتوج\s*جديد|new\s*(?:product|item)|item|product|\-+|\.+)$/i.test(rawName)) {
       continue;
     }
 
-    const barcode = sanitizeBarcode(obj.barcode ?? obj.ean ?? obj.code);
-    const parsedQty = parseLocalizedNumber(obj.qty ?? obj.quantity ?? obj.qte, 1);
-    const qty = parsedQty > 0 ? Number(parsedQty.toFixed(3)) : 1;
-    const parsedPrice = parseLocalizedNumber(
-      obj.price ?? obj.priceWithVAT ?? obj.unitPrice ?? obj.unit_price ?? obj.pu,
-      0
+    const barcode = sanitizeBarcode(
+      obj.barcode ?? obj.ean ?? obj.code_barre ?? obj.codeBarre ?? obj.code ?? obj.gtin ?? obj.upc
     );
+    const parsedQty = parseLocalizedNumber(
+      obj.qty ?? obj.quantity ?? obj.qte ?? obj.quantite ?? obj.count,
+      1
+    );
+    const qty = parsedQty > 0 ? Number(parsedQty.toFixed(3)) : 1;
+    let parsedPrice = parseLocalizedNumber(
+      obj.price ??
+        obj.unit_price ??
+        obj.unitPrice ??
+        obj.priceWithVAT ??
+        obj.price_with_vat ??
+        obj.price_ttc ??
+        obj.prix_unitaire ??
+        obj.prixUnitaire ??
+        obj.prix ??
+        obj.pu,
+      Number.NaN
+    );
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      const lineTotal = parseLocalizedNumber(obj.total ?? obj.line_total ?? obj.montant, Number.NaN);
+      parsedPrice = Number.isFinite(lineTotal) && lineTotal >= 0 && qty > 0 ? lineTotal / qty : 0;
+    }
     const price = parsedPrice >= 0 ? Number(parsedPrice.toFixed(2)) : 0;
 
     result.push({
@@ -355,6 +392,7 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse({
       ok: true,
+      success: true,
       items,
       model: GEMINI_MODEL,
       sourceUrl: validated.url.toString()

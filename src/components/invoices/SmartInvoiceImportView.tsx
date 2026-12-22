@@ -544,13 +544,27 @@ export const SmartInvoiceImportView: React.FC = () => {
       setAnalysisStage('جاري قراءة الفاتورة عبر scan-invoice...');
       const edgeRes = await callScanInvoiceEdgeFunction(cloudRes.secureUrl);
 
-      const formattedJson = JSON.stringify(edgeRes.items, null, 2);
+      const formattedJson =
+        edgeRes.items.length > 0
+          ? JSON.stringify(edgeRes.items, null, 2)
+          : JSON.stringify(edgeRes.rawResponse ?? edgeRes.items, null, 2);
       setJsonAlertText(formattedJson);
       setJsonCopied(false);
       setJsonAlertOpen(true);
 
-      setSupplierName((prev) => prev || '');
-      setInvoiceDate((prev) => prev || getLocalTodayYMD());
+      if (edgeRes.metadata?.supplierName) {
+        setSupplierName((prev) => prev || edgeRes.metadata?.supplierName || '');
+      }
+      if (edgeRes.metadata?.customerName) {
+        setCustomerName((prev) => prev || edgeRes.metadata?.customerName || '');
+      }
+      if (edgeRes.metadata?.deliveryPerson) {
+        setDeliveryPerson((prev) => prev || edgeRes.metadata?.deliveryPerson || '');
+      }
+      if (edgeRes.metadata?.invoiceNumber) {
+        setInvoiceNumber((prev) => prev || edgeRes.metadata?.invoiceNumber || '');
+      }
+      setInvoiceDate((prev) => edgeRes.metadata?.date || prev || getLocalTodayYMD());
       setLines(
         edgeRes.items.map((it, idx) => ({
           id: makeRowId(idx),
@@ -564,7 +578,7 @@ export const SmartInvoiceImportView: React.FC = () => {
       setAnalysisHint(
         edgeRes.items.length > 0
           ? `تمت قراءة ${edgeRes.items.length} منتوج عبر Cloudinary + scan-invoice${skewNote}.`
-          : `اكتملت القراءة عبر scan-invoice${skewNote} لكن لم تظهر أسطر سلع — أضفها أو جرّب نمط «أبيض وأسود».`
+          : `أرجعت الدالة scan-invoice استجابة ناجحة لكن بدون سلع مطابقة — اضغط «عرض JSON» لمراجعة الرد الخام كما وصل من الخادم${skewNote}.`
       );
       setHasPreview(true);
       setSaveSummary(null);

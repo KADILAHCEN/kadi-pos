@@ -20,9 +20,19 @@ export interface ScannedInvoiceItem {
   price: number;
 }
 
+export interface ScannedInvoiceMetadata {
+  supplierName?: string;
+  customerName?: string;
+  deliveryPerson?: string;
+  invoiceNumber?: string;
+  date?: string;
+}
+
 export interface ScanInvoiceEdgeResponse {
   ok: true;
   items: ScannedInvoiceItem[];
+  metadata?: ScannedInvoiceMetadata;
+  rawResponse?: unknown;
   model: string;
   sourceUrl: string;
 }
@@ -189,26 +199,322 @@ export async function uploadInvoiceImageToCloudinary(
   };
 }
 
-function sanitizeScannedItemsList(raw: unknown): ScannedInvoiceItem[] {
-  const arr = Array.isArray(raw)
-    ? raw
-    : raw && typeof raw === 'object' && Array.isArray((raw as { items?: unknown }).items)
-    ? (raw as { items: unknown[] }).items
-    : [];
+const ITEM_ARRAY_KEYS = [
+  'items',
+  'products',
+  'lines',
+  'line_items',
+  'lineItems',
+  'articles',
+  'rows',
+  'entries',
+  'goods',
+  'data',
+  'result',
+  'results'
+];
+
+const NESTED_CONTAINER_KEYS = [
+  'data',
+  'result',
+  'invoice',
+  'parsed',
+  'response',
+  'output',
+  'payload',
+  'extracted',
+  'json',
+  'body',
+  'content'
+];
+
+const STRING_JSON_KEYS = ['raw', 'text', 'content', 'json', 'output', 'data', 'result', 'response'];
+
+function parseLocalizedNumber(raw: unknown, fallback = Number.NaN): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    const normalized = raw
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/[٬'\s\u00a0]/g, '')
+      .replace(/,/g, '.')
+      .replace(/[^\d.\-]/g, '');
+    // Handle multiple dots (e.g. thousand separator 1.250.50 -> 1250.50)
+    const parts = normalized.split('.');
+    const clean =
+      parts.length > 2 ? `${parts.slice(0, -1).join('')}.${parts[parts.length - 1]}` : normalized;
+    const parsed = Number.parseFloat(clean);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function tryParseJsonString(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const withoutFences = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(withoutFences);
+  } catch {
+    const startBracket = withoutFences.indexOf('[');
+    const endBracket = withoutFences.lastIndexOf(']');
+    if (startBracket !== -1 && endBracket > startBracket) {
+      try {
+        return JSON.parse(withoutFences.slice(startBracket, endBracket + 1));
+      } catch {
+        // continue
+      }
+    }
+    const startBrace = withoutFences.indexOf('{');
+    const endBrace = withoutFences.lastIndexOf('}');
+    if (startBrace !== -1 && endBrace > startBrace) {
+      try {
+        return JSON.parse(withoutFences.slice(startBrace, endBrace + 1));
+      } catch {
+        // continue
+      }
+    }
+  }
+  return undefined;
+}
+
+function extractItemsArray(raw: unknown, depth = 0): unknown[] {
+  if (depth > 5 || raw == null) return [];
+
+  if (typeof raw === 'string') {
+    const parsed = tryParseJsonString(raw);
+    return parsed !== undefined ? extractItemsArray(parsed, depth + 1) : [];
+  }
+
+  if (Array.isArray(raw)) {
+    return raw;
+  }
+
+  if (typeof raw !== 'object') return [];
+  const obj = raw as Record<string, unknown>;
+
+  // Direct array properties (items, products, lines, line_items, articles, data, ...)
+  for (const key of ITEM_ARRAY_KEYS) {
+    const val = obj[key];
+    if (Array.isArray(val) && val.length > 0) {
+      return val;
+    }
+  }
+
+  // Raw Gemini API envelope: { candidates: [{ content: { parts: [{ text }] } }] }
+  if (Array.isArray(obj.candidates) && obj.candidates.length > 0) {
+    const firstCand = obj.candidates[0] as {
+      content?: { parts?: Array<{ text?: unknown }> };
+    };
+    const joined = (firstCand?.content?.parts ?? [])
+      .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+      .join('\n')
+      .trim();
+    if (joined) {
+      const parsedFromGemini = extractItemsArray(joined, depth + 1);
+      if (parsedFromGemini.length > 0) return parsedFromGemini;
+    }
+  }
+
+  // Nested object containers (data.items, result.products, invoice.lines, ...)
+  for (const key of NESTED_CONTAINER_KEYS) {
+    const val = obj[key];
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      const nested = extractItemsArray(val, depth + 1);
+      if (nested.length > 0) return nested;
+    }
+  }
+
+  // Stringified JSON nested in raw/text/data/result/content
+  for (const key of STRING_JSON_KEYS) {
+    const val = obj[key];
+    if (typeof val === 'string' && (val.includes('[') || val.includes('{'))) {
+      const nested = extractItemsArray(val, depth + 1);
+      if (nested.length > 0) return nested;
+    }
+  }
+
+  // If object is a single item directly (e.g. { name, qty, price })
+  if (pickItemName(obj)) {
+    return [obj];
+  }
+
+  // Fallback: return first empty array found under known keys
+  for (const key of ITEM_ARRAY_KEYS) {
+    if (Array.isArray(obj[key])) return obj[key] as unknown[];
+  }
+
+  return [];
+}
+
+function pickString(obj: Record<string, unknown>, keys: string[]): string {
+  for (const k of keys) {
+    const val = obj[k];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  }
+  return '';
+}
+
+function pickItemName(obj: Record<string, unknown>): string {
+  const direct = pickString(obj, [
+    'name',
+    'productName',
+    'product_name',
+    'itemName',
+    'item_name',
+    'title',
+    'label',
+    'designation',
+    'description',
+    'article',
+    'nom',
+    'produit',
+    'اسم_السلعة',
+    'السلعة',
+    'المنتوج',
+    'اسم_المنتوج',
+    'اسم'
+  ]);
+  if (direct) return direct;
+
+  for (const nestedKey of ['product', 'item']) {
+    const nested = obj[nestedKey];
+    if (typeof nested === 'string' && nested.trim()) return nested.trim();
+    if (nested && typeof nested === 'object') {
+      const nestedName = pickString(nested as Record<string, unknown>, [
+        'name',
+        'title',
+        'label',
+        'designation'
+      ]);
+      if (nestedName) return nestedName;
+    }
+  }
+  return '';
+}
+
+function pickNumber(obj: Record<string, unknown>, keys: string[]): number {
+  for (const k of keys) {
+    if (obj[k] === undefined || obj[k] === null || obj[k] === '') continue;
+    const parsed = parseLocalizedNumber(obj[k]);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Number.NaN;
+}
+
+function extractInvoiceMetadata(raw: unknown, depth = 0): ScannedInvoiceMetadata {
+  if (depth > 3 || !raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const supplierName = pickString(obj, ['supplierName', 'supplier_name', 'supplier', 'vendor', 'company', 'fournisseur']);
+  const customerName = pickString(obj, ['customerName', 'customer_name', 'customer', 'client']);
+  const deliveryPerson = pickString(obj, ['deliveryPerson', 'delivery_person', 'driver', 'livreur']);
+  const invoiceNumber = pickString(obj, ['invoiceNumber', 'invoice_number', 'number', 'ref', 'numero']);
+  const date = pickString(obj, ['date', 'invoiceDate', 'invoice_date']);
+
+  const meta: ScannedInvoiceMetadata = {
+    ...(supplierName ? { supplierName } : {}),
+    ...(customerName ? { customerName } : {}),
+    ...(deliveryPerson ? { deliveryPerson } : {}),
+    ...(invoiceNumber ? { invoiceNumber } : {}),
+    ...(date ? { date } : {})
+  };
+
+  if (Object.keys(meta).length > 0) return meta;
+  for (const key of ['data', 'result', 'invoice', 'parsed']) {
+    const nested = obj[key];
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      const found = extractInvoiceMetadata(nested, depth + 1);
+      if (Object.keys(found).length > 0) return found;
+    }
+  }
+  return {};
+}
+
+export function sanitizeScannedItemsList(raw: unknown): ScannedInvoiceItem[] {
+  const arr = extractItemsArray(raw);
 
   const result: ScannedInvoiceItem[] = [];
   for (const entry of arr) {
     if (!entry || typeof entry !== 'object') continue;
     const obj = entry as Record<string, unknown>;
-    const name = String(obj.name ?? obj.productName ?? obj.product_name ?? '').trim();
+    const name = pickItemName(obj);
     if (!name) continue;
-    const barcode = String(obj.barcode ?? '')
+
+    const rawBarcode = pickString(obj, [
+      'barcode',
+      'ean',
+      'code_barre',
+      'codeBarre',
+      'barcode_number',
+      'gtin',
+      'upc',
+      'code',
+      'sku',
+      'باركود'
+    ]);
+    const barcode = rawBarcode
       .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
       .replace(/\D/g, '');
-    const qtyNum = Number(obj.qty ?? obj.quantity ?? 1);
-    const qty = Number.isFinite(qtyNum) && qtyNum > 0 ? Number(qtyNum.toFixed(3)) : 1;
-    const priceNum = Number(obj.price ?? obj.priceWithVAT ?? obj.unitPrice ?? 0);
-    const price = Number.isFinite(priceNum) && priceNum >= 0 ? Number(priceNum.toFixed(2)) : 0;
+
+    const rawQty = pickNumber(obj, [
+      'qty',
+      'quantity',
+      'qte',
+      'quantite',
+      'quantité',
+      'count',
+      'units',
+      'الكمية'
+    ]);
+    const qty = Number.isFinite(rawQty) && rawQty > 0 ? Number(rawQty.toFixed(3)) : 1;
+
+    let rawPrice = pickNumber(obj, [
+      'price',
+      'unit_price',
+      'unitPrice',
+      'priceWithVAT',
+      'price_with_vat',
+      'priceTTC',
+      'price_ttc',
+      'pu',
+      'pu_ttc',
+      'p_u',
+      'prix',
+      'prix_unitaire',
+      'prixUnitaire',
+      'cost',
+      'cost_price',
+      'unitCost',
+      'unit_cost',
+      'السعر',
+      'الثمن',
+      'ثمن_الوحدة'
+    ]);
+
+    if (!Number.isFinite(rawPrice) || rawPrice < 0) {
+      const lineTotal = pickNumber(obj, [
+        'total',
+        'line_total',
+        'lineTotal',
+        'subtotal',
+        'sub_total',
+        'amount',
+        'montant',
+        'المجموع'
+      ]);
+      if (Number.isFinite(lineTotal) && lineTotal >= 0 && qty > 0) {
+        rawPrice = lineTotal / qty;
+      }
+    }
+
+    const price = Number.isFinite(rawPrice) && rawPrice >= 0 ? Number(rawPrice.toFixed(2)) : 0;
 
     result.push({ name, barcode, qty, price });
   }
@@ -303,13 +609,24 @@ export async function callScanInvoiceEdgeFunction(
     throw new Error(`فشل scan-invoice (HTTP ${response.status}): ${msg}`);
   }
 
+  if (!Array.isArray(data) && (data.success === false || data.ok === false)) {
+    const msg =
+      (typeof data.error === 'string' && data.error.trim()) ||
+      (typeof data.message === 'string' && data.message.trim()) ||
+      'scan-invoice أرجعت success: false';
+    throw new Error(`فشل scan-invoice: ${msg}`);
+  }
+
   const items = sanitizeScannedItemsList(data);
+  const metadata = extractInvoiceMetadata(data);
   const model =
     !Array.isArray(data) && typeof data.model === 'string' ? data.model : 'gemini-helium';
 
   return {
     ok: true,
     items,
+    metadata,
+    rawResponse: data,
     model,
     sourceUrl: cleanImageUrl
   };

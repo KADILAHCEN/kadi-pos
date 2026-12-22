@@ -143,4 +143,116 @@ describe('scanInvoiceService (Cloudinary -> Supabase Edge Function scan-invoice 
       'https://bievmhnziumddtwmmgyz.supabase.co/rest/v1/scanned_invoice_items'
     );
   });
+
+  it('unwraps { success: true, data: [...] } with quantity / unit_price / ean / product_name aliases', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: true,
+          supplier_name: 'شركة الأطلس',
+          data: [
+            {
+              product_name: 'سكر سنيدة 2 كلغ',
+              ean: '6111000011223',
+              quantity: '٣',
+              unit_price: '12,50 DH'
+            },
+            {
+              title: 'أتاي السلطان',
+              code_barre: '6111999988776',
+              qte: 2,
+              total: 36
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    const res = await callScanInvoiceEdgeFunction(
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/invoices/test.jpg'
+    );
+
+    expect(res.items).toEqual([
+      { name: 'سكر سنيدة 2 كلغ', barcode: '6111000011223', qty: 3, price: 12.5 },
+      { name: 'أتاي السلطان', barcode: '6111999988776', qty: 2, price: 18 }
+    ]);
+    expect(res.metadata?.supplierName).toBe('شركة الأطلس');
+  });
+
+  it('unwraps nested { success: true, invoice: { lines: [...] } } and markdown-fenced JSON strings', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            invoice: {
+              lines: [
+                { designation: 'دقيق ممتاز 5 كلغ', codeBarre: '6111444455556', quantite: 4, prix_unitaire: 24 }
+              ]
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: '```json\n[{"name":"حليب","barcode":"6111222233334","quantity":"2","unit_price":"9,50"}]\n```'
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    const res1 = await callScanInvoiceEdgeFunction(
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/invoices/test.jpg'
+    );
+    expect(res1.items).toEqual([
+      { name: 'دقيق ممتاز 5 كلغ', barcode: '6111444455556', qty: 4, price: 24 }
+    ]);
+
+    const res2 = await callScanInvoiceEdgeFunction(
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/invoices/test.jpg'
+    );
+    expect(res2.items).toEqual([
+      { name: 'حليب', barcode: '6111222233334', qty: 2, price: 9.5 }
+    ]);
+  });
+
+  it('throws on HTTP 200 with success: false and preserves rawResponse when items are empty', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: false, error: 'Image unreadable' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, unexpected_key: [{ foo: 'bar' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      );
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    await expect(
+      callScanInvoiceEdgeFunction(
+        'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/invoices/test.jpg'
+      )
+    ).rejects.toThrow(/Image unreadable/);
+
+    const emptyRes = await callScanInvoiceEdgeFunction(
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/invoices/test.jpg'
+    );
+    expect(emptyRes.items).toEqual([]);
+    expect(emptyRes.rawResponse).toEqual({
+      success: true,
+      unexpected_key: [{ foo: 'bar' }]
+    });
+  });
 });
