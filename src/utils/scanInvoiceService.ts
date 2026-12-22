@@ -620,7 +620,7 @@ export async function callScanInvoiceEdgeFunction(
   const items = sanitizeScannedItemsList(data);
   const metadata = extractInvoiceMetadata(data);
   const model =
-    !Array.isArray(data) && typeof data.model === 'string' ? data.model : 'gemini-helium';
+    !Array.isArray(data) && typeof data.model === 'string' ? data.model : 'gemini-2.5-flash';
 
   return {
     ok: true,

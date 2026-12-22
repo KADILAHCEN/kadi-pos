@@ -13,12 +13,14 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS'
 };
 
-const GEMINI_MODEL = 'gemini-helium';
+const GEMINI_MODEL = 'gemini-2.5-flash';
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB safety limit
 const ALLOWED_CLOUDINARY_HOSTS = new Set(['res.cloudinary.com']);
 
 interface ScanInvoiceRequestBody {
   imageUrl?: string;
+  image_url?: string;
+  image?: string;
 }
 
 interface ScannedInvoiceItem {
@@ -41,7 +43,7 @@ function jsonResponse(payload: unknown, status = 200): Response {
 function isAllowedCloudinaryUrl(rawUrl: string): { ok: true; url: URL } | { ok: false; error: string } {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) {
-    return { ok: false, error: 'Missing imageUrl in request body.' };
+    return { ok: false, error: 'Missing imageUrl / image_url / image in request body.' };
   }
   let parsed: URL;
   try {
@@ -220,7 +222,8 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, error: 'Invalid JSON request body.' }, 400);
   }
 
-  const validated = isAllowedCloudinaryUrl(body?.imageUrl ?? '');
+  const incomingImageUrl = body?.imageUrl ?? body?.image_url ?? body?.image ?? '';
+  const validated = isAllowedCloudinaryUrl(incomingImageUrl);
   if (!validated.ok) {
     return jsonResponse({ ok: false, error: validated.error }, 400);
   }
