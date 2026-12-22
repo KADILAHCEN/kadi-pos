@@ -112,12 +112,15 @@ export const SmartInvoiceImportView: React.FC = () => {
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const analyzeSectionRef = useRef<HTMLDivElement>(null);
 
   const [sourceTab, setSourceTab] = useState<InputSourceTab>('file');
   const [rawText, setRawText] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [filePreviewUrl, setFilePreviewUrl] = useState<string>('');
+  const [previewImgFailed, setPreviewImgFailed] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisStage, setAnalysisStage] = useState('');
   const [analysisError, setAnalysisError] = useState('');
   const [analysisHint, setAnalysisHint] = useState('');
   const [canOfferOfflineTextFallback, setCanOfferOfflineTextFallback] = useState(false);
@@ -287,6 +290,8 @@ export const SmartInvoiceImportView: React.FC = () => {
       URL.revokeObjectURL(filePreviewUrl);
       setFilePreviewUrl('');
     }
+    setPreviewImgFailed(false);
+    setAnalysisStage('');
     setAnalysisError('');
     setAnalysisHint('');
     setCanOfferOfflineTextFallback(false);
@@ -323,16 +328,43 @@ export const SmartInvoiceImportView: React.FC = () => {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    // Reset input value so selecting the same file again still triggers onChange
+    e.target.value = '';
+    if (!file) {
+      setAnalysisError('لم يتم اختيار أي ملف. أعد اختيار صورة الفاتورة أو ملف PDF.');
+      return;
+    }
     setAnalysisError('');
+    setAnalysisStage('');
+    setAnalysisHint('');
     setCanOfferOfflineTextFallback(false);
+    setSaveError('');
+    setSaveSummary(null);
     setSelectedFile(file);
+    setPreviewImgFailed(false);
+
     if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
-    if (file.type.startsWith('image/')) {
-      setFilePreviewUrl(URL.createObjectURL(file));
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+    const isLikelyImage =
+      !isPdf &&
+      (file.type.startsWith('image/') ||
+        /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif|dng)$/i.test(file.name || '') ||
+        !file.type);
+
+    if (isLikelyImage) {
+      try {
+        setFilePreviewUrl(URL.createObjectURL(file));
+      } catch {
+        setFilePreviewUrl('');
+      }
     } else {
       setFilePreviewUrl('');
     }
+
+    // Bring the uploaded preview + big green "تحليل الفاتورة الآن" button immediately into view
+    setTimeout(() => {
+      analyzeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
   };
 
   const handlePasteFromClipboard = async () => {
@@ -356,15 +388,20 @@ export const SmartInvoiceImportView: React.FC = () => {
 
     const isTextMode = sourceTab === 'text';
     if (isTextMode && !rawText.trim()) {
-      setAnalysisError('الصق نص الفاتورة أو رسالة واتساب أولاً.');
+      setAnalysisError('الصق نص الفاتورة أو رسالة واتساب أولاً ثم اضغط «تحليل الفاتورة الآن».');
       return;
     }
     if (!isTextMode && !selectedFile) {
-      setAnalysisError('اختر صورة الفاتورة أو ملف PDF أولاً.');
+      setAnalysisError('اختر صورة الفاتورة أو ملف PDF أولاً ثم اضغط «تحليل الفاتورة الآن».');
       return;
     }
 
     setIsAnalyzing(true);
+    setAnalysisStage(isTextMode ? 'جاري التحليل...' : 'جاري تجهيز الصورة...');
+
+    const controller = new AbortController();
+    const requestTimeout = window.setTimeout(() => controller.abort(), 65_000);
+
     try {
       const payload: {
         rawText?: string;
@@ -380,36 +417,73 @@ export const SmartInvoiceImportView: React.FC = () => {
       if (isTextMode) {
         payload.rawText = rawText.trim();
       } else if (selectedFile) {
-        if (selectedFile.type === 'application/pdf') {
+        const isPdf =
+          selectedFile.type === 'application/pdf' || /\.pdf$/i.test(selectedFile.name || '');
+        if (isPdf) {
           payload.fileBase64 = await fileToBase64(selectedFile);
           payload.mimeType = 'application/pdf';
         } else {
-          // Normalize lighting/orientation/size for crisp Gemini Vision parsing on mobile photos
+          // Time-box client compression so mobile HEIC/large photos never stall silently
           try {
-            const compressed = await compressInvoiceOcrImage(selectedFile);
+            const compressed = await Promise.race([
+              compressInvoiceOcrImage(selectedFile),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('image-compression-timeout')), 12_000)
+              )
+            ]);
             payload.fileBase64 = compressed.dataUrl;
             const mimeMatch = compressed.dataUrl.match(/^data:([^;]+);/);
             payload.mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
           } catch {
             payload.fileBase64 = await fileToBase64(selectedFile);
-            payload.mimeType = selectedFile.type || 'image/jpeg';
+            const fallbackMime = selectedFile.type?.startsWith('image/')
+              ? selectedFile.type
+              : 'image/jpeg';
+            payload.mimeType = fallbackMime;
           }
         }
       }
 
+      setAnalysisStage('جاري التحليل...');
+
       const response = await fetch('/api/ai/parse-invoice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: controller.signal
       });
 
-      const data = await response.json().catch(() => ({}));
+      const rawResponseText = await response.text();
+      let data: Record<string, unknown> = {};
+      let parsedSuccessfully = false;
+      if (rawResponseText.trim()) {
+        try {
+          const parsedBody = JSON.parse(rawResponseText);
+          if (parsedBody && typeof parsedBody === 'object') {
+            data = parsedBody as Record<string, unknown>;
+            parsedSuccessfully = true;
+          }
+        } catch {
+          parsedSuccessfully = false;
+        }
+      }
+
       if (!response.ok) {
-        const msg =
-          typeof data?.error === 'string' && data.error.trim()
-            ? data.error
-            : `تعذر تحليل الفاتورة عبر Gemini Vision (${response.status}).`;
-        setAnalysisError(msg);
+        const serverMsg =
+          (typeof data?.error === 'string' && data.error.trim()) ||
+          (typeof data?.message === 'string' && data.message.trim()) ||
+          rawResponseText.trim().slice(0, 600) ||
+          `HTTP ${response.status} ${response.statusText || ''}`.trim();
+        const fullError = `فشل التحليل (HTTP ${response.status}): ${serverMsg}`;
+        setAnalysisError(fullError);
+        if (isTextMode) setCanOfferOfflineTextFallback(true);
+        return;
+      }
+
+      if (!parsedSuccessfully) {
+        setAnalysisError(
+          `استجابة غير صالحة من الخادم (ليست JSON): ${rawResponseText.trim().slice(0, 500) || 'استجابة فارغة'}`
+        );
         if (isTextMode) setCanOfferOfflineTextFallback(true);
         return;
       }
@@ -429,14 +503,22 @@ export const SmartInvoiceImportView: React.FC = () => {
         sanitized,
         sanitized.items.length > 0
           ? `تم تحليل الفاتورة وفصل المورد والزبون وعميل التوصيل عن ${sanitized.items.length} منتوج عبر Gemini Vision.`
-          : 'لم يتم العثور على أسطر سلع واضحة — راجع المعطيات أو أضف الأسطر يدوياً في جدول المعاينة.'
+          : 'اكتمل التحليل لكن لم تُستخرج أسطر سلع واضحة — راجع JSON أو أضف الأسطر يدوياً في جدول المعاينة.'
       );
       if (settings.enableSoundEffects) playSound('success');
-    } catch {
-      setAnalysisError('تعذر الاتصال بخادم Gemini Vision. تحقق من الشبكة وحاول مجدداً.');
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      const detail = isTimeout
+        ? 'انتهت مهلة انتظار Gemini (أكثر من 65 ثانية). جرّب صورة أوضح أو أعد المحاولة.'
+        : err instanceof Error && err.message
+        ? `${err.name}: ${err.message}`
+        : String(err || 'خطأ غير معروف أثناء الاتصال بـ Gemini API.');
+      setAnalysisError(`فشل الاتصال أو التحليل: ${detail}`);
       if (isTextMode) setCanOfferOfflineTextFallback(true);
     } finally {
+      window.clearTimeout(requestTimeout);
       setIsAnalyzing(false);
+      setAnalysisStage('');
     }
   };
 
@@ -878,70 +960,112 @@ export const SmartInvoiceImportView: React.FC = () => {
                 onChange={handleFileChange}
               />
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => cameraInputRef.current?.click()}
-                  className="min-h-[96px] p-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50 dark:bg-slate-950/60 flex flex-col items-center justify-center gap-2 transition-colors"
-                >
-                  <Camera className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
-                  <span className="text-sm font-black text-slate-900 dark:text-white">
-                    التقاط صورة بالكاميرا
-                  </span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    فاتورة ورقية، تيكي، أو بون مكتوب باليد
-                  </span>
-                </button>
+              {selectedFile ? (
+                <div className="space-y-3">
+                  {/* Large clear uploaded invoice preview */}
+                  <div className="rounded-2xl border-2 border-emerald-500/50 bg-slate-50 dark:bg-slate-950 overflow-hidden">
+                    <div className="px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-black text-emerald-900 dark:text-emerald-200 truncate">
+                            تم رفع الصورة: {selectedFile.name}
+                          </div>
+                          <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
+                            {(selectedFile.size / 1024).toFixed(0)} KB · {selectedFile.type || 'image'}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isAnalyzing}
+                        onClick={() => {
+                          setSelectedFile(null);
+                          setPreviewImgFailed(false);
+                          setAnalysisError('');
+                          setAnalysisStage('');
+                          if (filePreviewUrl) {
+                            URL.revokeObjectURL(filePreviewUrl);
+                            setFilePreviewUrl('');
+                          }
+                        }}
+                        className="shrink-0 min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                        title="تغيير أو إزالة الملف"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>إزالة</span>
+                      </button>
+                    </div>
 
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="min-h-[96px] p-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50 dark:bg-slate-950/60 flex flex-col items-center justify-center gap-2 transition-colors"
-                >
-                  <FileText className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
-                  <span className="text-sm font-black text-slate-900 dark:text-white">
-                    رفع صورة أو PDF
-                  </span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    من الهاتف أو الحاسوب (JPG, PNG, WEBP, PDF)
-                  </span>
-                </button>
-              </div>
-
-              {selectedFile && (
-                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 flex items-center gap-3">
-                  {filePreviewUrl ? (
-                    <img
-                      src={filePreviewUrl}
-                      alt="معاينة الفاتورة"
-                      className="w-16 h-16 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-16 h-16 rounded-lg bg-slate-200 dark:bg-slate-800 flex items-center justify-center shrink-0">
-                      <FileText className="w-7 h-7 text-slate-600 dark:text-slate-300" />
-                    </div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                      {selectedFile.name}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                      {(selectedFile.size / 1024).toFixed(0)} KB · {selectedFile.type || 'file'}
-                    </div>
+                    {filePreviewUrl && !previewImgFailed ? (
+                      <div className="bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-2">
+                        <img
+                          src={filePreviewUrl}
+                          alt="معاينة الفاتورة المرفوعة"
+                          onError={() => setPreviewImgFailed(true)}
+                          className="max-h-[320px] w-auto rounded-xl object-contain border border-slate-200 dark:border-slate-800"
+                        />
+                      </div>
+                    ) : (
+                      <div className="p-5 flex items-center justify-center gap-3 text-slate-600 dark:text-slate-300">
+                        <FileText className="w-8 h-8 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span className="text-xs sm:text-sm font-bold">
+                          الملف جاهز للتحليل ({selectedFile.name})
+                        </span>
+                      </div>
+                    )}
                   </div>
+
+                  {/* Secondary quick replace actions */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isAnalyzing}
+                      onClick={() => cameraInputRef.current?.click()}
+                      className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>تصوير أخرى</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isAnalyzing}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>تغيير الصورة / PDF</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelectedFile(null);
-                      if (filePreviewUrl) {
-                        URL.revokeObjectURL(filePreviewUrl);
-                        setFilePreviewUrl('');
-                      }
-                    }}
-                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800"
-                    title="إزالة الملف"
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="min-h-[104px] p-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50 dark:bg-slate-950/60 flex flex-col items-center justify-center gap-2 transition-colors"
                   >
-                    <X className="w-4 h-4" />
+                    <Camera className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+                    <span className="text-sm font-black text-slate-900 dark:text-white">
+                      التقاط صورة بالكاميرا
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      فاتورة ورقية، تيكي، أو بون مكتوب باليد
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="min-h-[104px] p-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50 dark:bg-slate-950/60 flex flex-col items-center justify-center gap-2 transition-colors"
+                  >
+                    <FileText className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+                    <span className="text-sm font-black text-slate-900 dark:text-white">
+                      رفع صورة أو PDF
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      من الهاتف أو الحاسوب (JPG, PNG, WEBP, PDF)
+                    </span>
                   </button>
                 </div>
               )}
@@ -975,42 +1099,65 @@ export const SmartInvoiceImportView: React.FC = () => {
             </div>
           )}
 
-          {analysisError && (
-            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200">
-              <div className="flex items-center gap-2 font-bold">
-                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
-                <span>{analysisError}</span>
-              </div>
-              {canOfferOfflineTextFallback && (
-                <button
-                  type="button"
-                  onClick={handleOfflineTextFallback}
-                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 font-black"
-                >
-                  تحليل النص محلياً بدون إنترنت
-                </button>
+          {/* Always-visible big green Analyze button directly beneath the uploaded image / text */}
+          <div ref={analyzeSectionRef} className="space-y-3 pt-1">
+            <button
+              type="button"
+              disabled={isAnalyzing}
+              onClick={handleAnalyzeWithGemini}
+              className={`w-full min-h-[58px] px-5 py-3.5 rounded-2xl text-white text-base font-black flex items-center justify-center gap-2.5 transition-all shadow-md ${
+                isAnalyzing
+                  ? 'bg-emerald-700 cursor-wait'
+                  : (sourceTab === 'file' ? Boolean(selectedFile) : Boolean(rawText.trim()))
+                  ? 'bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] ring-2 ring-emerald-500/30'
+                  : 'bg-slate-400 hover:bg-slate-500 dark:bg-slate-700 dark:hover:bg-slate-600'
+              }`}
+            >
+              {isAnalyzing ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                  <span>{analysisStage || 'جاري التحليل...'}</span>
+                </>
+              ) : (
+                <>
+                  <FileSpreadsheet className="w-5 h-5 shrink-0" />
+                  <span>تحليل الفاتورة الآن</span>
+                </>
               )}
-            </div>
-          )}
+            </button>
 
-          <button
-            type="button"
-            disabled={isAnalyzing || (sourceTab === 'file' ? !selectedFile : !rawText.trim())}
-            onClick={handleAnalyzeWithGemini}
-            className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white text-sm font-black flex items-center justify-center gap-2 transition-colors"
-          >
-            {isAnalyzing ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>جاري تحليل الفاتورة بـ Gemini Vision...</span>
-              </>
-            ) : (
-              <>
-                <FileSpreadsheet className="w-4 h-4" />
-                <span>تحليل الفاتورة واستخراج البيانات</span>
-              </>
+            {isAnalyzing && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 px-4 py-3 text-xs sm:text-sm font-black text-emerald-900 dark:text-emerald-200 flex items-center gap-2.5"
+              >
+                <Loader2 className="w-4 h-4 animate-spin text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>{analysisStage || 'جاري التحليل...'} — المرجو الانتظار حتى تظهر النتيجة أو أي خطأ.</span>
+              </div>
             )}
-          </button>
+
+            {analysisError && (
+              <div
+                role="alert"
+                className="rounded-xl bg-rose-50 dark:bg-rose-950/45 border-2 border-rose-300 dark:border-rose-700 p-3.5 space-y-2.5 text-xs sm:text-sm text-rose-900 dark:text-rose-100"
+              >
+                <div className="flex items-start gap-2 font-black">
+                  <AlertTriangle className="w-5 h-5 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
+                  <span className="break-words whitespace-pre-wrap">{analysisError}</span>
+                </div>
+                {canOfferOfflineTextFallback && (
+                  <button
+                    type="button"
+                    onClick={handleOfflineTextFallback}
+                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 text-xs font-black"
+                  >
+                    تحليل النص محلياً بدون إنترنت
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
