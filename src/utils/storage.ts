@@ -865,6 +865,13 @@ const LOCAL_SNAPSHOT_IDB_KEY = 'kadi_pos_local_snapshot_idb_v1';
 const LOCAL_SNAPSHOT_AT_IDB_KEY = 'kadi_pos_local_snapshot_at_idb_v1';
 const CLOUD_BACKUP_IDB_KEY = 'kadi_pos_cloud_backup_idb_v1';
 
+export interface PersistentStorageStatus {
+  supported: boolean;
+  persisted: boolean;
+  usageMB?: number;
+  quotaMB?: number;
+}
+
 export async function requestPersistentStorage(): Promise<boolean> {
   try {
     if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) {
@@ -876,6 +883,91 @@ export async function requestPersistentStorage(): Promise<boolean> {
     // ignore unsupported environments
   }
   return false;
+}
+
+export async function getPersistentStorageStatus(): Promise<PersistentStorageStatus> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage) {
+      return { supported: false, persisted: false };
+    }
+    const persisted = navigator.storage.persisted
+      ? Boolean(await navigator.storage.persisted())
+      : false;
+    let usageMB: number | undefined;
+    let quotaMB: number | undefined;
+    if (navigator.storage.estimate) {
+      const est = await navigator.storage.estimate();
+      if (typeof est.usage === 'number') {
+        usageMB = Number((est.usage / (1024 * 1024)).toFixed(2));
+      }
+      if (typeof est.quota === 'number') {
+        quotaMB = Number((est.quota / (1024 * 1024)).toFixed(0));
+      }
+    }
+    return {
+      supported: Boolean(navigator.storage.persist),
+      persisted,
+      usageMB,
+      quotaMB
+    };
+  } catch {
+    return { supported: false, persisted: false };
+  }
+}
+
+const SETTINGS_IDB_KEY = 'kadi_pos_settings_idb_v3';
+const USERS_IDB_KEY = 'kadi_pos_users_idb_v3';
+const CURRENT_SHIFT_IDB_KEY = 'kadi_pos_current_shift_idb_v1';
+
+export async function saveSettingsToIndexedDB(settings: StoreSettings): Promise<boolean> {
+  try {
+    return await setKeyVal(SETTINGS_IDB_KEY, settings);
+  } catch {
+    return false;
+  }
+}
+
+export async function loadSettingsFromIndexedDB(): Promise<StoreSettings | null> {
+  try {
+    const val = await getKeyVal<StoreSettings>(SETTINGS_IDB_KEY);
+    return val && typeof val === 'object' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUsersToIndexedDB<T>(users: T[]): Promise<boolean> {
+  try {
+    return await setKeyVal(USERS_IDB_KEY, users);
+  } catch {
+    return false;
+  }
+}
+
+export async function loadUsersFromIndexedDB<T>(): Promise<T[] | null> {
+  try {
+    const val = await getKeyVal<T[]>(USERS_IDB_KEY);
+    return Array.isArray(val) && val.length > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCurrentShiftToIndexedDB(shift: Shift): Promise<boolean> {
+  try {
+    return await setKeyVal(CURRENT_SHIFT_IDB_KEY, shift);
+  } catch {
+    return false;
+  }
+}
+
+export async function loadCurrentShiftFromIndexedDB(): Promise<Shift | null> {
+  try {
+    const val = await getKeyVal<Shift>(CURRENT_SHIFT_IDB_KEY);
+    return val && typeof val === 'object' && typeof val.id === 'string' ? val : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function saveLocalSnapshotToIDB(
@@ -1231,6 +1323,24 @@ export async function ensureProductImageCachedOffline(params: {
   if (existingTask) return existingTask;
 
   const task = (async (): Promise<string | null> => {
+    // Also warm persistent Service Worker Cache Storage for Cloudinary/remote images in background
+    if (
+      typeof window !== 'undefined' &&
+      'caches' in window &&
+      isRemoteHttpImage(cleanSrc) &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      void window.caches
+        .open('kadi-cloudinary-images')
+        .then(async (cache) => {
+          const hit = await cache.match(cleanSrc);
+          if (!hit) {
+            await cache.add(cleanSrc).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
+
     const compressedDataUrl = await fetchAndCompressImageToDataUrl(
       cleanSrc,
       MAX_PRODUCT_IMAGE_DIM,

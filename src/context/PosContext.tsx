@@ -143,7 +143,7 @@ import {
   saveProductEditDirectToSupabase,
   fetchStoreSettingsFromSupabase,
   setSupabaseAutoSyncEnabled,
-  SUPABASE_AUTO_SYNC_INTERVAL_MS,
+  isSupabaseProductsCacheExpired,
   syncProductsWithSupabase,
   subscribeShopEarRequestsFromSupabase,
   pushCategoryToSupabase,
@@ -154,6 +154,9 @@ import {
   getPendingScannedInvoicesCount,
   syncPendingScannedInvoices
 } from '../utils/scanInvoiceService';
+import {
+  pushOrdersToSupabase
+} from '../utils/supabaseSync';
 import {
   CLOUD_SYNC_ENABLED_KEY,
   isAppBootstrappedSync,
@@ -6732,6 +6735,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         await removeOfflineSaleFromQueue(item.id);
       }
 
+      // Also push offline sales to Supabase `sales` table + deduct stock
+      const ordersToSync = syncingQueue.map((item) => item.order).filter(Boolean);
+      if (ordersToSync.length > 0) {
+        try {
+          await pushOrdersToSupabase(ordersToSync);
+        } catch {
+          // non-fatal if Supabase table doesn't exist yet or offline
+        }
+      }
+
       setOfflineSalesQueue((prev) => prev.filter((item) => !pendingIds.has(item.id)));
       offlineQueueRef.current = offlineQueueRef.current.filter((item) => !pendingIds.has(item.id));
 
@@ -11882,19 +11895,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [productsHydrated]);
 
-  // Automatic Supabase sync: runs ONLY when explicitly enabled via custom env or merchant opt-in
+  // On startup / reconnect: sync ONLY if cache is expired (>10 min) or dirty/pending edits exist (zero recurring polling)
   useEffect(() => {
     if (!productsHydrated || !isSupabaseAutoSyncEnabled()) return;
 
-    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+    const hasPendingEdits =
+      loadPendingSyncQueue().length > 0 || loadSupabasePendingSyncIds().length > 0;
+    if (
+      (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+      (hasPendingEdits || isSupabaseProductsCacheExpired())
+    ) {
       void syncSupabaseNow({ silent: true });
     }
-
-    const intervalId = window.setInterval(() => {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void syncSupabaseNow({ silent: true });
-    }, SUPABASE_AUTO_SYNC_INTERVAL_MS);
 
     const handleReconnect = () => {
       void syncSupabaseNow({ silent: true });
@@ -11902,17 +11914,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     window.addEventListener('online', handleReconnect);
 
     return () => {
-      window.clearInterval(intervalId);
       window.removeEventListener('online', handleReconnect);
     };
   }, [productsHydrated, syncSupabaseNow]);
 
-  // Hydrate Trade Zakat settings (Hijri Hawl + Nisab type + gold/silver prices) from Supabase `store_settings` on startup
+  // Hydrate Trade Zakat settings (Hijri Hawl + Nisab type + gold/silver prices) from Supabase `store_settings` using 10-min cache
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     let cancelled = false;
-    void fetchStoreSettingsFromSupabase({ noCache: true }).then((res) => {
+    void fetchStoreSettingsFromSupabase().then((res) => {
       if (cancelled || !res.success || !res.settings) return;
       const remoteHijri = (res.settings.hawl_start_hijri || '').trim();
       const remoteDate = (res.settings.hawl_start_date || '').trim();
@@ -12520,7 +12531,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, []);
 
-  // Globally sync website-published products directly from Supabase `kadi_products` (`is_published = true`)
+  // Initial cache-aware sync of website-published products on mount (no 30s interval or visibility polling)
   useEffect(() => {
     let cancelled = false;
     const fetchCatalog = async () => {
@@ -12541,24 +12552,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     };
     void fetchCatalog();
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      void fetchCatalog();
-    }, 30_000);
-    const handleVisibility = () => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        void fetchCatalog();
-      }
-    };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibility);
-    }
     return () => {
       cancelled = true;
-      clearInterval(interval);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibility);
-      }
     };
   }, []);
 

@@ -5,10 +5,14 @@ import { uploadProductImageToCloudinary } from '../utils/cloudinaryUpload';
 import {
   fetchBestsellerProductsFromSupabase,
   fetchCategoriesFromSupabase,
+  fetchProductsPageFromSupabase,
   fetchPublishedProductsFromSupabase,
   fetchStoreSettingsFromSupabase,
+  invalidateSupabaseProductsCache,
   logMissingItemSearchToSupabase,
-  pushSingleProductToSupabase
+  pushSingleProductToSupabase,
+  SUPABASE_PRODUCTS_CACHE_TTL_MS,
+  SUPABASE_PRODUCTS_PAGE_SIZE
 } from '../utils/supabaseSync';
 import {
   filterAndSortBestsellers,
@@ -26,6 +30,8 @@ export const DEFAULT_PUBLIC_CATALOG_ID = 'storefront';
 export const LEGACY_PUBLIC_CATALOG_ID = 'main';
 export const DEFAULT_PUBLIC_CATALOG_ID_EXPORT = DEFAULT_PUBLIC_CATALOG_ID;
 export const WEBSITE_CATALOG_CACHE_KEY = 'kadi_website_last_catalog_v1';
+export const WEBSITE_CATALOG_TTL_MS = SUPABASE_PRODUCTS_CACHE_TTL_MS;
+export const WEBSITE_PAGE_SIZE = SUPABASE_PRODUCTS_PAGE_SIZE;
 
 function buildCategoryLookupMap(): Map<string, StorefrontCategory> {
   const map = new Map<string, StorefrontCategory>();
@@ -139,10 +145,28 @@ export function loadSavedWebsiteCatalog(catalogId = DEFAULT_PUBLIC_CATALOG_ID): 
   }
 }
 
+export function isSavedWebsiteCatalogFresh(
+  catalog: StorefrontCatalog | null | undefined,
+  ttlMs = WEBSITE_CATALOG_TTL_MS
+): boolean {
+  if (!catalog || !Array.isArray(catalog.products) || catalog.products.length === 0) {
+    return false;
+  }
+  const ts = typeof catalog.sourceLastUpdated === 'number' ? catalog.sourceLastUpdated : 0;
+  if (!ts) return false;
+  return Date.now() - ts < ttlMs;
+}
+
 export function saveWebsiteCatalogSnapshot(catalog: StorefrontCatalog): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(WEBSITE_CATALOG_CACHE_KEY, JSON.stringify(catalog));
+    window.localStorage.setItem(
+      WEBSITE_CATALOG_CACHE_KEY,
+      JSON.stringify({
+        ...catalog,
+        sourceLastUpdated: catalog.sourceLastUpdated || Date.now()
+      })
+    );
   } catch {
     // ignore storage quota errors
   }
@@ -346,17 +370,124 @@ export async function fetchBestsellerProductsForWebsite(): Promise<StorefrontPro
 }
 
 /**
- * Polling subscription to published products in Supabase `kadi_products` (`is_published = true`).
- * No Firestore `public_catalog` reads.
+ * Paginated fetch (20 products at a time) for the static storefront website.
+ */
+export async function fetchPublishedWebsitePage(options?: {
+  catalogId?: string;
+  page?: number;
+  pageSize?: number;
+  forceRefresh?: boolean;
+}): Promise<{
+  catalog: StorefrontCatalog | null;
+  products: StorefrontProduct[];
+  hasMore: boolean;
+  page: number;
+  fromCache?: boolean;
+}> {
+  const catalogId = options?.catalogId || DEFAULT_PUBLIC_CATALOG_ID;
+  const page = Math.max(0, Math.floor(options?.page ?? 0));
+  const pageSize = Math.min(WEBSITE_PAGE_SIZE, Math.max(1, Math.floor(options?.pageSize ?? WEBSITE_PAGE_SIZE)));
+
+  try {
+    const pagePromise = fetchProductsPageFromSupabase({
+      page,
+      pageSize,
+      publishedOnly: true,
+      forceRefresh: options?.forceRefresh
+    });
+    const [pageRes, settingsRes, remoteCategories] =
+      page === 0
+        ? await Promise.all([
+            pagePromise,
+            fetchStoreSettingsFromSupabase({ forceRefresh: options?.forceRefresh }),
+            fetchCategoriesFromSupabase()
+          ])
+        : [await pagePromise, null, []];
+
+    if (!pageRes.success) {
+      return { catalog: null, products: [], hasMore: false, page };
+    }
+
+    const catLookup = buildCategoryLookupMap();
+    for (const rc of remoteCategories) {
+      if (!rc?.id || rc.id === 'cat-all') continue;
+      const existing = catLookup.get(rc.id);
+      const rcName = rc.name?.trim() || existing?.name || rc.id;
+      const rcFr = (rc.name_fr || rc.name_en || '').trim() || existing?.nameFr;
+      const rcEn = (rc.name_en || rc.name_fr || '').trim() || existing?.nameEn;
+      const rcColor = (rc.color || '').trim() || existing?.color;
+      const rcImg = (rc.image_url || '').trim() || existing?.image || existing?.image_url;
+      catLookup.set(rc.id, {
+        id: rc.id,
+        name: rcName,
+        ...(rcFr ? { nameFr: rcFr } : {}),
+        ...(rcEn ? { nameEn: rcEn } : {}),
+        ...(rcColor ? { color: rcColor } : {}),
+        ...(rcImg ? { image: rcImg, image_url: rcImg } : {})
+      });
+    }
+
+    const mappedProducts = pageRes.products
+      .filter((p) => p && p.price != null)
+      .map((p) => posProductToStorefrontProduct(p, catLookup));
+
+    const usedCategoriesMap = new Map<string, StorefrontCategory>();
+    for (const prod of mappedProducts) {
+      const resolvedCat = resolveCategoryEntry(
+        prod.categoryId,
+        catLookup,
+        prod.categoryName,
+        prod.categoryNameFr,
+        prod.categoryNameEn
+      );
+      if (!usedCategoriesMap.has(resolvedCat.id)) {
+        usedCategoriesMap.set(resolvedCat.id, resolvedCat);
+      }
+    }
+
+    const st = settingsRes && settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
+    const catalog: StorefrontCatalog | null =
+      page === 0
+        ? {
+            catalogId,
+            storeName: st?.store_name || 'متجر Kadi POS',
+            storeAddress: st?.address || '',
+            storePhone: st?.phone || '',
+            cover_image_url: st?.cover_image_url || '',
+            logo_url: st?.logo_url || '',
+            storeImage: st?.cover_image_url || st?.logo_url || '',
+            currency: 'د.م',
+            categories: Array.from(usedCategoriesMap.values()),
+            products: mappedProducts,
+            sourceDocId: 'supabase:kadi_products',
+            sourceLastUpdated: Date.now(),
+            isPublished: true
+          }
+        : null;
+
+    return {
+      catalog,
+      products: mappedProducts,
+      hasMore: pageRes.hasMore,
+      page,
+      fromCache: pageRes.fromCache
+    };
+  } catch (err) {
+    console.error('Error fetching paginated storefront products:', err);
+    return { catalog: null, products: [], hasMore: false, page };
+  }
+}
+
+/**
+ * Event-driven subscription to published products (zero setInterval, zero visibilitychange polling).
  */
 export function subscribePublishedProductsFromFirestore(
   onProducts: (products: StorefrontProduct[]) => void,
   catalogId = DEFAULT_PUBLIC_CATALOG_ID
 ): () => void {
   let active = true;
-  const poll = async () => {
+  const refreshOnEvent = async () => {
     if (!active) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
     try {
       const prods = await fetchPublishedProductsFromFirestore(catalogId);
       if (active) onProducts(prods);
@@ -364,37 +495,40 @@ export function subscribePublishedProductsFromFirestore(
       // ignore transient network errors
     }
   };
-  void poll();
-  const interval = setInterval(() => void poll(), 30_000);
-  const handleVisibility = () => {
-    if (typeof document !== 'undefined' && !document.hidden) {
-      void poll();
+  let bc: BroadcastChannel | null = null;
+  if (typeof window !== 'undefined') {
+    window.addEventListener('kadi:published-web-catalog-changed', refreshOnEvent);
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('kadi_pos_remote_catalog_v1');
+        bc.onmessage = () => void refreshOnEvent();
+      }
+    } catch {
+      // ignore
     }
-  };
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', handleVisibility);
   }
   return () => {
     active = false;
-    clearInterval(interval);
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', handleVisibility);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('kadi:published-web-catalog-changed', refreshOnEvent);
     }
+    bc?.close();
   };
 }
 
 /**
- * Fetch full storefront catalog exclusively from Supabase:
+ * Fetch full storefront catalog from Supabase (with 10-min cache unless `forceRefresh` is true):
  * - Store profile from `store_settings`
  * - Published products from `kadi_products` (`is_published = true`)
  */
 export async function fetchPublicStorefrontCatalog(
-  catalogId = DEFAULT_PUBLIC_CATALOG_ID
+  catalogId = DEFAULT_PUBLIC_CATALOG_ID,
+  options?: { forceRefresh?: boolean }
 ): Promise<StorefrontCatalog | null> {
   try {
     const [settingsRes, prodRes, remoteCategories] = await Promise.all([
-      fetchStoreSettingsFromSupabase({ noCache: true }),
-      fetchPublishedProductsFromSupabase(),
+      fetchStoreSettingsFromSupabase({ forceRefresh: options?.forceRefresh }),
+      fetchPublishedProductsFromSupabase({ forceRefresh: options?.forceRefresh }),
       fetchCategoriesFromSupabase()
     ]);
 
@@ -485,41 +619,29 @@ export async function fetchLivePublicCatalogForPos(): Promise<StorefrontCatalog 
 }
 
 /**
- * Live polling subscription to full storefront catalog from Supabase `kadi_products` + `store_settings`.
- * Zero Firestore `public_catalog` subscriptions.
+ * Event-only subscription to storefront catalog updates (zero 30s polling, zero visibilitychange refetch).
  */
 export function subscribePublicStorefrontCatalog(
   catalogId = DEFAULT_PUBLIC_CATALOG_ID,
   onData: (catalog: StorefrontCatalog | null) => void
 ): () => void {
   let active = true;
-  const poll = async () => {
+  const refreshOnMutation = async () => {
     if (!active) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
-    const cat = await fetchPublicStorefrontCatalog(catalogId);
+    const cat = await fetchPublicStorefrontCatalog(catalogId, { forceRefresh: true });
     if (active && cat) onData(cat);
   };
-  void poll();
-  const interval = setInterval(() => void poll(), 30_000);
 
   let bc: BroadcastChannel | null = null;
   const onLocalChange = () => {
-    void poll();
-  };
-  const onVisibilityChange = () => {
-    if (typeof document !== 'undefined' && !document.hidden) {
-      void poll();
-    }
+    void refreshOnMutation();
   };
   if (typeof window !== 'undefined') {
     window.addEventListener('kadi:published-web-catalog-changed', onLocalChange);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
-    }
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         bc = new BroadcastChannel('kadi_pos_remote_catalog_v1');
-        bc.onmessage = () => void poll();
+        bc.onmessage = () => void refreshOnMutation();
       }
     } catch {
       // ignore BroadcastChannel errors
@@ -528,12 +650,8 @@ export function subscribePublicStorefrontCatalog(
 
   return () => {
     active = false;
-    clearInterval(interval);
     if (typeof window !== 'undefined') {
       window.removeEventListener('kadi:published-web-catalog-changed', onLocalChange);
-    }
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
     }
     bc?.close();
   };
@@ -685,6 +803,9 @@ export async function publishSingleProductToCatalog(params: {
   };
 
   const pushRes = await pushSingleProductToSupabase(posProductPayload);
+  if (pushRes.cloudSynced) {
+    invalidateSupabaseProductsCache();
+  }
   const resolvedRemote = pushRes.resolvedProduct;
   const finalImg = pushRes.imageUrl || resolvedImageUrl;
   const finalImgProduct =
@@ -763,6 +884,9 @@ export async function removeProductFromCatalog(
           updatedAt: Date.now()
         };
     const pushRes = await pushSingleProductToSupabase(payload);
+    if (pushRes.cloudSynced) {
+      invalidateSupabaseProductsCache();
+    }
     return pushRes.cloudSynced;
   } catch (err) {
     console.error('Error unpublishing product in Supabase kadi_products:', err);

@@ -34,6 +34,7 @@ import {
   Monitor,
   Clock,
   Globe,
+  RefreshCw,
   X
 } from 'lucide-react';
 
@@ -273,6 +274,21 @@ CREATE POLICY website_eye_anon_insert ON public.website_eye_events FOR INSERT TO
 CREATE POLICY website_eye_anon_update ON public.website_eye_events FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (char_length(trim(session_id)) > 0);
 CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO anon, authenticated USING (true);`;
 
+  const refreshWebsiteEye = async () => {
+    setEyeLoading(true);
+    try {
+      const res = await fetchWebsiteEyeDataFromSupabase();
+      setEyeVisits(res.visits);
+      setEyeAbandonedCarts(res.abandonedCarts);
+      setEyeSearches(res.searches);
+      setEyeMissingTable(res.isMissingTable);
+    } catch {
+      // ignore
+    } finally {
+      setEyeLoading(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     const loadEye = async () => {
@@ -294,14 +310,10 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
     const unsub = subscribeWebsiteEyeFromSupabase(() => {
       void loadEye();
     });
-    const interval = window.setInterval(() => {
-      void loadEye();
-    }, 5000);
 
     return () => {
       active = false;
       unsub();
-      window.clearInterval(interval);
     };
   }, []);
 
@@ -740,15 +752,26 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
         dir={isAr ? 'rtl' : 'ltr'}
       >
         <div className="max-w-6xl w-full mx-auto space-y-8">
-          <header className="space-y-1.5">
-            <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight text-balance">
-              {isAr ? 'عين الموقع' : 'Website Eye'}
-            </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              {isAr
-                ? 'نظرة مباشرة على زوار الموقع، السلات المتروكة، وأكثر الكلمات اللي قلبو عليها.'
-                : 'Live view of store visitors, abandoned carts, and website searches.'}
-            </p>
+          <header className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1.5">
+              <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight text-balance">
+                {isAr ? 'عين الموقع' : 'Website Eye'}
+              </h1>
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                {isAr
+                  ? 'نظرة مباشرة على زوار الموقع، السلات المتروكة، وأكثر الكلمات اللي قلبو عليها.'
+                  : 'Live view of store visitors, abandoned carts, and website searches.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void refreshWebsiteEye()}
+              disabled={eyeLoading}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${eyeLoading ? 'animate-spin' : ''}`} />
+              <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+            </button>
           </header>
 
           {eyeMissingTable && (

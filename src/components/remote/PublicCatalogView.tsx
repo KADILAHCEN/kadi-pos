@@ -134,7 +134,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
     if (isPreview) {
       const [prodRes, settingsRes] = await Promise.all([
         fetchPublishedProductsFromSupabase(),
-        fetchStoreSettingsFromSupabase({ noCache: true })
+        fetchStoreSettingsFromSupabase()
       ]);
 
       if (!prodRes.success) {
@@ -346,26 +346,8 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
         });
     };
     loadNow(true);
-    const timer = isPreview
-      ? null
-      : setInterval(() => {
-          if (typeof document !== 'undefined' && document.hidden) return;
-          loadNow(false);
-        }, 30_000);
-    const handleVisibility = () => {
-      if (!isPreview && typeof document !== 'undefined' && !document.hidden) {
-        loadNow(false);
-      }
-    };
-    if (!isPreview && typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibility);
-    }
     return () => {
       active = false;
-      if (timer) clearInterval(timer);
-      if (!isPreview && typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibility);
-      }
     };
   }, [isPreview]);
 

@@ -116,12 +116,20 @@ function getActiveSupabaseCreds(): { url: string; key: string } {
   return { url, key };
 }
 
+const ASSISTANT_METRICS_CACHE_KEY = 'kadi_supabase_assistant_metrics_v1';
+const ASSISTANT_METRICS_TTL_MS = 10 * 60 * 1000;
+
+const PRODUCTS_ASSISTANT_SELECT = 'id,name,barcode,price,cost,stock,category,unit,image_url,expiry_date';
+const SALES_ASSISTANT_SELECT = 'id,order_number,total_amount,profit,discount,items_count,customer_name,customer_id,payment_method,status,created_at';
+const CUSTOMERS_ASSISTANT_SELECT = 'id,name,phone,balance,credit_limit,notes,created_at';
+const CREDITS_ASSISTANT_SELECT = 'id,customer_id,customer_name,amount,paid_amount,remaining_amount,due_date,status,notes,created_at';
+
 /**
  * Robust fetch helper against Supabase PostgREST with 8-second timeout
  */
 async function fetchSupabaseTable<T>(
   tableName: string,
-  query = 'select=*'
+  query = `select=${PRODUCTS_ASSISTANT_SELECT}`
 ): Promise<{ data: T[]; status: 'ok' | 'empty' | 'missing' | 'error'; error?: string }> {
   const { url, key } = getActiveSupabaseCreds();
   const endpoint = `${url}/rest/v1/${tableName}?${query}`;
@@ -175,23 +183,55 @@ async function fetchSupabaseTable<T>(
 }
 
 /**
- * Fetch and compute real store numbers from Supabase tables: products, sales, customers, credits.
- * Never throws — always returns a safe, structured metrics object.
+ * Fetch and compute real store numbers from Supabase tables: kadi_products, sales, customers, credits.
+ * Uses 10-minute localStorage cache (or offline fallback) to cut egress.
  */
-export async function fetchLiveSupabaseStoreMetrics(): Promise<SupabaseStoreMetrics> {
+export async function fetchLiveSupabaseStoreMetrics(options?: {
+  forceRefresh?: boolean;
+}): Promise<SupabaseStoreMetrics> {
   const isOnline = typeof navigator === 'undefined' || navigator.onLine;
 
-  // 1. Fetch Products strictly from official Supabase table `kadi_products`
-  const productsRes = await fetchSupabaseTable<SupabaseProductRow>('kadi_products', 'select=*&limit=300');
+  if (!options?.forceRefresh) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(ASSISTANT_METRICS_CACHE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { fetchedAt?: number; metrics?: SupabaseStoreMetrics } | null;
+          if (parsed?.metrics && typeof parsed.fetchedAt === 'number') {
+            if (!isOnline || Date.now() - parsed.fetchedAt < ASSISTANT_METRICS_TTL_MS) {
+              return parsed.metrics;
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  // 1. Fetch Products strictly from official Supabase table `kadi_products` with explicit columns
+  const productsRes = await fetchSupabaseTable<SupabaseProductRow>(
+    'kadi_products',
+    `select=${encodeURIComponent(PRODUCTS_ASSISTANT_SELECT)}&limit=100`
+  );
 
   // 2. Fetch Sales (gracefully empty if table doesn't exist yet)
-  const salesRes = await fetchSupabaseTable<SupabaseSaleRow>('sales', 'select=*&limit=200');
+  const salesRes = await fetchSupabaseTable<SupabaseSaleRow>(
+    'sales',
+    `select=${encodeURIComponent(SALES_ASSISTANT_SELECT)}&limit=100`
+  );
 
   // 3. Fetch Customers (gracefully empty if table doesn't exist yet)
-  const customersRes = await fetchSupabaseTable<SupabaseCustomerRow>('customers', 'select=*&limit=200');
+  const customersRes = await fetchSupabaseTable<SupabaseCustomerRow>(
+    'customers',
+    `select=${encodeURIComponent(CUSTOMERS_ASSISTANT_SELECT)}&limit=100`
+  );
 
   // 4. Fetch Credits (gracefully empty if table doesn't exist yet)
-  const creditsRes = await fetchSupabaseTable<SupabaseCreditRow>('credits', 'select=*&limit=200');
+  const creditsRes = await fetchSupabaseTable<SupabaseCreditRow>(
+    'credits',
+    `select=${encodeURIComponent(CREDITS_ASSISTANT_SELECT)}&limit=100`
+  );
 
   const now = Date.now();
   const thirtyDaysMs = 30 * 24 * 3600 * 1000;
@@ -288,7 +328,7 @@ export async function fetchLiveSupabaseStoreMetrics(): Promise<SupabaseStoreMetr
     if (creditsRes.status === 'missing') errorMessages.push('جدول credits غير موجود بعد في Supabase');
   }
 
-  return {
+  const resultMetrics: SupabaseStoreMetrics = {
     isLoaded: true,
     isOffline,
     lastSyncedAt: new Date().toISOString(),
@@ -330,6 +370,21 @@ export async function fetchLiveSupabaseStoreMetrics(): Promise<SupabaseStoreMetr
       items: rawCredits.slice(0, 20)
     }
   };
+
+  if (!isOffline) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          ASSISTANT_METRICS_CACHE_KEY,
+          JSON.stringify({ fetchedAt: Date.now(), metrics: resultMetrics })
+        );
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return resultMetrics;
 }
 
 /**

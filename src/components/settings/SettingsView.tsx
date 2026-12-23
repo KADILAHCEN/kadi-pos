@@ -3752,16 +3752,16 @@ export const SettingsView: React.FC = () => {
                     <div className="text-sm font-black leading-tight">
                       {isExportingJson
                         ? isAr
-                          ? 'جاري الحفظ في التنزيلات...'
-                          : 'جاري الحفظ في التنزيلات...'
+                          ? 'جاري حفظ النسخة الاحتياطية...'
+                          : 'Saving backup...'
                         : isAr
-                        ? 'تصدير نسخة احتياطية'
-                        : 'Export Complete Backup'}
+                        ? 'حفظ نسخة احتياطية'
+                        : 'Save Backup'}
                     </div>
                     <div className="text-[11px] text-emerald-50/90 mt-0.5 truncate">
                       {isAr
-                        ? 'ملف واحد فيه كلشي: السلعة + التصاور + الفواتير + الكريدي'
-                        : 'One file with everything: Products + Photos + Invoices + Credit'}
+                        ? 'ملف شامل فيه كلشي: السلعة، الصور، الفواتير والكريدي (محفوظ محلياً)'
+                        : 'Complete backup with products, photos, invoices & credit'}
                     </div>
                   </div>
                 </div>
@@ -3780,11 +3780,11 @@ export const SettingsView: React.FC = () => {
                     <div className="text-sm font-black leading-tight">
                       {isRestoringBackup
                         ? isAr
-                          ? 'جاري استرجاع البيانات والصور...'
+                          ? 'جاري استرجاع النسخة...'
                           : 'Restoring backup...'
                         : isAr
-                        ? 'استرجاع النسخة الاحتياطية'
-                        : 'Restore Backup File'}
+                        ? 'استرجاع النسخة'
+                        : 'Restore Backup'}
                     </div>
                     <div className="text-[11px] text-blue-50/90 mt-0.5 truncate">
                       {isAr
@@ -3836,11 +3836,11 @@ export const SettingsView: React.FC = () => {
               <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                 {supabaseSyncState.lastSyncedAt
                   ? isAr
-                    ? `آخر مزامنة تلقائية (kadi_db ⇄ Supabase كل 30ث): ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString('ar-MA')}`
-                    : `Last sync (every 30s): ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString()}`
+                    ? `آخر مزامنة (kadi_db ⇄ Supabase عند الحفظ): ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString('ar-MA')}`
+                    : `Last sync (on save / manual): ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString()}`
                   : isAr
-                  ? 'حفظ محلي في kadi_db + مزامنة تلقائية كل 30 ثانية'
-                  : 'Saved in kadi_db + auto-sync every 30s'}
+                  ? 'حفظ محلي في kadi_db + مزامنة عند الحفظ أو يدوياً (بدون طلبات متكررة)'
+                  : 'Saved in kadi_db + sync on save or manually'}
               </span>
             </div>
 

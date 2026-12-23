@@ -103,7 +103,9 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
       const rows = await fetchShopEarRequestsFromSupabase();
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       const calledUrl = String(fetchSpy.mock.calls[0][0]);
-      expect(calledUrl).toContain('bievmhnziumddtwmmgyz.supabase.co/rest/v1/ear_requests?select=*');
+      expect(calledUrl).toContain('bievmhnziumddtwmmgyz.supabase.co/rest/v1/ear_requests?select=');
+      expect(calledUrl).not.toContain('select=*');
+      expect(calledUrl).toContain('search_term');
       expect(calledUrl).not.toContain('_t=');
       expect(calledUrl).not.toContain('shop_id=');
       expect(calledUrl).not.toContain('status=');
@@ -179,7 +181,7 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       calls.push({ url, method, body });
 
-      if (url.includes('/rest/v1/ear_requests?select=*') && method === 'GET') {
+      if (url.includes('/rest/v1/ear_requests?select=') && method === 'GET') {
         return new Response(
           JSON.stringify([
             { id: 10, search_term: 'تيد ليمون', count: 2, created_at: '2026-12-10T10:00:00.000Z' },
@@ -226,7 +228,7 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
       const method = (init?.method || 'GET').toUpperCase();
       calls.push({ url, method });
 
-      if (url.includes('/rest/v1/ear_requests?select=*') && method === 'GET') {
+      if (url.includes('/rest/v1/ear_requests?select=') && method === 'GET') {
         return new Response(
           JSON.stringify([{ id: 4, search_term: 'تيد ليمون', count: 1, created_at: '2026-12-18T10:00:00.000Z' }]),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -261,7 +263,7 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       calls.push({ url, method, body });
 
-      if (url.includes('/rest/v1/ear_requests?select=*') && method === 'GET') {
+      if (url.includes('/rest/v1/ear_requests?select=') && method === 'GET') {
         return new Response(
           JSON.stringify([
             { id: 21, search_term: 'أتاي', count: 3, created_at: prevMonthDate.toISOString() },
@@ -302,7 +304,7 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
     }
   });
 
-  it('fetches archived rows via SELECT * FROM ear_archive', async () => {
+  it('fetches archived rows with explicit columns from ear_archive', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
         JSON.stringify([
@@ -377,7 +379,7 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
       if (url.includes(`/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}`) && method === 'PATCH') {
         return new Response(JSON.stringify([{ id: 2 }]), { status: 200 });
       }
-      if (url.includes(`/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=*`) && method === 'GET') {
+      if (url.includes(`/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=`) && method === 'GET') {
         return new Response(
           JSON.stringify([
             {
@@ -413,7 +415,7 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      if (url.includes('/rest/v1/ear_requests?select=*') && method === 'GET') {
+      if (url.includes('/rest/v1/ear_requests?select=') && method === 'GET') {
         return new Response(
           JSON.stringify([
             { id: 5, search_term: 'زنج', count: 1, created_at: '2026-12-19T01:25:06.114Z' },
@@ -488,7 +490,7 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
         return new Response(JSON.stringify([{ id: 10, ...parsed }]), { status: 201 });
       }
 
-      if (url.includes(`/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=*`) && method === 'GET') {
+      if (url.includes(`/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=`) && method === 'GET') {
         return new Response(
           JSON.stringify([
             {
@@ -522,7 +524,7 @@ describe('Shop Ear ("ودن الحانوت") Supabase Real-Time Sync', () => {
         );
       }
 
-      if (url.includes('/rest/v1/ear_requests?select=*') && method === 'GET') {
+      if (url.includes('/rest/v1/ear_requests?select=') && method === 'GET') {
         return new Response(JSON.stringify([]), { status: 200 });
       }
 

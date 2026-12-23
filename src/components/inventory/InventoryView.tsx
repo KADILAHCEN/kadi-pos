@@ -218,7 +218,7 @@ export const InventoryView: React.FC = () => {
   const [sortField, setSortField] = useState<SortField>('stock');
   const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
   const [tablePage, setTablePage] = useState<number>(1);
-  const pageSize = 50;
+  const pageSize = 20;
   const [listScrollMode, setListScrollMode] = useState<'infinite' | 'paged'>(() => {
     try {
       return localStorage.getItem('kadi_pos_inv_scroll_mode') === 'paged' ? 'paged' : 'infinite';
@@ -226,7 +226,7 @@ export const InventoryView: React.FC = () => {
       return 'infinite';
     }
   });
-  const [infiniteLimit, setInfiniteLimit] = useState<number>(40);
+  const [infiniteLimit, setInfiniteLimit] = useState<number>(20);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Modals
@@ -531,7 +531,7 @@ export const InventoryView: React.FC = () => {
   // Reset page & progressive scroll window when filters or sorting change
   React.useEffect(() => {
     setTablePage(1);
-    setInfiniteLimit(40);
+    setInfiniteLimit(20);
   }, [searchQuery, selectedCat, selectedUnit, onlyLowStock, onlyOutOfStock, onlyExpiring, onlyStagnant, sortField, sortOrder]);
 
   // Handle header sort click
@@ -635,7 +635,7 @@ export const InventoryView: React.FC = () => {
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          setInfiniteLimit((prev) => Math.min(filteredProducts.length, prev + 40));
+          setInfiniteLimit((prev) => Math.min(filteredProducts.length, prev + 20));
         }
       },
       { rootMargin: '220px' }
@@ -2405,8 +2405,8 @@ export const InventoryView: React.FC = () => {
                       ? 'وضع: تمرير مستمر ∞'
                       : 'Mode: Smooth Scroll ∞'
                     : isAr
-                    ? 'وضع: صفحات (50)'
-                    : 'Mode: Pages (50)'}
+                    ? 'وضع: صفحات (20)'
+                    : 'Mode: Pages (20)'}
                 </button>
               </div>
 
@@ -2416,11 +2416,11 @@ export const InventoryView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() =>
-                        setInfiniteLimit((prev) => Math.min(filteredProducts.length, prev + 60))
+                        setInfiniteLimit((prev) => Math.min(filteredProducts.length, prev + 20))
                       }
                       className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
                     >
-                      {isAr ? '+60 سلعة أخرى' : '+60 More'}
+                      {isAr ? '+20 سلعة أخرى' : '+20 More'}
                     </button>
                     <button
                       type="button"

@@ -3153,18 +3153,19 @@ describe('Dedicated kadi_db IndexedDB Persistence & Anti-Vanishing Merge Protect
   });
 });
 
-describe('Supabase kadi_products Sync, 30s Auto-Sync, Base64 Images & Soft Deletes (deleted=true)', () => {
+describe('Supabase kadi_products Sync, 10m Cache TTL, Cloudinary-Only Images & Soft Deletes (deleted=true)', () => {
   beforeEach(() => {
     resetSupabaseSyncStateForTests();
   });
 
-  it('targets kadi_products with a 30-second auto-sync interval and keeps Supabase credentials out of client code', () => {
+  it('targets kadi_products with a 10-minute cache interval and keeps Base64 images out of Supabase rows', () => {
     const config = getSupabaseConfig();
     expect(config).toBeDefined();
     expect(SUPABASE_PRODUCTS_TABLE).toBe('kadi_products');
-    expect(SUPABASE_AUTO_SYNC_INTERVAL_MS).toBe(30_000);
+    expect(SUPABASE_AUTO_SYNC_INTERVAL_MS).toBe(10 * 60_000);
 
-    const prod = makeProduct({
+    const cloudinaryUrl = 'https://res.cloudinary.com/demo/image/upload/v1/olive-oil.jpg';
+    const prodWithBase64 = makeProduct({
       id: 'supa_p1',
       name: 'زيت العود',
       price: 85,
@@ -3174,22 +3175,28 @@ describe('Supabase kadi_products Sync, 30s Auto-Sync, Base64 Images & Soft Delet
       updatedAt: 1733500000000
     });
 
-    const row = mapProductToSupabaseRow(prod, { deleted: false });
-    expect(row.id).toBe('supa_p1');
-    expect(row.name).toBe('زيت العود');
-    expect(row.price).toBe(85);
-    expect(row.image_url).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
-    expect(row.image).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
-    expect(row.deleted).toBe(false);
+    const rowWithoutCloudinary = mapProductToSupabaseRow(prodWithBase64, { deleted: false });
+    expect(rowWithoutCloudinary.id).toBe('supa_p1');
+    expect(rowWithoutCloudinary.name).toBe('زيت العود');
+    expect(rowWithoutCloudinary.price).toBe(85);
+    expect(rowWithoutCloudinary.image_url).toBeNull();
+    expect(rowWithoutCloudinary.image).toBeNull();
+    expect(rowWithoutCloudinary.deleted).toBe(false);
 
-    const parsed = mapSupabaseRowToProduct(row);
+    const rowWithCloudinary = mapProductToSupabaseRow(
+      { ...prodWithBase64, imageUrl: cloudinaryUrl },
+      { deleted: false }
+    );
+    expect(rowWithCloudinary.image_url).toBe(cloudinaryUrl);
+
+    const parsed = mapSupabaseRowToProduct(rowWithCloudinary);
     expect(parsed.deleted).toBe(false);
     expect(parsed.product?.id).toBe('supa_p1');
     expect(parsed.product?.price).toBe(85);
-    expect(parsed.product?.image).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+    expect(parsed.product?.image).toBe(cloudinaryUrl);
   });
 
-  it('enforces deleted=true soft deletes bidirectionally and preserves newer edits & Base64 images during sync', () => {
+  it('enforces deleted=true soft deletes bidirectionally and preserves local Base64 images without pushing them to Supabase', () => {
     const localKeep = makeProduct({
       id: 'p_keep',
       name: 'حليب سنطرال',
@@ -3260,11 +3267,11 @@ describe('Supabase kadi_products Sync, 30s Auto-Sync, Base64 Images & Soft Delet
     expect(merged.newlyDeletedIds).toEqual(['p_rem_deleted']);
     // Local deletion pushes deleted=true to Supabase because remote row was active & older
     expect(merged.deletedToPush.map((d) => d.id)).toEqual(['p_local_deleted']);
-    // Newer remote price won while preserving local compressed Base64 photo, and local offline item is pushed
+    // Newer remote price won while preserving local compressed Base64 photo locally without pushing Base64 to Supabase
     const mergedKeep = merged.mergedProducts.find((p) => p.id === 'p_keep');
     expect(mergedKeep?.price).toBe(5.0);
     expect(mergedKeep?.image).toBe('data:image/jpeg;base64,/9j/LOCAL_COMPRESSED');
-    expect(merged.productsToPush.map((p) => p.id).sort()).toEqual(['p_keep', 'p_local_new']);
+    expect(merged.productsToPush.map((p) => p.id).sort()).toEqual(['p_local_new']);
 
     expect(formatSupabaseSyncError('PGRST205: Could not find the table', true)).toContain('kadi_products');
   });

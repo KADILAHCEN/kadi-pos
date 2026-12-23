@@ -8,9 +8,6 @@ import {
   archiveAndClearEarRequests,
   autoArchivePreviousMonthEarRequestsIfNeeded,
   getArabicMonthOrder,
-  getSupabaseClient,
-  SUPABASE_SHOP_EAR_TABLE,
-  SUPABASE_EAR_ARCHIVE_TABLE,
   EarArchiveRow
 } from '../../utils/supabaseSync';
 import { SupplierInvoice } from '../../types';
@@ -291,51 +288,28 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
     void init();
     window.dispatchEvent(new Event('kadi:shop-ear-refresh'));
 
-    const interval = setInterval(() => {
+    const onManualRefresh = () => {
       void loadDirect();
-    }, 3000);
+      void loadArchive();
+    };
+    window.addEventListener('kadi:shop-ear-refresh', onManualRefresh);
 
-    let channel: ReturnType<NonNullable<ReturnType<typeof getSupabaseClient>>['channel']> | null = null;
-    let archiveChannel: ReturnType<NonNullable<ReturnType<typeof getSupabaseClient>>['channel']> | null = null;
-    const client = getSupabaseClient();
-    if (client) {
-      try {
-        channel = client
-          .channel(`shop_ear_view_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: SUPABASE_SHOP_EAR_TABLE },
-            (payload) => {
-              console.log('[ear_requests] REALTIME event:', payload);
-              void loadDirect();
-            }
-          )
-          .subscribe();
-
-        archiveChannel = client
-          .channel(`shop_ear_archive_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: SUPABASE_EAR_ARCHIVE_TABLE },
-            () => {
-              void loadArchive();
-            }
-          )
-          .subscribe();
-      } catch {
-        // ignore
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('kadi_shop_ear_channel');
+        bc.onmessage = () => {
+          void loadDirect();
+        };
       }
+    } catch {
+      // ignore
     }
 
     return () => {
       active = false;
-      clearInterval(interval);
-      if (channel && client) {
-        void client.removeChannel(channel);
-      }
-      if (archiveChannel && client) {
-        void client.removeChannel(archiveChannel);
-      }
+      window.removeEventListener('kadi:shop-ear-refresh', onManualRefresh);
+      bc?.close();
     };
   }, [isAr]);
 

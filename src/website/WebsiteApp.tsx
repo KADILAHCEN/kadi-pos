@@ -28,9 +28,10 @@ import {
   formatUnitLabel
 } from '../utils/webPublishSync';
 import {
+  WEBSITE_PAGE_SIZE,
   fetchBestsellerProductsForWebsite,
-  fetchPublicStorefrontCatalog,
-  subscribePublicStorefrontCatalog,
+  fetchPublishedWebsitePage,
+  isSavedWebsiteCatalogFresh,
   loadSavedWebsiteCatalog,
   saveWebsiteCatalogSnapshot,
   logMissingItemSearch,
@@ -157,7 +158,10 @@ export const WebsiteApp: React.FC = () => {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [onlyInStock, setOnlyInStock] = useState<boolean>(false);
   const [sortOrder, setSortOrder] = useState<SortOrder>('default');
-  const [visibleCount, setVisibleCount] = useState<number>(36);
+  const [visibleCount, setVisibleCount] = useState<number>(WEBSITE_PAGE_SIZE);
+  const [remotePage, setRemotePage] = useState<number>(0);
+  const [hasMoreRemoteProducts, setHasMoreRemoteProducts] = useState<boolean>(true);
+  const [isLoadingMoreProducts, setIsLoadingMoreProducts] = useState<boolean>(false);
 
   // Product Detail Modal & Cart Drawer
   const [activeProduct, setActiveProduct] = useState<StorefrontProduct | null>(null);
@@ -202,6 +206,8 @@ export const WebsiteApp: React.FC = () => {
   const lastMissingSearchRef = useRef<{ term: string; rowId?: string | number; ts: number } | null>(null);
   const lastSiteSearchRef = useRef<{ term: string; ts: number } | null>(null);
   const searchDebounceRef = useRef<number | null>(null);
+  const websiteLoadMoreRef = useRef<HTMLDivElement | null>(null);
+  const loadingMorePageRef = useRef<boolean>(false);
 
   // Log visit once per session
   useEffect(() => {
@@ -220,31 +226,61 @@ export const WebsiteApp: React.FC = () => {
     });
   }, [websiteSessionId, websiteDeviceType, websiteTrafficSource]);
 
-  // Always read directly from Supabase `kadi_products` (`is_published = true`) with live polling updates
+  // Static + 10-min cached catalog loading with 20-item pagination (zero polling, zero visibilitychange refetch)
   useEffect(() => {
     let active = true;
     const catalogId = requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID;
 
-    const loadCatalog = async (showSpinner: boolean) => {
-      if (showSpinner) {
+    const loadCatalog = async (showSpinner: boolean, forceRefresh = false) => {
+      const saved = loadSavedWebsiteCatalog(catalogId);
+      if (!forceRefresh && saved && isSavedWebsiteCatalogFresh(saved)) {
+        setCatalog(saved);
+        setHasMoreRemoteProducts(saved.products.length >= WEBSITE_PAGE_SIZE);
+        setLoading(false);
+        return;
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false && saved) {
+        setCatalog(saved);
+        setHasMoreRemoteProducts(false);
+        setLoading(false);
+        return;
+      }
+
+      if (showSpinner && !saved) {
         setLoading(true);
       }
       setErrorMessage(null);
 
       try {
-        const [publicData, bestsellersData] = await Promise.all([
-          fetchPublicStorefrontCatalog(catalogId),
+        const [pageRes, bestsellersData] = await Promise.all([
+          fetchPublishedWebsitePage({
+            catalogId,
+            page: 0,
+            pageSize: WEBSITE_PAGE_SIZE,
+            forceRefresh
+          }),
           fetchBestsellerProductsForWebsite()
         ]);
         if (!active) return;
-        if (publicData) {
-          saveWebsiteCatalogSnapshot(publicData);
-          setCatalog(publicData);
+        if (pageRes.catalog) {
+          saveWebsiteCatalogSnapshot(pageRes.catalog);
+          setCatalog(pageRes.catalog);
+          setRemotePage(0);
+          setHasMoreRemoteProducts(pageRes.hasMore);
+        } else if (saved) {
+          setCatalog(saved);
+          setHasMoreRemoteProducts(false);
         }
         setRemoteBestsellers(bestsellersData);
         setLoading(false);
       } catch (err) {
         if (!active) return;
+        if (saved) {
+          setCatalog(saved);
+          setLoading(false);
+          return;
+        }
         setErrorMessage(
           err instanceof Error
             ? err.message
@@ -254,18 +290,10 @@ export const WebsiteApp: React.FC = () => {
       }
     };
 
-    void loadCatalog(true);
-
-    const unsubFirestore = subscribePublicStorefrontCatalog(catalogId, (publicData) => {
-      if (active && publicData) {
-        saveWebsiteCatalogSnapshot(publicData);
-        setCatalog(publicData);
-        setLoading(false);
-      }
-    });
+    void loadCatalog(true, false);
 
     const handleCatalogChanged = () => {
-      void loadCatalog(false);
+      void loadCatalog(false, true);
     };
     window.addEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, handleCatalogChanged);
 
@@ -273,24 +301,15 @@ export const WebsiteApp: React.FC = () => {
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         bc = new BroadcastChannel(REMOTE_CATALOG_BROADCAST_CHANNEL);
-        bc.onmessage = () => void loadCatalog(false);
+        bc.onmessage = () => void loadCatalog(false, true);
       }
     } catch {
       // ignore BroadcastChannel errors
     }
 
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        void loadCatalog(false);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
     return () => {
       active = false;
-      unsubFirestore();
       window.removeEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, handleCatalogChanged);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
       bc?.close();
     };
   }, [requestedStoreId]);
@@ -298,16 +317,25 @@ export const WebsiteApp: React.FC = () => {
   const handleRefreshCatalog = useCallback(async () => {
     setRefreshing(true);
     setErrorMessage(null);
+    const catalogId = requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID;
     try {
-      const [fresh, freshBestsellers] = await Promise.all([
-        fetchPublicStorefrontCatalog(requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID),
+      const [pageRes, freshBestsellers] = await Promise.all([
+        fetchPublishedWebsitePage({
+          catalogId,
+          page: 0,
+          pageSize: WEBSITE_PAGE_SIZE,
+          forceRefresh: true
+        }),
         fetchBestsellerProductsForWebsite()
       ]);
-      if (fresh) {
-        saveWebsiteCatalogSnapshot(fresh);
-        setCatalog(fresh);
+      if (pageRes.catalog) {
+        saveWebsiteCatalogSnapshot(pageRes.catalog);
+        setCatalog(pageRes.catalog);
+        setRemotePage(0);
+        setVisibleCount(WEBSITE_PAGE_SIZE);
+        setHasMoreRemoteProducts(pageRes.hasMore);
         setRemoteBestsellers(freshBestsellers);
-        setPublishNotice('تم تحديث المنتجات المنشورة مباشرة');
+        setPublishNotice('تم تحديث المنتجات المنشورة');
         window.setTimeout(() => setPublishNotice(null), 4000);
       }
     } catch (err) {
@@ -450,7 +478,7 @@ export const WebsiteApp: React.FC = () => {
   }, [remoteBestsellers, catalog]);
 
   useEffect(() => {
-    setVisibleCount(36);
+    setVisibleCount(WEBSITE_PAGE_SIZE);
   }, [searchQuery, selectedCategoryId, onlyInStock, sortOrder]);
 
   const visibleProducts = useMemo(
@@ -458,6 +486,74 @@ export const WebsiteApp: React.FC = () => {
     [filteredProducts, visibleCount]
   );
   const remainingProductsCount = Math.max(0, filteredProducts.length - visibleProducts.length);
+
+  const handleLoadMoreWebsiteProducts = useCallback(async () => {
+    const nextVisible = visibleCount + WEBSITE_PAGE_SIZE;
+    setVisibleCount(nextVisible);
+
+    const catalogId = requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID;
+    const loadedCount = catalog?.products.length ?? 0;
+    const needsRemotePage =
+      hasMoreRemoteProducts &&
+      nextVisible > loadedCount &&
+      !loadingMorePageRef.current &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+    if (!needsRemotePage) return;
+
+    loadingMorePageRef.current = true;
+    setIsLoadingMoreProducts(true);
+    try {
+      const nextPageIdx = remotePage + 1;
+      const pageRes = await fetchPublishedWebsitePage({
+        catalogId,
+        page: nextPageIdx,
+        pageSize: WEBSITE_PAGE_SIZE
+      });
+      setRemotePage(nextPageIdx);
+      setHasMoreRemoteProducts(pageRes.hasMore);
+      if (pageRes.products.length > 0) {
+        setCatalog((prev) => {
+          if (!prev) return prev;
+          const seen = new Set(prev.products.map((p) => p.id));
+          const mergedProducts = [...prev.products];
+          for (const item of pageRes.products) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              mergedProducts.push(item);
+            }
+          }
+          const updatedCatalog: StorefrontCatalog = {
+            ...prev,
+            products: mergedProducts,
+            sourceLastUpdated: Date.now()
+          };
+          saveWebsiteCatalogSnapshot(updatedCatalog);
+          return updatedCatalog;
+        });
+      }
+    } finally {
+      loadingMorePageRef.current = false;
+      setIsLoadingMoreProducts(false);
+    }
+  }, [visibleCount, requestedStoreId, catalog?.products.length, hasMoreRemoteProducts, remotePage]);
+
+  useEffect(() => {
+    const sentinel = websiteLoadMoreRef.current;
+    if (!sentinel) return;
+    if (remainingProductsCount <= 0 && !hasMoreRemoteProducts) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void handleLoadMoreWebsiteProducts();
+        }
+      },
+      { rootMargin: '220px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [remainingProductsCount, hasMoreRemoteProducts, handleLoadMoreWebsiteProducts]);
 
   const flushWebsiteSearchLog = useCallback(
     async (rawQuery: string) => {
@@ -1343,14 +1439,19 @@ export const WebsiteApp: React.FC = () => {
                 );
               })}
             </div>
-            {remainingProductsCount > 0 && (
-              <div className="mt-10 flex flex-col items-center gap-2">
+            {(remainingProductsCount > 0 || hasMoreRemoteProducts) && (
+              <div ref={websiteLoadMoreRef} className="mt-10 flex flex-col items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setVisibleCount((prev) => prev + 36)}
-                  className="px-8 py-3 rounded-xl bg-stone-900 hover:bg-stone-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-sm font-bold transition-colors shadow-xs"
+                  disabled={isLoadingMoreProducts}
+                  onClick={() => void handleLoadMoreWebsiteProducts()}
+                  className="px-8 py-3 rounded-xl bg-stone-900 hover:bg-stone-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-sm font-bold transition-colors shadow-xs disabled:opacity-60"
                 >
-                  عرض المزيد ({remainingProductsCount} منتج متبقي)
+                  {isLoadingMoreProducts
+                    ? 'جاري تحميل 20 منتج إضافي...'
+                    : remainingProductsCount > 0
+                    ? `عرض 20 منتج إضافي (${remainingProductsCount} متبقي)`
+                    : 'تحميل 20 منتج إضافي'}
                 </button>
                 <p className="text-xs text-stone-500 dark:text-slate-400">
                   معروض {visibleProducts.length} من أصل {filteredProducts.length} منتج

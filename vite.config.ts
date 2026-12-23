@@ -102,7 +102,6 @@ export default defineConfig(() => {
           'icon-192.png',
           'icon-512.png',
           'pwa-192x192.png',
-          'pwa-512x512.png',
           'pwa-maskable-512x512.png'
         ],
         manifest: {
@@ -162,6 +161,34 @@ export default defineConfig(() => {
             {
               urlPattern: /\/app-version\.json(?:\?.*)?$/i,
               handler: 'NetworkOnly'
+            },
+            {
+              urlPattern: /^https:\/\/res\.cloudinary\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'kadi-cloudinary-images',
+                expiration: {
+                  maxEntries: 3000,
+                  maxAgeSeconds: 60 * 60 * 24 * 365 * 2
+                },
+                cacheableResponse: {
+                  statuses: [0, 200]
+                }
+              }
+            },
+            {
+              urlPattern: /^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'kadi-supabase-images',
+                expiration: {
+                  maxEntries: 1000,
+                  maxAgeSeconds: 60 * 60 * 24 * 365
+                },
+                cacheableResponse: {
+                  statuses: [0, 200]
+                }
+              }
             },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

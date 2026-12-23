@@ -26,7 +26,7 @@ import {
   TheftAlertItem
 } from '../types';
 import { RemiseBoxData } from './remiseVault';
-import { SavedCompressedOcrScan } from './storage';
+import { loadCachedProductImageFromIDB, SavedCompressedOcrScan } from './storage';
 
 export interface CompleteBackupExtras {
   dailyShopNotebook?: unknown[];
@@ -322,7 +322,16 @@ export async function embedAllImagesInBackupPayload(
 ): Promise<CompleteAppBackupPayload> {
   const embeddedProducts: Product[] = await Promise.all(
     (payload.products || []).map(async (p) => {
-      if (!p.image) return p;
+      if (!p.image) {
+        const cachedOnly = await loadCachedProductImageFromIDB(p.id).catch(() => null);
+        return cachedOnly ? { ...p, image: cachedOnly } : p;
+      }
+      if (!p.image.startsWith('data:image/')) {
+        const idbCached = await loadCachedProductImageFromIDB(p.id, p.image).catch(() => null);
+        if (idbCached && idbCached.startsWith('data:image/')) {
+          return { ...p, image: idbCached, imageUrl: p.imageUrl || p.image };
+        }
+      }
       const inlined = await resolveInlineImageDataUrl(p.image, 420);
       return inlined && inlined !== p.image ? { ...p, image: inlined } : p;
     })
