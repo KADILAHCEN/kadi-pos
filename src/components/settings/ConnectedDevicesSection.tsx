@@ -45,6 +45,10 @@ import {
   getSupabaseUsageSummary,
   calibrateSupabaseUsageBytes
 } from '../../utils/supabaseUsageGuard';
+import {
+  getAppImageFilesystemStats,
+  downloadAllImagesOffline
+} from '../../utils/capacitorProductImageFilesystem';
 
 function formatRelativeTime(ms: number, nowMs: number, isAr: boolean): string {
   if (!ms || ms <= 0) return isAr ? 'غير متوفر' : 'N/A';
@@ -98,6 +102,7 @@ export const ConnectedDevicesSection: React.FC = () => {
     archiveOlderMonthsToCloud,
     fetchCloudMonthlyArchivesList,
     restoreMonthFromCloudArchive,
+    products,
     isOnline,
     language
   } = usePos();
@@ -138,12 +143,15 @@ export const ConnectedDevicesSection: React.FC = () => {
   const [supabaseUsage, setSupabaseUsage] = useState(() => getSupabaseUsageSummary());
   const [isCalibratingSupabase, setIsCalibratingSupabase] = useState(false);
   const [calibrateInput, setCalibrateInput] = useState('');
+  const [apkImageStats, setApkImageStats] = useState<{ count: number; totalSizeBytes: number; formattedSize: string } | null>(null);
+  const [isDownloadingAllImages, setIsDownloadingAllImages] = useState(false);
 
   const refreshStorageHealth = async () => {
     try {
-      const [est, scans] = await Promise.all([
+      const [est, scans, imgStats] = await Promise.all([
         getStorageEstimate(),
-        loadCompressedOcrScansFromIndexedDB()
+        loadCompressedOcrScansFromIndexedDB(),
+        getAppImageFilesystemStats()
       ]);
       const ocrTotalBytes = scans.reduce((s, item) => s + (item.compressedBytes || 0), 0);
       setIdbStats({
@@ -156,6 +164,7 @@ export const ConnectedDevicesSection: React.FC = () => {
       setCloudUsage(estimateFirestoreSnapshotUsage());
       setArchivableMonths(getArchivablePastMonths());
       setSupabaseUsage(getSupabaseUsageSummary());
+      setApkImageStats(imgStats);
     } catch {
       // ignore
     }
@@ -698,6 +707,53 @@ export const ConnectedDevicesSection: React.FC = () => {
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Capacitor Internal Filesystem Images Card */}
+      {apkImageStats && (
+        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+              <Database className="w-3.5 h-3.5 text-emerald-600" />
+              <span>{isAr ? 'صور المنتجات في ذاكرة التطبيق الداخلية (APK)' : 'App Internal Storage Images (APK)'}</span>
+            </span>
+            <span className="font-mono font-black text-[11px] tabular-nums text-slate-800 dark:text-slate-100" dir="ltr">
+              {apkImageStats.count} {isAr ? 'صورة' : 'images'} · {apkImageStats.formattedSize}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+              {isAr
+                ? 'محفوظة بأمان في Directory.Data (لا تُمحى بمسح كاش المتصفح)'
+                : 'Secured in Directory.Data (survives browser cache clearing)'}
+            </span>
+            <button
+              type="button"
+              disabled={!isOnline || isDownloadingAllImages}
+              onClick={async () => {
+                setIsDownloadingAllImages(true);
+                setActionMsg(null);
+                try {
+                  const res = await downloadAllImagesOffline(products || []);
+                  const updatedStats = await getAppImageFilesystemStats();
+                  setApkImageStats(updatedStats);
+                  setActionMsg({
+                    type: 'ok',
+                    text: isAr
+                      ? `تم تحميل ${res.successCount} من ${res.totalCount} صورة أوفلاين بنجاح`
+                      : `Successfully downloaded ${res.successCount} of ${res.totalCount} images offline`
+                  });
+                } finally {
+                  setIsDownloadingAllImages(false);
+                }
+              }}
+              className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-[11px] flex items-center gap-1"
+            >
+              <RefreshCw className={`w-3 h-3 ${isDownloadingAllImages ? 'animate-spin' : ''}`} />
+              <span>{isAr ? 'تحميل كل التصاور أوفلاين' : 'Download All Images Offline'}</span>
+            </button>
+          </div>
         </div>
       )}
 
