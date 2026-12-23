@@ -539,7 +539,22 @@
         "webViewLink": {
           "type": "string",
           "maxLength": 512,
-          "description": "Google Drive web view link for the uploaded file."
+          "description": "Google Drive web view link for the uploaded image or file."
+        },
+        "pdfDriveFileId": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Optional Google Drive file ID of the archived PDF generated from the invoice photo."
+        },
+        "pdfFileName": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Optional PDF filename stored in Google Drive."
+        },
+        "pdfWebViewLink": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional Google Drive web view link for the archived PDF."
         },
         "invoiceNumber": {
           "type": "string",
@@ -551,6 +566,11 @@
           "maxLength": 160,
           "description": "Vendor or supplier name entered or scanned in the form."
         },
+        "supplierPhone": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional supplier phone number extracted from the invoice."
+        },
         "date": {
           "type": "string",
           "maxLength": 32,
@@ -561,9 +581,26 @@
           "maxLength": 20,
           "description": "Optional Moroccan ICE identifier for the vendor."
         },
+        "totalBrut": {
+          "type": "number",
+          "description": "Optional TOTAL BRUT invoice amount."
+        },
+        "tvaAmount": {
+          "type": "number",
+          "description": "Optional TVA tax amount."
+        },
+        "droitTimbre": {
+          "type": "number",
+          "description": "Optional Droit de Timbre amount (defaults to 0)."
+        },
         "totalAmount": {
           "type": "number",
-          "description": "Optional total TTC invoice amount."
+          "description": "Optional total NET A PAYER (TTC) invoice amount."
+        },
+        "stockStatus": {
+          "type": "string",
+          "enum": ["archived_only", "stock_confirmed"],
+          "description": "Two-stage workflow state: archived_only (Stage 1) vs stock_confirmed (Stage 2)."
         },
         "notes": {
           "type": "string",

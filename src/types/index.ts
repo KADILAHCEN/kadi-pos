@@ -735,7 +735,9 @@ export interface SupplierInvoice {
   supplierCity?: string;
   paymentMethod?: 'cash' | 'cheque' | 'transfer' | 'credit';
   totalHt?: number;
+  totalBrut?: number;
   tvaAmount?: number;
+  droitTimbre?: number;
   discountAmount?: number;
   invoiceType?: 'official_ice' | 'informal_noir';
   invoiceNumber: string;
@@ -751,6 +753,9 @@ export interface SupplierInvoice {
   driveFileId?: string;
   driveFileName?: string;
   driveWebViewLink?: string;
+  pdfDriveFileId?: string;
+  pdfFileName?: string;
+  pdfWebViewLink?: string;
   recordedBy?: string;
   createdAt: string;
   updatedAt?: number;

@@ -433,11 +433,19 @@ service cloud.firestore {
           'mimeType',
           'fileSize',
           'webViewLink',
+          'pdfDriveFileId',
+          'pdfFileName',
+          'pdfWebViewLink',
           'invoiceNumber',
           'vendorName',
+          'supplierPhone',
           'date',
           'vendorIce',
+          'totalBrut',
+          'tvaAmount',
+          'droitTimbre',
           'totalAmount',
+          'stockStatus',
           'notes',
           'userId',
           'userEmail',
@@ -456,14 +464,22 @@ service cloud.firestore {
         && data.mimeType.size() <= 120
         && (!('fileSize' in data) || (data.fileSize is number && data.fileSize >= 0 && data.fileSize <= 104857600))
         && (!('webViewLink' in data) || (data.webViewLink is string && data.webViewLink.size() <= 512))
+        && (!('pdfDriveFileId' in data) || (data.pdfDriveFileId is string && data.pdfDriveFileId.size() <= 256))
+        && (!('pdfFileName' in data) || (data.pdfFileName is string && data.pdfFileName.size() <= 256))
+        && (!('pdfWebViewLink' in data) || (data.pdfWebViewLink is string && data.pdfWebViewLink.size() <= 512))
         && data.invoiceNumber is string
         && data.invoiceNumber.size() <= 120
         && data.vendorName is string
         && data.vendorName.size() <= 160
+        && (!('supplierPhone' in data) || (data.supplierPhone is string && data.supplierPhone.size() <= 32))
         && data.date is string
         && data.date.size() <= 32
         && (!('vendorIce' in data) || (data.vendorIce is string && data.vendorIce.size() <= 20))
+        && (!('totalBrut' in data) || (data.totalBrut is number && data.totalBrut >= 0))
+        && (!('tvaAmount' in data) || (data.tvaAmount is number && data.tvaAmount >= 0))
+        && (!('droitTimbre' in data) || (data.droitTimbre is number && data.droitTimbre >= 0))
         && (!('totalAmount' in data) || (data.totalAmount is number && data.totalAmount >= 0))
+        && (!('stockStatus' in data) || data.stockStatus in ['archived_only', 'stock_confirmed'])
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && data.userId is string
         && isValidId(data.userId)
@@ -998,9 +1014,17 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'invoiceNumber',
           'vendorName',
+          'supplierPhone',
           'date',
           'vendorIce',
+          'totalBrut',
+          'tvaAmount',
+          'droitTimbre',
           'totalAmount',
+          'pdfDriveFileId',
+          'pdfFileName',
+          'pdfWebViewLink',
+          'stockStatus',
           'notes',
           'updatedAt'
         ]);

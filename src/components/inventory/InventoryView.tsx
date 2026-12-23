@@ -1088,6 +1088,21 @@ export const InventoryView: React.FC = () => {
               <span className="truncate">{isAr ? 'استيراد فاتورة ذكي' : 'Smart Invoice Import'}</span>
             </button>
 
+            {/* Supplier Invoice Page with Drive + PDF + Droit Timbre + Stage 2 Confirm ("إضافة فاتورة المزود") */}
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('kadi:open-purchase-invoice-scanner'))}
+              className="px-2 py-2.5 min-h-[40px] sm:px-3 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] bg-amber-400 hover:bg-amber-500 text-slate-950 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-xs shrink-0 whitespace-nowrap"
+              title={
+                isAr
+                  ? 'صفحة إضافة فاتورة المزود (أرشفة Drive + PDF + Droit Timbre + تأكيد المخزون)'
+                  : 'Add supplier invoice (Drive Photo + PDF archive, Droit Timbre & confirmed stock intake)'
+              }
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{isAr ? 'إضافة فاتورة المزود' : 'Supplier Invoice'}</span>
+            </button>
+
             {/* Add Product (إضافة منتوج) */}
             <button
               onClick={() => setShowAddModal(true)}

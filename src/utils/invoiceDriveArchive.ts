@@ -35,10 +35,13 @@ export const MAX_INVOICE_NUMBER_LEN = 120;
 export const MAX_VENDOR_NAME_LEN = 160;
 export const MAX_DATE_LEN = 32;
 export const MAX_VENDOR_ICE_LEN = 20;
+export const MAX_SUPPLIER_PHONE_LEN = 32;
 export const MAX_NOTES_LEN = 500;
 export const MAX_UID_LEN = 128;
 export const MAX_EMAIL_LEN = 160;
 export const VALID_DOC_ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
+
+export type InvoiceScanStockStatus = 'archived_only' | 'stock_confirmed';
 
 export interface DriveUploadSuccessPayload {
   driveFileId: string;
@@ -57,12 +60,20 @@ export interface InvoiceDriveRecord {
   mimeType: string;
   fileSize?: number;
   webViewLink?: string;
+  pdfDriveFileId?: string;
+  pdfFileName?: string;
+  pdfWebViewLink?: string;
   invoiceNumber: string;
   vendorName: string;
+  supplierPhone?: string;
   date: string;
   invoiceDate?: string;
   vendorIce?: string;
+  totalBrut?: number;
+  tvaAmount?: number;
+  droitTimbre?: number;
   totalAmount?: number;
+  stockStatus?: InvoiceScanStockStatus;
   notes?: string;
   userId: string;
   userEmail: string;
@@ -118,17 +129,49 @@ function parseDocToRecord(id: string, data: Record<string, unknown>): InvoiceDri
       typeof data.webViewLink === 'string' && data.webViewLink
         ? clampStr(data.webViewLink, MAX_WEB_VIEW_LINK_LEN)
         : undefined,
+    pdfDriveFileId:
+      typeof data.pdfDriveFileId === 'string' && data.pdfDriveFileId
+        ? clampStr(data.pdfDriveFileId, MAX_DRIVE_FILE_ID_LEN)
+        : undefined,
+    pdfFileName:
+      typeof data.pdfFileName === 'string' && data.pdfFileName
+        ? clampStr(data.pdfFileName, MAX_FILE_NAME_LEN)
+        : undefined,
+    pdfWebViewLink:
+      typeof data.pdfWebViewLink === 'string' && data.pdfWebViewLink
+        ? clampStr(data.pdfWebViewLink, MAX_WEB_VIEW_LINK_LEN)
+        : undefined,
     invoiceNumber: clampStr(data.invoiceNumber as string, MAX_INVOICE_NUMBER_LEN),
     vendorName: clampStr(data.vendorName as string, MAX_VENDOR_NAME_LEN),
+    supplierPhone:
+      typeof data.supplierPhone === 'string' && data.supplierPhone
+        ? clampStr(data.supplierPhone, MAX_SUPPLIER_PHONE_LEN)
+        : undefined,
     date: resolvedDate,
     invoiceDate: resolvedDate || undefined,
     vendorIce:
       typeof data.vendorIce === 'string' && data.vendorIce
         ? clampStr(data.vendorIce, MAX_VENDOR_ICE_LEN)
         : undefined,
+    totalBrut:
+      typeof data.totalBrut === 'number' && Number.isFinite(data.totalBrut)
+        ? Math.max(0, data.totalBrut)
+        : undefined,
+    tvaAmount:
+      typeof data.tvaAmount === 'number' && Number.isFinite(data.tvaAmount)
+        ? Math.max(0, data.tvaAmount)
+        : undefined,
+    droitTimbre:
+      typeof data.droitTimbre === 'number' && Number.isFinite(data.droitTimbre)
+        ? Math.max(0, data.droitTimbre)
+        : undefined,
     totalAmount:
       typeof data.totalAmount === 'number' && Number.isFinite(data.totalAmount)
         ? Math.max(0, data.totalAmount)
+        : undefined,
+    stockStatus:
+      data.stockStatus === 'archived_only' || data.stockStatus === 'stock_confirmed'
+        ? data.stockStatus
         : undefined,
     notes:
       typeof data.notes === 'string' && data.notes
@@ -258,11 +301,17 @@ export async function uploadInvoiceFileToGoogleDrive(params: {
 
 export async function saveInvoiceScanToFirestore(params: {
   driveUpload: DriveUploadSuccessPayload;
+  pdfDriveUpload?: DriveUploadSuccessPayload;
   invoiceNumber: string;
   vendorName: string;
+  supplierPhone?: string;
   date: string;
   vendorIce?: string;
+  totalBrut?: number;
+  tvaAmount?: number;
+  droitTimbre?: number;
   totalAmount?: number;
+  stockStatus?: InvoiceScanStockStatus;
   notes?: string;
 }): Promise<InvoiceDriveRecord> {
   const user = auth.currentUser;
@@ -284,15 +333,37 @@ export async function saveInvoiceScanToFirestore(params: {
   const cleanWebViewLink = params.driveUpload.webViewLink
     ? clampStr(params.driveUpload.webViewLink, MAX_WEB_VIEW_LINK_LEN)
     : undefined;
+  const cleanPdfDriveId = params.pdfDriveUpload?.driveFileId
+    ? clampStr(params.pdfDriveUpload.driveFileId, MAX_DRIVE_FILE_ID_LEN)
+    : undefined;
+  const cleanPdfFileName = params.pdfDriveUpload?.fileName
+    ? clampStr(params.pdfDriveUpload.fileName, MAX_FILE_NAME_LEN)
+    : undefined;
+  const cleanPdfWebViewLink = params.pdfDriveUpload?.webViewLink
+    ? clampStr(params.pdfDriveUpload.webViewLink, MAX_WEB_VIEW_LINK_LEN)
+    : undefined;
   const cleanFileSize = Math.min(
     104_857_600,
     Math.max(0, Math.round(Number(params.driveUpload.fileSize) || 0))
   );
   const cleanInvoiceNum = clampStr(params.invoiceNumber, MAX_INVOICE_NUMBER_LEN);
   const cleanVendorName = clampStr(params.vendorName, MAX_VENDOR_NAME_LEN);
+  const cleanSupplierPhone = clampStr(params.supplierPhone, MAX_SUPPLIER_PHONE_LEN);
   const cleanDate = clampStr(params.date, MAX_DATE_LEN);
   const cleanIce = clampStr((params.vendorIce || '').replace(/[^0-9]/g, ''), MAX_VENDOR_ICE_LEN);
   const cleanNotes = clampStr(params.notes, MAX_NOTES_LEN);
+  const cleanBrut =
+    typeof params.totalBrut === 'number' && Number.isFinite(params.totalBrut)
+      ? Math.max(0, Number(params.totalBrut.toFixed(2)))
+      : undefined;
+  const cleanTva =
+    typeof params.tvaAmount === 'number' && Number.isFinite(params.tvaAmount)
+      ? Math.max(0, Number(params.tvaAmount.toFixed(2)))
+      : undefined;
+  const cleanTimbre =
+    typeof params.droitTimbre === 'number' && Number.isFinite(params.droitTimbre)
+      ? Math.max(0, Number(params.droitTimbre.toFixed(2)))
+      : undefined;
   const cleanTotal =
     typeof params.totalAmount === 'number' && Number.isFinite(params.totalAmount)
       ? Math.max(0, Number(params.totalAmount.toFixed(2)))
@@ -315,8 +386,16 @@ export async function saveInvoiceScanToFirestore(params: {
   };
 
   if (cleanWebViewLink) firestorePayload.webViewLink = cleanWebViewLink;
+  if (cleanPdfDriveId) firestorePayload.pdfDriveFileId = cleanPdfDriveId;
+  if (cleanPdfFileName) firestorePayload.pdfFileName = cleanPdfFileName;
+  if (cleanPdfWebViewLink) firestorePayload.pdfWebViewLink = cleanPdfWebViewLink;
+  if (cleanSupplierPhone) firestorePayload.supplierPhone = cleanSupplierPhone;
   if (cleanIce) firestorePayload.vendorIce = cleanIce;
+  if (cleanBrut !== undefined) firestorePayload.totalBrut = cleanBrut;
+  if (cleanTva !== undefined) firestorePayload.tvaAmount = cleanTva;
+  if (cleanTimbre !== undefined) firestorePayload.droitTimbre = cleanTimbre;
   if (cleanTotal !== undefined) firestorePayload.totalAmount = cleanTotal;
+  if (params.stockStatus) firestorePayload.stockStatus = params.stockStatus;
   if (cleanNotes) firestorePayload.notes = cleanNotes;
 
   try {
@@ -334,12 +413,20 @@ export async function saveInvoiceScanToFirestore(params: {
     mimeType: cleanMime,
     fileSize: cleanFileSize,
     webViewLink: cleanWebViewLink,
+    pdfDriveFileId: cleanPdfDriveId,
+    pdfFileName: cleanPdfFileName,
+    pdfWebViewLink: cleanPdfWebViewLink,
     invoiceNumber: cleanInvoiceNum,
     vendorName: cleanVendorName,
+    supplierPhone: cleanSupplierPhone || undefined,
     date: cleanDate,
     invoiceDate: cleanDate || undefined,
     vendorIce: cleanIce || undefined,
+    totalBrut: cleanBrut,
+    tvaAmount: cleanTva,
+    droitTimbre: cleanTimbre,
     totalAmount: cleanTotal,
+    stockStatus: params.stockStatus,
     notes: cleanNotes || undefined,
     userId: user.uid,
     userEmail: cleanUserEmail,
@@ -356,9 +443,17 @@ export async function updateInvoiceDriveMetadataInFirestore(
   patch: {
     invoiceNumber?: string;
     vendorName?: string;
+    supplierPhone?: string;
     date?: string;
     vendorIce?: string;
+    totalBrut?: number;
+    tvaAmount?: number;
+    droitTimbre?: number;
     totalAmount?: number;
+    pdfDriveFileId?: string;
+    pdfFileName?: string;
+    pdfWebViewLink?: string;
+    stockStatus?: InvoiceScanStockStatus;
     notes?: string;
   }
 ): Promise<void> {
@@ -377,6 +472,9 @@ export async function updateInvoiceDriveMetadataInFirestore(
   if (patch.vendorName !== undefined) {
     updatePayload.vendorName = clampStr(patch.vendorName, MAX_VENDOR_NAME_LEN);
   }
+  if (patch.supplierPhone !== undefined) {
+    updatePayload.supplierPhone = clampStr(patch.supplierPhone, MAX_SUPPLIER_PHONE_LEN);
+  }
   if (patch.date !== undefined) {
     updatePayload.date = clampStr(patch.date, MAX_DATE_LEN);
   }
@@ -386,8 +484,29 @@ export async function updateInvoiceDriveMetadataInFirestore(
       MAX_VENDOR_ICE_LEN
     );
   }
+  if (patch.totalBrut !== undefined && Number.isFinite(patch.totalBrut)) {
+    updatePayload.totalBrut = Math.max(0, Number(patch.totalBrut.toFixed(2)));
+  }
+  if (patch.tvaAmount !== undefined && Number.isFinite(patch.tvaAmount)) {
+    updatePayload.tvaAmount = Math.max(0, Number(patch.tvaAmount.toFixed(2)));
+  }
+  if (patch.droitTimbre !== undefined && Number.isFinite(patch.droitTimbre)) {
+    updatePayload.droitTimbre = Math.max(0, Number(patch.droitTimbre.toFixed(2)));
+  }
   if (patch.totalAmount !== undefined && Number.isFinite(patch.totalAmount)) {
     updatePayload.totalAmount = Math.max(0, Number(patch.totalAmount.toFixed(2)));
+  }
+  if (patch.pdfDriveFileId !== undefined) {
+    updatePayload.pdfDriveFileId = clampStr(patch.pdfDriveFileId, MAX_DRIVE_FILE_ID_LEN);
+  }
+  if (patch.pdfFileName !== undefined) {
+    updatePayload.pdfFileName = clampStr(patch.pdfFileName, MAX_FILE_NAME_LEN);
+  }
+  if (patch.pdfWebViewLink !== undefined) {
+    updatePayload.pdfWebViewLink = clampStr(patch.pdfWebViewLink, MAX_WEB_VIEW_LINK_LEN);
+  }
+  if (patch.stockStatus !== undefined) {
+    updatePayload.stockStatus = patch.stockStatus;
   }
   if (patch.notes !== undefined) {
     updatePayload.notes = clampStr(patch.notes, MAX_NOTES_LEN);
@@ -461,6 +580,9 @@ export async function deleteInvoiceDriveRecord(params: {
 
   if (alsoDeleteFromDrive && record.driveFileId) {
     await deleteDriveFile(record.driveFileId);
+    if (record.pdfDriveFileId && record.pdfDriveFileId !== record.driveFileId) {
+      await deleteDriveFile(record.pdfDriveFileId).catch(() => {});
+    }
   }
 
   const docPath = `${INVOICE_SCANS_COLLECTION}/${record.id}`;

@@ -755,9 +755,10 @@ Understand the FULL document visually:
    - Double-check line totals and handwritten digits against sum = TTC; if a digit looks like an off-by-10 decimal slip (e.g. 100 instead of 10), verify against lineTotal / quantite and optionally fill "suggestedAltPrice" + "suspectReason".
    - If "prix" is missing but "total" and "quantite" are visible, calculate prix = total / quantite.
    - If "total" is missing but "quantite" and "prix" are visible, calculate total = quantite * prix.
-   - Skip summary/footer rows (TOTAL, TVA, SOUS-TOTAL, TIMBRE, ICE, NET A PAYER) from "items", placing them in "invoice".
-5. HEADER & SUPPLIER METADATA ("invoice"):
-   - Extract supplierName, supplierIce (15 digits if printed), supplierPhone, supplierAddress, supplierCity, invoiceNumber, invoiceDate (YYYY-MM-DD), paymentMethod ('cash' | 'cheque' | 'transfer' | 'credit'), discountAmount (remise), hasOfficialMarkers, isHandwritten, totalHt, tvaAmount, totalTtc, totalAmount.
+    - Skip summary/footer rows (TOTAL, TOTAL BRUT, TVA, SOUS-TOTAL, DROIT DE TIMBRE, TIMBRE, ICE, NET A PAYER) from "items", placing them accurately in "invoice".
+5. HEADER, TAX BREAKDOWN & SUPPLIER METADATA ("invoice"):
+   - Extract supplierName, supplierIce (15 digits if printed), supplierPhone, supplierAddress, supplierCity, invoiceNumber, invoiceDate (YYYY-MM-DD), paymentMethod ('cash' | 'cheque' | 'transfer' | 'credit'), discountAmount (remise), hasOfficialMarkers, isHandwritten, totalBrut (TOTAL BRUT / Sous-Total / HT), totalHt, tvaAmount (TVA), droitTimbre (Droit de Timbre / Timbre / التمبر — set 0 if not present on the invoice), netAPayer (NET A PAYER / TTC), totalTtc, totalAmount.
+   - Verify footer equation when printed: TOTAL BRUT + TVA + Droit Timbre - Remise ≈ NET A PAYER.
 ${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}` : ''}`;
 
       const callUnifiedVision = () =>
@@ -772,7 +773,7 @@ ${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}`
                 }
               },
               {
-                text: 'Read the full Moroccan invoice document (photo or PDF: ATACADAO, dairy/الحليبة, wholesale, or handwritten bon; auto-correct tilt, blur, darkness, or wrinkles). Apply any matching merchant product names & known suppliers. Extract supplier/invoice details into "invoice" and all purchased lines into "items" with barcode, nom, quantite, unitType, prix, total, tva, optional suggestedAltPrice / suspectReason, and unreadableNotice if any field is unreadable.'
+                text: 'Read the full Moroccan invoice document (photo or PDF: ATACADAO, dairy/الحليبة, wholesale, or handwritten bon in Arabic or French; auto-correct tilt, blur, darkness, or wrinkles). Apply any matching merchant product names & known suppliers. Extract supplier/invoice details (including supplierName, supplierIce, supplierPhone, invoiceNumber, invoiceDate, totalBrut, totalHt, tvaAmount, droitTimbre, netAPayer, totalTtc) into "invoice" and all purchased lines into "items" with barcode, nom, quantite, unitType, prix, total, tva, optional suggestedAltPrice / suspectReason, and unreadableNotice if any field is unreadable.'
               }
             ]
           },
@@ -797,8 +798,11 @@ ${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}`
                     discountAmount: { type: Type.NUMBER, description: 'Remise or discount in MAD' },
                     hasOfficialMarkers: { type: Type.BOOLEAN },
                     isHandwritten: { type: Type.BOOLEAN },
+                    totalBrut: { type: Type.NUMBER, description: 'TOTAL BRUT or Sous-Total before TVA and Timbre' },
                     totalHt: { type: Type.NUMBER },
                     tvaAmount: { type: Type.NUMBER },
+                    droitTimbre: { type: Type.NUMBER, description: 'Droit de Timbre / Timbre tax amount in MAD (0 if absent)' },
+                    netAPayer: { type: Type.NUMBER, description: 'NET A PAYER final payable total in MAD' },
                     totalTtc: { type: Type.NUMBER },
                     totalAmount: { type: Type.NUMBER }
                   }
@@ -895,8 +899,11 @@ ${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}`
         discountAmount?: unknown;
         hasOfficialMarkers?: unknown;
         isHandwritten?: unknown;
+        totalBrut?: unknown;
         totalHt?: unknown;
         tvaAmount?: unknown;
+        droitTimbre?: unknown;
+        netAPayer?: unknown;
         totalTtc?: unknown;
         totalAmount?: unknown;
       };
@@ -977,11 +984,17 @@ ${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}`
         normalizedItems.reduce((sum, it) => sum + (it.total || it.quantite * it.prix), 0).toFixed(2)
       );
 
-      const totalHt = Number(meta.totalHt) > 0 ? Number(Number(meta.totalHt).toFixed(2)) : 0;
+      const rawBrut = Number(meta.totalBrut) > 0 ? Number(meta.totalBrut) : Number(meta.totalHt);
+      const totalHt = Number.isFinite(rawBrut) && rawBrut > 0 ? Number(rawBrut.toFixed(2)) : 0;
       const tvaAmount = Number(meta.tvaAmount) >= 0 ? Number(Number(meta.tvaAmount).toFixed(2)) : 0;
+      const droitTimbre = Number(meta.droitTimbre) > 0 ? Number(Number(meta.droitTimbre).toFixed(2)) : 0;
       const discountAmount = Number(meta.discountAmount) > 0 ? Number(Number(meta.discountAmount).toFixed(2)) : 0;
       const rawTtc =
-        Number(meta.totalTtc) > 0 ? Number(meta.totalTtc) : Number(meta.totalAmount);
+        Number(meta.netAPayer) > 0
+          ? Number(meta.netAPayer)
+          : Number(meta.totalTtc) > 0
+          ? Number(meta.totalTtc)
+          : Number(meta.totalAmount);
       const resolvedTotal =
         Number.isFinite(rawTtc) && rawTtc > 0 ? Number(rawTtc.toFixed(2)) : itemsSum;
       const cleanedIce = String(meta.supplierIce || '')
@@ -1014,8 +1027,11 @@ ${memoryGuidanceSections.length > 0 ? `\n${memoryGuidanceSections.join('\n\n')}`
           discountAmount,
           hasOfficialMarkers: Boolean(meta.hasOfficialMarkers),
           isHandwritten: Boolean(meta.isHandwritten),
+          totalBrut: totalHt,
           totalHt,
           tvaAmount,
+          droitTimbre,
+          netAPayer: resolvedTotal,
           totalTtc: resolvedTotal,
           totalAmount: resolvedTotal,
           items: normalizedItems
