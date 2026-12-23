@@ -41,6 +41,10 @@ import {
   getFirebaseAuthorizedDomainInfo,
   isCapacitorNativeOrWebView
 } from '../../firebase';
+import {
+  getSupabaseUsageSummary,
+  calibrateSupabaseUsageBytes
+} from '../../utils/supabaseUsageGuard';
 
 function formatRelativeTime(ms: number, nowMs: number, isAr: boolean): string {
   if (!ms || ms <= 0) return isAr ? 'غير متوفر' : 'N/A';
@@ -131,6 +135,9 @@ export const ConnectedDevicesSection: React.FC = () => {
   const [isArchivingCloud, setIsArchivingCloud] = useState(false);
   const [isLoadingArchives, setIsLoadingArchives] = useState(false);
   const [restoringMonthKey, setRestoringMonthKey] = useState<string | null>(null);
+  const [supabaseUsage, setSupabaseUsage] = useState(() => getSupabaseUsageSummary());
+  const [isCalibratingSupabase, setIsCalibratingSupabase] = useState(false);
+  const [calibrateInput, setCalibrateInput] = useState('');
 
   const refreshStorageHealth = async () => {
     try {
@@ -148,6 +155,7 @@ export const ConnectedDevicesSection: React.FC = () => {
       });
       setCloudUsage(estimateFirestoreSnapshotUsage());
       setArchivableMonths(getArchivablePastMonths());
+      setSupabaseUsage(getSupabaseUsageSummary());
     } catch {
       // ignore
     }
@@ -567,81 +575,174 @@ export const ConnectedDevicesSection: React.FC = () => {
         </span>
       </div>
 
-      {/* Firestore Capacity & IndexedDB Storage Health Card */}
+      {/* Firestore Snapshot Budget Card */}
       {cloudUsage && (
-        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                <Database className="w-3.5 h-3.5 text-emerald-600" />
-                <span>{isAr ? 'سعة مستند Firestore السحابي' : 'Firestore Snapshot Budget'}</span>
-              </span>
+        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+              <Database className="w-3.5 h-3.5 text-emerald-600" />
+              <span>{isAr ? 'سعة مستند Firestore السحابي' : 'Firestore Snapshot Budget'}</span>
+            </span>
+            <span className="font-mono font-black text-[11px] tabular-nums text-slate-800 dark:text-slate-100" dir="ltr">
+              {formatCompactBytes(cloudUsage.compactBytes)} / {formatCompactBytes(cloudUsage.maxBytes)} ({cloudUsage.usagePercent}%)
+            </span>
+          </div>
+          <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all ${
+                cloudUsage.usagePercent >= 85
+                  ? 'bg-rose-500'
+                  : cloudUsage.usagePercent >= 65
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500'
+              }`}
+              style={{ width: `${Math.max(4, cloudUsage.usagePercent)}%` }}
+            />
+          </div>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+            {isAr
+              ? 'محمي تلقائياً بضغط الصور وحفظ الأرشيف محلياً قبل المزامنة'
+              : 'Auto-compacted before cloud sync to stay well under 1 MiB ceiling'}
+          </div>
+        </div>
+      )}
+
+      {/* Supabase Monthly Egress Guard Card */}
+      {supabaseUsage && (
+        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+              <Database className="w-3.5 h-3.5 text-blue-600" />
+              <span>{isAr ? 'سعة Supabase الشهرية Egress (تقريبية)' : 'Supabase Monthly Egress (Approx)'}</span>
+            </span>
+            <div className="flex items-center gap-2">
               <span className="font-mono font-black text-[11px] tabular-nums text-slate-800 dark:text-slate-100" dir="ltr">
-                {formatCompactBytes(cloudUsage.compactBytes)} / {formatCompactBytes(cloudUsage.maxBytes)} ({cloudUsage.usagePercent}%)
+                {supabaseUsage.usedFormatted} / {supabaseUsage.limitGB}.00 GB ({supabaseUsage.percent}%)
               </span>
-            </div>
-            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  cloudUsage.usagePercent >= 85
-                    ? 'bg-rose-500'
-                    : cloudUsage.usagePercent >= 65
-                    ? 'bg-amber-500'
-                    : 'bg-emerald-500'
-                }`}
-                style={{ width: `${Math.max(4, cloudUsage.usagePercent)}%` }}
-              />
-            </div>
-            <div className="text-[10px] text-slate-500 dark:text-slate-400">
-              {isAr
-                ? 'محمي تلقائياً بضغط الصور وحفظ الأرشيف محلياً قبل المزامنة'
-                : 'Auto-compacted before cloud sync to stay well under 1 MiB ceiling'}
+              <button
+                type="button"
+                onClick={() => setIsCalibratingSupabase(!isCalibratingSupabase)}
+                className="px-2 py-0.5 rounded-lg bg-blue-100 hover:bg-blue-200 dark:bg-blue-950/60 dark:hover:bg-blue-900 text-blue-800 dark:text-blue-200 text-[10px] font-black"
+              >
+                {isAr ? 'صحح الرقم' : 'Calibrate'}
+              </button>
             </div>
           </div>
 
-          {idbStats && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-slate-700 dark:text-slate-200">
-                  {isAr ? 'التخزين المحلي (IndexedDB + صور OCR)' : 'Local IndexedDB + OCR Archive'}
-                </span>
-                <span className="font-mono font-black text-[11px] tabular-nums text-slate-800 dark:text-slate-100" dir="ltr">
-                  {idbStats.usageMB} MB · {idbStats.ocrCount} {isAr ? 'فاتورة' : 'scans'} ({formatCompactBytes(idbStats.ocrTotalBytes)})
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {isAr
-                    ? `السعة المتاحة بالمتصفح: ${idbStats.quotaMB} MB`
-                    : `Browser quota: ${idbStats.quotaMB} MB`}
-                </span>
-                {idbStats.ocrCount > 10 && (
-                  <button
-                    type="button"
-                    disabled={isPruningScans}
-                    onClick={async () => {
-                      setIsPruningScans(true);
-                      try {
-                        await pruneOldCompressedOcrScans(10);
-                        await refreshStorageHealth();
-                        setActionMsg({
-                          type: 'ok',
-                          text: isAr
-                            ? 'تم الاحتفاظ بآخر 10 صور مضغوطة للفواتير وتنظيف القديم بنجاح'
-                            : 'Kept latest 10 compressed scans and cleared older copies'
-                        });
-                      } finally {
-                        setIsPruningScans(false);
-                      }
-                    }}
-                    className="px-2 py-0.5 rounded-lg bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/60 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-200 text-[10px] font-black"
-                  >
-                    {isAr ? 'تنظيف الأرشيف القديم (>10)' : 'Keep Latest 10'}
-                  </button>
-                )}
-              </div>
+          <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all ${
+                supabaseUsage.statusColor === 'rose'
+                  ? 'bg-rose-500'
+                  : supabaseUsage.statusColor === 'amber'
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500'
+              }`}
+              style={{ width: `${Math.max(4, supabaseUsage.percent)}%` }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+            <span>
+              {isAr
+                ? `باقي ${supabaseUsage.daysRemaining} يوم حتى تصفير العداد في 6 من الشهر القادم`
+                : `${supabaseUsage.daysRemaining} days remaining until cycle reset on the 6th`}
+            </span>
+            <span className="font-mono">
+              {isAr
+                ? `آخر عملية نشرت كلفت: ${supabaseUsage.lastOperationFormatted}`
+                : `Last operation cost: ${supabaseUsage.lastOperationFormatted}`}
+            </span>
+          </div>
+
+          {isCalibratingSupabase && (
+            <div className="pt-2 flex items-center gap-2 border-t border-slate-200 dark:border-slate-700/80">
+              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                {isAr ? 'أدخل الاستهلاك الحالي بـ GB (مثال 2.4):' : 'Enter current GB (e.g. 2.4):'}
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max="10"
+                value={calibrateInput}
+                onChange={(e) => setCalibrateInput(e.target.value)}
+                placeholder="2.4"
+                className="w-20 px-2 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const val = parseFloat(calibrateInput);
+                  if (!Number.isNaN(val)) {
+                    calibrateSupabaseUsageBytes(val);
+                    setSupabaseUsage(getSupabaseUsageSummary());
+                    setIsCalibratingSupabase(false);
+                    setCalibrateInput('');
+                    setActionMsg({
+                      type: 'ok',
+                      text: isAr ? 'تم تصحيح عداد سعة Supabase بنجاح' : 'Supabase usage calibrated successfully'
+                    });
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+              >
+                {isAr ? 'حفظ' : 'Save'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCalibratingSupabase(false)}
+                className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Local IndexedDB + OCR Archive Card */}
+      {idbStats && (
+        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-slate-700 dark:text-slate-200">
+              {isAr ? 'التخزين المحلي (IndexedDB + صور OCR)' : 'Local IndexedDB + OCR Archive'}
+            </span>
+            <span className="font-mono font-black text-[11px] tabular-nums text-slate-800 dark:text-slate-100" dir="ltr">
+              {idbStats.usageMB} MB · {idbStats.ocrCount} {isAr ? 'فاتورة' : 'scans'} ({formatCompactBytes(idbStats.ocrTotalBytes)})
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+              {isAr
+                ? `السعة المتاحة بالمتصفح: ${idbStats.quotaMB} MB`
+                : `Browser quota: ${idbStats.quotaMB} MB`}
+            </span>
+            {idbStats.ocrCount > 10 && (
+              <button
+                type="button"
+                disabled={isPruningScans}
+                onClick={async () => {
+                  setIsPruningScans(true);
+                  try {
+                    await pruneOldCompressedOcrScans(10);
+                    await refreshStorageHealth();
+                    setActionMsg({
+                      type: 'ok',
+                      text: isAr
+                        ? 'تم الاحتفاظ بآخر 10 صور مضغوطة للفواتير وتنظيف القديم بنجاح'
+                        : 'Kept latest 10 compressed scans and cleared older copies'
+                    });
+                  } finally {
+                    setIsPruningScans(false);
+                  }
+                }}
+                className="px-2 py-0.5 rounded-lg bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/60 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-200 text-[10px] font-black"
+              >
+                {isAr ? 'تنظيف الأرشيف القديم (>10)' : 'Keep Latest 10'}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
