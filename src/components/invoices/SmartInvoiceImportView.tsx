@@ -18,6 +18,7 @@ import {
   PackageCheck,
   PackagePlus,
   Plus,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Save,
@@ -27,6 +28,7 @@ import {
   Truck,
   Upload,
   User,
+  WifiOff,
   X
 } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
@@ -61,7 +63,13 @@ import {
 } from '../../utils/invoiceImageEnhance';
 import {
   callScanInvoiceEdgeFunction,
-  saveScannedInvoiceToSupabase,
+  formatUnsyncedInvoicesBadge,
+  getPendingScannedInvoicesCount,
+  OFFLINE_SAVED_SUCCESS_MESSAGE,
+  PENDING_SCANNED_INVOICES_CHANGED_EVENT,
+  PENDING_SCANNED_INVOICES_KEY,
+  saveScannedInvoiceWithOfflineSupport,
+  syncPendingScannedInvoices,
   uploadInvoiceImageToCloudinary
 } from '../../utils/scanInvoiceService';
 import { getLocalTodayYMD } from '../../utils/expenses';
@@ -98,6 +106,8 @@ interface SaveSummaryState {
   total: number;
   cloudinaryUrl?: string;
   supabaseSaved: boolean;
+  savedOffline?: boolean;
+  statusMessage?: string;
   supabaseError?: string;
 }
 
@@ -134,6 +144,15 @@ export const SmartInvoiceImportView: React.FC = () => {
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [enhancedResult, setEnhancedResult] = useState<EnhancedInvoiceImageResult | null>(null);
   const [uploadedCloudinaryUrl, setUploadedCloudinaryUrl] = useState<string>('');
+  const [offlineLocalImageDataUrl, setOfflineLocalImageDataUrl] = useState<string>('');
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
+  const [pendingInvoicesCount, setPendingInvoicesCount] = useState<number>(() =>
+    getPendingScannedInvoicesCount()
+  );
+  const [isSyncingPending, setIsSyncingPending] = useState(false);
+  const [syncNotice, setSyncNotice] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisStage, setAnalysisStage] = useState('');
   const [analysisError, setAnalysisError] = useState('');
@@ -161,6 +180,62 @@ export const SmartInvoiceImportView: React.FC = () => {
   }>(() => loadNormalizedInvoicesFromStorage());
 
   const defaultCategoryId = categories[0]?.id || 'cat-general';
+  const latestProductsRef = useRef<Product[]>(products);
+  latestProductsRef.current = products;
+
+  const runPendingInvoiceSync = async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (getPendingScannedInvoicesCount() === 0) return;
+
+    setIsSyncingPending(true);
+    try {
+      const res = await syncPendingScannedInvoices({
+        getLatestProducts: () => latestProductsRef.current
+      });
+      setPendingInvoicesCount(res.remainingCount);
+      if (res.syncedCount > 0) {
+        setSyncNotice(
+          res.syncedCount === 1
+            ? 'تمت مزامنة فاتورة معلقة واحدة مع Supabase بنجاح.'
+            : `تمت مزامنة ${res.syncedCount} فواتير معلقة مع Supabase بنجاح.`
+        );
+      }
+    } finally {
+      setIsSyncingPending(false);
+      setPendingInvoicesCount(getPendingScannedInvoicesCount());
+    }
+  };
+
+  useEffect(() => {
+    const refreshPending = () => setPendingInvoicesCount(getPendingScannedInvoicesCount());
+    const handleOnline = () => {
+      setIsOnline(true);
+      void runPendingInvoiceSync();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setSyncNotice('');
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === PENDING_SCANNED_INVOICES_KEY) refreshPending();
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener(PENDING_SCANNED_INVOICES_CHANGED_EVENT, refreshPending);
+    window.addEventListener('storage', handleStorage);
+
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void runPendingInvoiceSync();
+    }
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener(PENDING_SCANNED_INVOICES_CHANGED_EVENT, refreshPending);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
 
   const knownSupplierNames = useMemo(
     () => suppliers.map((s) => s.name).filter(Boolean),
@@ -350,6 +425,7 @@ export const SmartInvoiceImportView: React.FC = () => {
     setAutoDeskew(true);
     setEnhancedResult(null);
     setUploadedCloudinaryUrl('');
+    setOfflineLocalImageDataUrl('');
     setAnalysisStage('');
     setAnalysisError('');
     setAnalysisHint('');
@@ -400,6 +476,7 @@ export const SmartInvoiceImportView: React.FC = () => {
     setSelectedFile(file);
     setEnhancedResult(null);
     setUploadedCloudinaryUrl('');
+    setOfflineLocalImageDataUrl('');
     setRotationDeg(0);
     setPreviewImgFailed(false);
 
@@ -505,6 +582,7 @@ export const SmartInvoiceImportView: React.FC = () => {
         selectedFile.type === 'application/pdf' || /\.pdf$/i.test(selectedFile.name || '');
 
       let uploadBlob: Blob = selectedFile;
+      let localDataUrl = '';
       let skewNote = '';
 
       if (!isPdf) {
@@ -529,10 +607,44 @@ export const SmartInvoiceImportView: React.FC = () => {
         }
         if (readyEnhanced) {
           uploadBlob = readyEnhanced.blob;
+          localDataUrl = readyEnhanced.dataUrl;
           if (readyEnhanced.detectedSkewDeg !== 0) {
             skewNote = ` (تم تصحيح الميلان ${readyEnhanced.detectedSkewDeg}°)`;
           }
         }
+      }
+
+      if (localDataUrl) {
+        setOfflineLocalImageDataUrl(localDataUrl);
+      }
+
+      const openOfflinePreview = () => {
+        setLines((prev) =>
+          prev.length > 0
+            ? prev
+            : [
+                {
+                  id: makeRowId(0),
+                  barcode: '',
+                  productName: '',
+                  qty: 1,
+                  unit: 'حبات',
+                  price: 0
+                }
+              ]
+        );
+        setAnalysisHint(
+          `أنت في وضع عدم الاتصال (بدون إنترنت)${skewNote} — أضف سلع الفاتورة واحفظها محلياً، وستُرفع الصورة وتُزامَن تلقائياً عند عودة الإنترنت.`
+        );
+        setHasPreview(true);
+        setSaveSummary(null);
+        setSaveError('');
+      };
+
+      // Offline Mode: allow immediate local entry & local saving without blocking on network
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        openOfflinePreview();
+        return;
       }
 
       // Step 2: Upload enhanced image directly to Cloudinary (no /api/* call)
@@ -585,6 +697,29 @@ export const SmartInvoiceImportView: React.FC = () => {
       setSaveError('');
       if (settings.enableSoundEffects) playSound('success');
     } catch (err) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setLines((prev) =>
+          prev.length > 0
+            ? prev
+            : [
+                {
+                  id: makeRowId(0),
+                  barcode: '',
+                  productName: '',
+                  qty: 1,
+                  unit: 'حبات',
+                  price: 0
+                }
+              ]
+        );
+        setAnalysisHint(
+          'انقطع الاتصال بالإنترنت — يمكنك إكمال سلع الفاتورة وحفظها محلياً، وستُزامَن تلقائياً عند عودة الإنترنت.'
+        );
+        setHasPreview(true);
+        setSaveSummary(null);
+        setSaveError('');
+        return;
+      }
       const detail =
         err instanceof Error && err.message
           ? err.message
@@ -686,6 +821,7 @@ export const SmartInvoiceImportView: React.FC = () => {
       // 3. Strict 3-step anti-duplication loop (barcode = ONE single product, never duplicated)
       // Maintain workingCatalog so repeated barcodes/items inside the SAME invoice update ONE record!
       const workingCatalog: Product[] = products.map((p) => ({ ...p }));
+      const touchedProductIds = new Set<string>();
       let updatedProductsCount = 0;
       let createdProductsCount = 0;
 
@@ -740,6 +876,7 @@ export const SmartInvoiceImportView: React.FC = () => {
               };
 
           updateProduct(targetExisting.id, nextPatch);
+          touchedProductIds.add(targetExisting.id);
 
           // Keep workingCatalog synchronized for subsequent lines in the same invoice
           const idxInWorking = workingCatalog.findIndex((p) => p.id === targetExisting!.id);
@@ -768,6 +905,7 @@ export const SmartInvoiceImportView: React.FC = () => {
           });
 
           if (createRes.product) {
+            touchedProductIds.add(createRes.product.id);
             const idxInWorking = workingCatalog.findIndex(
               (p) => p.id === createRes.product!.id
             );
@@ -780,6 +918,8 @@ export const SmartInvoiceImportView: React.FC = () => {
           createdProductsCount += 1;
         }
       }
+
+      const touchedProducts = workingCatalog.filter((p) => touchedProductIds.has(p.id));
 
       // 4. Persist normalized relational Invoice + InvoiceLine[]
       const invoiceId = `ninv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -824,9 +964,11 @@ export const SmartInvoiceImportView: React.FC = () => {
         notes: cleanDelivery ? `عميل التوصيل: ${cleanDelivery}` : undefined
       });
 
-      // 6. Save scanned invoice & lines into Supabase tables (`scanned_invoices`, `scanned_invoice_items`)
-      const supabaseSaveRes = await saveScannedInvoiceToSupabase({
+      // 6. Save scanned invoice & lines into Supabase (or queue locally when offline with automatic sync on reconnect)
+      const supabaseSaveRes = await saveScannedInvoiceWithOfflineSupport({
         imageUrl: uploadedCloudinaryUrl,
+        localImageDataUrl:
+          !uploadedCloudinaryUrl ? offlineLocalImageDataUrl || enhancedResult?.dataUrl : undefined,
         supplierName: resolvedSupplier.name,
         customerName: resolvedCustomer?.name || '',
         deliveryPerson: cleanDelivery || '',
@@ -838,9 +980,11 @@ export const SmartInvoiceImportView: React.FC = () => {
           barcode: l.barcode || '',
           qty: l.qty,
           price: l.price
-        }))
+        })),
+        touchedProducts
       });
 
+      setPendingInvoicesCount(getPendingScannedInvoicesCount());
       setHistoryData(loadNormalizedInvoicesFromStorage());
       setSaveSummary({
         invoiceId: invoice.id,
@@ -855,8 +999,13 @@ export const SmartInvoiceImportView: React.FC = () => {
         linesCount: normalizedLines.length,
         total: invoice.total,
         cloudinaryUrl: uploadedCloudinaryUrl || undefined,
-        supabaseSaved: supabaseSaveRes.ok,
-        supabaseError: supabaseSaveRes.ok ? undefined : supabaseSaveRes.error
+        supabaseSaved: supabaseSaveRes.ok && !supabaseSaveRes.savedOffline,
+        savedOffline: supabaseSaveRes.savedOffline,
+        statusMessage: supabaseSaveRes.savedOffline
+          ? OFFLINE_SAVED_SUCCESS_MESSAGE
+          : supabaseSaveRes.message,
+        supabaseError:
+          !supabaseSaveRes.ok ? supabaseSaveRes.error : undefined
       });
       setHasPreview(false);
       if (settings.enableSoundEffects) playSound('success');
@@ -905,17 +1054,84 @@ export const SmartInvoiceImportView: React.FC = () => {
               </div>
             </div>
 
-            {(hasPreview || saveSummary || selectedFile || rawText) && (
-              <button
-                type="button"
-                onClick={resetAll}
-                className="shrink-0 min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                <span>جديدة</span>
-              </button>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {pendingInvoicesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isOnline && !isSyncingPending) {
+                      void runPendingInvoiceSync();
+                    }
+                  }}
+                  className="shrink-0 min-h-[34px] px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/70 dark:hover:bg-amber-900/70 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] font-black flex items-center gap-1.5 transition-colors"
+                  title={
+                    isOnline
+                      ? 'اضغط للمزامنة الآن'
+                      : 'سيتم المزامنة تلقائياً عند عودة الإنترنت'
+                  }
+                >
+                  {isSyncingPending ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{formatUnsyncedInvoicesBadge(pendingInvoicesCount)}</span>
+                </button>
+              )}
+
+              {(hasPreview || saveSummary || selectedFile || rawText) && (
+                <button
+                  type="button"
+                  onClick={resetAll}
+                  className="shrink-0 min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>جديدة</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {/* Offline Status / Pending Sync Banner */}
+          {(!isOnline || pendingInvoicesCount > 0 || syncNotice) && (
+            <div
+              className={`w-full min-w-0 rounded-none lg:rounded-2xl border-x-0 border-y lg:border px-3 py-2.5 lg:px-4 flex flex-wrap items-center justify-between gap-2 text-xs font-bold ${
+                !isOnline || pendingInvoicesCount > 0
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-200'
+                  : 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                {isSyncingPending ? (
+                  <RefreshCw className="w-4 h-4 animate-spin shrink-0 text-amber-700 dark:text-amber-300" />
+                ) : !isOnline || pendingInvoicesCount > 0 ? (
+                  <WifiOff className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                )}
+                <span className="break-words">
+                  {isSyncingPending
+                    ? 'عودة الإنترنت: جاري مزامنة الفواتير والسلع المعلقة تلقائياً...'
+                    : !isOnline
+                    ? 'الوضع غير متصل (بدون إنترنت) — ستُحفظ الفواتير محلياً وتظهر السلع في المخزون فوراً.'
+                    : pendingInvoicesCount > 0
+                    ? `${formatUnsyncedInvoicesBadge(pendingInvoicesCount)} — جاهزة للمزامنة مع Supabase.`
+                    : syncNotice}
+                </span>
+              </div>
+
+              {isOnline && pendingInvoicesCount > 0 && !isSyncingPending && (
+                <button
+                  type="button"
+                  onClick={() => void runPendingInvoiceSync()}
+                  className="shrink-0 min-h-[32px] px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black flex items-center gap-1 transition-colors"
+                >
+                  <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+                  <span>مزامنة الآن</span>
+                </button>
+              )}
+            </div>
+          )}
 
       {/* Save Success Summary */}
       {saveSummary && (
@@ -966,7 +1182,15 @@ export const SmartInvoiceImportView: React.FC = () => {
             </div>
           </div>
 
-          {saveSummary.supabaseSaved ? (
+          {saveSummary.savedOffline ? (
+            <div
+              role="status"
+              className="text-xs font-black text-amber-900 dark:text-amber-100 bg-amber-100/90 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 rounded-xl px-3 py-2.5 flex items-center gap-2"
+            >
+              <WifiOff className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-300" />
+              <span>{saveSummary.statusMessage || OFFLINE_SAVED_SUCCESS_MESSAGE}</span>
+            </div>
+          ) : saveSummary.supabaseSaved ? (
             <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
               <CloudUpload className="w-3.5 h-3.5 shrink-0" />
               <span>تم حفظ الفاتورة والمنتوجات في جدول Supabase بنجاح.</span>

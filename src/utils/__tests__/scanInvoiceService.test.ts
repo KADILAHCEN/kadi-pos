@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Product } from '../../types';
 import {
   callScanInvoiceEdgeFunction,
+  formatUnsyncedInvoicesBadge,
+  getPendingScannedInvoicesCount,
+  loadPendingScannedInvoices,
+  OFFLINE_SAVED_SUCCESS_MESSAGE,
+  PENDING_SCANNED_INVOICES_KEY,
   resolveCloudinaryInvoiceConfig,
   resolveSupabaseClientConfig,
   saveScannedInvoiceToSupabase,
+  saveScannedInvoiceWithOfflineSupport,
+  syncPendingScannedInvoices,
   uploadInvoiceImageToCloudinary
 } from '../scanInvoiceService';
 
@@ -11,14 +19,64 @@ describe('scanInvoiceService (Cloudinary -> Supabase Edge Function scan-invoice 
   const originalFetch = globalThis.fetch;
   const originalSupabaseUrl = process.env.VITE_SUPABASE_URL;
   const originalSupabaseAnon = process.env.VITE_SUPABASE_ANON_KEY;
+  const originalLocalStorage = globalThis.localStorage;
+  const originalOnLineDescriptor =
+    typeof navigator !== 'undefined'
+      ? Object.getOwnPropertyDescriptor(globalThis.navigator, 'onLine')
+      : undefined;
+
+  const storageStore = new Map<string, string>();
+  const mockLocalStorage: Storage = {
+    get length() {
+      return storageStore.size;
+    },
+    clear() {
+      storageStore.clear();
+    },
+    getItem(key: string) {
+      return storageStore.has(key) ? storageStore.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(storageStore.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      storageStore.delete(key);
+    },
+    setItem(key: string, value: string) {
+      storageStore.set(key, String(value));
+    }
+  };
+
+  const setNavigatorOnLine = (online: boolean) => {
+    Object.defineProperty(globalThis.navigator, 'onLine', {
+      configurable: true,
+      get: () => online
+    });
+  };
 
   beforeEach(() => {
     process.env.VITE_SUPABASE_URL = 'https://bievmhnziumddtwmmgyz.supabase.co';
     process.env.VITE_SUPABASE_ANON_KEY = 'anon-test-key';
+    if (typeof globalThis.localStorage === 'undefined') {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        writable: true,
+        value: mockLocalStorage
+      });
+    }
+    globalThis.localStorage.removeItem(PENDING_SCANNED_INVOICES_KEY);
+    setNavigatorOnLine(true);
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    globalThis.localStorage?.removeItem(PENDING_SCANNED_INVOICES_KEY);
+    if (originalLocalStorage === undefined) {
+      Reflect.deleteProperty(globalThis, 'localStorage');
+    }
+    if (originalOnLineDescriptor) {
+      Object.defineProperty(globalThis.navigator, 'onLine', originalOnLineDescriptor);
+    }
     if (originalSupabaseUrl === undefined) delete process.env.VITE_SUPABASE_URL;
     else process.env.VITE_SUPABASE_URL = originalSupabaseUrl;
     if (originalSupabaseAnon === undefined) delete process.env.VITE_SUPABASE_ANON_KEY;
@@ -58,7 +116,7 @@ describe('scanInvoiceService (Cloudinary -> Supabase Edge Function scan-invoice 
       new Response(
         JSON.stringify({
           ok: true,
-          model: 'gemini-helium',
+          model: 'gemini-3.5-flash-lite',
           items: [
             { name: 'زيت المائدة 5 لتر', barcode: '٦١١١٢٤٥٦٧٨٩٠١', qty: 2, price: 92.5 },
             { name: '   ', barcode: '123456', qty: 1, price: 10 },
@@ -255,4 +313,176 @@ describe('scanInvoiceService (Cloudinary -> Supabase Edge Function scan-invoice 
       unexpected_key: [{ foo: 'bar' }]
     });
   });
+
+  it('queues scanned invoices locally when offline and formats Arabic badge ("غير متزامن - 2 فواتير")', async () => {
+    setNavigatorOnLine(false);
+    const mockFetch = vi.fn();
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    const sampleProduct = {
+      id: 'prod-1',
+      name: 'زيت المائدة',
+      nameEn: 'زيت المائدة',
+      sku: '6111245678901',
+      barcode: '6111245678901',
+      categoryId: 'cat-1',
+      price: 110,
+      costPrice: 92.5,
+      stock: 10,
+      lowStockThreshold: 5,
+      unitType: 'piece'
+    } as Product;
+
+    const r1 = await saveScannedInvoiceWithOfflineSupport({
+      imageUrl: '',
+      localImageDataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+      supplierName: 'المورد الأول',
+      invoiceNumber: 'OFF-1',
+      invoiceDate: '2026-12-23',
+      totalAmount: 185,
+      items: [{ name: 'زيت المائدة', barcode: '6111245678901', qty: 2, price: 92.5 }],
+      touchedProducts: [sampleProduct]
+    });
+
+    const r2 = await saveScannedInvoiceWithOfflineSupport({
+      imageUrl: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/invoices/pre.jpg',
+      supplierName: 'المورد الثاني',
+      invoiceNumber: 'OFF-2',
+      invoiceDate: '2026-12-23',
+      totalAmount: 50,
+      items: [{ name: 'حليب', barcode: '6111000000001', qty: 5, price: 10 }],
+      touchedProducts: [sampleProduct]
+    });
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(r1.ok).toBe(true);
+    expect(r1.savedOffline).toBe(true);
+    expect(r1.message).toBe('تم الحفظ محليا - سيتم المزامنة عند عودة الإنترنت');
+    expect(OFFLINE_SAVED_SUCCESS_MESSAGE).toBe(
+      'تم الحفظ محليا - سيتم المزامنة عند عودة الإنترنت'
+    );
+    expect(r2.queuedCount).toBe(2);
+    expect(getPendingScannedInvoicesCount()).toBe(2);
+    expect(formatUnsyncedInvoicesBadge(1)).toBe('غير متزامن - 1 فاتورة');
+    expect(formatUnsyncedInvoicesBadge(2)).toBe('غير متزامن - 2 فواتير');
+    expect(loadPendingScannedInvoices()).toHaveLength(2);
+  });
+
+  it('auto-syncs pending invoices (scanned_invoices + scanned_invoice_items + products) without duplicates when online', async () => {
+    setNavigatorOnLine(false);
+    const prodA = {
+      id: 'prod-a',
+      name: 'أتاي السلطان',
+      nameEn: 'أتاي السلطان',
+      sku: '6111888877771',
+      barcode: '6111888877771',
+      categoryId: 'cat-1',
+      price: 22,
+      costPrice: 18,
+      stock: 14,
+      lowStockThreshold: 4,
+      unitType: 'piece'
+    } as Product;
+
+    await saveScannedInvoiceWithOfflineSupport({
+      imageUrl: '',
+      localImageDataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+      supplierName: 'توزيع الشاي',
+      invoiceNumber: 'OFF-10',
+      invoiceDate: '2026-12-23',
+      totalAmount: 36,
+      items: [{ name: 'أتاي السلطان', barcode: '6111888877771', qty: 2, price: 18 }],
+      touchedProducts: [prodA, prodA]
+    });
+
+    expect(getPendingScannedInvoicesCount()).toBe(1);
+
+    // Internet comes back!
+    setNavigatorOnLine(true);
+    const pushedProducts: Product[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('api.cloudinary.com')) {
+        return new Response(
+          JSON.stringify({
+            secure_url: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/invoices/synced.jpg',
+            public_id: 'kadi-pos/invoices/synced',
+            bytes: 900
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/scanned_invoices')) {
+        return new Response(JSON.stringify([{ id: 'uuid-from-client' }]), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/rest/v1/scanned_invoice_items')) {
+        return new Response('', { status: 201 });
+      }
+      return new Response('', { status: 404 });
+    });
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    // Trigger two concurrent syncs -> single-flight lock guarantees only ONE sync executes
+    const [syncA, syncB] = await Promise.all([
+      syncPendingScannedInvoices({
+        getLatestProducts: () => [prodA],
+        pushProduct: async (p) => {
+          pushedProducts.push(p);
+          return { cloudSynced: true };
+        }
+      }),
+      syncPendingScannedInvoices({
+        getLatestProducts: () => [prodA],
+        pushProduct: async (p) => {
+          pushedProducts.push(p);
+          return { cloudSynced: true };
+        }
+      })
+    ]);
+
+    expect(syncA.syncedCount).toBe(1);
+    expect(syncB.syncedCount).toBe(1);
+    expect(syncA.remainingCount).toBe(0);
+    expect(getPendingScannedInvoicesCount()).toBe(0);
+    expect(pushedProducts).toHaveLength(1);
+    expect(pushedProducts[0].id).toBe('prod-a');
+
+    // Verify idempotent on_conflict=id & Prefer: resolution=ignore-duplicates headers
+    const invCall = mockFetch.mock.calls.find(([u]) =>
+      String(u).includes('/rest/v1/scanned_invoices')
+    );
+    const itemsCall = mockFetch.mock.calls.find(([u]) =>
+      String(u).includes('/rest/v1/scanned_invoice_items')
+    );
+    expect(String(invCall?.[0])).toContain('?on_conflict=id');
+    const invHeaders = (invCall?.[1]?.headers ?? {}) as Record<string, string>;
+    expect(invHeaders.Prefer).toContain('resolution=ignore-duplicates');
+    expect(String(itemsCall?.[0])).toContain('?on_conflict=id');
+    const itemHeaders = (itemsCall?.[1]?.headers ?? {}) as Record<string, string>;
+    expect(itemHeaders.Prefer).toContain('resolution=ignore-duplicates');
+  });
+
+  it('falls back gracefully to offline queue if Supabase REST fails due to network drop', async () => {
+    setNavigatorOnLine(true);
+    const mockFetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    const res = await saveScannedInvoiceWithOfflineSupport({
+      imageUrl: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/invoices/test.jpg',
+      supplierName: 'مورد',
+      invoiceNumber: 'NET-1',
+      invoiceDate: '2026-12-23',
+      totalAmount: 40,
+      items: [{ name: 'سكر', barcode: '6111000011112', qty: 4, price: 10 }]
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.savedOffline).toBe(true);
+    expect(res.queuedCount).toBe(1);
+    expect(res.message).toBe('تم الحفظ محليا - سيتم المزامنة عند عودة الإنترنت');
+  });
 });
+

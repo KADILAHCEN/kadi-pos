@@ -5,19 +5,26 @@
  *   3. Save scanned invoice header + items into Supabase tables (`scanned_invoices`, `scanned_invoice_items`)
  */
 
+import type { Product } from '../types';
 import {
   DEFAULT_CLOUDINARY_CLOUD_NAME,
   DEFAULT_CLOUDINARY_FOLDER,
   DEFAULT_CLOUDINARY_UPLOAD_PRESET,
   sanitizeCloudinaryFolder
 } from './cloudinaryUpload';
-import { EXPECTED_SUPABASE_PROJECT_REF } from './supabaseSync';
+import { EXPECTED_SUPABASE_PROJECT_REF, pushSingleProductToSupabase } from './supabaseSync';
+
+export const PENDING_SCANNED_INVOICES_KEY = 'kadi_pending_scanned_invoices_v1';
+export const PENDING_SCANNED_INVOICES_CHANGED_EVENT = 'kadi:pending-scanned-invoices-changed';
+export const OFFLINE_SAVED_SUCCESS_MESSAGE =
+  'تم الحفظ محليا - سيتم المزامنة عند عودة الإنترنت';
 
 export interface ScannedInvoiceItem {
   name: string;
   barcode: string;
   qty: number;
   price: number;
+  clientItemId?: string;
 }
 
 export interface ScannedInvoiceMetadata {
@@ -44,6 +51,7 @@ export interface CloudinaryInvoiceUploadResult {
 }
 
 export interface SaveScannedInvoicePayload {
+  clientInvoiceId?: string;
   imageUrl: string;
   supplierName?: string;
   customerName?: string;
@@ -58,6 +66,47 @@ export interface SaveScannedInvoiceResult {
   ok: boolean;
   invoiceId?: string;
   error?: string;
+  isNetworkError?: boolean;
+}
+
+export interface PendingScannedInvoiceItem extends ScannedInvoiceItem {
+  clientItemId: string;
+}
+
+export interface PendingScannedInvoice {
+  clientInvoiceId: string;
+  imageUrl: string;
+  localImageDataUrl?: string;
+  supplierName?: string;
+  customerName?: string;
+  deliveryPerson?: string;
+  invoiceNumber?: string;
+  invoiceDate?: string;
+  totalAmount: number;
+  items: PendingScannedInvoiceItem[];
+  touchedProducts?: Product[];
+  createdAt: string;
+  lastError?: string;
+}
+
+export interface SaveScannedInvoiceOfflinePayload extends SaveScannedInvoicePayload {
+  localImageDataUrl?: string;
+  touchedProducts?: Product[];
+}
+
+export interface SaveScannedInvoiceOfflineResult {
+  ok: boolean;
+  savedOffline: boolean;
+  invoiceId?: string;
+  queuedCount: number;
+  message: string;
+  error?: string;
+}
+
+export interface SyncPendingScannedInvoicesResult {
+  syncedCount: number;
+  remainingCount: number;
+  errors: string[];
 }
 
 export function resolveCloudinaryInvoiceConfig(): {
@@ -620,7 +669,7 @@ export async function callScanInvoiceEdgeFunction(
   const items = sanitizeScannedItemsList(data);
   const metadata = extractInvoiceMetadata(data);
   const model =
-    !Array.isArray(data) && typeof data.model === 'string' ? data.model : 'gemini-2.5-flash';
+    !Array.isArray(data) && typeof data.model === 'string' ? data.model : 'gemini-3.5-flash-lite';
 
   return {
     ok: true,
@@ -636,6 +685,10 @@ export async function callScanInvoiceEdgeFunction(
  * Step 3: Saves scanned invoice header + line items to Supabase tables:
  *   - `public.scanned_invoices`
  *   - `public.scanned_invoice_items`
+ *
+ * When `clientInvoiceId` / item `clientItemId` are provided, uses idempotent
+ * `on_conflict=id` + `Prefer: resolution=ignore-duplicates` so retries & syncs
+ * never create duplicate rows.
  */
 export async function saveScannedInvoiceToSupabase(
   payload: SaveScannedInvoicePayload
@@ -648,27 +701,42 @@ export async function saveScannedInvoiceToSupabase(
     };
   }
 
+  const useIdempotentIds = Boolean(payload.clientInvoiceId);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     apikey: anonKey,
     Authorization: `Bearer ${anonKey}`,
-    Prefer: 'return=representation'
+    Prefer: useIdempotentIds
+      ? 'resolution=ignore-duplicates,return=representation'
+      : 'return=representation'
   };
 
   try {
-    const invRes = await fetch(`${supabaseUrl}/rest/v1/scanned_invoices`, {
+    const invEndpoint = useIdempotentIds
+      ? `${supabaseUrl}/rest/v1/scanned_invoices?on_conflict=id`
+      : `${supabaseUrl}/rest/v1/scanned_invoices`;
+
+    const invBody: Record<string, unknown> = {
+      ...(payload.clientInvoiceId ? { id: payload.clientInvoiceId } : {}),
+      image_url: payload.imageUrl || '',
+      supplier_name: payload.supplierName || '',
+      customer_name: payload.customerName || '',
+      delivery_person: payload.deliveryPerson || '',
+      invoice_number: payload.invoiceNumber || '',
+      invoice_date: payload.invoiceDate || '',
+      total_amount: Number(Math.max(0, Number(payload.totalAmount) || 0).toFixed(2)),
+      items_json: payload.items.map((it) => ({
+        name: it.name,
+        barcode: it.barcode,
+        qty: it.qty,
+        price: it.price
+      }))
+    };
+
+    const invRes = await fetch(invEndpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        image_url: payload.imageUrl || '',
-        supplier_name: payload.supplierName || '',
-        customer_name: payload.customerName || '',
-        delivery_person: payload.deliveryPerson || '',
-        invoice_number: payload.invoiceNumber || '',
-        invoice_date: payload.invoiceDate || '',
-        total_amount: Number(Math.max(0, Number(payload.totalAmount) || 0).toFixed(2)),
-        items_json: payload.items
-      })
+      body: JSON.stringify(invBody)
     });
 
     const invText = await invRes.text();
@@ -686,11 +754,16 @@ export async function saveScannedInvoiceToSupabase(
     } catch {
       createdInvoiceId = undefined;
     }
+    if (!createdInvoiceId && payload.clientInvoiceId) {
+      createdInvoiceId = payload.clientInvoiceId;
+    }
 
     if (createdInvoiceId && payload.items.length > 0) {
+      const itemsWithClientIds = payload.items.some((it) => Boolean(it.clientItemId));
       const itemRows = payload.items
         .filter((it) => it.name.trim().length > 0)
         .map((it) => ({
+          ...(it.clientItemId ? { id: it.clientItemId } : {}),
           invoice_id: createdInvoiceId,
           name: it.name.trim(),
           barcode: it.barcode.trim(),
@@ -699,9 +772,17 @@ export async function saveScannedInvoiceToSupabase(
         }));
 
       if (itemRows.length > 0) {
-        const itemsRes = await fetch(`${supabaseUrl}/rest/v1/scanned_invoice_items`, {
+        const itemsEndpoint = itemsWithClientIds
+          ? `${supabaseUrl}/rest/v1/scanned_invoice_items?on_conflict=id`
+          : `${supabaseUrl}/rest/v1/scanned_invoice_items`;
+        const itemsRes = await fetch(itemsEndpoint, {
           method: 'POST',
-          headers: { ...headers, Prefer: 'return=minimal' },
+          headers: {
+            ...headers,
+            Prefer: itemsWithClientIds
+              ? 'resolution=ignore-duplicates,return=minimal'
+              : 'return=minimal'
+          },
           body: JSON.stringify(itemRows)
         });
         if (!itemsRes.ok) {
@@ -719,9 +800,369 @@ export async function saveScannedInvoiceToSupabase(
   } catch (err) {
     return {
       ok: false,
+      isNetworkError: true,
       error: `تعذر الاتصال بـ Supabase لحفظ الفاتورة: ${
         err instanceof Error ? err.message : String(err)
       }`
     };
   }
 }
+
+// ============================================================================
+// Offline Mode Queue + Auto Sync (`scanned_invoices` + `scanned_invoice_items` + `kadi_products`)
+// ============================================================================
+
+export function generateUuidV4(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function isNetworkOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine !== false;
+}
+
+export function formatUnsyncedInvoicesBadge(count: number): string {
+  const safe = Math.max(0, Math.floor(Number(count) || 0));
+  if (safe <= 0) return '';
+  if (safe === 1) return 'غير متزامن - 1 فاتورة';
+  return `غير متزامن - ${safe} فواتير`;
+}
+
+function notifyPendingScannedInvoicesChanged(count: number): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(PENDING_SCANNED_INVOICES_CHANGED_EVENT, { detail: { count } })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+export function loadPendingScannedInvoices(): PendingScannedInvoice[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(PENDING_SCANNED_INVOICES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is PendingScannedInvoice =>
+        Boolean(entry && typeof entry === 'object' && typeof entry.clientInvoiceId === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function savePendingScannedInvoices(list: PendingScannedInvoice[]): PendingScannedInvoice[] {
+  const dedupedMap = new Map<string, PendingScannedInvoice>();
+  for (const entry of list) {
+    if (!entry?.clientInvoiceId) continue;
+    dedupedMap.set(entry.clientInvoiceId, entry);
+  }
+  const clean = Array.from(dedupedMap.values());
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (clean.length === 0) {
+        localStorage.removeItem(PENDING_SCANNED_INVOICES_KEY);
+      } else {
+        try {
+          localStorage.setItem(PENDING_SCANNED_INVOICES_KEY, JSON.stringify(clean));
+        } catch {
+          // Quota fallback: drop heavy inline DataURLs while keeping all invoice metadata, items, and products
+          const slim = clean.map((entry) => ({
+            ...entry,
+            localImageDataUrl: undefined
+          }));
+          localStorage.setItem(PENDING_SCANNED_INVOICES_KEY, JSON.stringify(slim));
+        }
+      }
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+
+  notifyPendingScannedInvoicesChanged(clean.length);
+  return clean;
+}
+
+export function getPendingScannedInvoicesCount(): number {
+  return loadPendingScannedInvoices().length;
+}
+
+export function enqueuePendingScannedInvoice(
+  entry: PendingScannedInvoice
+): PendingScannedInvoice[] {
+  const current = loadPendingScannedInvoices();
+  const existingIdx = current.findIndex(
+    (item) => item.clientInvoiceId === entry.clientInvoiceId
+  );
+  if (existingIdx !== -1) {
+    const next = [...current];
+    next[existingIdx] = entry;
+    return savePendingScannedInvoices(next);
+  }
+  return savePendingScannedInvoices([...current, entry]);
+}
+
+export function removePendingScannedInvoice(clientInvoiceId: string): PendingScannedInvoice[] {
+  const current = loadPendingScannedInvoices();
+  const next = current.filter((item) => item.clientInvoiceId !== clientInvoiceId);
+  return savePendingScannedInvoices(next);
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, base64Body] = dataUrl.split(',');
+  const mimeMatch = header?.match(/^data:([^;]+);base64/i);
+  const mimeType = mimeMatch?.[1] || 'image/jpeg';
+  const raw = atob(base64Body || '');
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) {
+    bytes[i] = raw.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+function dedupeTouchedProducts(products: Product[] | undefined): Product[] {
+  if (!Array.isArray(products) || products.length === 0) return [];
+  const map = new Map<string, Product>();
+  for (const prod of products) {
+    if (!prod?.id) continue;
+    map.set(prod.id, { ...prod });
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Saves the scanned invoice online to Supabase when connected, OR queues it locally
+ * in `localStorage` when offline (or if a network error occurs), returning the required
+ * Arabic offline confirmation message without losing data or creating duplicates.
+ */
+export async function saveScannedInvoiceWithOfflineSupport(
+  payload: SaveScannedInvoiceOfflinePayload
+): Promise<SaveScannedInvoiceOfflineResult> {
+  const clientInvoiceId = payload.clientInvoiceId || generateUuidV4();
+  const normalizedItems: PendingScannedInvoiceItem[] = payload.items
+    .filter((it) => it.name.trim().length > 0)
+    .map((it) => ({
+      name: it.name.trim(),
+      barcode: it.barcode.trim(),
+      qty: Math.max(0.001, Number(it.qty) || 1),
+      price: Math.max(0, Number(it.price) || 0),
+      clientItemId: it.clientItemId || generateUuidV4()
+    }));
+
+  const touchedProducts = dedupeTouchedProducts(payload.touchedProducts);
+
+  const queueLocally = (lastError?: string): SaveScannedInvoiceOfflineResult => {
+    const queued = enqueuePendingScannedInvoice({
+      clientInvoiceId,
+      imageUrl: payload.imageUrl || '',
+      localImageDataUrl: !payload.imageUrl ? payload.localImageDataUrl : undefined,
+      supplierName: payload.supplierName || '',
+      customerName: payload.customerName || '',
+      deliveryPerson: payload.deliveryPerson || '',
+      invoiceNumber: payload.invoiceNumber || '',
+      invoiceDate: payload.invoiceDate || '',
+      totalAmount: Number(Math.max(0, Number(payload.totalAmount) || 0).toFixed(2)),
+      items: normalizedItems,
+      ...(touchedProducts.length > 0 ? { touchedProducts } : {}),
+      createdAt: new Date().toISOString(),
+      ...(lastError ? { lastError } : {})
+    });
+
+    return {
+      ok: true,
+      savedOffline: true,
+      invoiceId: clientInvoiceId,
+      queuedCount: queued.length,
+      message: OFFLINE_SAVED_SUCCESS_MESSAGE,
+      ...(lastError ? { error: lastError } : {})
+    };
+  };
+
+  if (!isNetworkOnline()) {
+    return queueLocally();
+  }
+
+  // If image was enhanced offline and not yet uploaded to Cloudinary, defer upload + sync cleanly
+  if (!payload.imageUrl && payload.localImageDataUrl) {
+    try {
+      const cloudRes = await uploadInvoiceImageToCloudinary(
+        dataUrlToBlob(payload.localImageDataUrl),
+        `${payload.invoiceNumber || 'offline-invoice'}.jpg`
+      );
+      payload = { ...payload, imageUrl: cloudRes.secureUrl };
+    } catch {
+      return queueLocally();
+    }
+  }
+
+  const supabaseRes = await saveScannedInvoiceToSupabase({
+    clientInvoiceId,
+    imageUrl: payload.imageUrl,
+    supplierName: payload.supplierName,
+    customerName: payload.customerName,
+    deliveryPerson: payload.deliveryPerson,
+    invoiceNumber: payload.invoiceNumber,
+    invoiceDate: payload.invoiceDate,
+    totalAmount: payload.totalAmount,
+    items: normalizedItems
+  });
+
+  if (supabaseRes.ok) {
+    return {
+      ok: true,
+      savedOffline: false,
+      invoiceId: supabaseRes.invoiceId || clientInvoiceId,
+      queuedCount: getPendingScannedInvoicesCount(),
+      message: 'تم حفظ الفاتورة والمنتوجات في جدول Supabase بنجاح.'
+    };
+  }
+
+  if (supabaseRes.isNetworkError || !isNetworkOnline()) {
+    return queueLocally(supabaseRes.error);
+  }
+
+  return {
+    ok: false,
+    savedOffline: false,
+    invoiceId: supabaseRes.invoiceId || clientInvoiceId,
+    queuedCount: getPendingScannedInvoicesCount(),
+    message: supabaseRes.error || 'تعذر الحفظ في Supabase.',
+    error: supabaseRes.error
+  };
+}
+
+let activeScannedInvoiceSyncPromise: Promise<SyncPendingScannedInvoicesResult> | null = null;
+
+/**
+ * Automatically syncs all queued offline invoices to Supabase:
+ *   1. Uploads deferred local invoice photo (if any) to Cloudinary
+ *   2. Upserts idempotently into `scanned_invoices` + `scanned_invoice_items` (on_conflict=id)
+ *   3. Pushes touched stock products into Supabase `kadi_products` without duplicating
+ *
+ * Protected by a single-flight lock so concurrent `online` events / mounts never double-sync.
+ */
+export async function syncPendingScannedInvoices(options?: {
+  getLatestProducts?: () => Product[];
+  pushProduct?: (product: Product) => Promise<{ cloudSynced?: boolean; error?: string }>;
+}): Promise<SyncPendingScannedInvoicesResult> {
+  if (activeScannedInvoiceSyncPromise) {
+    return activeScannedInvoiceSyncPromise;
+  }
+
+  const run = async (): Promise<SyncPendingScannedInvoicesResult> => {
+    const initialQueue = loadPendingScannedInvoices();
+    if (initialQueue.length === 0) {
+      return { syncedCount: 0, remainingCount: 0, errors: [] };
+    }
+    if (!isNetworkOnline()) {
+      return { syncedCount: 0, remainingCount: initialQueue.length, errors: [] };
+    }
+
+    const pushProd = options?.pushProduct ?? pushSingleProductToSupabase;
+    let syncedCount = 0;
+    const errors: string[] = [];
+
+    for (const entry of initialQueue) {
+      if (!isNetworkOnline()) break;
+
+      let resolvedImageUrl = entry.imageUrl || '';
+      if (!resolvedImageUrl && entry.localImageDataUrl) {
+        try {
+          const uploadRes = await uploadInvoiceImageToCloudinary(
+            dataUrlToBlob(entry.localImageDataUrl),
+            `${entry.invoiceNumber || 'offline-invoice'}.jpg`
+          );
+          resolvedImageUrl = uploadRes.secureUrl;
+          enqueuePendingScannedInvoice({
+            ...entry,
+            imageUrl: resolvedImageUrl,
+            localImageDataUrl: undefined
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!isNetworkOnline() || /تعذر رفع الصورة|انتهت مهلة/i.test(msg)) {
+            errors.push(msg);
+            continue;
+          }
+        }
+      }
+
+      const invRes = await saveScannedInvoiceToSupabase({
+        clientInvoiceId: entry.clientInvoiceId,
+        imageUrl: resolvedImageUrl,
+        supplierName: entry.supplierName,
+        customerName: entry.customerName,
+        deliveryPerson: entry.deliveryPerson,
+        invoiceNumber: entry.invoiceNumber,
+        invoiceDate: entry.invoiceDate,
+        totalAmount: entry.totalAmount,
+        items: entry.items
+      });
+
+      if (!invRes.ok) {
+        const msg = invRes.error || 'فشل مزامنة الفاتورة المعلقة.';
+        errors.push(msg);
+        enqueuePendingScannedInvoice({ ...entry, lastError: msg });
+        continue;
+      }
+
+      // Sync touched products idempotently (upsert by id in Supabase `kadi_products`)
+      const latestProducts = options?.getLatestProducts?.() ?? [];
+      const latestById = new Map<string, Product>(latestProducts.map((p) => [p.id, p]));
+      const productsToPush = dedupeTouchedProducts(entry.touchedProducts);
+      let productSyncError: string | undefined;
+
+      for (const prod of productsToPush) {
+        const fresh = latestById.get(prod.id) || prod;
+        try {
+          const prodRes = await pushProd(fresh);
+          if (prodRes && prodRes.cloudSynced === false && prodRes.error) {
+            productSyncError = prodRes.error;
+          }
+        } catch (err) {
+          productSyncError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      if (productSyncError && !isNetworkOnline()) {
+        errors.push(productSyncError);
+        enqueuePendingScannedInvoice({ ...entry, lastError: productSyncError });
+        continue;
+      }
+
+      removePendingScannedInvoice(entry.clientInvoiceId);
+      syncedCount += 1;
+    }
+
+    return {
+      syncedCount,
+      remainingCount: getPendingScannedInvoicesCount(),
+      errors
+    };
+  };
+
+  activeScannedInvoiceSyncPromise = run().finally(() => {
+    activeScannedInvoiceSyncPromise = null;
+  });
+
+  return activeScannedInvoiceSyncPromise;
+}
+

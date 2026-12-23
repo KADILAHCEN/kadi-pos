@@ -50,6 +50,13 @@ import {
 } from '../utils/googleWorkspace';
 import { QuickActionFloatingMenu } from './pos/QuickActionFloatingMenu';
 import { checkPinRateLimit } from '../utils/pinSecurity';
+import {
+  formatUnsyncedInvoicesBadge,
+  getPendingScannedInvoicesCount,
+  PENDING_SCANNED_INVOICES_CHANGED_EVENT,
+  PENDING_SCANNED_INVOICES_KEY,
+  syncPendingScannedInvoices
+} from '../utils/scanInvoiceService';
 
 export const Navbar = React.memo(() => {
   const {
@@ -111,12 +118,43 @@ export const Navbar = React.memo(() => {
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [hasDriveToken, setHasDriveToken] = useState(() => Boolean(getWorkspaceAccessToken()));
   const [isReconnectingDrive, setIsReconnectingDrive] = useState(false);
+  const [pendingInvoicesCount, setPendingInvoicesCount] = useState<number>(() =>
+    getPendingScannedInvoicesCount()
+  );
+  const [isSyncingPendingInvoices, setIsSyncingPendingInvoices] = useState(false);
 
   useEffect(() => {
     const syncDriveToken = () => setHasDriveToken(Boolean(getWorkspaceAccessToken()));
     window.addEventListener(WORKSPACE_AUTH_CHANGED_EVENT, syncDriveToken);
     return () => window.removeEventListener(WORKSPACE_AUTH_CHANGED_EVENT, syncDriveToken);
   }, []);
+
+  useEffect(() => {
+    const refreshCount = () => setPendingInvoicesCount(getPendingScannedInvoicesCount());
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === PENDING_SCANNED_INVOICES_KEY) refreshCount();
+    };
+    window.addEventListener(PENDING_SCANNED_INVOICES_CHANGED_EVENT, refreshCount);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(PENDING_SCANNED_INVOICES_CHANGED_EVENT, refreshCount);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
+  const handleUnsyncedBadgeClick = async () => {
+    if (isOnline && !isSyncingPendingInvoices) {
+      setIsSyncingPendingInvoices(true);
+      try {
+        await syncPendingScannedInvoices();
+      } finally {
+        setIsSyncingPendingInvoices(false);
+        setPendingInvoicesCount(getPendingScannedInvoicesCount());
+      }
+      return;
+    }
+    handleTabClick('invoice_ocr');
+  };
 
   const handleTabClick = (tabId: typeof currentTab) => {
     if (isTabProtected(tabId)) {
@@ -285,8 +323,28 @@ export const Navbar = React.memo(() => {
             />
           </div>
 
-          {/* Right: Tiny Star (Dream Board) + Clean Bell (All Alerts Popover) */}
+          {/* Right: Unsynced Invoices Badge (when > 0) + Tiny Star (Dream Board) + Clean Bell */}
           <div className="flex items-center gap-1.5 relative">
+            {pendingInvoicesCount > 0 && (
+              <button
+                type="button"
+                onClick={handleUnsyncedBadgeClick}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/70 dark:hover:bg-amber-900/70 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[10px] sm:text-[11px] font-black whitespace-nowrap shrink-0 transition-colors"
+                title={
+                  isOnline
+                    ? 'اضغط لمزامنة الفواتير المعلقة الآن'
+                    : 'محفوظ محلياً — سيتم المزامنة تلقائياً عند عودة الإنترنت'
+                }
+              >
+                {isSyncingPendingInvoices ? (
+                  <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+                ) : (
+                  <WifiOff className="w-3 h-3 shrink-0" />
+                )}
+                <span>{formatUnsyncedInvoicesBadge(pendingInvoicesCount)}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -621,6 +679,27 @@ export const Navbar = React.memo(() => {
             </div>
           );
         })()}
+
+        {/* Pending Offline Scanned Invoices Badge */}
+        {pendingInvoicesCount > 0 && (
+          <button
+            type="button"
+            onClick={handleUnsyncedBadgeClick}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/70 dark:hover:bg-amber-900/70 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] font-black whitespace-nowrap shrink-0 transition-colors"
+            title={
+              isOnline
+                ? 'اضغط لمزامنة الفواتير المعلقة مع Supabase الآن'
+                : 'محفوظ محلياً — سيتم المزامنة تلقائياً عند عودة الإنترنت'
+            }
+          >
+            {isSyncingPendingInvoices ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>{formatUnsyncedInvoicesBadge(pendingInvoicesCount)}</span>
+          </button>
+        )}
 
         {/* Clean Bell Alerts Button (all alerts grouped strictly inside popover) */}
         <BellAlertsButton onNavigateTab={handleTabClick} />

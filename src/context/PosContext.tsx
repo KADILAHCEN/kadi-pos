@@ -151,6 +151,10 @@ import {
   deleteCategoryFromSupabase
 } from '../utils/supabaseSync';
 import {
+  getPendingScannedInvoicesCount,
+  syncPendingScannedInvoices
+} from '../utils/scanInvoiceService';
+import {
   CLOUD_SYNC_ENABLED_KEY,
   isAppBootstrappedSync,
   markAppBootstrappedSync,
@@ -11826,26 +11830,33 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     [pushCurrentStoreToCloud]
   );
 
-  // Unconditional auto-flush for offline `pending_sync` edits whenever internet is available or returns
+  // Unconditional auto-flush for offline `pending_sync` edits & pending scanned invoices whenever internet is available or returns
   useEffect(() => {
     if (!productsHydrated) return;
 
     const flushQueuedEdits = async () => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      if (loadPendingSyncQueue().length === 0) return;
 
-      const res = await flushPendingSyncQueue(latestProductsRef.current);
-      if (res.updatedProducts.length > 0) {
-        const refreshedMap = new Map(res.updatedProducts.map((p) => [p.id, p]));
-        const nextList = latestProductsRef.current.map((p) => refreshedMap.get(p.id) || p);
-        for (const refreshed of res.updatedProducts) {
-          if (!latestProductsRef.current.some((p) => p.id === refreshed.id)) {
-            nextList.unshift(refreshed);
+      if (loadPendingSyncQueue().length > 0) {
+        const res = await flushPendingSyncQueue(latestProductsRef.current);
+        if (res.updatedProducts.length > 0) {
+          const refreshedMap = new Map(res.updatedProducts.map((p) => [p.id, p]));
+          const nextList = latestProductsRef.current.map((p) => refreshedMap.get(p.id) || p);
+          for (const refreshed of res.updatedProducts) {
+            if (!latestProductsRef.current.some((p) => p.id === refreshed.id)) {
+              nextList.unshift(refreshed);
+            }
           }
+          skipNextSupabaseAutoPushRef.current = true;
+          persistProductsNow(nextList);
+          setProducts(nextList);
         }
-        skipNextSupabaseAutoPushRef.current = true;
-        persistProductsNow(nextList);
-        setProducts(nextList);
+      }
+
+      if (getPendingScannedInvoicesCount() > 0) {
+        await syncPendingScannedInvoices({
+          getLatestProducts: () => latestProductsRef.current
+        });
       }
 
       const remaining = Math.max(
@@ -11853,7 +11864,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         loadSupabasePendingSyncIds().length
       );
       setPendingProductSyncCount(remaining);
-      setHasPendingLocalChanges(remaining > 0 || Boolean(getPendingCloudSyncFlag()));
+      setHasPendingLocalChanges(
+        remaining > 0 ||
+          getPendingScannedInvoicesCount() > 0 ||
+          Boolean(getPendingCloudSyncFlag())
+      );
     };
 
     void flushQueuedEdits();

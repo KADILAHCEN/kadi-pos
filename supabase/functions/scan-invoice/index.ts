@@ -6,7 +6,7 @@ const corsHeaders: Record<string, string> = {
   'Access-Control-Max-Age': '86400'
 };
 
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 function jsonResponse(payload: unknown, status = 200): Response {
