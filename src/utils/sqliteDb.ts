@@ -99,6 +99,9 @@ CREATE TABLE IF NOT EXISTS products (
   cost_price REAL,
   stock REAL,
   category_id TEXT,
+  local_image_path TEXT,
+  sync_status TEXT,
+  deleted INTEGER DEFAULT 0,
   updated_at INTEGER,
   data_json TEXT NOT NULL
 );
@@ -279,6 +282,19 @@ async function openKadiSqliteConnection(): Promise<SQLiteDBConnection | null> {
       }
       await conn.open();
       await conn.execute(SQLITE_SCHEMA_SQL);
+      // Safe additive migrations for existing kadi_pos.db installs from 1.0.142
+      const safeAlterStmts = [
+        'ALTER TABLE products ADD COLUMN local_image_path TEXT;',
+        'ALTER TABLE products ADD COLUMN sync_status TEXT;',
+        'ALTER TABLE products ADD COLUMN deleted INTEGER DEFAULT 0;'
+      ];
+      for (const stmt of safeAlterStmts) {
+        try {
+          await conn.execute(stmt);
+        } catch {
+          // column already exists
+        }
+      }
       dbInstance = conn;
       activeOnNative = true;
       return conn;
@@ -311,6 +327,21 @@ async function readAllSqliteTableCounts(db: SQLiteDBConnection): Promise<SqliteT
   };
 }
 
+export function generateProductUuid(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // fallback below
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 function productToParams(p: Product): unknown[] {
   return [
     String(p.id),
@@ -320,6 +351,9 @@ function productToParams(p: Product): unknown[] {
     Number(p.costPrice) || 0,
     Number(p.stock) || 0,
     String(p.categoryId || ''),
+    String(p.localImagePath || ''),
+    String(p.syncStatus || 'synced'),
+    p.deleted ? 1 : 0,
     Number(p.updatedAt) || 0,
     JSON.stringify(p)
   ];
@@ -513,7 +547,7 @@ export async function runOneTimeIndexedDbToSqliteMigration(): Promise<SqliteMigr
     // Perform non-destructive INSERT OR REPLACE migration in chunks
     await execBatchInChunks(
       db,
-      'INSERT OR REPLACE INTO products (id, name, barcode, price, cost_price, stock, category_id, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);',
+      'INSERT OR REPLACE INTO products (id, name, barcode, price, cost_price, stock, category_id, local_image_path, sync_status, deleted, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
       products.filter((p) => p && p.id).map(productToParams)
     );
 
@@ -606,6 +640,69 @@ export async function runOneTimeIndexedDbToSqliteMigration(): Promise<SqliteMigr
 }
 
 // Non-blocking dual-write mirrors (called after IndexedDB writes; never wipe IndexedDB or fail the caller)
+export async function loadProductsFromSqlite(): Promise<Product[] | null> {
+  if (!isNativePlatform()) return null;
+  try {
+    const db = await openKadiSqliteConnection();
+    if (!db) return null;
+    const res = await db.query(
+      'SELECT data_json, deleted FROM products WHERE COALESCE(deleted, 0) = 0;'
+    );
+    const values = res.values || [];
+    if (values.length === 0) return [];
+    const parsed: Product[] = [];
+    for (const row of values) {
+      try {
+        const rawJson = (row as { data_json?: string }).data_json;
+        if (rawJson) {
+          const item = JSON.parse(rawJson) as Product;
+          if (item && item.id && !item.deleted) parsed.push(item);
+        }
+      } catch {
+        // skip corrupted row safely
+      }
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function enqueueSyncQueueRowToSqlite(row: NormalizedSyncQueueRow): Promise<void> {
+  if (!isNativePlatform()) return;
+  try {
+    const db = await openKadiSqliteConnection();
+    if (!db) return;
+    await db.run(
+      'INSERT OR REPLACE INTO sync_queue (id, entity_type, action, queued_at, payload_json) VALUES (?, ?, ?, ?, ?);',
+      syncQueueRowToParams(row)
+    );
+  } catch {
+    // ignore safely
+  }
+}
+
+export async function markProductSoftDeletedInSqlite(product: Product, deletedAt: number): Promise<void> {
+  if (!isNativePlatform()) return;
+  try {
+    const db = await openKadiSqliteConnection();
+    if (!db) return;
+    const softDeleted: Product = {
+      ...product,
+      deleted: true,
+      deletedAt,
+      syncStatus: 'pending',
+      updatedAt: deletedAt
+    };
+    await db.run(
+      'INSERT OR REPLACE INTO products (id, name, barcode, price, cost_price, stock, category_id, local_image_path, sync_status, deleted, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
+      productToParams(softDeleted)
+    );
+  } catch {
+    // ignore safely
+  }
+}
+
 export async function mirrorProductsToSqlite(products: Product[]): Promise<void> {
   if (!isNativePlatform()) return;
   try {
@@ -613,7 +710,7 @@ export async function mirrorProductsToSqlite(products: Product[]): Promise<void>
     if (!db) return;
     await execBatchInChunks(
       db,
-      'INSERT OR REPLACE INTO products (id, name, barcode, price, cost_price, stock, category_id, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);',
+      'INSERT OR REPLACE INTO products (id, name, barcode, price, cost_price, stock, category_id, local_image_path, sync_status, deleted, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
       products.filter((p) => p && p.id).map(productToParams)
     );
   } catch {

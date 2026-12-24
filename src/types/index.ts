@@ -90,6 +90,10 @@ export interface Product {
   sold_count?: number; // عدد المبيعات في Supabase (`sold_count INT DEFAULT 0`)
   isBestseller?: boolean; // مضاف يدوياً للأكثر مبيعاً
   is_bestseller?: boolean; // عمود Supabase (`is_bestseller BOOLEAN DEFAULT false`)
+  localImagePath?: string; // مسار الصورة المحلي داخل Directory.Data (مثال: images/{uuid}.jpg)
+  syncStatus?: 'synced' | 'pending'; // حالة المزامنة المحلية
+  deleted?: boolean; // حذف ناعم محلي قبل المزامنة
+  deletedAt?: number; // وقت الحذف الناعم
   updatedAt?: number; // Timestamp ms for conflict merge
 }
 
@@ -132,6 +136,7 @@ export interface Category {
   nameEn: string;
   nameFr?: string;
   image?: string;
+  localImagePath?: string; // مسار صورة القسم داخل Directory.Data (مثال: categories/{id}.jpg)
   iconName?: string;
   color?: string;
 }

@@ -86,7 +86,9 @@ import {
 } from '../../utils/supabaseSync';
 import {
   getAppImageFilesystemStats,
-  downloadAllImagesOffline
+  downloadAllImagesOffline,
+  type AppImageFilesystemStats,
+  type OfflineImageDownloadProgress
 } from '../../utils/capacitorProductImageFilesystem';
 import { formatCompactBytes } from '../../utils/imageUtils';
 import {
@@ -223,8 +225,9 @@ export const SettingsView: React.FC = () => {
 
   const [supabaseEnabled, setSupabaseEnabledState] = useState<boolean>(() => isSupabaseEnabled());
   const [pendingSyncStats, setPendingSyncStats] = useState(() => getPendingSyncStats());
-  const [apkImageStats, setApkImageStats] = useState<{ count: number; totalSizeBytes: number; formattedSize: string } | null>(null);
+  const [apkImageStats, setApkImageStats] = useState<AppImageFilesystemStats | null>(null);
   const [isDownloadingAllImages, setIsDownloadingAllImages] = useState(false);
+  const [imageDownloadProgress, setImageDownloadProgress] = useState<OfflineImageDownloadProgress | null>(null);
   const [sqliteReport, setSqliteReport] = useState<SqliteMigrationReport | null>(() =>
     loadSavedSqliteMigrationReport()
   );
@@ -4594,28 +4597,46 @@ export const SettingsView: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-xs font-black text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">
                     {apkImageStats
-                      ? `${apkImageStats.count} ${isAr ? 'صورة' : 'images'} · ${apkImageStats.formattedSize}`
-                      : `${products.filter((p) => p.image || p.imageUrl).length} ${isAr ? 'صورة' : 'images'}`}
+                      ? `${apkImageStats.count} ${isAr ? 'صورة' : 'images'} (${apkImageStats.productCount} ${isAr ? 'سلعة' : 'P'} + ${apkImageStats.categoryCount} ${isAr ? 'قسم' : 'C'}) · ${apkImageStats.formattedSize}`
+                      : isAr
+                      ? 'جاري الفحص...'
+                      : 'Scanning...'}
                   </div>
                   <button
                     type="button"
-                    disabled={!isOnline || isDownloadingAllImages}
+                    disabled={isDownloadingAllImages}
                     onClick={async () => {
                       setIsDownloadingAllImages(true);
+                      setImageDownloadProgress(null);
                       setImportError(null);
                       setImportSuccess(null);
                       try {
-                        const res = await downloadAllImagesOffline(products || []);
+                        // Migrates local Base64 first (works offline) and downloads ONLY missing Cloudinary images
+                        const res = await downloadAllImagesOffline(
+                          products || [],
+                          categories || [],
+                          {
+                            onProgress: (p) => setImageDownloadProgress(p)
+                          }
+                        );
                         const updated = await getAppImageFilesystemStats();
                         setApkImageStats(updated);
-                        setImportSuccess(
-                          isAr
-                            ? `تم تحميل وحفظ ${res.successCount} من ${res.totalCount} صورة في ذاكرة التطبيق بنجاح!`
-                            : `Successfully downloaded ${res.successCount} of ${res.totalCount} images offline!`
-                        );
-                        setTimeout(() => setImportSuccess(null), 7000);
+                        if (res.failedCount > 0) {
+                          setImportError(
+                            isAr
+                              ? `نُفذ ${res.downloadedCount} تنزيل · ${res.migratedCount} نقل · ${res.skippedCount} متخطى · أخطاء: ${res.failedCount}`
+                              : `Downloaded: ${res.downloadedCount} · Migrated: ${res.migratedCount} · Skipped: ${res.skippedCount} · Failed: ${res.failedCount}`
+                          );
+                        } else {
+                          setImportSuccess(
+                            isAr
+                              ? `جاهز! ${res.downloadedCount} نزل · ${res.migratedCount} اتنقل لـ Directory.Data · ${res.skippedCount} كان موجود وتخطيناه.`
+                              : `Done! ${res.downloadedCount} downloaded · ${res.migratedCount} migrated · ${res.skippedCount} skipped.`
+                          );
+                          setTimeout(() => setImportSuccess(null), 7000);
+                        }
                       } catch {
-                        setImportError(isAr ? 'حدث خطأ أثناء تحميل الصور' : 'Failed to download images');
+                        setImportError(isAr ? 'حدث خطأ أثناء حفظ الصور' : 'Failed to store images');
                       } finally {
                         setIsDownloadingAllImages(false);
                       }
@@ -4627,12 +4648,51 @@ export const SettingsView: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {imageDownloadProgress && (
+                <div className="space-y-1.5 pt-2 border-t border-emerald-200/80 dark:border-emerald-800/70">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-300 font-mono tabular-nums">
+                    <span>
+                      {imageDownloadProgress.processedCount} / {imageDownloadProgress.totalCount}
+                      {imageDownloadProgress.currentLabel ? ` · ${imageDownloadProgress.currentLabel}` : ''}
+                    </span>
+                    <span>
+                      {isAr
+                        ? `نزل: ${imageDownloadProgress.downloadedCount} · نقل: ${imageDownloadProgress.migratedCount} · متخطى: ${imageDownloadProgress.skippedCount} · أخطاء: ${imageDownloadProgress.failedCount}`
+                        : `DL: ${imageDownloadProgress.downloadedCount} · Mig: ${imageDownloadProgress.migratedCount} · Skip: ${imageDownloadProgress.skippedCount} · Err: ${imageDownloadProgress.failedCount}`}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-emerald-100 dark:bg-emerald-950 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 transition-all duration-150"
+                      style={{
+                        width: `${
+                          imageDownloadProgress.totalCount > 0
+                            ? Math.min(
+                                100,
+                                Math.round(
+                                  (imageDownloadProgress.processedCount / imageDownloadProgress.totalCount) * 100
+                                )
+                              )
+                            : 0
+                        }%`
+                      }}
+                    />
+                  </div>
+                  {imageDownloadProgress.errors.length > 0 && (
+                    <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                      {isAr ? 'آخر الأخطاء: ' : 'Recent errors: '}
+                      {imageDownloadProgress.errors.join('، ')}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {isAr
-                ? `الصور المحفوظة محلياً حالياً: ${products.filter((p) => Boolean(p.image)).length} صورة سلعة · ${categories.filter((c) => Boolean(c.image)).length} صورة قسم`
-                : `Local images stored: ${products.filter((p) => Boolean(p.image)).length} products · ${categories.filter((c) => Boolean(c.image)).length} categories`}
+                ? `الصور المحفوظة محلياً حالياً: ${products.filter((p) => Boolean(p.image || p.localImagePath)).length} صورة سلعة · ${categories.filter((c) => Boolean(c.image || c.localImagePath)).length} صورة قسم`
+                : `Local images stored: ${products.filter((p) => Boolean(p.image || p.localImagePath)).length} products · ${categories.filter((c) => Boolean(c.image || c.localImagePath)).length} categories`}
             </p>
 
             {/* Permission-Gated Modal for Restoring Default Data (إذن استعادة البيانات الافتراضية) */}

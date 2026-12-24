@@ -40,6 +40,7 @@ import {
   uploadProductImageToCloudinary
 } from './cloudinaryUpload';
 import { recordSupabaseOperationBytes } from './supabaseUsageGuard';
+import { loadLocalImageDataUrlFromDirectoryData } from './capacitorProductImageFilesystem';
 
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_DIRECT_PRODUCTS_TABLE = 'kadi_products';
@@ -1583,7 +1584,13 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
     };
   }
 
-  const rawLocal = (product.image || product.imageBase64 || '').trim();
+  let rawLocal = (product.image || product.imageBase64 || '').trim();
+  if (!isInlineBase64Image(rawLocal) && product.localImagePath) {
+    const fromFs = await loadLocalImageDataUrlFromDirectoryData(product.localImagePath);
+    if (fromFs && isInlineBase64Image(fromFs)) {
+      rawLocal = fromFs.trim();
+    }
+  }
   if (!isInlineBase64Image(rawLocal)) {
     return { ...product, ...secondaryPatch };
   }

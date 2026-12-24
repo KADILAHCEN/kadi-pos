@@ -280,6 +280,10 @@ import {
 import { loadRemiseBoxData, RemiseBoxData, saveRemiseBoxData } from '../utils/remiseVault';
 import { saveAndShareJsonBackupInApk, saveOrShareFileToDevice } from '../utils/fileExport';
 import {
+  enqueueSyncQueueRowToSqlite,
+  generateProductUuid,
+  loadProductsFromSqlite,
+  markProductSoftDeletedInSqlite,
   mirrorCreditTransactionsToSqlite,
   mirrorCustomersToSqlite,
   mirrorOrdersToSqlite,
@@ -287,6 +291,13 @@ import {
   mirrorStockMovementsToSqlite,
   runOneTimeIndexedDbToSqliteMigration
 } from '../utils/sqliteDb';
+import {
+  buildRelativeImagePath,
+  deleteProductImageFilesystem,
+  isInlineDataImageUrl,
+  migrateExistingLocalImagesToDirectoryData,
+  saveLocalDataUrlToDirectoryData
+} from '../utils/capacitorProductImageFilesystem';
 import {
   buildPortableCatalogHtml,
   parseUnifiedCatalogContent,
@@ -2114,6 +2125,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
         deletedProductSnapshotsRef.current = kadiDeletedSnaps || {};
 
+        // Local-first APK read: try SQLite kadi_pos.db first, falling back seamlessly to IndexedDB
+        const sqliteProducts = await loadProductsFromSqlite();
+        if (cancelled) return;
+
         const migrationResult = await migrateLegacyProductsIntoProductsDB({
           legacyBackupProducts:
             (preloadedLsCloudBackup?.products && preloadedLsCloudBackup.products.length > 0
@@ -2122,7 +2137,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         });
         if (cancelled) return;
 
-        const dbProducts = migrationResult.products;
+        const dbProducts =
+          sqliteProducts && sqliteProducts.length > 0
+            ? sqliteProducts
+            : migrationResult.products;
         const loadedVault = migrationResult.vault;
         productImagesVaultRef.current = loadedVault;
 
@@ -2428,6 +2446,49 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
         // One-time non-destructive migration from IndexedDB to kadi_pos.db (Android APK only; falls back safely to IndexedDB)
         void runOneTimeIndexedDbToSqliteMigration();
+
+        // Non-destructively copy all existing local product & category images (e.g., 308 + 6) into Directory.Data
+        void migrateExistingLocalImagesToDirectoryData(
+          latestProductsRef.current,
+          latestCategoriesRef.current,
+          loadedVault
+        ).then((imgMig) => {
+          if (cancelled) return;
+          const prodPathKeys = Object.keys(imgMig.updatedProductPaths);
+          if (prodPathKeys.length > 0) {
+            setProducts((prev) => {
+              let changed = false;
+              const next = prev.map((p) => {
+                const newPath = imgMig.updatedProductPaths[p.id];
+                if (newPath && p.localImagePath !== newPath) {
+                  changed = true;
+                  return { ...p, localImagePath: newPath };
+                }
+                return p;
+              });
+              if (changed) {
+                persistProductsNow(next);
+                return next;
+              }
+              return prev;
+            });
+          }
+          const catPathKeys = Object.keys(imgMig.updatedCategoryPaths);
+          if (catPathKeys.length > 0) {
+            setCategories((prev) => {
+              let changed = false;
+              const next = prev.map((c) => {
+                const newPath = imgMig.updatedCategoryPaths[c.id];
+                if (newPath && c.localImagePath !== newPath) {
+                  changed = true;
+                  return { ...c, localImagePath: newPath };
+                }
+                return c;
+              });
+              return changed ? next : prev;
+            });
+          }
+        });
       }
     );
 
@@ -2452,11 +2513,23 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
 
   const addCategory = (catData: Omit<Category, 'id'>): Category => {
+    const newId = `cat-${Date.now()}`;
+    const hasInlineImage = isInlineDataImageUrl(catData.image);
     const newCategory: Category = {
       ...catData,
-      id: `cat-${Date.now()}`
+      id: newId,
+      ...(hasInlineImage ? { localImagePath: buildRelativeImagePath('category', newId) } : {})
     };
     setCategories((prev) => [...prev, newCategory]);
+    if (hasInlineImage && catData.image) {
+      void saveLocalDataUrlToDirectoryData('category', newId, catData.image).then((saved) => {
+        if (saved?.localPath) {
+          setCategories((prev) =>
+            prev.map((c) => (c.id === newId ? { ...c, localImagePath: saved.localPath } : c))
+          );
+        }
+      });
+    }
     void pushCategoryToSupabase(newCategory).then((res) => {
       if (res.synced && res.imageUrl && res.imageUrl !== newCategory.image) {
         setCategories((prev) =>
@@ -2512,6 +2585,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     );
     latestCategoriesRef.current = nextCategories;
     setCategories(nextCategories);
+    if (updated.image && isInlineDataImageUrl(updated.image)) {
+      void saveLocalDataUrlToDirectoryData('category', id, updated.image).then((saved) => {
+        if (saved?.localPath) {
+          setCategories((prev) =>
+            prev.map((c) => (c.id === id ? { ...c, localImagePath: saved.localPath } : c))
+          );
+        }
+      });
+    }
 
     if (
       updated.name !== undefined ||
@@ -2676,7 +2758,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       sold_count: 0,
       isBestseller: false,
       is_bestseller: false,
-      id: `prod-${nowTs}`,
+      id: generateProductUuid(),
+      syncStatus: 'pending',
+      deleted: false,
       updatedAt: nowTs
     };
     clearDeletedProductTombstone(newProduct.id, newProduct.barcode);
@@ -2688,6 +2772,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (changed) {
         productImagesVaultRef.current = nextVault;
         void saveProductImagesVault(nextVault);
+      }
+      if (isInlineDataImageUrl(cachedImmediateImage)) {
+        newProduct.localImagePath = buildRelativeImagePath('product', newProduct.id);
+        void saveLocalDataUrlToDirectoryData(
+          'product',
+          newProduct.id,
+          cachedImmediateImage,
+          initialRemoteUrl
+        );
       }
       // Download/compress <= 300x300 < 100KB and persist locally in IndexedDB
       scheduleProductImageOfflineCache(newProduct.id, cachedImmediateImage, nowTs);
@@ -2705,8 +2798,32 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setLiveWebsiteProducts(nextPubList);
       setPublishedWebProductIds(nextPubList.map((p) => p.id));
     }
+    enqueueSupabasePendingSyncId(newProduct.id);
+    void enqueueSyncQueueRowToSqlite({
+      id: newProduct.id,
+      entity_type: 'product',
+      action: 'upsert',
+      queued_at: nowTs,
+      payload_json: JSON.stringify({ id: newProduct.id, updatedAt: nowTs })
+    });
     if (!options?.skipAutoCloudPush) {
-      void pushSingleProductToFirestorePrimaryRef.current(newProduct);
+      void pushSingleProductToFirestorePrimaryRef.current(newProduct).then((res) => {
+        if (res?.cloudSynced) {
+          setProducts((prev) =>
+            prev.map((p) =>
+              p.id === newProduct.id
+                ? {
+                    ...p,
+                    syncStatus: 'synced',
+                    ...(res.imageUrl
+                      ? { imageUrl: res.imageUrl, image_url: res.imageUrl }
+                      : {})
+                  }
+                : p
+            )
+          );
+        }
+      });
     }
     if (newProduct.stock > 0) {
       markMatchingShopEarArrivedInternal(newProduct);
@@ -2827,11 +2944,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           productImagesVaultRef.current = nextVault;
           void saveProductImagesVault(nextVault);
         }
+        if (isInlineDataImageUrl(normalizedUpdatedImage)) {
+          void saveLocalDataUrlToDirectoryData('product', id, normalizedUpdatedImage);
+        }
         scheduleProductImageOfflineCache(id, normalizedUpdatedImage, nowTs);
       } else {
         const nextVault = applyVaultRemovalInMemory(productImagesVaultRef.current, id, nowTs);
         productImagesVaultRef.current = nextVault;
         void saveProductImagesVault(nextVault);
+        void deleteProductImageFilesystem(id, 'product');
       }
     }
 
@@ -2950,6 +3071,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         published: resolvedPublished,
         is_published: resolvedPublished,
         needsPriceSetup: resolvedNeedsPrice,
+        syncStatus: 'pending',
+        ...(hasExplicitImageField && normalizedUpdatedImage && isInlineDataImageUrl(normalizedUpdatedImage)
+          ? { localImagePath: buildRelativeImagePath('product', id) }
+          : {}),
         updatedAt: nowTs
       };
       return updatedProductForFirestore;
@@ -2995,7 +3120,31 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     if (targetProductForCloud && !options?.skipAutoCloudPush) {
-      void pushSingleProductToFirestorePrimaryRef.current(targetProductForCloud);
+      enqueueSupabasePendingSyncId(targetProductForCloud.id);
+      void enqueueSyncQueueRowToSqlite({
+        id: targetProductForCloud.id,
+        entity_type: 'product',
+        action: 'upsert',
+        queued_at: nowTs,
+        payload_json: JSON.stringify({ id: targetProductForCloud.id, updatedAt: nowTs })
+      });
+      void pushSingleProductToFirestorePrimaryRef.current(targetProductForCloud).then((res) => {
+        if (res?.cloudSynced) {
+          setProducts((prev) =>
+            prev.map((p) =>
+              p.id === targetProductForCloud.id
+                ? {
+                    ...p,
+                    syncStatus: 'synced',
+                    ...(res.imageUrl
+                      ? { imageUrl: res.imageUrl, image_url: res.imageUrl }
+                      : {})
+                  }
+                : p
+            )
+          );
+        }
+      });
     }
     if (
       updated.price !== undefined &&
@@ -4312,6 +4461,17 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setLiveWebsiteProducts(remainingLiveWeb);
     setPublishedWebProductIds(remainingLiveWeb.map((p) => p.id));
 
+    if (target) {
+      void markProductSoftDeletedInSqlite(target, deletedAt);
+    }
+    void deleteProductImageFilesystem(id, 'product');
+    void enqueueSyncQueueRowToSqlite({
+      id,
+      entity_type: 'product',
+      action: 'delete',
+      queued_at: deletedAt,
+      payload_json: JSON.stringify(tombstoneSnapshot)
+    });
     void pushDeletedProductToSupabase(tombstoneSnapshot);
     clearSupabasePendingSyncId(id);
     setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
@@ -12057,11 +12217,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (!productsHydrated || !isSupabaseEnabled()) return;
       void (async () => {
         await flushQueuedEdits();
-        const hasPendingEdits =
-          loadPendingSyncQueue().length > 0 || loadSupabasePendingSyncIds().length > 0;
-        if (isSupabaseAutoSyncEnabled() && (hasPendingEdits || isSupabaseProductsCacheExpired())) {
-          void syncSupabaseNow({ silent: true });
-        }
       })();
     };
 
