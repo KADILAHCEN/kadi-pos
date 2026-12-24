@@ -247,6 +247,11 @@ import {
   setPendingCloudSyncFlag
 } from '../utils/firestoreSync';
 import {
+  fetchBestFirestoreBackupReadOnly,
+  mergeRecoveredProductsNonDestructively,
+  pullProductsFromSupabaseReadOnly
+} from '../utils/cloudRecovery';
+import {
   InvoicesTrashState,
   computeOutstandingCreditSummary,
   createTrashBatch,
@@ -273,7 +278,15 @@ import {
   uploadJsonBackupToGoogleDrive
 } from '../utils/googleWorkspace';
 import { loadRemiseBoxData, RemiseBoxData, saveRemiseBoxData } from '../utils/remiseVault';
-import { saveOrShareFileToDevice } from '../utils/fileExport';
+import { saveAndShareJsonBackupInApk, saveOrShareFileToDevice } from '../utils/fileExport';
+import {
+  mirrorCreditTransactionsToSqlite,
+  mirrorCustomersToSqlite,
+  mirrorOrdersToSqlite,
+  mirrorProductsToSqlite,
+  mirrorStockMovementsToSqlite,
+  runOneTimeIndexedDbToSqliteMigration
+} from '../utils/sqliteDb';
 import {
   buildPortableCatalogHtml,
   parseUnifiedCatalogContent,
@@ -917,6 +930,11 @@ interface PosContextType {
   exportDatabaseJson: () => Promise<{
     filename: string;
     stats: CompleteBackupSummaryStats;
+    savedPath?: string;
+    sizeBytes?: number;
+    method?: string;
+    shared?: boolean;
+    shareCancelled?: boolean;
   }>;
   exportCompleteAllInOneBackupFile: () => Promise<{
     filename: string;
@@ -926,6 +944,22 @@ interface PosContextType {
   restoreCompleteBackupFile: (rawText: string) => Promise<{
     success: boolean;
     stats?: CompleteBackupSummaryStats;
+    error?: string;
+  }>;
+  restoreFromFirestoreReadOnly: () => Promise<{
+    success: boolean;
+    sourceDocId?: string;
+    productsCount?: number;
+    ordersCount?: number;
+    customersCount?: number;
+    creditTransactionsCount?: number;
+    error?: string;
+  }>;
+  restoreProductsFromSupabaseReadOnly: () => Promise<{
+    success: boolean;
+    pulledCount?: number;
+    addedCount?: number;
+    updatedCount?: number;
     error?: string;
   }>;
   exportImagesBackupJson: () => {
@@ -2301,7 +2335,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           const resolvedOrders = normalizeOrdersList(rawResolvedOrders, hydratedProducts);
           setOrders(resolvedOrders);
           markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.orders);
-          safeLocalStorageSet('kadi_pos_orders', JSON.stringify(resolvedOrders.slice(0, 200)));
+          safeLocalStorageSet('kadi_pos_orders', JSON.stringify(resolvedOrders));
           if (dbOrders === null || (resolvedOrders.length > 0 && dbOrders.length === 0)) {
             void saveOrdersToIndexedDB(resolvedOrders);
           }
@@ -2360,7 +2394,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.stockMovements);
           safeLocalStorageSet(
             'kadi_pos_stock_movements_v3',
-            JSON.stringify(resolvedMoves.slice(0, 300))
+            JSON.stringify(resolvedMoves)
           );
           if (dbMoves === null || (resolvedMoves.length > 0 && dbMoves.length === 0)) {
             void saveStockMovementsToIndexedDB(resolvedMoves);
@@ -2391,6 +2425,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setOrdersHydrated(true);
         setCustomersHydrated(true);
         setCreditTxsHydrated(true);
+
+        // One-time non-destructive migration from IndexedDB to kadi_pos.db (Android APK only; falls back safely to IndexedDB)
+        void runOneTimeIndexedDbToSqliteMigration();
       }
     );
 
@@ -2403,6 +2440,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (!productsHydratedRef.current) return;
     markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
     void saveProductsToIndexedDB(products);
+    void mirrorProductsToSqlite(products);
   }, [products]);
 
   useEffect(() => {
@@ -4568,8 +4606,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     if (!stockMovementsHydratedRef.current) return;
     markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.stockMovements);
-    safeLocalStorageSet('kadi_pos_stock_movements_v3', JSON.stringify(stockMovements.slice(0, 300)));
+    safeLocalStorageSet('kadi_pos_stock_movements_v3', JSON.stringify(stockMovements));
     void saveStockMovementsToIndexedDB(stockMovements);
+    void mirrorStockMovementsToSqlite(stockMovements);
   }, [stockMovements]);
 
   const [stocktakeHistory, setStocktakeHistory] = useState<StocktakeSessionRecord[]>(() =>
@@ -5908,8 +5947,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     if (!ordersHydratedRef.current) return;
     markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.orders);
-    safeLocalStorageSet('kadi_pos_orders', JSON.stringify(orders.slice(0, 200)));
+    safeLocalStorageSet('kadi_pos_orders', JSON.stringify(orders));
     void saveOrdersToIndexedDB(orders);
+    void mirrorOrdersToSqlite(orders);
   }, [orders]);
 
   // Customers State (Offline-first: read strictly from local storage)
@@ -5924,6 +5964,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.customers);
     safeLocalStorageSet('kadi_pos_customers', JSON.stringify(customers));
     void saveCustomersToIndexedDB(customers);
+    void mirrorCustomersToSqlite(customers);
   }, [customers]);
 
   // Automatic Real-time Trade Zakat Calculation (حساب آلي عند تجاوز نصاب 85 جم ذهب)
@@ -5943,6 +5984,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.creditTransactions);
     safeLocalStorageSet('kadi_pos_credit_transactions_v1', JSON.stringify(creditTransactions));
     void saveCreditTransactionsToIndexedDB(creditTransactions);
+    void mirrorCreditTransactionsToSqlite(creditTransactions);
   }, [creditTransactions]);
 
   const addCustomer = (customerData: Omit<Customer, 'id' | 'points' | 'balance' | 'tier' | 'totalSpent' | 'ordersCount' | 'createdAt'> & { balance?: number }) => {
@@ -9469,6 +9511,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const exportDatabaseJson = async (): Promise<{
     filename: string;
     stats: CompleteBackupSummaryStats;
+    savedPath?: string;
+    sizeBytes?: number;
+    method?: string;
+    shared?: boolean;
+    shareCancelled?: boolean;
   }> => {
     const now = new Date();
     const nowIso = now.toISOString();
@@ -9482,17 +9529,29 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch {
       throw new Error('تعذر تجهيز ملف النسخة الاحتياطية بسبب كبر حجم البيانات');
     }
-    await saveOrShareFileToDevice({
+    const saveRes = await saveAndShareJsonBackupInApk({
       content: jsonContent,
       filename,
-      mimeType: 'application/json;charset=utf-8',
-      preferShareInApk: false,
-      dispatchReadyEvent: false,
-      directDownloadOnly: true
+      title: `نسخة احتياطية Kadi POS - ${localDateYMD}`,
+      stats: {
+        productsCount: stats.productsCount,
+        ordersCount: stats.ordersCount,
+        customersCount: stats.customersCount,
+        creditTransactionsCount: stats.creditTransactionsCount,
+        stockMovementsCount: latestStockMovementsRef.current.length
+      }
     });
     updateSettings({ lastBackupAt: nowIso });
     if (latestSettingsRef.current.enableSoundEffects) playSound('success');
-    return { filename, stats };
+    return {
+      filename,
+      stats,
+      savedPath: saveRes.savedPath,
+      sizeBytes: saveRes.sizeBytes,
+      method: saveRes.method,
+      shared: saveRes.shared,
+      shareCancelled: saveRes.shareCancelled
+    };
   };
 
   const clearAllInvoicesToTrash: PosContextType['clearAllInvoicesToTrash'] = async ({
@@ -9646,7 +9705,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const normalizedOrders = normalizeOrdersList(workingOrders, latestProductsRef.current);
     latestOrdersRef.current = normalizedOrders;
     setOrders(normalizedOrders);
-    safeLocalStorageSet('kadi_pos_orders', JSON.stringify(normalizedOrders.slice(0, 200)));
+    safeLocalStorageSet('kadi_pos_orders', JSON.stringify(normalizedOrders));
     void saveOrdersToIndexedDB(normalizedOrders);
 
     if (restoredTxMap.size > latestCreditTxRef.current.length) {
@@ -9855,7 +9914,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       latestOrdersRef.current = restoredOrders;
       setOrders(restoredOrders);
       idbWrites.push(saveOrdersToIndexedDB(restoredOrders));
-      safeLocalStorageSet('kadi_pos_orders', JSON.stringify(restoredOrders.slice(0, 200)));
+      safeLocalStorageSet('kadi_pos_orders', JSON.stringify(restoredOrders));
     }
 
     if (data.expenses && Array.isArray(data.expenses)) {
@@ -9928,7 +9987,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       latestStockMovementsRef.current = nextMoves;
       setStockMovements(nextMoves);
       idbWrites.push(saveStockMovementsToIndexedDB(nextMoves));
-      safeLocalStorageSet('kadi_pos_stock_movements_v3', JSON.stringify(nextMoves.slice(0, 300)));
+      safeLocalStorageSet('kadi_pos_stock_movements_v3', JSON.stringify(nextMoves));
       safeLocalStorageSet('kadi_pos_stock_movements', JSON.stringify(nextMoves));
     }
 
@@ -10176,6 +10235,246 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return {
         success: false,
         error: err instanceof Error ? err.message : 'Backup restore failed'
+      };
+    }
+  };
+
+  const restoreFromFirestoreReadOnly = async (): Promise<{
+    success: boolean;
+    sourceDocId?: string;
+    productsCount?: number;
+    ordersCount?: number;
+    customersCount?: number;
+    creditTransactionsCount?: number;
+    error?: string;
+  }> => {
+    try {
+      const res = await fetchBestFirestoreBackupReadOnly(auth.currentUser);
+      if (!res.success || !res.snapshot) {
+        return { success: false, error: res.error };
+      }
+      const snap = res.snapshot;
+      const idbWrites: Promise<unknown>[] = [];
+      skipNextLocalPushRef.current = true;
+      skipNextSupabaseAutoPushRef.current = true;
+
+      if (snap.products.length > 0) {
+        const { merged } = mergeRecoveredProductsNonDestructively(
+          latestProductsRef.current,
+          snap.products
+        );
+        const hydrated = hydrateProductsWithImageVault(merged, productImagesVaultRef.current);
+        for (const p of hydrated) {
+          if (p?.id) {
+            clearDeletedProductTombstone(p.id, p.barcode);
+            delete deletedProductSnapshotsRef.current[p.id];
+            void clearDeletedProductSnapshotFromKadiDB(p.id);
+          }
+        }
+        latestProductsRef.current = hydrated;
+        syncProductsIntoVault(hydrated);
+        setProducts(hydrated);
+        markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
+        idbWrites.push(saveProductsToIndexedDB(hydrated));
+      }
+
+      if (snap.categories.length > 0) {
+        const cleanCats = sanitizeCategoryImages(snap.categories);
+        latestCategoriesRef.current = cleanCats;
+        setCategories(cleanCats);
+        idbWrites.push(saveCategoriesToIndexedDB(cleanCats));
+        safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(cleanCats));
+      }
+
+      if (snap.customers.length > 0) {
+        snap.customers.forEach((c) => {
+          if (c?.id) clearDeletedCustomerTombstone(c.id);
+        });
+        latestCustomersRef.current = snap.customers;
+        setCustomers(snap.customers);
+        idbWrites.push(saveCustomersToIndexedDB(snap.customers));
+        safeLocalStorageSet('kadi_pos_customers', JSON.stringify(snap.customers));
+      }
+
+      if (snap.creditTransactions.length > 0) {
+        snap.creditTransactions.forEach((tx) => {
+          if (tx?.id) clearDeletedCreditTxTombstone(tx.id);
+        });
+        latestCreditTxRef.current = snap.creditTransactions;
+        setCreditTransactions(snap.creditTransactions);
+        idbWrites.push(saveCreditTransactionsToIndexedDB(snap.creditTransactions));
+        safeLocalStorageSet('kadi_pos_credit_transactions_v1', JSON.stringify(snap.creditTransactions));
+      }
+
+      if (snap.orders.length > 0) {
+        const normOrders = normalizeOrdersList(snap.orders, latestProductsRef.current);
+        latestOrdersRef.current = normOrders;
+        setOrders(normOrders);
+        idbWrites.push(saveOrdersToIndexedDB(normOrders));
+        safeLocalStorageSet('kadi_pos_orders', JSON.stringify(normOrders));
+      }
+
+      if (snap.expenses.length > 0) {
+        latestExpensesRef.current = snap.expenses;
+        setExpenses(snap.expenses);
+        idbWrites.push(saveExpensesToIndexedDB(snap.expenses));
+        safeLocalStorageSet('kadi_pos_expenses_v1', JSON.stringify(snap.expenses));
+      }
+
+      if (snap.supplierInvoices.length > 0) {
+        latestSupplierInvoicesRef.current = snap.supplierInvoices;
+        setSupplierInvoices(snap.supplierInvoices);
+        idbWrites.push(saveSupplierInvoicesToIndexedDB(snap.supplierInvoices));
+        safeLocalStorageSet('kadi_pos_supplier_invoices_v1', JSON.stringify(snap.supplierInvoices));
+      }
+
+      if (snap.suppliers.length > 0) {
+        latestSuppliersRef.current = snap.suppliers;
+        setSuppliers(snap.suppliers);
+        idbWrites.push(saveSuppliersToIndexedDB(snap.suppliers));
+        safeLocalStorageSet('kadi_pos_suppliers_v1', JSON.stringify(snap.suppliers));
+      }
+
+      if (snap.stockMovements.length > 0) {
+        latestStockMovementsRef.current = snap.stockMovements;
+        setStockMovements(snap.stockMovements);
+        idbWrites.push(saveStockMovementsToIndexedDB(snap.stockMovements));
+        safeLocalStorageSet('kadi_pos_stock_movements_v3', JSON.stringify(snap.stockMovements));
+      }
+
+      if (snap.heldTickets.length > 0) {
+        latestHeldTicketsRef.current = snap.heldTickets;
+        setHeldTickets(snap.heldTickets);
+        safeLocalStorageSet('kadi_pos_held_tickets', JSON.stringify(snap.heldTickets));
+      }
+
+      if (snap.shopEarRequests.length > 0) {
+        latestShopEarRef.current = snap.shopEarRequests;
+        setShopEarRequests(snap.shopEarRequests);
+        safeLocalStorageSet('kadi_pos_ear_requests_v1', JSON.stringify(snap.shopEarRequests));
+      }
+
+      if (snap.currentShift) {
+        latestCurrentShiftRef.current = snap.currentShift;
+        setCurrentShift(snap.currentShift);
+        safeLocalStorageSet('kadi_pos_current_shift', JSON.stringify(snap.currentShift));
+      }
+
+      if (snap.shiftsHistory.length > 0) {
+        latestShiftsHistoryRef.current = snap.shiftsHistory;
+        setShiftsHistory(snap.shiftsHistory);
+        idbWrites.push(saveShiftsHistoryToIndexedDB(snap.shiftsHistory));
+        safeLocalStorageSet('kadi_pos_shifts_history', JSON.stringify(snap.shiftsHistory));
+      }
+
+      if (snap.emergencySessions.length > 0) {
+        latestEmergencySessionsRef.current = snap.emergencySessions;
+        setEmergencySessions(snap.emergencySessions);
+        safeLocalStorageSet('kadi_pos_emergency_sessions', JSON.stringify(snap.emergencySessions));
+      }
+
+      if (snap.remiseBox) {
+        saveRemiseBoxData(snap.remiseBox);
+        window.dispatchEvent(new CustomEvent('kadi:remise-box-updated'));
+      }
+
+      if (snap.dailyVisitorsByDate) {
+        latestDailyVisitorsRef.current = snap.dailyVisitorsByDate;
+        setDailyVisitorsByDate(snap.dailyVisitorsByDate);
+        safeLocalStorageSet('kadi_pos_daily_visitors_v1', JSON.stringify(snap.dailyVisitorsByDate));
+      }
+
+      if (snap.settings) {
+        const mergedSettings = normalizeStoreSettings({
+          ...latestSettingsRef.current,
+          ...snap.settings
+        });
+        latestSettingsRef.current = mergedSettings;
+        setSettings(mergedSettings);
+        safeLocalStorageSet('kadi_pos_settings_v3', JSON.stringify(mergedSettings));
+      }
+
+      if (snap.securityConfig) {
+        latestSecurityConfigRef.current = snap.securityConfig;
+        setCloudSecurityConfig(snap.securityConfig);
+        safeLocalStorageSet('kadi_pos_security_config_v1', JSON.stringify(snap.securityConfig));
+      }
+
+      const restoredMirror = buildCurrentLocalPayload();
+      restoredMirror.lastUpdated = Date.now();
+      saveLocalCloudBackup(restoredMirror);
+      idbWrites.push(saveCloudBackupToIDB(restoredMirror));
+      markAppBootstrappedSync();
+      idbWrites.push(markAppBootstrappedInIDB());
+      await Promise.all(idbWrites);
+
+      return {
+        success: true,
+        sourceDocId: snap.sourceDocId,
+        productsCount: res.productsCount,
+        ordersCount: res.ordersCount,
+        customersCount: res.customersCount,
+        creditTransactionsCount: res.creditTransactionsCount
+      };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'تعذر الاسترجاع من Firebase'
+      };
+    }
+  };
+
+  const restoreProductsFromSupabaseReadOnly = async (): Promise<{
+    success: boolean;
+    pulledCount?: number;
+    addedCount?: number;
+    updatedCount?: number;
+    error?: string;
+  }> => {
+    try {
+      const res = await pullProductsFromSupabaseReadOnly();
+      if (!res.success) {
+        return { success: false, error: res.error };
+      }
+      if (res.products.length === 0) {
+        return {
+          success: false,
+          pulledCount: 0,
+          error: 'ما لقيناش حتى سلعة نشطة فـ جدول kadi_products في Supabase.'
+        };
+      }
+      const { merged, addedCount, updatedCount } = mergeRecoveredProductsNonDestructively(
+        latestProductsRef.current,
+        res.products
+      );
+      const hydrated = hydrateProductsWithImageVault(merged, productImagesVaultRef.current);
+      for (const p of hydrated) {
+        if (p?.id) {
+          clearDeletedProductTombstone(p.id, p.barcode);
+          delete deletedProductSnapshotsRef.current[p.id];
+          void clearDeletedProductSnapshotFromKadiDB(p.id);
+        }
+      }
+      skipNextLocalPushRef.current = true;
+      skipNextSupabaseAutoPushRef.current = true;
+      latestProductsRef.current = hydrated;
+      syncProductsIntoVault(hydrated);
+      persistProductsNow(hydrated);
+      setProducts(hydrated);
+      markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
+      markAppBootstrappedSync();
+      void markAppBootstrappedInIDB();
+
+      return {
+        success: true,
+        pulledCount: res.products.length,
+        addedCount,
+        updatedCount
+      };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'تعذر الاسترجاع من Supabase'
       };
     }
   };
@@ -13021,6 +13320,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     exportCompleteAllInOneBackupFile,
     importDatabaseJson,
     restoreCompleteBackupFile,
+    restoreFromFirestoreReadOnly,
+    restoreProductsFromSupabaseReadOnly,
     exportImagesBackupJson,
     importImagesBackupJson,
     exportUnifiedCatalogHtmlFile,
@@ -13185,6 +13486,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     exportCompleteAllInOneBackupFile,
     importDatabaseJson,
     restoreCompleteBackupFile,
+    restoreFromFirestoreReadOnly,
+    restoreProductsFromSupabaseReadOnly,
     exportImagesBackupJson,
     importImagesBackupJson,
     exportUnifiedCatalogHtmlFile,
@@ -13349,6 +13652,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       exportCompleteAllInOneBackupFile: () => liveActionsRef.current.exportCompleteAllInOneBackupFile(),
       importDatabaseJson: (...args: Parameters<PosContextType['importDatabaseJson']>) => liveActionsRef.current.importDatabaseJson(...args),
       restoreCompleteBackupFile: (...args: Parameters<PosContextType['restoreCompleteBackupFile']>) => liveActionsRef.current.restoreCompleteBackupFile(...args),
+      restoreFromFirestoreReadOnly: () => liveActionsRef.current.restoreFromFirestoreReadOnly(),
+      restoreProductsFromSupabaseReadOnly: () => liveActionsRef.current.restoreProductsFromSupabaseReadOnly(),
       exportImagesBackupJson: () => liveActionsRef.current.exportImagesBackupJson(),
       importImagesBackupJson: (...args: Parameters<PosContextType['importImagesBackupJson']>) => liveActionsRef.current.importImagesBackupJson(...args),
       exportUnifiedCatalogHtmlFile: () => liveActionsRef.current.exportUnifiedCatalogHtmlFile(),

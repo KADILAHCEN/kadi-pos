@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.0.140",
+  "version": "1.0.142",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -13,10 +13,12 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@capacitor-community/sqlite": "7.0.3",
     "@capacitor/android": "^7.6.11",
     "@capacitor/cli": "^7.6.11",
     "@capacitor/core": "^7.6.11",
     "@capacitor/filesystem": "7.1.9",
+    "@capacitor/share": "7.0.4",
     "@google/genai": "^3.3.0",
     "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.3",

@@ -64,14 +64,14 @@ const APP_BUILD_TIME =
     : new Date().toISOString();
 
 const APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? String(__APP_VERSION__) : '1.0.140';
+  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? String(__APP_VERSION__) : '1.0.142';
 
 const parsedLocalCode =
   typeof __APP_VERSION_CODE__ !== 'undefined'
     ? Number.parseInt(String(__APP_VERSION_CODE__), 10)
-    : 1140;
-const APP_VERSION_CODE =
-  Number.isFinite(parsedLocalCode) && parsedLocalCode > 0 ? parsedLocalCode : 1140;
+    : 1142;
+export const APP_VERSION_CODE =
+  Number.isFinite(parsedLocalCode) && parsedLocalCode > 0 ? parsedLocalCode : 1142;
 
 const APP_DEFAULT_APK_URL =
   typeof __APP_DEFAULT_APK_URL__ !== 'undefined' && __APP_DEFAULT_APK_URL__

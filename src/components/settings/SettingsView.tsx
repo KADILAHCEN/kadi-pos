@@ -88,6 +88,13 @@ import {
   getAppImageFilesystemStats,
   downloadAllImagesOffline
 } from '../../utils/capacitorProductImageFilesystem';
+import { formatCompactBytes } from '../../utils/imageUtils';
+import {
+  getLiveSqliteTableCountsReport,
+  loadSavedSqliteMigrationReport,
+  runOneTimeIndexedDbToSqliteMigration,
+  type SqliteMigrationReport
+} from '../../utils/sqliteDb';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -96,6 +103,8 @@ export const SettingsView: React.FC = () => {
     resetToDemoData,
     exportDatabaseJson,
     restoreCompleteBackupFile,
+    restoreFromFirestoreReadOnly,
+    restoreProductsFromSupabaseReadOnly,
     buildFullBackupObject,
     buildCompleteUnifiedBackupObject,
     exportImagesBackupJson,
@@ -178,6 +187,8 @@ export const SettingsView: React.FC = () => {
   const [isExportingAllInOne, setIsExportingAllInOne] = useState(false);
   const [isExportingJson, setIsExportingJson] = useState(false);
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
+  const [isRecoveringFirestore, setIsRecoveringFirestore] = useState(false);
+  const [isRecoveringSupabase, setIsRecoveringSupabase] = useState(false);
   const [restoredTick, setRestoredTick] = useState(0);
   const [mahalPin, setMahalPin] = useState<string>(() => {
     try {
@@ -214,9 +225,16 @@ export const SettingsView: React.FC = () => {
   const [pendingSyncStats, setPendingSyncStats] = useState(() => getPendingSyncStats());
   const [apkImageStats, setApkImageStats] = useState<{ count: number; totalSizeBytes: number; formattedSize: string } | null>(null);
   const [isDownloadingAllImages, setIsDownloadingAllImages] = useState(false);
+  const [sqliteReport, setSqliteReport] = useState<SqliteMigrationReport | null>(() =>
+    loadSavedSqliteMigrationReport()
+  );
+  const [isRefreshingSqliteReport, setIsRefreshingSqliteReport] = useState(false);
 
   useEffect(() => {
     void getAppImageFilesystemStats().then(setApkImageStats);
+    void getLiveSqliteTableCountsReport().then((rep) => {
+      if (rep) setSqliteReport(rep);
+    });
     setPendingSyncStats(getPendingSyncStats());
     const onEnabledChange = (e: Event) => {
       const custom = e as CustomEvent<{ enabled: boolean }>;
@@ -3761,10 +3779,20 @@ export const SettingsView: React.FC = () => {
                   setImportSuccess(null);
                   try {
                     const res = await exportDatabaseJson();
+                    const sizeText =
+                      typeof res.sizeBytes === 'number' && res.sizeBytes > 0
+                        ? formatCompactBytes(res.sizeBytes)
+                        : '';
+                    const pathText = res.savedPath || res.filename;
+                    const shareNote = res.shared
+                      ? ' · جاهز للمشاركة إلى Drive'
+                      : res.shareCancelled
+                      ? ' · محفوظ محلياً (تم إلغاء المشاركة)'
+                      : '';
                     setImportSuccess(
-                      `تم حفظ النسخة الاحتياطية بنجاح في التنزيلات (${res.stats.productsCount} منتج · ${res.stats.ordersCount} فاتورة) — ${res.filename}`
+                      `تم حفظ النسخة الاحتياطية في: ${pathText}${sizeText ? ` (${sizeText})` : ''} · ${res.stats.productsCount} منتج · ${res.stats.ordersCount} طلب · ${res.stats.customersCount} زبون · ${res.stats.creditTransactionsCount} كريدي${shareNote}`
                     );
-                    setTimeout(() => setImportSuccess(null), 8000);
+                    setTimeout(() => setImportSuccess(null), 12000);
                   } catch (err) {
                     setImportSuccess(null);
                     const rawMsg = err instanceof Error ? err.message : String(err || '');
@@ -3838,6 +3866,177 @@ export const SettingsView: React.FC = () => {
                 />
               </label>
             </div>
+
+            {/* Safe Read-Only Cloud Recovery (Zero writes/deletes to Firestore or Supabase) */}
+            <div className="p-3 rounded-2xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/50 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-xs font-black text-amber-900 dark:text-amber-200">
+                    {isAr
+                      ? 'استرجاع آمن من السحابة (قراءة فقط)'
+                      : 'Safe Cloud Recovery (Read-Only)'}
+                  </div>
+                  <div className="text-[10px] font-medium text-amber-800/80 dark:text-amber-300/80 mt-0.5">
+                    {isAr
+                      ? 'يجيب البيانات الناقصة فقط بلا ما يحذف ولا يرفع حتى حاجة للسحابة.'
+                      : 'Pulls missing data without deleting or uploading anything to the cloud.'}
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={isRecoveringFirestore || isRecoveringSupabase}
+                  onClick={async () => {
+                    if (isRecoveringFirestore) return;
+                    setIsRecoveringFirestore(true);
+                    setImportError(null);
+                    setImportSuccess(null);
+                    try {
+                      const res = await restoreFromFirestoreReadOnly();
+                      if (res.success) {
+                        setImportSuccess(
+                          isAr
+                            ? `تم الاسترجاع الآمن من Firebase (${res.sourceDocId || 'store'}): ${res.productsCount || 0} سلعة · ${res.ordersCount || 0} فاتورة · ${res.customersCount || 0} زبون · ${res.creditTransactionsCount || 0} كريدي`
+                            : `Recovered from Firebase (${res.sourceDocId || 'store'}): ${res.productsCount || 0} products · ${res.ordersCount || 0} orders`
+                        );
+                      } else {
+                        setImportError(res.error || (isAr ? 'ما لقيناش بيانات في Firebase' : 'No data found in Firebase'));
+                      }
+                    } finally {
+                      setIsRecoveringFirestore(false);
+                    }
+                  }}
+                  className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-[11px] font-black transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isRecoveringFirestore ? 'animate-spin' : ''}`} />
+                  <span>
+                    {isRecoveringFirestore
+                      ? isAr
+                        ? 'جاري الفحص في Firebase...'
+                        : 'Checking Firebase...'
+                      : isAr
+                      ? 'استرجاع كل البيانات من Firebase'
+                      : 'Restore All from Firebase'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!supabaseEnabled || isRecoveringSupabase || isRecoveringFirestore}
+                  onClick={async () => {
+                    if (isRecoveringSupabase) return;
+                    setIsRecoveringSupabase(true);
+                    setImportError(null);
+                    setImportSuccess(null);
+                    try {
+                      const res = await restoreProductsFromSupabaseReadOnly();
+                      if (res.success) {
+                        setImportSuccess(
+                          isAr
+                            ? `تم استرجاع السلع من Supabase (قراءة فقط): ${res.pulledCount || 0} سلعة · تزادت ${res.addedCount || 0} جديدة · تحدثت ${res.updatedCount || 0}`
+                            : `Recovered ${res.pulledCount || 0} products from Supabase (read-only)`
+                        );
+                      } else {
+                        setImportError(res.error || (isAr ? 'تعذر استرجاع السلع من Supabase' : 'Failed to recover products from Supabase'));
+                      }
+                    } finally {
+                      setIsRecoveringSupabase(false);
+                    }
+                  }}
+                  className={`px-3 py-2 rounded-xl text-[11px] font-black transition-colors flex items-center justify-center gap-1.5 border ${
+                    !supabaseEnabled
+                      ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60'
+                      : 'bg-sky-600 hover:bg-sky-700 border-sky-700 text-white'
+                  }`}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isRecoveringSupabase ? 'animate-spin' : ''}`} />
+                  <span>
+                    {isRecoveringSupabase
+                      ? isAr
+                        ? 'جاري سحب السلع...'
+                        : 'Pulling products...'
+                      : !supabaseEnabled
+                      ? isAr
+                        ? 'استرجاع السلع من Supabase (موقف OFF)'
+                        : 'Restore from Supabase (OFF)'
+                      : isAr
+                      ? 'استرجاع السلع من Supabase'
+                      : 'Restore Products from Supabase'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Compact Read-Only SQLite Migration Report (IndexedDB Before vs kadi_pos.db After) */}
+            {sqliteReport && (
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/70 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-black text-slate-800 dark:text-slate-100">
+                    {isAr
+                      ? `تقرير SQLite (${sqliteReport.dbName}) — قبل وبعد الترحيل`
+                      : `SQLite Report (${sqliteReport.dbName}) — Before vs After`}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isRefreshingSqliteReport}
+                    onClick={async () => {
+                      setIsRefreshingSqliteReport(true);
+                      try {
+                        const updated = await runOneTimeIndexedDbToSqliteMigration();
+                        setSqliteReport(updated);
+                      } finally {
+                        setIsRefreshingSqliteReport(false);
+                      }
+                    }}
+                    className="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-200/80 dark:bg-slate-800 hover:bg-slate-300/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors flex items-center gap-1"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isRefreshingSqliteReport ? 'animate-spin' : ''}`} />
+                    <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+                  </button>
+                </div>
+                <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                  {sqliteReport.status === 'migrated' || sqliteReport.status === 'already_migrated'
+                    ? isAr
+                      ? `الحالة: مفعّل (${sqliteReport.allMatched ? 'جميع السجلات مطابقة' : 'يوجد فرق — تحقق من الجدول'}) · IndexedDB محفوظ ولم يُحذف`
+                      : `Status: Active (${sqliteReport.allMatched ? 'All matched' : 'Check counts'}) · IndexedDB preserved`
+                    : sqliteReport.status === 'failed_fallback_idb'
+                    ? isAr
+                      ? `الحالة: استمرار آمن على IndexedDB — ${sqliteReport.error || ''}`
+                      : `Status: Fallback to IndexedDB — ${sqliteReport.error || ''}`
+                    : isAr
+                    ? 'الحالة: متصفح ويب — SQLite الأصلي يشتغل داخل APK فقط (المتصفح يستمر على IndexedDB)'
+                    : 'Status: Web browser — Native SQLite runs inside Android APK only'}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[10px] border-collapse">
+                    <thead>
+                      <tr className="text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
+                        <th className="py-1 text-start font-bold">{isAr ? 'الجدول' : 'Table'}</th>
+                        <th className="py-1 text-center font-bold">{isAr ? 'قبل (IndexedDB)' : 'Before (IDB)'}</th>
+                        <th className="py-1 text-center font-bold">{isAr ? 'بعد (SQLite)' : 'After (SQLite)'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800 text-slate-700 dark:text-slate-200">
+                      {([
+                        ['products', isAr ? 'المنتجات' : 'products'],
+                        ['orders', isAr ? 'الطلبات' : 'orders'],
+                        ['order_items', isAr ? 'بنود الطلبات' : 'order_items'],
+                        ['customers', isAr ? 'الزبائن' : 'customers'],
+                        ['credit_transactions', isAr ? 'الكريدي' : 'credit_transactions'],
+                        ['stock_movements', isAr ? 'حركات المخزون' : 'stock_movements'],
+                        ['sync_queue', isAr ? 'قائمة المزامنة' : 'sync_queue']
+                      ] as const).map(([key, label]) => (
+                        <tr key={key}>
+                          <td className="py-1 font-bold">{label}</td>
+                          <td className="py-1 text-center font-mono">{sqliteReport.before[key]}</td>
+                          <td className="py-1 text-center font-mono font-black">{sqliteReport.after[key]}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex flex-wrap items-center gap-2">
