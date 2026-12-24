@@ -1230,7 +1230,7 @@ export const InventoryView: React.FC = () => {
                     ? res.message
                     : (res.error || res.message)
                 );
-                setTimeout(() => setProductToast(null), 4500);
+                setTimeout(() => setProductToast(null), 7000);
               }}
               className="px-1.5 py-2.5 min-h-[40px] sm:px-2.5 sm:py-1.5 sm:min-h-[34px] text-xs leading-tight font-black rounded-[10px] border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 transition-colors flex items-center justify-center sm:justify-start gap-1.5 shadow-2xs shrink-0 whitespace-nowrap disabled:opacity-60"
               title={

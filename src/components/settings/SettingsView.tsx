@@ -82,7 +82,9 @@ import {
   isSupabaseEnabled,
   setSupabaseEnabled,
   getPendingSyncStats,
-  getSupabaseLastSyncedAt
+  getSupabaseLastSyncedAt,
+  fetchSupabaseProductCountsAudit,
+  type SupabaseProductCountsAudit
 } from '../../utils/supabaseSync';
 import {
   getAppImageFilesystemStats,
@@ -94,9 +96,16 @@ import { formatCompactBytes } from '../../utils/imageUtils';
 import {
   getLiveSqliteTableCountsReport,
   loadSavedSqliteMigrationReport,
+  readSqliteProductAudit,
   runOneTimeIndexedDbToSqliteMigration,
-  type SqliteMigrationReport
+  type SqliteMigrationReport,
+  type SqliteProductAudit
 } from '../../utils/sqliteDb';
+import {
+  loadAllProductsFromProductsDB,
+  loadDeletedProductSnapshotsFromKadiDB
+} from '../../utils/productsDb';
+import { loadDeletedProductTombstones } from '../../utils/firestoreSync';
 import {
   HubGroup,
   HubSectionCard,
@@ -278,12 +287,56 @@ export const SettingsView: React.FC = () => {
     loadSavedSqliteMigrationReport()
   );
   const [isRefreshingSqliteReport, setIsRefreshingSqliteReport] = useState(false);
+  const [localCatalogAudit, setLocalCatalogAudit] = useState<{
+    idbActiveCount: number;
+    sqliteAudit: SqliteProductAudit | null;
+    localDeletedCount: number;
+    localDeletedNames: Array<{ id: string; name: string }>;
+  } | null>(null);
+  const [supabaseCountsAudit, setSupabaseCountsAudit] = useState<SupabaseProductCountsAudit | null>(null);
+  const [isCheckingSupabaseAudit, setIsCheckingSupabaseAudit] = useState(false);
+
+  const refreshLocalCatalogAudit = async () => {
+    try {
+      const [idbProds, sqliteAudit, kadiSnaps] = await Promise.all([
+        loadAllProductsFromProductsDB().catch(() => null),
+        readSqliteProductAudit().catch(() => null),
+        loadDeletedProductSnapshotsFromKadiDB().catch(
+          (): Record<string, { id?: string; name?: string }> => ({})
+        )
+      ]);
+      const lsTombstones = loadDeletedProductTombstones();
+      const deletedMap = new Map<string, string>();
+      for (const [id, ts] of Object.entries(lsTombstones.byId || {})) {
+        if (ts > 0) deletedMap.set(id, id);
+      }
+      for (const [id, snap] of Object.entries(kadiSnaps || {})) {
+        if (snap && snap.id) {
+          deletedMap.set(id, snap.name || id);
+        }
+      }
+      if (sqliteAudit?.deletedNames) {
+        for (const entry of sqliteAudit.deletedNames) {
+          if (entry.id) deletedMap.set(entry.id, entry.name || entry.id);
+        }
+      }
+      setLocalCatalogAudit({
+        idbActiveCount: Array.isArray(idbProds) ? idbProds.length : (products || []).length,
+        sqliteAudit,
+        localDeletedCount: deletedMap.size,
+        localDeletedNames: Array.from(deletedMap.entries()).map(([id, name]) => ({ id, name }))
+      });
+    } catch {
+      // ignore audit failure
+    }
+  };
 
   useEffect(() => {
     void getAppImageFilesystemStats().then(setApkImageStats);
     void getLiveSqliteTableCountsReport().then((rep) => {
       if (rep) setSqliteReport(rep);
     });
+    void refreshLocalCatalogAudit();
     setPendingSyncStats(getPendingSyncStats());
     const onEnabledChange = (e: Event) => {
       const custom = e as CustomEvent<{ enabled: boolean }>;
@@ -4146,11 +4199,21 @@ export const SettingsView: React.FC = () => {
                     setImportSuccess(null);
                     try {
                       const res = await restoreProductsFromSupabaseReadOnly();
+                      await refreshLocalCatalogAudit();
+                      await getAppImageFilesystemStats().then(setApkImageStats);
                       if (res.success) {
+                        const delNote =
+                          res.deletedCount && res.deletedCount > 0
+                            ? ` · مخفية (deleted): ${res.deletedCount}`
+                            : '';
+                        const imgNote =
+                          res.imagesDownloadedCount && res.imagesDownloadedCount > 0
+                            ? ` · نزلت ${res.imagesDownloadedCount} صورة`
+                            : '';
                         setImportSuccess(
                           isAr
-                            ? `تم استرجاع السلع من Supabase (قراءة فقط): ${res.pulledCount || 0} سلعة · تزادت ${res.addedCount || 0} جديدة · تحدثت ${res.updatedCount || 0}`
-                            : `Recovered ${res.pulledCount || 0} products from Supabase (read-only)`
+                            ? `تم استرجاع السلع من Supabase: كانت ${res.beforeLocalCount ?? '-'} ← نزلت ${res.addedCount || 0} جديدة · تحدثت ${res.updatedCount || 0}${delNote}${imgNote} · المجموع الآن ${res.afterLocalCount ?? res.pulledCount ?? 0}`
+                            : `Recovered ${res.pulledCount || 0} products from Supabase (added ${res.addedCount || 0}, updated ${res.updatedCount || 0})`
                         );
                       } else {
                         setImportError(res.error || (isAr ? 'تعذر استرجاع السلع من Supabase' : 'Failed to recover products from Supabase'));
@@ -4264,9 +4327,11 @@ export const SettingsView: React.FC = () => {
                     setImportSuccess(null);
                     const res = await syncSupabaseNow();
                     setPendingSyncStats(getPendingSyncStats());
+                    await refreshLocalCatalogAudit();
+                    await getAppImageFilesystemStats().then(setApkImageStats);
                     if (res.success) {
                       setImportSuccess(res.message);
-                      setTimeout(() => setImportSuccess(null), 6000);
+                      setTimeout(() => setImportSuccess(null), 9000);
                     } else {
                       setImportError(res.error || res.message);
                     }
@@ -4302,9 +4367,11 @@ export const SettingsView: React.FC = () => {
                     setImportSuccess(null);
                     const res = await syncSupabaseNow({ fullSync: true });
                     setPendingSyncStats(getPendingSyncStats());
+                    await refreshLocalCatalogAudit();
+                    await getAppImageFilesystemStats().then(setApkImageStats);
                     if (res.success) {
                       setImportSuccess(res.message);
-                      setTimeout(() => setImportSuccess(null), 6000);
+                      setTimeout(() => setImportSuccess(null), 9000);
                     } else {
                       setImportError(res.error || res.message);
                     }
@@ -4342,6 +4409,271 @@ export const SettingsView: React.FC = () => {
                   </span>
                 )}
               </div>
+            </div>
+
+            {/* تقدم تحميل الصور الناقصة أثناء المزامنة */}
+            {supabaseSyncState.isDownloadingImages && supabaseSyncState.imageDownloadProgress && (
+              <div className="p-3 rounded-2xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-bold text-sky-900 dark:text-sky-200 font-mono tabular-nums">
+                  <span>
+                    {isAr ? 'تحميل الصور الناقصة إلى Directory.Data:' : 'Downloading missing images:'}{' '}
+                    {supabaseSyncState.imageDownloadProgress.processedCount} /{' '}
+                    {supabaseSyncState.imageDownloadProgress.totalCount}
+                  </span>
+                  <span>
+                    {isAr
+                      ? `نزل: ${supabaseSyncState.imageDownloadProgress.downloadedCount} · متخطى: ${supabaseSyncState.imageDownloadProgress.skippedCount}`
+                      : `DL: ${supabaseSyncState.imageDownloadProgress.downloadedCount} · Skip: ${supabaseSyncState.imageDownloadProgress.skippedCount}`}
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-sky-100 dark:bg-sky-900 overflow-hidden">
+                  <div
+                    className="h-full bg-sky-600 transition-all duration-150"
+                    style={{
+                      width: `${
+                        supabaseSyncState.imageDownloadProgress.totalCount > 0
+                          ? Math.min(
+                              100,
+                              Math.round(
+                                (supabaseSyncState.imageDownloadProgress.processedCount /
+                                  supabaseSyncState.imageDownloadProgress.totalCount) *
+                                  100
+                              )
+                            )
+                          : 0
+                      }%`
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* تقرير آخر مزامنة / تنزيل من السحابة */}
+            {supabaseSyncState.lastReport && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/70 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-black text-emerald-900 dark:text-emerald-200">
+                    {isAr
+                      ? `تقرير المزامنة (${
+                          supabaseSyncState.lastReport.syncMode === 'delta'
+                            ? 'Delta'
+                            : supabaseSyncState.lastReport.syncMode === 'readonly'
+                            ? 'استرجاع آمن'
+                            : 'كاملة'
+                        })`
+                      : `Sync Report (${supabaseSyncState.lastReport.syncMode})`}
+                  </div>
+                  <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300">
+                    {new Date(supabaseSyncState.lastReport.syncedAt).toLocaleString('ar-MA')}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800">
+                    <div className="text-slate-500 dark:text-slate-400">{isAr ? 'كانت محلياً' : 'Local Before'}</div>
+                    <div className="font-mono font-black text-slate-900 dark:text-white text-sm">
+                      {supabaseSyncState.lastReport.beforeLocalCount}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800">
+                    <div className="text-slate-500 dark:text-slate-400">{isAr ? 'نزلت جديدة' : 'Newly Added'}</div>
+                    <div className="font-mono font-black text-emerald-600 dark:text-emerald-400 text-sm">
+                      +{supabaseSyncState.lastReport.newlyAddedCount}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800">
+                    <div className="text-slate-500 dark:text-slate-400">{isAr ? 'تحدثت' : 'Updated'}</div>
+                    <div className="font-mono font-black text-sky-600 dark:text-sky-400 text-sm">
+                      {supabaseSyncState.lastReport.updatedCount}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800">
+                    <div className="text-slate-500 dark:text-slate-400">{isAr ? 'المجموع الآن محلياً' : 'Local Total Now'}</div>
+                    <div className="font-mono font-black text-slate-900 dark:text-white text-sm">
+                      {supabaseSyncState.lastReport.afterLocalCount}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800">
+                    <div className="text-slate-500 dark:text-slate-400">{isAr ? 'في Supabase' : 'In Supabase'}</div>
+                    <div className="font-mono font-black text-slate-900 dark:text-white text-sm">
+                      {supabaseSyncState.lastReport.remoteActiveCount ?? '-'}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-slate-800">
+                    <div className="text-slate-500 dark:text-slate-400">{isAr ? 'معلمة deleted / مخفية' : 'Hidden Deleted'}</div>
+                    <div className="font-mono font-black text-amber-600 dark:text-amber-400 text-sm">
+                      {supabaseSyncState.lastReport.hiddenDeletedCount +
+                        supabaseSyncState.lastReport.localTombstonesCount}
+                    </div>
+                  </div>
+                </div>
+
+                {supabaseSyncState.lastReport.imageDownloadStats && (
+                  <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 pt-1">
+                    {isAr
+                      ? `الصور في Directory.Data: نزل ${supabaseSyncState.lastReport.imageDownloadStats.downloadedCount} صورة جديدة · نُقل ${supabaseSyncState.lastReport.imageDownloadStats.migratedCount} · متخطى (موجود) ${supabaseSyncState.lastReport.imageDownloadStats.skippedCount}${
+                          supabaseSyncState.lastReport.imageDownloadStats.failedCount > 0
+                            ? ` · تعذر ${supabaseSyncState.lastReport.imageDownloadStats.failedCount}`
+                            : ''
+                        }`
+                      : `Directory.Data images: ${supabaseSyncState.lastReport.imageDownloadStats.downloadedCount} downloaded · ${supabaseSyncState.lastReport.imageDownloadStats.skippedCount} skipped`}
+                  </div>
+                )}
+
+                {supabaseSyncState.lastReport.remoteActiveCount !== null &&
+                  supabaseSyncState.lastReport.afterLocalCount !==
+                    supabaseSyncState.lastReport.remoteActiveCount && (
+                    <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                      {isAr
+                        ? `سبب الفرق بين المحلي (${supabaseSyncState.lastReport.afterLocalCount}) والسحابة (${supabaseSyncState.lastReport.remoteActiveCount}): ${
+                            supabaseSyncState.lastReport.localTombstonesCount > 0
+                              ? `توجد ${supabaseSyncState.lastReport.localTombstonesCount} سلعة محذوفة محلياً`
+                              : supabaseSyncState.lastReport.afterLocalCount >
+                                supabaseSyncState.lastReport.remoteActiveCount
+                              ? 'توجد سلع محلية جديدة لم تُرفع للسحابة بعد'
+                              : 'اضغط "مزامنة كاملة" لتحديث جميع الصفوف من السيرفر'
+                          }`
+                        : `Difference explained: local=${supabaseSyncState.lastReport.afterLocalCount} vs cloud=${supabaseSyncState.lastReport.remoteActiveCount}`}
+                    </div>
+                  )}
+
+                {(supabaseSyncState.lastReport.hiddenDeletedNames.length > 0 ||
+                  supabaseSyncState.lastReport.localTombstonesNames.length > 0) && (
+                  <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/70 space-y-1">
+                    <div className="text-[11px] font-black text-amber-800 dark:text-amber-300">
+                      {isAr ? 'أسماء السلع المعلمة deleted والمخفية:' : 'Hidden deleted product names:'}
+                    </div>
+                    <div className="max-h-28 overflow-y-auto text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {[
+                        ...supabaseSyncState.lastReport.hiddenDeletedNames,
+                        ...supabaseSyncState.lastReport.localTombstonesNames
+                      ]
+                        .map((item) => item.name)
+                        .join(' · ')}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* بطاقة جرد السلع: التخزين المحلي مقابل السحابة */}
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/70 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-black text-slate-900 dark:text-white">
+                  {isAr ? 'جرد السلع (المحلي مقابل السحابة)' : 'Catalog Audit (Local vs Cloud)'}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void refreshLocalCatalogAudit()}
+                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-200/80 dark:bg-slate-800 hover:bg-slate-300/80 text-slate-700 dark:text-slate-200"
+                  >
+                    {isAr ? 'تحديث المحلي' : 'Refresh Local'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!supabaseEnabled || isCheckingSupabaseAudit}
+                    onClick={async () => {
+                      setIsCheckingSupabaseAudit(true);
+                      try {
+                        const audit = await fetchSupabaseProductCountsAudit();
+                        setSupabaseCountsAudit(audit);
+                      } finally {
+                        setIsCheckingSupabaseAudit(false);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition-colors ${
+                      !supabaseEnabled
+                        ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
+                        : 'bg-sky-600 hover:bg-sky-700 text-white'
+                    }`}
+                  >
+                    {isCheckingSupabaseAudit
+                      ? isAr
+                        ? 'جاري الفحص...'
+                        : 'Checking...'
+                      : isAr
+                      ? 'فحص أعداد Supabase'
+                      : 'Check Supabase Counts'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <span className="font-bold text-slate-600 dark:text-slate-300">
+                    {isAr ? 'IndexedDB (kadi_db)' : 'IndexedDB (kadi_db)'}
+                  </span>
+                  <span className="font-mono font-black text-slate-900 dark:text-white">
+                    {localCatalogAudit ? `${localCatalogAudit.idbActiveCount} سلعة` : `${products.length} سلعة`}
+                  </span>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <span className="font-bold text-slate-600 dark:text-slate-300">
+                    {isAr ? 'SQLite (kadi_pos.db)' : 'SQLite (kadi_pos.db)'}
+                  </span>
+                  <span className="font-mono font-black text-slate-900 dark:text-white">
+                    {localCatalogAudit?.sqliteAudit
+                      ? `${localCatalogAudit.sqliteAudit.activeCount} نشطة · ${localCatalogAudit.sqliteAudit.deletedCount} محذوفة`
+                      : sqliteReport?.status === 'web_not_supported'
+                      ? isAr
+                        ? 'داخل APK فقط'
+                        : 'APK only'
+                      : `${sqliteReport?.after?.products ?? '-'} سطر`}
+                  </span>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <span className="font-bold text-slate-600 dark:text-slate-300">
+                    {isAr ? 'Supabase (kadi_products)' : 'Supabase (kadi_products)'}
+                  </span>
+                  <span className="font-mono font-black text-slate-900 dark:text-white">
+                    {supabaseCountsAudit
+                      ? supabaseCountsAudit.error
+                        ? supabaseCountsAudit.error
+                        : `${supabaseCountsAudit.activeCount} نشطة · ${supabaseCountsAudit.deletedCount} deleted`
+                      : !supabaseEnabled
+                      ? isAr
+                        ? 'موقف (OFF)'
+                        : 'OFF'
+                      : isAr
+                      ? 'اضغط فحص أعداد Supabase'
+                      : 'Tap Check Supabase'}
+                  </span>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <span className="font-bold text-slate-600 dark:text-slate-300">
+                    {isAr ? 'Firestore (السلع)' : 'Firestore (Products)'}
+                  </span>
+                  <span className="font-bold text-slate-500 dark:text-slate-400 text-[10px]">
+                    {isAr ? 'معطل للسلع (الاعتماد على Supabase)' : 'Disabled for products (Supabase active)'}
+                  </span>
+                </div>
+              </div>
+
+              {((localCatalogAudit?.localDeletedNames?.length || 0) > 0 ||
+                (supabaseCountsAudit?.deletedNames?.length || 0) > 0) && (
+                <div className="p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-1">
+                  <div className="text-[11px] font-black text-amber-900 dark:text-amber-200">
+                    {isAr
+                      ? `السلع المحذوفة / المعلمة deleted (${
+                          (localCatalogAudit?.localDeletedCount || 0) +
+                          (supabaseCountsAudit?.deletedCount || 0)
+                        }):`
+                      : 'Soft-deleted / Tombstoned Products:'}
+                  </div>
+                  <div className="max-h-24 overflow-y-auto text-[10px] text-amber-900/90 dark:text-amber-200/90">
+                    {[
+                      ...(localCatalogAudit?.localDeletedNames || []),
+                      ...(supabaseCountsAudit?.deletedNames || [])
+                    ]
+                      .map((entry) => entry.name)
+                      .join(' · ')}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* سطر: مزامنة Supabase التلقائية [ON/OFF] وتحتو الحالة وعدد التغييرات في الانتظار */}

@@ -128,6 +128,7 @@ import {
 } from '../utils/productsDb';
 import {
   clearSupabasePendingSyncId,
+  type DeletedProductNameEntry,
   enqueueSupabasePendingSyncId,
   enqueueSupabasePendingSyncIds,
   fetchProductsFromSupabase,
@@ -294,8 +295,10 @@ import {
 import {
   buildRelativeImagePath,
   deleteProductImageFilesystem,
+  downloadAllImagesOffline,
   isInlineDataImageUrl,
   migrateExistingLocalImagesToDirectoryData,
+  type OfflineImageDownloadProgress,
   saveLocalDataUrlToDirectoryData
 } from '../utils/capacitorProductImageFilesystem';
 import {
@@ -380,14 +383,41 @@ const googleRedirectError = null as string | null;
 const setGoogleRedirectFailed = (_v: boolean) => {};
 const setGoogleRedirectError = (_v: string | null) => {};
 
+export interface SupabaseSyncReport {
+  syncMode: 'full' | 'delta' | 'readonly';
+  syncedAt: string;
+  beforeLocalCount: number;
+  afterLocalCount: number;
+  newlyAddedCount: number;
+  updatedCount: number;
+  pushedCount: number;
+  pulledCount: number;
+  remoteActiveCount: number | null;
+  hiddenDeletedCount: number;
+  hiddenDeletedNames: DeletedProductNameEntry[];
+  localTombstonesCount: number;
+  localTombstonesNames: DeletedProductNameEntry[];
+  imageDownloadStats?: {
+    downloadedCount: number;
+    migratedCount: number;
+    skippedCount: number;
+    failedCount: number;
+    totalCount: number;
+    errors: string[];
+  };
+}
+
 export interface SupabaseSyncState {
   configured: boolean;
   isSyncing: boolean;
+  isDownloadingImages?: boolean;
+  imageDownloadProgress?: OfflineImageDownloadProgress | null;
   lastSyncedAt: string | null;
   lastError: string | null;
   lastSummary: string | null;
   pushedCount: number;
   pulledCount: number;
+  lastReport?: SupabaseSyncReport | null;
 }
 
 export type AppTabId =
@@ -896,6 +926,7 @@ interface PosContextType {
     success: boolean;
     message: string;
     error?: string;
+    report?: SupabaseSyncReport;
   }>;
   signInCloudSync: () => Promise<{ success: boolean; redirected?: boolean; error?: string }>;
   continueWithoutGoogleAccount: () => Promise<{ success: boolean; error?: string }>;
@@ -968,9 +999,14 @@ interface PosContextType {
   }>;
   restoreProductsFromSupabaseReadOnly: () => Promise<{
     success: boolean;
+    beforeLocalCount?: number;
+    afterLocalCount?: number;
     pulledCount?: number;
     addedCount?: number;
     updatedCount?: number;
+    deletedCount?: number;
+    deletedNames?: DeletedProductNameEntry[];
+    imagesDownloadedCount?: number;
     error?: string;
   }>;
   exportImagesBackupJson: () => {
@@ -10586,12 +10622,20 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const restoreProductsFromSupabaseReadOnly = async (): Promise<{
     success: boolean;
+    beforeLocalCount?: number;
+    afterLocalCount?: number;
     pulledCount?: number;
     addedCount?: number;
     updatedCount?: number;
+    deletedCount?: number;
+    deletedNames?: DeletedProductNameEntry[];
+    imagesDownloadedCount?: number;
     error?: string;
   }> => {
     try {
+      const beforeLocalCount = latestProductsRef.current.filter(
+        (p) => !isSyntheticOrDemoProduct(p)
+      ).length;
       const res = await pullProductsFromSupabaseReadOnly();
       if (!res.success) {
         return { success: false, error: res.error };
@@ -10600,6 +10644,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         return {
           success: false,
           pulledCount: 0,
+          deletedCount: res.deletedItems?.length || 0,
+          deletedNames: res.deletedItems || [],
           error: 'ما لقيناش حتى سلعة نشطة فـ جدول kadi_products في Supabase.'
         };
       }
@@ -10607,7 +10653,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         latestProductsRef.current,
         res.products
       );
-      const hydrated = hydrateProductsWithImageVault(merged, productImagesVaultRef.current);
+      let hydrated = hydrateProductsWithImageVault(merged, productImagesVaultRef.current);
       for (const p of hydrated) {
         if (p?.id) {
           clearDeletedProductTombstone(p.id, p.barcode);
@@ -10625,13 +10671,87 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       markAppBootstrappedSync();
       void markAppBootstrappedInIDB();
 
+      // Download ONLY missing images into Directory.Data and update localImagePath
+      setSupabaseSyncState((prev) => ({
+        ...prev,
+        isDownloadingImages: true,
+        imageDownloadProgress: null
+      }));
+      const imgRes = await downloadAllImagesOffline(hydrated, latestCategoriesRef.current, {
+        vaultImages: productImagesVaultRef.current,
+        onProgress: (prog) => {
+          setSupabaseSyncState((prev) => ({
+            ...prev,
+            imageDownloadProgress: prog
+          }));
+        }
+      });
+      if (Object.keys(imgRes.updatedProductPaths).length > 0) {
+        hydrated = hydrated.map((p) => {
+          const nextPath = imgRes.updatedProductPaths[p.id];
+          return nextPath && p.localImagePath !== nextPath ? { ...p, localImagePath: nextPath } : p;
+        });
+        skipNextLocalPushRef.current = true;
+        skipNextSupabaseAutoPushRef.current = true;
+        latestProductsRef.current = hydrated;
+        persistProductsNow(hydrated);
+        setProducts(hydrated);
+      }
+
+      const report: SupabaseSyncReport = {
+        syncMode: 'readonly',
+        syncedAt: new Date().toISOString(),
+        beforeLocalCount,
+        afterLocalCount: hydrated.length,
+        newlyAddedCount: addedCount,
+        updatedCount,
+        pushedCount: 0,
+        pulledCount: res.products.length,
+        remoteActiveCount: res.products.length,
+        hiddenDeletedCount: res.deletedItems?.length || 0,
+        hiddenDeletedNames: res.deletedItems || [],
+        localTombstonesCount: 0,
+        localTombstonesNames: [],
+        imageDownloadStats: {
+          downloadedCount: imgRes.downloadedCount,
+          migratedCount: imgRes.migratedCount,
+          skippedCount: imgRes.skippedCount,
+          failedCount: imgRes.failedCount,
+          totalCount: imgRes.totalCount,
+          errors: imgRes.errors
+        }
+      };
+
+      setSupabaseSyncState((prev) => ({
+        ...prev,
+        configured: true,
+        isSyncing: false,
+        isDownloadingImages: false,
+        imageDownloadProgress: null,
+        lastSyncedAt: report.syncedAt,
+        lastError: null,
+        pulledCount: res.products.length,
+        lastSummary: `كانت ${beforeLocalCount} · تزادت ${addedCount} جديدة · تحدثت ${updatedCount} · نزل ${imgRes.downloadedCount} صورة · المجموع ${hydrated.length}`,
+        lastReport: report
+      }));
+
       return {
         success: true,
+        beforeLocalCount,
+        afterLocalCount: hydrated.length,
         pulledCount: res.products.length,
         addedCount,
-        updatedCount
+        updatedCount,
+        deletedCount: res.deletedItems?.length || 0,
+        deletedNames: res.deletedItems || [],
+        imagesDownloadedCount: imgRes.downloadedCount
       };
     } catch (err) {
+      setSupabaseSyncState((prev) => ({
+        ...prev,
+        isDownloadingImages: false,
+        imageDownloadProgress: null
+      }));
       return {
         success: false,
         error: err instanceof Error ? err.message : 'تعذر الاسترجاع من Supabase'
@@ -11446,16 +11566,20 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [supabaseSyncState, setSupabaseSyncState] = useState<SupabaseSyncState>(() => ({
     configured: isSupabaseConfigured(),
     isSyncing: false,
+    isDownloadingImages: false,
+    imageDownloadProgress: null,
     lastSyncedAt: null,
     lastError: null,
     lastSummary: null,
     pushedCount: 0,
-    pulledCount: 0
+    pulledCount: 0,
+    lastReport: null
   }));
   const supabaseSyncInFlightRef = useRef<Promise<{
     success: boolean;
     message: string;
     error?: string;
+    report?: SupabaseSyncReport;
   }> | null>(null);
   const skipNextSupabaseAutoPushRef = useRef(false);
   const lastSupabaseProductsSigRef = useRef<string | null>(null);
@@ -11464,7 +11588,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     async (options?: {
       silent?: boolean;
       fullSync?: boolean;
-    }): Promise<{ success: boolean; message: string; error?: string }> => {
+    }): Promise<{ success: boolean; message: string; error?: string; report?: SupabaseSyncReport }> => {
       if (supabaseSyncInFlightRef.current) {
         return supabaseSyncInFlightRef.current;
       }
@@ -11473,6 +11597,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         success: boolean;
         message: string;
         error?: string;
+        report?: SupabaseSyncReport;
       }> => {
         if (!isSupabaseEnabled()) {
           const msg = 'مزامنة Supabase متوقفة (OFF)';
@@ -11480,6 +11605,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             setSupabaseSyncState((prev) => ({
               ...prev,
               isSyncing: false,
+              isDownloadingImages: false,
               lastError: msg
             }));
           }
@@ -11493,6 +11619,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             ...prev,
             configured: false,
             isSyncing: false,
+            isDownloadingImages: false,
             lastError: msg
           }));
           return { success: false, message: msg, error: msg };
@@ -11504,6 +11631,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             setSupabaseSyncState((prev) => ({
               ...prev,
               isSyncing: false,
+              isDownloadingImages: false,
               lastError: msg
             }));
           }
@@ -11514,6 +11642,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ...prev,
           configured: true,
           isSyncing: true,
+          isDownloadingImages: false,
+          imageDownloadProgress: null,
           ...(options?.silent ? {} : { lastError: null })
         }));
 
@@ -11575,7 +11705,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                 !p.categoryNameFr;
               return needsCat ? enrichProductWithCategoryNames(p, latestCategoriesRef.current) : p;
             });
-          const nextHydrated = hydrateProductsWithImageVault(
+          let nextHydrated = hydrateProductsWithImageVault(
             cleanMergedFromSupabase,
             productImagesVaultRef.current
           );
@@ -11607,6 +11737,60 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             setProducts(nextHydrated);
           }
 
+          // Download ONLY missing product/category images to `Directory.Data` when manual sync
+          // OR when any new/updated products arrived from Supabase
+          let imageDownloadStats: SupabaseSyncReport['imageDownloadStats'];
+          const newlyAddedCount = res.newlyAddedCount ?? 0;
+          const updatedCount = res.updatedCount ?? 0;
+          const shouldDownloadMissingImages =
+            res.success && (!options?.silent || newlyAddedCount > 0 || updatedCount > 0 || catalogChanged);
+
+          if (shouldDownloadMissingImages && nextHydrated.length > 0) {
+            setSupabaseSyncState((prev) => ({
+              ...prev,
+              isDownloadingImages: true,
+              imageDownloadProgress: null
+            }));
+            const imgRes = await downloadAllImagesOffline(
+              nextHydrated,
+              latestCategoriesRef.current,
+              {
+                vaultImages: productImagesVaultRef.current,
+                onProgress: (prog) => {
+                  setSupabaseSyncState((prev) => ({
+                    ...prev,
+                    imageDownloadProgress: prog
+                  }));
+                }
+              }
+            );
+            imageDownloadStats = {
+              downloadedCount: imgRes.downloadedCount,
+              migratedCount: imgRes.migratedCount,
+              skippedCount: imgRes.skippedCount,
+              failedCount: imgRes.failedCount,
+              totalCount: imgRes.totalCount,
+              errors: imgRes.errors
+            };
+            if (Object.keys(imgRes.updatedProductPaths).length > 0) {
+              let pathChanged = false;
+              const withLocalPaths = nextHydrated.map((p) => {
+                const lp = imgRes.updatedProductPaths[p.id];
+                if (lp && p.localImagePath !== lp) {
+                  pathChanged = true;
+                  return { ...p, localImagePath: lp };
+                }
+                return p;
+              });
+              if (pathChanged) {
+                nextHydrated = withLocalPaths;
+                skipNextSupabaseAutoPushRef.current = true;
+                persistProductsNow(withLocalPaths);
+                setProducts(withLocalPaths);
+              }
+            }
+          }
+
           const publishedFromSync = nextHydrated.filter((p) =>
             Boolean(p.is_published ?? p.published)
           );
@@ -11616,28 +11800,70 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           setPublishedWebProductIds(publishedFromSync.map((p) => p.id));
           setLiveWebsiteCatalogSynced(true);
 
+          const remainingLocalDeletedNames: DeletedProductNameEntry[] = [];
+          const clearedSet = new Set(res.clearedLocalDeletedIds);
+          for (const [delId, entry] of Object.entries(combinedDeletedMap)) {
+            if (clearedSet.has(delId)) continue;
+            const entryName =
+              typeof entry === 'object' && entry && 'name' in entry && entry.name
+                ? String(entry.name)
+                : delId;
+            remainingLocalDeletedNames.push({ id: delId, name: entryName });
+          }
+
+          const hiddenDeletedNames = res.newlyDeletedItems || [];
+          const beforeLocalCount = res.beforeLocalCount ?? currentProds.filter((p) => !isSyntheticOrDemoProduct(p)).length;
+          const afterLocalCount = res.afterLocalCount ?? nextHydrated.length;
+
+          const report: SupabaseSyncReport = {
+            syncMode: res.syncMode || (options?.fullSync ? 'full' : 'delta'),
+            syncedAt: res.syncedAt,
+            beforeLocalCount,
+            afterLocalCount,
+            newlyAddedCount,
+            updatedCount,
+            pushedCount: res.pushedCount,
+            pulledCount: res.pulledCount,
+            remoteActiveCount: res.remoteActiveCount ?? null,
+            hiddenDeletedCount: hiddenDeletedNames.length,
+            hiddenDeletedNames,
+            localTombstonesCount: remainingLocalDeletedNames.length,
+            localTombstonesNames: remainingLocalDeletedNames,
+            ...(imageDownloadStats ? { imageDownloadStats } : {})
+          };
+
           if (res.success) {
             const modeLabel = res.syncMode === 'delta' ? 'Delta' : 'كاملة';
-            const summary = `تمت المزامنة (${modeLabel}): +${res.pushedCount} منتج · ${res.deletedPushedCount} حذف · ↓ ${res.pulledCount} من Supabase`;
+            const imgNote =
+              imageDownloadStats && imageDownloadStats.downloadedCount > 0
+                ? ` · ${imageDownloadStats.downloadedCount} صورة`
+                : '';
+            const summary = `تمت المزامنة (${modeLabel}): كانت ${beforeLocalCount} ← نزلت ${newlyAddedCount} جديدة · تحدثت ${updatedCount} · المجموع ${afterLocalCount}${imgNote}`;
             setSupabaseSyncState({
               configured: true,
               isSyncing: false,
+              isDownloadingImages: false,
+              imageDownloadProgress: null,
               lastSyncedAt: res.syncedAt,
               lastError: null,
               lastSummary: summary,
               pushedCount: res.pushedCount,
-              pulledCount: res.pulledCount
+              pulledCount: res.pulledCount,
+              lastReport: report
             });
-            return { success: true, message: summary };
+            return { success: true, message: summary, report };
           } else {
             const errMsg = res.error || 'تعذرت المزامنة مع Supabase';
             setSupabaseSyncState((prev) => ({
               ...prev,
               configured: true,
               isSyncing: false,
-              lastError: errMsg
+              isDownloadingImages: false,
+              imageDownloadProgress: null,
+              lastError: errMsg,
+              lastReport: report
             }));
-            return { success: false, message: errMsg, error: errMsg };
+            return { success: false, message: errMsg, error: errMsg, report };
           }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err || 'Sync failed');
@@ -11645,6 +11871,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             ...prev,
             configured: true,
             isSyncing: false,
+            isDownloadingImages: false,
+            imageDownloadProgress: null,
             lastError: errMsg
           }));
           return { success: false, message: errMsg, error: errMsg };

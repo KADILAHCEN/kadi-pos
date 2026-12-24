@@ -19,7 +19,10 @@ import type {
 import { auth, db, runWithTimeout } from '../firebase';
 import { isSyntheticOrDemoProduct } from './defaultProductsCleanup';
 import {
+  addDisallowedProductColumn,
   buildProductSelectString,
+  type DeletedProductNameEntry,
+  extractMissingColumnFromSupabaseError,
   formatSupabaseSyncError,
   getSupabaseClient,
   isSupabaseEnabled,
@@ -62,9 +65,11 @@ export function mergeRecoveredProductsNonDestructively(
     if (remTs > existingTs) {
       const preservedImage = rem.image || existing.image;
       const preservedUrl = rem.imageUrl || rem.image_url || existing.imageUrl || existing.image_url;
+      const preservedLocalPath = existing.localImagePath || rem.localImagePath;
       byId.set(rem.id, {
         ...existing,
         ...rem,
+        ...(preservedLocalPath ? { localImagePath: preservedLocalPath } : {}),
         ...(preservedImage ? { image: preservedImage } : {}),
         ...(preservedUrl ? { imageUrl: preservedUrl, image_url: preservedUrl } : {})
       });
@@ -91,6 +96,7 @@ export interface SupabaseReadOnlyRecoveryResult {
   success: boolean;
   products: Product[];
   totalRows: number;
+  deletedItems?: DeletedProductNameEntry[];
   error?: string;
 }
 
@@ -98,7 +104,8 @@ export interface SupabaseReadOnlyRecoveryResult {
  * Strictly READ-ONLY pull of all active products from Supabase `kadi_products`.
  * - Respects `isSupabaseEnabled()` unconditionally (zero network traffic when OFF).
  * - Never writes, upserts, deletes, or pushes local tombstones.
- * - Paginates in `SUPABASE_DELTA_PAGE_SIZE` chunks and records bytes via `recordSupabaseOperationBytes`.
+ * - Paginates in `SUPABASE_DELTA_PAGE_SIZE` chunks, handles missing columns adaptively,
+ *   and records bytes via `recordSupabaseOperationBytes`.
  */
 export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOnlyRecoveryResult> {
   if (!isSupabaseEnabled()) {
@@ -106,6 +113,7 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
       success: false,
       products: [],
       totalRows: 0,
+      deletedItems: [],
       error: 'مزامنة Supabase متوقفة (OFF). فعّل الزر مؤقتاً لاسترجاع السلع ثم أعد إيقافه إذا أردت.'
     };
   }
@@ -115,6 +123,7 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
       success: false,
       products: [],
       totalRows: 0,
+      deletedItems: [],
       error: 'لا يوجد اتصال بالإنترنت.'
     };
   }
@@ -125,39 +134,73 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
       success: false,
       products: [],
       totalRows: 0,
+      deletedItems: [],
       error: 'إعدادات Supabase غير مكتملة في هذه النسخة.'
     };
   }
 
-  const selectStr = buildProductSelectString(true);
-  const allRows: Record<string, unknown>[] = [];
+  const rowsById = new Map<string, Record<string, unknown>>();
+  const rowsNoId: Record<string, unknown>[] = [];
+  let fetchedCount = 0;
   let offset = 0;
   const MAX_PAGES = 100;
 
   try {
     for (let page = 0; page < MAX_PAGES; page++) {
-      let query = client.from(SUPABASE_PRODUCTS_TABLE).select(selectStr);
-      if (typeof (query as any).order === 'function') {
-        query = (query as any).order('updated_at', { ascending: true });
-      }
-      if (typeof (query as any).range === 'function') {
-        query = (query as any).range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
+      let pageRows: Record<string, unknown>[] = [];
+      let pageError: { message?: string; code?: string } | null = null;
+      let supportsRange = false;
+
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const selectStr = buildProductSelectString(true);
+        let query = client.from(SUPABASE_PRODUCTS_TABLE).select(selectStr);
+        if (typeof (query as any).order === 'function') {
+          query = (query as any).order('updated_at', { ascending: true });
+          if (typeof (query as any).order === 'function') {
+            query = (query as any).order('id', { ascending: true });
+          }
+        }
+        if (typeof (query as any).range === 'function') {
+          supportsRange = true;
+          query = (query as any).range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
+        }
+
+        const res = await query;
+        if (!res.error) {
+          pageRows = Array.isArray(res.data)
+            ? (res.data as unknown as Record<string, unknown>[])
+            : [];
+          pageError = null;
+          break;
+        }
+        pageError = res.error;
+        const missingCol = extractMissingColumnFromSupabaseError(
+          res.error.message || '',
+          res.error.code || ''
+        );
+        if (missingCol) {
+          addDisallowedProductColumn(missingCol);
+          continue;
+        }
+        break;
       }
 
-      const res = await query;
-      if (res.error) {
+      if (pageError) {
         return {
           success: false,
           products: [],
-          totalRows: allRows.length,
-          error: formatSupabaseSyncError(res.error.message || res.error.code, true)
+          totalRows: fetchedCount,
+          deletedItems: [],
+          error: formatSupabaseSyncError(pageError.message || pageError.code, true)
         };
       }
 
-      const pageRows = Array.isArray(res.data)
-        ? (res.data as unknown as Record<string, unknown>[])
-        : [];
-      allRows.push(...pageRows);
+      fetchedCount += pageRows.length;
+      for (const row of pageRows) {
+        const rid = String(row?.id ?? '').trim();
+        if (rid) rowsById.set(rid, row);
+        else rowsNoId.push(row);
+      }
 
       try {
         recordSupabaseOperationBytes(JSON.stringify(pageRows).length);
@@ -165,7 +208,7 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
         // ignore usage tracking errors
       }
 
-      if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || typeof (query as any).range !== 'function') {
+      if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || !supportsRange) {
         break;
       }
       offset += SUPABASE_DELTA_PAGE_SIZE;
@@ -174,14 +217,23 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
     return {
       success: false,
       products: [],
-      totalRows: allRows.length,
+      totalRows: fetchedCount,
+      deletedItems: [],
       error: formatSupabaseSyncError(err, true)
     };
   }
 
+  const allRows = [...Array.from(rowsById.values()), ...rowsNoId];
   const activeProducts: Product[] = [];
+  const deletedItems: DeletedProductNameEntry[] = [];
   for (const row of allRows) {
     const parsed = mapSupabaseRowToProduct(row);
+    const id = String(row?.id ?? parsed.product?.id ?? '').trim();
+    const rawName = String(row?.name ?? parsed.product?.name ?? '').trim() || id;
+    if (parsed.deleted && id) {
+      deletedItems.push({ id, name: rawName });
+      continue;
+    }
     if (!parsed.deleted && parsed.product && parsed.product.id && !isSyntheticOrDemoProduct(parsed.product)) {
       activeProducts.push(parsed.product);
     }
@@ -190,7 +242,8 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
   return {
     success: true,
     products: activeProducts,
-    totalRows: allRows.length
+    totalRows: allRows.length,
+    deletedItems
   };
 }
 

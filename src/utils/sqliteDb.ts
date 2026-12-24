@@ -814,3 +814,41 @@ export async function getLiveSqliteTableCountsReport(): Promise<SqliteMigrationR
     return saved;
   }
 }
+
+export interface SqliteProductAudit {
+  nativeActive: boolean;
+  totalRows: number;
+  activeCount: number;
+  deletedCount: number;
+  deletedNames: Array<{ id: string; name: string }>;
+}
+
+export async function readSqliteProductAudit(): Promise<SqliteProductAudit | null> {
+  if (!isNativePlatform()) return null;
+  try {
+    const db = await openKadiSqliteConnection();
+    if (!db) return null;
+    const activeCountRes = await db.query(
+      'SELECT COUNT(*) AS cnt FROM products WHERE COALESCE(deleted, 0) = 0;'
+    );
+    const activeCount = Number((activeCountRes.values?.[0] as { cnt?: number } | undefined)?.cnt ?? 0) || 0;
+    const deletedRowsRes = await db.query(
+      'SELECT id, name FROM products WHERE COALESCE(deleted, 0) = 1;'
+    );
+    const deletedNames = (deletedRowsRes.values || []).map((r) => {
+      const row = r as { id?: string; name?: string };
+      const id = String(row?.id || '').trim();
+      const name = String(row?.name || '').trim() || id;
+      return { id, name };
+    });
+    return {
+      nativeActive: true,
+      totalRows: activeCount + deletedNames.length,
+      activeCount,
+      deletedCount: deletedNames.length,
+      deletedNames
+    };
+  } catch {
+    return null;
+  }
+}

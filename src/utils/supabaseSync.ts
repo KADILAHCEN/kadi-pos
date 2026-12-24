@@ -77,6 +77,8 @@ export const SUPABASE_SHOP_EAR_LAST_FETCH_KEY = 'kadi_supabase_shop_ear_last_fet
 export const SUPABASE_EAR_REQUESTS_CACHE_KEY = 'kadi_supabase_ear_requests_cache_v1';
 export const SUPABASE_EAR_REQUESTS_CACHE_TTL_MS = 10 * 60 * 1000;
 export const SUPABASE_LAST_SYNCED_AT_KEY = 'kadi_supabase_last_synced_at_v1';
+export const SUPABASE_KNOWN_REMOTE_TOTAL_KEY = 'kadi_supabase_remote_total_count_v1';
+export const SUPABASE_PULL_V145_VERIFIED_KEY = 'kadi_supabase_pull_v145_verified';
 export const SUPABASE_DELTA_OVERLAP_MS = 5 * 60 * 1000;
 export const SUPABASE_DELTA_PAGE_SIZE = 100;
 export const SUPABASE_IMAGE_FETCH_CHUNK_SIZE = 75;
@@ -193,14 +195,26 @@ export interface SupabaseSchemaFlavor {
   detectedCols?: Set<string>;
 }
 
+export interface DeletedProductNameEntry {
+  id: string;
+  name: string;
+}
+
 export interface SupabaseSyncResult {
   success: boolean;
   mergedProducts: Product[];
   newlyDeletedIds: string[];
+  newlyDeletedItems?: DeletedProductNameEntry[];
   clearedLocalDeletedIds: string[];
   pushedCount: number;
   deletedPushedCount: number;
   pulledCount: number;
+  beforeLocalCount?: number;
+  afterLocalCount?: number;
+  newlyAddedCount?: number;
+  updatedCount?: number;
+  hiddenDeletedCount?: number;
+  remoteActiveCount?: number | null;
   syncedAt: string;
   syncMode?: 'full' | 'delta';
   serverMaxUpdatedAt?: string | null;
@@ -235,6 +249,48 @@ export function clearSupabaseLastSyncedAt(): void {
   try {
     if (typeof localStorage === 'undefined') return;
     localStorage.removeItem(SUPABASE_LAST_SYNCED_AT_KEY);
+    localStorage.removeItem(SUPABASE_KNOWN_REMOTE_TOTAL_KEY);
+    localStorage.removeItem(SUPABASE_PULL_V145_VERIFIED_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function getKnownRemoteProductTotal(): number {
+  try {
+    if (typeof localStorage === 'undefined') return 0;
+    const raw = localStorage.getItem(SUPABASE_KNOWN_REMOTE_TOTAL_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setKnownRemoteProductTotal(count: number): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (Number.isFinite(count) && count >= 0) {
+      localStorage.setItem(SUPABASE_KNOWN_REMOTE_TOTAL_KEY, String(Math.floor(count)));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function hasPullV145Verified(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return true;
+    return localStorage.getItem(SUPABASE_PULL_V145_VERIFIED_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
+
+function markPullV145Verified(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(SUPABASE_PULL_V145_VERIFIED_KEY, '1');
   } catch {
     // ignore
   }
@@ -402,6 +458,31 @@ export function resetSupabaseSyncStateForTests(): void {
     disallowedCols: new Set<string>()
   };
   cachedDisallowedSettingsCols.clear();
+}
+
+export function extractMissingColumnFromSupabaseError(msg: string, code = ''): string | null {
+  const cleanMsg = String(msg || '');
+  const cleanCode = String(code || '').trim();
+  const colMatch =
+    cleanMsg.match(/Could not find (?:the )?['"]([^'"]+)['"] column/i) ||
+    cleanMsg.match(/column ['"]?(?:[a-zA-Z0-9_]+\.)?([a-zA-Z0-9_]+)['"]?\s+of relation\s+[^ ]+\s+does not exist/i) ||
+    cleanMsg.match(/column ['"]?[a-zA-Z0-9_]+\.([a-zA-Z0-9_]+)['"]?\s+does not exist/i) ||
+    cleanMsg.match(/column ['"]?([a-zA-Z0-9_]+)['"]?\s+does not exist/i);
+  if (colMatch?.[1]) {
+    return colMatch[1].replace(/["']/g, '').trim();
+  }
+  if (cleanCode === 'PGRST204' || cleanCode === '42703') {
+    const quoted = cleanMsg.match(/['"]([a-zA-Z0-9_]+)['"]/);
+    if (quoted?.[1]) return quoted[1].trim();
+  }
+  return null;
+}
+
+export function addDisallowedProductColumn(col: string): void {
+  const clean = String(col || '').replace(/["']/g, '').trim();
+  if (clean && clean !== 'id' && clean !== 'name') {
+    cachedFlavor.disallowedCols.add(clean);
+  }
 }
 
 export function buildProductSelectString(includeExtended = true): string {
@@ -1201,6 +1282,9 @@ export function mergeLocalAndSupabaseProducts(params: {
   productsToPush: Product[];
   deletedToPush: DeletedProductSnapshot[];
   newlyDeletedIds: string[];
+  newlyDeletedItems: DeletedProductNameEntry[];
+  newlyAddedIds: string[];
+  updatedIds: string[];
   clearedLocalDeletedIds: string[];
 } {
   const localMap = new Map<string, Product>();
@@ -1224,12 +1308,14 @@ export function mergeLocalAndSupabaseProducts(params: {
 
   const remoteActive = new Map<string, Product>();
   const remoteDeleted = new Map<string, number>();
+  const remoteDeletedNames = new Map<string, string>();
   const legacyDemoToDelete = new Map<string, DeletedProductSnapshot>();
 
   for (const raw of params.remoteRows) {
     const parsed = mapSupabaseRowToProduct(raw);
     const id = String(raw?.id ?? parsed.product?.id ?? '').trim();
     if (!id) continue;
+    const rawName = String(raw?.name ?? parsed.product?.name ?? '').trim();
 
     if (
       (parsed.product && isSyntheticOrDemoProduct(parsed.product)) ||
@@ -1239,12 +1325,13 @@ export function mergeLocalAndSupabaseProducts(params: {
         legacyDemoToDelete.set(id, {
           id,
           deletedAt: Date.now(),
-          name: parsed.product?.name || id,
+          name: parsed.product?.name || rawName || id,
           barcode: parsed.product?.barcode
         });
       }
       remoteActive.delete(id);
       remoteDeleted.set(id, Date.now());
+      if (rawName) remoteDeletedNames.set(id, rawName);
       continue;
     }
 
@@ -1253,6 +1340,7 @@ export function mergeLocalAndSupabaseProducts(params: {
       if (parsed.updatedAt >= prevDelTs) {
         remoteDeleted.set(id, parsed.updatedAt || Date.now());
       }
+      if (rawName) remoteDeletedNames.set(id, rawName);
       remoteActive.delete(id);
     } else if (parsed.product) {
       const existing = remoteActive.get(id);
@@ -1274,6 +1362,12 @@ export function mergeLocalAndSupabaseProducts(params: {
   const productsToPush: Product[] = [];
   const deletedToPush: DeletedProductSnapshot[] = Array.from(legacyDemoToDelete.values());
   const newlyDeletedIds: string[] = Array.from(legacyDemoToDelete.keys());
+  const newlyDeletedItems: DeletedProductNameEntry[] = Array.from(legacyDemoToDelete.values()).map((d) => ({
+    id: d.id,
+    name: d.name || d.id
+  }));
+  const newlyAddedIds: string[] = [];
+  const updatedIds: string[] = [];
   const clearedLocalDeletedIds: string[] = [];
 
   for (const id of allIds) {
@@ -1293,9 +1387,11 @@ export function mergeLocalAndSupabaseProducts(params: {
 
     // 1. Check remote soft delete (`deleted = true`)
     if (remDelVal >= 0 && remDelVal >= localProdTs && remDelVal >= remProdTs) {
+      const deletedName = localProd?.name || localDel?.name || remoteDeletedNames.get(id) || id;
       if (localProd) {
         newlyDeletedIds.push(id);
       }
+      newlyDeletedItems.push({ id, name: deletedName });
       continue;
     }
 
@@ -1330,11 +1426,13 @@ export function mergeLocalAndSupabaseProducts(params: {
     }
 
     if (!localProd && remProd) {
-      mergedProducts.push(remProd);
+      newlyAddedIds.push(id);
+      mergedProducts.push({ ...remProd, syncStatus: 'synced' });
       continue;
     }
 
     if (localProd && remProd) {
+      const remoteWon = remProdTs > localProdTs;
       const winner = localProdTs >= remProdTs ? localProd : remProd;
       const winnerIsPublished = Boolean(winner.is_published ?? winner.published ?? false);
       const remIsPublished = Boolean(remProd.is_published ?? remProd.published ?? false);
@@ -1407,8 +1505,16 @@ export function mergeLocalAndSupabaseProducts(params: {
         (!isCategoryIdPlaceholder(remProd.categoryNameEn, remProd.categoryId) ? remProd.categoryNameEn : undefined) ||
         mergedCatFr;
 
+      const preservedLocalImagePath = localProd.localImagePath || winner.localImagePath;
+      const filledMissingLocalImage = !localProd.image && Boolean(mergedImg);
+
+      if (remoteWon || filledMissingLocalImage) {
+        updatedIds.push(id);
+      }
+
       const mergedItem: Product = {
         ...winner,
+        ...(preservedLocalImagePath ? { localImagePath: preservedLocalImagePath } : {}),
         ...(mergedCatName ? { categoryName: mergedCatName } : {}),
         ...(mergedCatFr ? { categoryNameFr: mergedCatFr } : {}),
         ...(mergedCatEn ? { categoryNameEn: mergedCatEn } : {}),
@@ -1458,6 +1564,9 @@ export function mergeLocalAndSupabaseProducts(params: {
     productsToPush,
     deletedToPush,
     newlyDeletedIds,
+    newlyDeletedItems,
+    newlyAddedIds,
+    updatedIds,
     clearedLocalDeletedIds
   };
 }
@@ -1649,13 +1758,9 @@ async function adaptiveUpsertChunk(
       const code = error.code || '';
 
       // Unknown column in kadi_products -> strip it from future upserts and retry
-      const colMatch =
-        msg.match(/Could not find (?:the )?['"]([^'"]+)['"] column/i) ||
-        msg.match(/column ['"]([^'"]+)['"] does not exist/i) ||
-        msg.match(/column ([^ ]+) of relation [^ ]+ does not exist/i);
-      if ((code === 'PGRST204' || colMatch) && colMatch?.[1]) {
-        const badCol = colMatch[1];
-        cachedFlavor.disallowedCols.add(badCol);
+      const missingCol = extractMissingColumnFromSupabaseError(msg, code);
+      if (missingCol) {
+        addDisallowedProductColumn(missingCol);
         continue;
       }
 
@@ -2827,26 +2932,12 @@ export async function saveProductEditDirectToSupabase(params: {
         };
       }
 
-      const colMatch =
-        msg.match(/Could not find (?:the )?['"]([^'"]+)['"] column/i) ||
-        msg.match(/column ['"]([^'"]+)['"] does not exist/i) ||
-        msg.match(/column ([^ ]+) of relation [^ ]+ does not exist/i);
-      if ((code === 'PGRST204' || colMatch) && colMatch?.[1]) {
-        const missingCol = colMatch[1];
+      const missingCol = extractMissingColumnFromSupabaseError(msg, code);
+      if (missingCol) {
         if (missingCol === 'expiry_date') {
           expiryColumnSupported = false;
         }
-        if (
-          missingCol === 'image_2' ||
-          missingCol === 'image_3' ||
-          missingCol === 'category_name' ||
-          missingCol === 'category_name_fr' ||
-          missingCol === 'category_name_en' ||
-          missingCol === 'sold_count' ||
-          missingCol === 'is_bestseller'
-        ) {
-          cachedFlavor.disallowedCols.add(missingCol);
-        }
+        addDisallowedProductColumn(missingCol);
         delete workingPayload[missingCol];
         continue;
       }
@@ -3558,21 +3649,40 @@ export async function fetchProductsFromSupabase(options?: {
   const { url, key } = getSupabaseConfig();
   if (url && key) {
     try {
-      const res = await selectProductRowsAdaptive({
-        extraHeaders: bypassCache
-          ? { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
-          : undefined,
-        noStore: bypassCache
-      });
-      if (res.ok) {
-        detectSchemaFlavorFromRows(res.rows);
-        const parsedProducts: Product[] = [];
-        for (const row of res.rows) {
+      const allRows: Record<string, unknown>[] = [];
+      let offset = 0;
+      let adaptiveOk = true;
+      const MAX_PAGES = 100;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const res = await selectProductRowsAdaptive({
+          order: 'updated_at.asc,id.asc',
+          limit: SUPABASE_DELTA_PAGE_SIZE,
+          offset,
+          extraHeaders: bypassCache
+            ? { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
+            : undefined,
+          noStore: bypassCache
+        });
+        if (!res.ok) {
+          adaptiveOk = false;
+          break;
+        }
+        allRows.push(...res.rows);
+        if (res.rows.length < SUPABASE_DELTA_PAGE_SIZE) {
+          break;
+        }
+        offset += SUPABASE_DELTA_PAGE_SIZE;
+      }
+      if (adaptiveOk) {
+        detectSchemaFlavorFromRows(allRows);
+        const parsedMap = new Map<string, Product>();
+        for (const row of allRows) {
           const mapped = mapSupabaseRowToProduct(row);
           if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
-            parsedProducts.push(mapped.product);
+            parsedMap.set(mapped.product.id, mapped.product);
           }
         }
+        const parsedProducts = Array.from(parsedMap.values());
         const imageRows = await fetchProductImagesFromSupabase(
           parsedProducts.map((p) => p.id)
         );
@@ -3598,28 +3708,67 @@ export async function fetchProductsFromSupabase(options?: {
   }
 
   try {
-    const { data, error } = await client
-      .from(SUPABASE_PRODUCTS_TABLE)
-      .select(buildProductSelectString(true));
+    const allRows: Record<string, unknown>[] = [];
+    let offset = 0;
+    const MAX_PAGES = 100;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let pageRows: Record<string, unknown>[] = [];
+      let pageError: { message?: string; code?: string } | null = null;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        let query = client
+          .from(SUPABASE_PRODUCTS_TABLE)
+          .select(buildProductSelectString(true));
+        if (typeof (query as any).order === 'function') {
+          query = (query as any).order('updated_at', { ascending: true });
+          if (typeof (query as any).order === 'function') {
+            query = (query as any).order('id', { ascending: true });
+          }
+        }
+        if (typeof (query as any).range === 'function') {
+          query = (query as any).range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
+        }
+        const res = await query;
+        if (!res.error) {
+          pageRows = Array.isArray(res.data) ? (res.data as unknown as Record<string, unknown>[]) : [];
+          pageError = null;
+          break;
+        }
+        pageError = res.error;
+        const missingCol = extractMissingColumnFromSupabaseError(
+          res.error.message || '',
+          res.error.code || ''
+        );
+        if (missingCol) {
+          addDisallowedProductColumn(missingCol);
+          continue;
+        }
+        break;
+      }
 
-    if (error) {
-      return {
-        success: false,
-        products: [],
-        error: formatSupabaseSyncError(error.message || error.code, true)
-      };
+      if (pageError) {
+        return {
+          success: false,
+          products: [],
+          error: formatSupabaseSyncError(pageError.message || pageError.code, true)
+        };
+      }
+
+      allRows.push(...pageRows);
+      if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || typeof (client.from(SUPABASE_PRODUCTS_TABLE) as any)?.range !== 'function') {
+        break;
+      }
+      offset += SUPABASE_DELTA_PAGE_SIZE;
     }
 
-    const rows = Array.isArray(data) ? (data as unknown as Record<string, unknown>[]) : [];
-    detectSchemaFlavorFromRows(rows);
-
-    const parsedProducts: Product[] = [];
-    for (const row of rows) {
+    detectSchemaFlavorFromRows(allRows);
+    const parsedMap = new Map<string, Product>();
+    for (const row of allRows) {
       const mapped = mapSupabaseRowToProduct(row);
       if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
-        parsedProducts.push(mapped.product);
+        parsedMap.set(mapped.product.id, mapped.product);
       }
     }
+    const parsedProducts = Array.from(parsedMap.values());
 
     const imageRows = await fetchProductImagesFromSupabase(
       parsedProducts.map((p) => p.id)
@@ -4394,21 +4543,35 @@ export async function syncProductsWithSupabase(params: {
 }): Promise<SupabaseSyncResult> {
   const syncedAt = new Date().toISOString();
   const savedWatermark = getSupabaseLastSyncedAt();
-  const useDelta = !params.fullSync && Boolean(savedWatermark);
+  const knownRemoteTotal = getKnownRemoteProductTotal();
+  const localDeletedCount = Object.keys(params.localDeletedMap || {}).length;
+  const incompleteCatalogDetected =
+    params.localProducts.length === 0 ||
+    (knownRemoteTotal > 0 && params.localProducts.length + localDeletedCount < knownRemoteTotal) ||
+    !hasPullV145Verified();
+  const useDelta = !params.fullSync && Boolean(savedWatermark) && !incompleteCatalogDetected;
   const syncMode: 'full' | 'delta' = useDelta ? 'delta' : 'full';
   const savedWatermarkMs = savedWatermark ? Date.parse(savedWatermark) : 0;
   const deltaCutoffMs = useDelta ? Math.max(0, savedWatermarkMs - SUPABASE_DELTA_OVERLAP_MS) : 0;
   const deltaCutoffIso = useDelta ? new Date(deltaCutoffMs).toISOString() : '';
+  const beforeLocalCount = params.localProducts.length;
 
   if (!isSupabaseEnabled()) {
     return {
       success: false,
       mergedProducts: params.localProducts,
       newlyDeletedIds: [],
+      newlyDeletedItems: [],
       clearedLocalDeletedIds: [],
       pushedCount: 0,
       deletedPushedCount: 0,
       pulledCount: 0,
+      beforeLocalCount,
+      afterLocalCount: beforeLocalCount,
+      newlyAddedCount: 0,
+      updatedCount: 0,
+      hiddenDeletedCount: 0,
+      remoteActiveCount: knownRemoteTotal > 0 ? knownRemoteTotal : null,
       syncedAt,
       syncMode,
       serverMaxUpdatedAt: savedWatermark,
@@ -4421,10 +4584,17 @@ export async function syncProductsWithSupabase(params: {
       success: false,
       mergedProducts: params.localProducts,
       newlyDeletedIds: [],
+      newlyDeletedItems: [],
       clearedLocalDeletedIds: [],
       pushedCount: 0,
       deletedPushedCount: 0,
       pulledCount: 0,
+      beforeLocalCount,
+      afterLocalCount: beforeLocalCount,
+      newlyAddedCount: 0,
+      updatedCount: 0,
+      hiddenDeletedCount: 0,
+      remoteActiveCount: knownRemoteTotal > 0 ? knownRemoteTotal : null,
       syncedAt,
       syncMode,
       serverMaxUpdatedAt: savedWatermark,
@@ -4438,10 +4608,17 @@ export async function syncProductsWithSupabase(params: {
       success: false,
       mergedProducts: params.localProducts,
       newlyDeletedIds: [],
+      newlyDeletedItems: [],
       clearedLocalDeletedIds: [],
       pushedCount: 0,
       deletedPushedCount: 0,
       pulledCount: 0,
+      beforeLocalCount,
+      afterLocalCount: beforeLocalCount,
+      newlyAddedCount: 0,
+      updatedCount: 0,
+      hiddenDeletedCount: 0,
+      remoteActiveCount: knownRemoteTotal > 0 ? knownRemoteTotal : null,
       syncedAt,
       syncMode,
       serverMaxUpdatedAt: savedWatermark,
@@ -4459,51 +4636,96 @@ export async function syncProductsWithSupabase(params: {
   // 1. Keep local Base64 images strictly local (Cloudinary URLs only for Supabase)
   const localPreparedProducts = params.localProducts;
 
-  // 2. Pull rows from Supabase `kadi_products` with pagination (and `.gt('updated_at', cutoff)` for Delta Sync)
-  const remoteRows: Record<string, unknown>[] = [];
-  const selectStr = buildProductSelectString(true);
+  // 2. Pull rows from Supabase `kadi_products` with pagination, deterministic tie-breaker order,
+  //    and adaptive missing-column stripping (42703 / PGRST204) so table schema differences never abort pull.
+  const remoteRowsById = new Map<string, Record<string, unknown>>();
+  const remoteRowsNoId: Record<string, unknown>[] = [];
+  let totalFetchedRowCount = 0;
+
   try {
     let offset = 0;
     const MAX_PAGES = 100;
     for (let page = 0; page < MAX_PAGES; page++) {
-      let query = client
-        .from(SUPABASE_PRODUCTS_TABLE)
-        .select(selectStr);
+      let pageRows: Record<string, unknown>[] = [];
+      let supportsRange = false;
+      let pageError: { message?: string; code?: string } | null = null;
 
-      if (useDelta && deltaCutoffIso) {
-        query = query.gt('updated_at', deltaCutoffIso);
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const selectStr = buildProductSelectString(true);
+        let query = client
+          .from(SUPABASE_PRODUCTS_TABLE)
+          .select(selectStr);
+
+        if (useDelta && deltaCutoffIso) {
+          query = query.gt('updated_at', deltaCutoffIso);
+        }
+
+        if (typeof (query as any).order === 'function') {
+          query = (query as any).order('updated_at', { ascending: true });
+          if (typeof (query as any).order === 'function') {
+            query = (query as any).order('id', { ascending: true });
+          }
+        }
+        if (typeof (query as any).range === 'function') {
+          supportsRange = true;
+          query = (query as any).range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
+        }
+
+        const res = await query;
+        if (!res.error) {
+          pageRows = Array.isArray(res.data)
+            ? (res.data as unknown as Record<string, unknown>[])
+            : [];
+          pageError = null;
+          break;
+        }
+
+        pageError = res.error;
+        const missingCol = extractMissingColumnFromSupabaseError(
+          res.error.message || '',
+          res.error.code || ''
+        );
+        if (missingCol) {
+          addDisallowedProductColumn(missingCol);
+          continue;
+        }
+        break;
       }
 
-      if (typeof (query as any).order === 'function') {
-        query = (query as any).order('updated_at', { ascending: true });
-      }
-      if (typeof (query as any).range === 'function') {
-        query = (query as any).range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
-      }
-
-      const res = await query;
-      if (res.error) {
+      if (pageError) {
         return {
           success: false,
           mergedProducts: localPreparedProducts,
           newlyDeletedIds: [],
+          newlyDeletedItems: [],
           clearedLocalDeletedIds: [],
           pushedCount: 0,
           deletedPushedCount: 0,
-          pulledCount: 0,
+          pulledCount: totalFetchedRowCount,
+          beforeLocalCount,
+          afterLocalCount: beforeLocalCount,
+          newlyAddedCount: 0,
+          updatedCount: 0,
+          hiddenDeletedCount: 0,
+          remoteActiveCount: knownRemoteTotal > 0 ? knownRemoteTotal : null,
           syncedAt,
           syncMode,
           serverMaxUpdatedAt: savedWatermark,
-          error: formatSupabaseSyncError(res.error.message || res.error.code, true)
+          error: formatSupabaseSyncError(pageError.message || pageError.code, true)
         };
       }
 
-      const pageRows = Array.isArray(res.data)
-        ? (res.data as unknown as Record<string, unknown>[])
-        : [];
-      remoteRows.push(...pageRows);
+      totalFetchedRowCount += pageRows.length;
+      for (const row of pageRows) {
+        const rid = String(row?.id ?? '').trim();
+        if (rid) {
+          remoteRowsById.set(rid, row);
+        } else {
+          remoteRowsNoId.push(row);
+        }
+      }
 
-      if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || typeof (query as any).range !== 'function') {
+      if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || !supportsRange) {
         break;
       }
       offset += SUPABASE_DELTA_PAGE_SIZE;
@@ -4513,10 +4735,17 @@ export async function syncProductsWithSupabase(params: {
       success: false,
       mergedProducts: localPreparedProducts,
       newlyDeletedIds: [],
+      newlyDeletedItems: [],
       clearedLocalDeletedIds: [],
       pushedCount: 0,
       deletedPushedCount: 0,
-      pulledCount: 0,
+      pulledCount: totalFetchedRowCount,
+      beforeLocalCount,
+      afterLocalCount: beforeLocalCount,
+      newlyAddedCount: 0,
+      updatedCount: 0,
+      hiddenDeletedCount: 0,
+      remoteActiveCount: knownRemoteTotal > 0 ? knownRemoteTotal : null,
       syncedAt,
       syncMode,
       serverMaxUpdatedAt: savedWatermark,
@@ -4524,15 +4753,25 @@ export async function syncProductsWithSupabase(params: {
     };
   }
 
+  const remoteRows: Record<string, unknown>[] = [
+    ...Array.from(remoteRowsById.values()),
+    ...remoteRowsNoId
+  ];
+
   detectSchemaFlavorFromRows(remoteRows);
 
   // Track the maximum `updated_at` returned strictly by the server (never phone clock)
   let maxServerUpdatedAtMs = 0;
+  let remoteActiveInPullCount = 0;
   for (const row of remoteRows) {
     const rawTs = row?.updated_at ?? row?.updatedAt;
     const ms = parseTimestampMs(rawTs);
     if (Number.isFinite(ms) && ms > maxServerUpdatedAtMs) {
       maxServerUpdatedAtMs = ms;
+    }
+    const mapped = mapSupabaseRowToProduct(row);
+    if (!mapped.deleted && mapped.product && !isSyntheticOrDemoProduct(mapped.product)) {
+      remoteActiveInPullCount += 1;
     }
   }
 
@@ -4592,10 +4831,17 @@ export async function syncProductsWithSupabase(params: {
         success: false,
         mergedProducts: merged.mergedProducts,
         newlyDeletedIds: merged.newlyDeletedIds,
+        newlyDeletedItems: merged.newlyDeletedItems,
         clearedLocalDeletedIds: merged.clearedLocalDeletedIds,
         pushedCount: 0,
         deletedPushedCount: 0,
         pulledCount: remoteRows.length,
+        beforeLocalCount,
+        afterLocalCount: merged.mergedProducts.length,
+        newlyAddedCount: merged.newlyAddedIds.length,
+        updatedCount: merged.updatedIds.length,
+        hiddenDeletedCount: merged.newlyDeletedItems.length,
+        remoteActiveCount: !useDelta ? remoteActiveInPullCount : knownRemoteTotal > 0 ? knownRemoteTotal : null,
         syncedAt,
         syncMode,
         serverMaxUpdatedAt: savedWatermark,
@@ -4622,6 +4868,15 @@ export async function syncProductsWithSupabase(params: {
     nextWatermark = new Date(maxServerUpdatedAtMs).toISOString();
     setSupabaseLastSyncedAt(nextWatermark);
   }
+  const effectiveRemoteActiveCount = !useDelta
+    ? Math.max(remoteActiveInPullCount, preparedToPush.length > 0 ? merged.mergedProducts.length : remoteActiveInPullCount)
+    : knownRemoteTotal > 0
+    ? knownRemoteTotal
+    : null;
+  if (!useDelta) {
+    setKnownRemoteProductTotal(remoteActiveInPullCount);
+  }
+  markPullV145Verified();
 
   // Clear pending IDs that succeeded and update 10-min cache
   saveSupabasePendingSyncIds([]);
@@ -4634,10 +4889,17 @@ export async function syncProductsWithSupabase(params: {
     success: true,
     mergedProducts: merged.mergedProducts,
     newlyDeletedIds: merged.newlyDeletedIds,
+    newlyDeletedItems: merged.newlyDeletedItems,
     clearedLocalDeletedIds: merged.clearedLocalDeletedIds,
     pushedCount: preparedToPush.length,
     deletedPushedCount: merged.deletedToPush.length,
     pulledCount: remoteRows.length,
+    beforeLocalCount,
+    afterLocalCount: merged.mergedProducts.length,
+    newlyAddedCount: merged.newlyAddedIds.length,
+    updatedCount: merged.updatedIds.length,
+    hiddenDeletedCount: merged.newlyDeletedItems.length,
+    remoteActiveCount: effectiveRemoteActiveCount,
     syncedAt,
     syncMode,
     serverMaxUpdatedAt: nextWatermark
@@ -6308,6 +6570,167 @@ export function subscribeWebsiteEyeFromSupabase(onChange: () => void): () => voi
     bcEar?.close();
   };
 }
+
+export interface SupabaseProductCountsAudit {
+  enabled: boolean;
+  configured: boolean;
+  online: boolean;
+  totalRows: number;
+  activeCount: number;
+  deletedCount: number;
+  deletedNames: DeletedProductNameEntry[];
+  hasDeletedColumn: boolean;
+  error?: string;
+}
+
+/**
+ * Strictly read-only diagnostic audit of `kadi_products` row counts & soft-deleted items.
+ * Respects `isSupabaseEnabled()` unconditionally (zero network traffic when OFF).
+ */
+export async function fetchSupabaseProductCountsAudit(): Promise<SupabaseProductCountsAudit> {
+  const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (!isSupabaseEnabled()) {
+    return {
+      enabled: false,
+      configured: false,
+      online,
+      totalRows: 0,
+      activeCount: 0,
+      deletedCount: 0,
+      deletedNames: [],
+      hasDeletedColumn: false,
+      error: 'مزامنة Supabase متوقفة (OFF)'
+    };
+  }
+  const client = getSupabaseClient();
+  if (!client) {
+    return {
+      enabled: true,
+      configured: false,
+      online,
+      totalRows: 0,
+      activeCount: 0,
+      deletedCount: 0,
+      deletedNames: [],
+      hasDeletedColumn: false,
+      error: 'إعدادات Supabase غير مكتملة'
+    };
+  }
+  if (!online) {
+    return {
+      enabled: true,
+      configured: true,
+      online: false,
+      totalRows: 0,
+      activeCount: 0,
+      deletedCount: 0,
+      deletedNames: [],
+      hasDeletedColumn: false,
+      error: 'لا يوجد اتصال بالإنترنت'
+    };
+  }
+
+  let hasDeletedColumn = !cachedFlavor.disallowedCols.has('deleted');
+  const seenRows = new Map<string, { id: string; name: string; deleted: boolean }>();
+  let offset = 0;
+  const MAX_PAGES = 100;
+
+  try {
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let pageRows: Record<string, unknown>[] = [];
+      let pageErr: { message?: string; code?: string } | null = null;
+      let supportsRange = false;
+
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const cols = hasDeletedColumn ? 'id,name,deleted' : 'id,name';
+        let query = client.from(SUPABASE_PRODUCTS_TABLE).select(cols);
+        if (typeof (query as any).order === 'function') {
+          query = (query as any).order('id', { ascending: true });
+        }
+        if (typeof (query as any).range === 'function') {
+          supportsRange = true;
+          query = (query as any).range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
+        }
+        const res = await query;
+        if (!res.error) {
+          pageRows = Array.isArray(res.data) ? (res.data as unknown as Record<string, unknown>[]) : [];
+          pageErr = null;
+          break;
+        }
+        pageErr = res.error;
+        const missingCol = extractMissingColumnFromSupabaseError(
+          res.error.message || '',
+          res.error.code || ''
+        );
+        if (missingCol === 'deleted') {
+          addDisallowedProductColumn('deleted');
+          hasDeletedColumn = false;
+          continue;
+        }
+        break;
+      }
+
+      if (pageErr) {
+        return {
+          enabled: true,
+          configured: true,
+          online: true,
+          totalRows: seenRows.size,
+          activeCount: Array.from(seenRows.values()).filter((r) => !r.deleted).length,
+          deletedCount: Array.from(seenRows.values()).filter((r) => r.deleted).length,
+          deletedNames: Array.from(seenRows.values())
+            .filter((r) => r.deleted)
+            .map((r) => ({ id: r.id, name: r.name })),
+          hasDeletedColumn,
+          error: formatSupabaseSyncError(pageErr.message || pageErr.code, true)
+        };
+      }
+
+      for (const r of pageRows) {
+        const id = String(r?.id ?? '').trim();
+        if (!id || id === '__store_metadata__') continue;
+        const name = String(r?.name ?? '').trim() || id;
+        const deleted = normalizeDeletedFlag(r?.deleted);
+        if (!deleted && isSyntheticOrDemoProduct({ id, name })) continue;
+        seenRows.set(id, { id, name, deleted });
+      }
+
+      if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || !supportsRange) {
+        break;
+      }
+      offset += SUPABASE_DELTA_PAGE_SIZE;
+    }
+
+    const all = Array.from(seenRows.values());
+    const deletedList = all.filter((r) => r.deleted).map((r) => ({ id: r.id, name: r.name }));
+    const activeCount = all.length - deletedList.length;
+    setKnownRemoteProductTotal(activeCount);
+
+    return {
+      enabled: true,
+      configured: true,
+      online: true,
+      totalRows: all.length,
+      activeCount,
+      deletedCount: deletedList.length,
+      deletedNames: deletedList,
+      hasDeletedColumn
+    };
+  } catch (err) {
+    return {
+      enabled: true,
+      configured: true,
+      online: true,
+      totalRows: 0,
+      activeCount: 0,
+      deletedCount: 0,
+      deletedNames: [],
+      hasDeletedColumn,
+      error: formatSupabaseSyncError(err, true)
+    };
+  }
+}
+
 
 
 
