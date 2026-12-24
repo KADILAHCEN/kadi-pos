@@ -31,7 +31,8 @@ import {
   ClipboardList,
   Sparkles,
   RefreshCw,
-  User
+  User,
+  AlertTriangle
 } from 'lucide-react';
 import { PinGateModal } from './auth/PinGateModal';
 import { KExecutivePanel } from './KExecutivePanel';
@@ -57,6 +58,10 @@ import {
   PENDING_SCANNED_INVOICES_KEY,
   syncPendingScannedInvoices
 } from '../utils/scanInvoiceService';
+import {
+  isSupabaseEnabled,
+  getPendingSyncStats
+} from '../utils/supabaseSync';
 
 export const Navbar = React.memo(() => {
   const {
@@ -96,8 +101,25 @@ export const Navbar = React.memo(() => {
     signInCloudSync,
     continueWithoutGoogleAccount,
     isSyncingOfflineSales,
-    forceCloudSyncNow
+    forceCloudSyncNow,
+    supabaseSyncState
   } = usePosSync();
+
+  const [isSupabaseOn, setIsSupabaseOn] = useState(() => isSupabaseEnabled());
+  const [pendingSyncStats, setPendingSyncStats] = useState(() => getPendingSyncStats());
+
+  useEffect(() => {
+    const handleSync = () => {
+      setIsSupabaseOn(isSupabaseEnabled());
+      setPendingSyncStats(getPendingSyncStats());
+    };
+    window.addEventListener('kadi:supabase-enabled-changed', handleSync);
+    const interval = window.setInterval(handleSync, 5000);
+    return () => {
+      window.removeEventListener('kadi:supabase-enabled-changed', handleSync);
+      window.clearInterval(interval);
+    };
+  }, []);
 
   const arrivedShopEarCount = shopEarRequests.filter((r) => r.status === 'arrived').length;
   const pendingShopEarCount = shopEarRequests.filter((r) => r.status === 'pending').length;
@@ -283,6 +305,41 @@ export const Navbar = React.memo(() => {
               ) : (
                 <WifiOff className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
               )}
+            </button>
+
+            {/* Supabase Status Dot (POS Bar) */}
+            <button
+              type="button"
+              onClick={() => handleTabClick('settings')}
+              aria-label="Supabase Status"
+              title={
+                !isSupabaseOn
+                  ? isAr
+                    ? `Supabase: متوقف يدوياً (${pendingSyncStats.count} في الانتظار)`
+                    : `Supabase: Paused (${pendingSyncStats.count} pending)`
+                  : !isOnline
+                  ? isAr
+                    ? `Supabase: لا يوجد إنترنت (${pendingSyncStats.count} في الانتظار)`
+                    : `Supabase: Offline (${pendingSyncStats.count} pending)`
+                  : supabaseSyncState.lastError
+                  ? isAr
+                    ? `Supabase: ${supabaseSyncState.lastError}`
+                    : `Supabase: ${supabaseSyncState.lastError}`
+                  : isAr
+                  ? 'Supabase: نشط ومتصل'
+                  : 'Supabase: Active & Connected'
+              }
+              className="relative w-6 h-6 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  !isSupabaseOn
+                    ? 'bg-slate-400'
+                    : !isOnline || Boolean(supabaseSyncState.lastError)
+                    ? 'bg-rose-500'
+                    : 'bg-emerald-500'
+                }`}
+              />
             </button>
 
             <button
@@ -679,6 +736,66 @@ export const Navbar = React.memo(() => {
             </div>
           );
         })()}
+
+        {/* Supabase Status Dot (Zone 3) */}
+        <button
+          type="button"
+          onClick={() => {
+            handleTabClick('settings');
+          }}
+          aria-label="Supabase Status"
+          title={
+            !isSupabaseOn
+              ? isAr
+                ? `Supabase: متوقف يدوياً (${pendingSyncStats.count} في الانتظار)`
+                : `Supabase: Paused (${pendingSyncStats.count} pending)`
+              : !isOnline
+              ? isAr
+                ? `Supabase: لا يوجد إنترنت (${pendingSyncStats.count} في الانتظار)`
+                : `Supabase: Offline (${pendingSyncStats.count} pending)`
+              : supabaseSyncState.lastError
+              ? isAr
+                ? `Supabase: ${supabaseSyncState.lastError}`
+                : `Supabase: ${supabaseSyncState.lastError}`
+              : isAr
+              ? 'Supabase: نشط ومتصل'
+              : 'Supabase: Active & Connected'
+          }
+          className="p-1.5 sm:p-2 rounded-lg text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shrink-0 flex items-center gap-1.5"
+        >
+          <span
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+              !isSupabaseOn
+                ? 'bg-slate-400'
+                : !isOnline || Boolean(supabaseSyncState.lastError)
+                ? 'bg-rose-500'
+                : 'bg-emerald-500'
+            }`}
+          />
+          <span className="hidden sm:inline font-mono text-[10px] font-black">S</span>
+          {pendingSyncStats.count > 0 && (
+            <span className="px-1 py-0.2 rounded text-[9px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200">
+              {pendingSyncStats.count}
+            </span>
+          )}
+        </button>
+
+        {/* تنبيه أحمر إلا بقى OFF وفيه انتظار أكثر من يومين */}
+        {!isSupabaseOn && pendingSyncStats.hasOlderThanTwoDays && (
+          <button
+            type="button"
+            onClick={() => handleTabClick('settings')}
+            className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 dark:bg-rose-950/80 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-[10px] font-black flex items-center gap-1 shrink-0 animate-pulse"
+            title={isAr ? 'اضغط للإعدادات لتفعيل Supabase' : 'Go to settings to enable Supabase'}
+          >
+            <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            <span className="whitespace-nowrap">
+              {isAr
+                ? `Supabase موقف، ${pendingSyncStats.count} تغيير ما ترفعش`
+                : `Supabase paused (${pendingSyncStats.count} unsynced)`}
+            </span>
+          </button>
+        )}
 
         {/* Pending Offline Scanned Invoices Badge */}
         {pendingInvoicesCount > 0 && (

@@ -51,7 +51,8 @@ import {
   SlidersHorizontal,
   Eye,
   EyeOff,
-  PackageCheck
+  PackageCheck,
+  Database
 } from 'lucide-react';
 import { OFFICIAL_APP_URL, buildQrImageUrl, openExternalLinkSafely } from '../../utils/remoteCatalog';
 import {
@@ -76,7 +77,16 @@ import { ClearAllInvoicesModal } from '../orders/ClearAllInvoicesModal';
 import { InvoicesTrashModal } from '../orders/InvoicesTrashModal';
 import { checkPinRateLimit } from '../../utils/pinSecurity';
 import { HijriHawlCard } from './HijriHawlCard';
-import { pushZakatNisabToSupabase } from '../../utils/supabaseSync';
+import {
+  pushZakatNisabToSupabase,
+  isSupabaseEnabled,
+  setSupabaseEnabled,
+  getPendingSyncStats
+} from '../../utils/supabaseSync';
+import {
+  getAppImageFilesystemStats,
+  downloadAllImagesOffline
+} from '../../utils/capacitorProductImageFilesystem';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -198,6 +208,31 @@ export const SettingsView: React.FC = () => {
   const [dbBackupsModalStep, setDbBackupsModalStep] = useState<'closed' | 'pin' | 'unlocked'>('closed');
   const [dbBackupsPinInput, setDbBackupsPinInput] = useState('');
   const [dbBackupsPinError, setDbBackupsPinError] = useState<string | null>(null);
+
+  const [supabaseEnabled, setSupabaseEnabledState] = useState<boolean>(() => isSupabaseEnabled());
+  const [pendingSyncStats, setPendingSyncStats] = useState(() => getPendingSyncStats());
+  const [apkImageStats, setApkImageStats] = useState<{ count: number; totalSizeBytes: number; formattedSize: string } | null>(null);
+  const [isDownloadingAllImages, setIsDownloadingAllImages] = useState(false);
+
+  useEffect(() => {
+    void getAppImageFilesystemStats().then(setApkImageStats);
+    setPendingSyncStats(getPendingSyncStats());
+    const onEnabledChange = (e: Event) => {
+      const custom = e as CustomEvent<{ enabled: boolean }>;
+      if (typeof custom.detail?.enabled === 'boolean') {
+        setSupabaseEnabledState(custom.detail.enabled);
+      }
+      setPendingSyncStats(getPendingSyncStats());
+    };
+    window.addEventListener('kadi:supabase-enabled-changed', onEnabledChange);
+    const interval = window.setInterval(() => {
+      setPendingSyncStats(getPendingSyncStats());
+    }, 4000);
+    return () => {
+      window.removeEventListener('kadi:supabase-enabled-changed', onEnabledChange);
+      window.clearInterval(interval);
+    };
+  }, []);
 
   useEffect(() => {
     return bluetoothPrinter.subscribe(setBtPrinterState);
@@ -3806,11 +3841,12 @@ export const SettingsView: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <button
                 type="button"
-                disabled={supabaseSyncState.isSyncing}
+                disabled={!supabaseEnabled || supabaseSyncState.isSyncing}
                 onClick={async () => {
                   setImportError(null);
                   setImportSuccess(null);
                   const res = await syncSupabaseNow();
+                  setPendingSyncStats(getPendingSyncStats());
                   if (res.success) {
                     setImportSuccess(res.message);
                     setTimeout(() => setImportSuccess(null), 6000);
@@ -3818,7 +3854,11 @@ export const SettingsView: React.FC = () => {
                     setImportError(res.error || res.message);
                   }
                 }}
-                className="px-4 py-2 text-xs font-black rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 transition-colors flex items-center gap-2 shadow-2xs disabled:opacity-60"
+                className={`px-4 py-2 text-xs font-black rounded-xl border transition-colors flex items-center gap-2 shadow-2xs ${
+                  !supabaseEnabled
+                    ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60'
+                    : 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+                }`}
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 shrink-0 ${supabaseSyncState.isSyncing ? 'animate-spin' : ''}`}
@@ -3828,6 +3868,10 @@ export const SettingsView: React.FC = () => {
                     ? isAr
                       ? 'جاري المزامنة مع Supabase...'
                       : 'Syncing with Supabase...'
+                    : !supabaseEnabled
+                    ? isAr
+                      ? 'مزامنة الآن (Supabase معطل)'
+                      : 'Sync Now (Disabled)'
                     : isAr
                     ? 'مزامنة الآن (Supabase)'
                     : 'Sync Now (Supabase)'}
@@ -3842,6 +3886,119 @@ export const SettingsView: React.FC = () => {
                   ? 'حفظ محلي في kadi_db + مزامنة عند الحفظ أو يدوياً (بدون طلبات متكررة)'
                   : 'Saved in kadi_db + sync on save or manually'}
               </span>
+            </div>
+
+            {/* سطر: مزامنة Supabase التلقائية [ON/OFF] وتحتو الحالة وعدد التغييرات في الانتظار */}
+            <div className="pt-2.5 pb-1 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black text-slate-900 dark:text-white">
+                    {isAr ? 'مزامنة Supabase التلقائية' : 'Supabase Automatic Sync'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                      supabaseEnabled
+                        ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {supabaseEnabled ? 'ON' : 'OFF'}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={supabaseEnabled}
+                  onClick={async () => {
+                    const next = !supabaseEnabled;
+                    setSupabaseEnabled(next);
+                    setSupabaseEnabledState(next);
+                    if (next) {
+                      setImportError(null);
+                      setImportSuccess(isAr ? 'تم تفعيل مزامنة Supabase — جاري رفع التغييرات...' : 'Supabase sync turned ON — syncing...');
+                      const res = await syncSupabaseNow();
+                      setPendingSyncStats(getPendingSyncStats());
+                      if (res.success) {
+                        setImportSuccess(res.message);
+                        setTimeout(() => setImportSuccess(null), 6000);
+                      } else {
+                        setImportError(res.error || res.message);
+                      }
+                    } else {
+                      setImportSuccess(isAr ? 'تم إيقاف مزامنة Supabase يدوياً (OFF) — لا يتم إرسال أي طلب' : 'Supabase sync turned OFF');
+                      setTimeout(() => setImportSuccess(null), 4000);
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors border shadow-2xs ${
+                    supabaseEnabled
+                      ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-500 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {supabaseEnabled
+                    ? isAr
+                      ? 'مفعلة (ON) — اضغط للإيقاف'
+                      : 'Enabled (ON) — Turn OFF'
+                    : isAr
+                    ? 'متوقفة (OFF) — اضغط للتفعيل'
+                    : 'Disabled (OFF) — Turn ON'}
+                </button>
+              </div>
+
+              {/* وتحتو الحالة وعدد التغييرات في الانتظار */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      !supabaseEnabled
+                        ? 'bg-slate-400'
+                        : !isOnline || Boolean(supabaseSyncState.lastError)
+                        ? 'bg-rose-500'
+                        : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span className="font-bold">
+                    {!supabaseEnabled
+                      ? isAr
+                        ? 'الحالة: Supabase متوقف يدوياً'
+                        : 'Status: Supabase paused manually'
+                      : supabaseSyncState.isSyncing
+                      ? isAr
+                        ? `جاري المزامنة... (${pendingSyncStats.count} في الانتظار)`
+                        : `Syncing... (${pendingSyncStats.count} pending)`
+                      : !isOnline
+                      ? isAr
+                        ? 'الحالة: غير متصل بالإنترنت'
+                        : 'Status: Offline'
+                      : supabaseSyncState.lastError
+                      ? isAr
+                        ? `الحالة: ${supabaseSyncState.lastError}`
+                        : `Status: ${supabaseSyncState.lastError}`
+                      : isAr
+                      ? `الحالة: نشط ومتصل (${supabaseSyncState.lastSyncedAt ? new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString('ar-MA') : 'متزامن'})`
+                      : `Status: Active & connected`}
+                  </span>
+                </div>
+
+                <span className="font-mono font-bold">
+                  {isAr
+                    ? `التغييرات في الانتظار: ${pendingSyncStats.count}`
+                    : `Pending changes: ${pendingSyncStats.count}`}
+                </span>
+              </div>
+
+              {/* تنبيه أحمر إلا بقى OFF وفيه انتظار أكثر من يومين */}
+              {!supabaseEnabled && pendingSyncStats.hasOlderThanTwoDays && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>
+                    {isAr
+                      ? `Supabase موقف، ${pendingSyncStats.count} تغيير ما ترفعش لأكثر من يومين!`
+                      : `Supabase paused, ${pendingSyncStats.count} changes unsynced for >2 days!`}
+                  </span>
+                </div>
+              )}
             </div>
 
             {importSuccess && (
@@ -4170,6 +4327,66 @@ export const SettingsView: React.FC = () => {
                     : ''}
                 </span>
               </button>
+            </div>
+
+            {/* بطاقة ذاكرة صور المنتجات الداخلية في التطبيق وزر تحميل كل الصور أوفلاين */}
+            <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <Database className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <span>{isAr ? 'ذاكرة صور المنتجات الداخلية (APK Storage)' : 'Internal App Image Storage (APK)'}</span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                        Directory.Data
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                      {isAr
+                        ? 'تُخزن الصور في مساحة التطبيق الداخلية الدائمة، ولا تُمسح أبداً عند مسح كاش المتصفح أو التاريخ.'
+                        : 'Permanently saved in internal app files (Directory.Data), never wiped on cache clear.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-xs font-black text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">
+                    {apkImageStats
+                      ? `${apkImageStats.count} ${isAr ? 'صورة' : 'images'} · ${apkImageStats.formattedSize}`
+                      : `${products.filter((p) => p.image || p.imageUrl).length} ${isAr ? 'صورة' : 'images'}`}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!isOnline || isDownloadingAllImages}
+                    onClick={async () => {
+                      setIsDownloadingAllImages(true);
+                      setImportError(null);
+                      setImportSuccess(null);
+                      try {
+                        const res = await downloadAllImagesOffline(products || []);
+                        const updated = await getAppImageFilesystemStats();
+                        setApkImageStats(updated);
+                        setImportSuccess(
+                          isAr
+                            ? `تم تحميل وحفظ ${res.successCount} من ${res.totalCount} صورة في ذاكرة التطبيق بنجاح!`
+                            : `Successfully downloaded ${res.successCount} of ${res.totalCount} images offline!`
+                        );
+                        setTimeout(() => setImportSuccess(null), 7000);
+                      } catch {
+                        setImportError(isAr ? 'حدث خطأ أثناء تحميل الصور' : 'Failed to download images');
+                      } finally {
+                        setIsDownloadingAllImages(false);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs flex items-center gap-1.5 shadow-sm transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isDownloadingAllImages ? 'animate-spin' : ''}`} />
+                    <span>{isAr ? 'تحميل كل التصاور أوفلاين' : 'Download All Images Offline'}</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400">

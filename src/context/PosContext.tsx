@@ -148,7 +148,8 @@ import {
   subscribeShopEarRequestsFromSupabase,
   pushCategoryToSupabase,
   pushAllCategoriesToSupabase,
-  deleteCategoryFromSupabase
+  deleteCategoryFromSupabase,
+  isSupabaseEnabled
 } from '../utils/supabaseSync';
 import {
   getPendingScannedInvoicesCount,
@@ -11012,6 +11013,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         message: string;
         error?: string;
       }> => {
+        if (!isSupabaseEnabled()) {
+          const msg = 'مزامنة Supabase متوقفة (OFF)';
+          if (!options?.silent) {
+            setSupabaseSyncState((prev) => ({
+              ...prev,
+              isSyncing: false,
+              lastError: msg
+            }));
+          }
+          return { success: false, message: msg, error: msg };
+        }
+
         const configured = isSupabaseConfigured();
         if (!configured) {
           const msg = 'إعدادات Supabase غير مكتملة في البيئة';

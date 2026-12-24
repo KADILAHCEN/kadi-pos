@@ -124,6 +124,58 @@ export const SUPABASE_PENDING_SYNC_IDS_KEY = 'kadi_supabase_pending_sync_ids_v1'
 export const PENDING_SYNC_STORAGE_KEY = 'pending_sync';
 export const SUPABASE_REQUEST_TIMEOUT_MS = 12_000;
 
+export const SUPABASE_ENABLED_KEY = 'supabaseEnabled';
+const SUPABASE_ENABLED_STORAGE_KEY = 'kadi_supabase_enabled_v1';
+
+export function isSupabaseEnabled(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return true;
+    const val = localStorage.getItem(SUPABASE_ENABLED_KEY) ?? localStorage.getItem(SUPABASE_ENABLED_STORAGE_KEY);
+    if (val === 'false' || val === '0') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function setSupabaseEnabled(enabled: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const str = enabled ? 'true' : 'false';
+    localStorage.setItem(SUPABASE_ENABLED_KEY, str);
+    localStorage.setItem(SUPABASE_ENABLED_STORAGE_KEY, str);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kadi:supabase-enabled-changed', { detail: { enabled } }));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getPendingSyncStats(): {
+  count: number;
+  oldestQueuedAt: number | null;
+  hasOlderThanTwoDays: boolean;
+} {
+  const queue = loadPendingSyncQueue();
+  const ids = loadSupabasePendingSyncIds();
+  const idSet = new Set([...queue.map((q) => q.id), ...ids]);
+  const count = idSet.size;
+  if (queue.length === 0) {
+    return { count, oldestQueuedAt: null, hasOlderThanTwoDays: false };
+  }
+  let oldest: number = Date.now();
+  for (const item of queue) {
+    const ts = Number(item.queuedAt) || Date.now();
+    if (ts < oldest) {
+      oldest = ts;
+    }
+  }
+  const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
+  const hasOlderThanTwoDays = Date.now() - oldest > TWO_DAYS_MS;
+  return { count, oldestQueuedAt: oldest, hasOlderThanTwoDays };
+}
+
 export type DeletedProductInput = Record<string, DeletedProductSnapshot | number>;
 
 export interface SupabaseSchemaFlavor {
@@ -167,6 +219,9 @@ export const EXPECTED_SUPABASE_PROJECT_REF = 'bievmhnziumddtwmmgyz';
 const BLOCKED_SUPABASE_PROJECT_RE = /asockx[a-z0-9]*/i;
 
 export function getSupabaseConfig(): { url: string; key: string } {
+  if (!isSupabaseEnabled()) {
+    return { url: '', key: '' };
+  }
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
   const procEnv = typeof process !== 'undefined' && process?.env ? process.env : undefined;
   const rawEnvUrl = String(env?.VITE_SUPABASE_URL || procEnv?.VITE_SUPABASE_URL || '').trim();
@@ -179,6 +234,7 @@ export function getSupabaseConfig(): { url: string; key: string } {
 }
 
 export function isSupabaseConfigured(): boolean {
+  if (!isSupabaseEnabled()) return false;
   const { url, key } = getSupabaseConfig();
   return Boolean(url && /^https?:\/\//i.test(url) && key);
 }
@@ -2104,6 +2160,14 @@ export async function pushSingleProductToSupabase(product: Product): Promise<{
     return { cloudSynced: false, error: 'Invalid product' };
   }
 
+  if (!isSupabaseEnabled()) {
+    enqueueSupabasePendingSyncId(product.id);
+    return {
+      cloudSynced: false,
+      error: 'مزامنة Supabase متوقفة (OFF) - التعديل محفوظ في الانتظار'
+    };
+  }
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     enqueueSupabasePendingSyncId(product.id);
     return {
@@ -2451,6 +2515,35 @@ export async function saveProductEditDirectToSupabase(params: {
     expiryDate: cleanExpiry,
     expiry_date: cleanExpiry
   });
+
+  if (!isSupabaseEnabled()) {
+    let uploadedImgUrl = resolvedLocalImg;
+    if (isOnline && getCloudinaryEnvStatus().isReady && imageChanged) {
+      try {
+        const primaryOutcome = await uploadEditedProductImageAndWait({
+          productId: prod.id,
+          barcode: prod.barcode,
+          nextImage: prod.image_url || prod.imageUrl || prod.image || '',
+          previousImageUrl,
+          imageChanged,
+          pendingFile: params.pendingFile
+        });
+        if (primaryOutcome.imageUrl) {
+          uploadedImgUrl = primaryOutcome.imageUrl;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    enqueuePendingSyncItem(buildPendingEntry(uploadedImgUrl));
+    enqueueSupabasePendingSyncId(prod.id);
+    return {
+      success: true,
+      cloudSynced: false,
+      queuedOffline: true,
+      product: buildLocalEditedProduct(uploadedImgUrl)
+    };
+  }
 
   if (!isOnline || !client) {
     enqueuePendingSyncItem(buildPendingEntry(resolvedLocalImg));
@@ -2845,21 +2938,28 @@ export async function flushPendingSyncQueue(
   }
 
   pendingSyncFlushPromise = (async () => {
-    const queue = loadPendingSyncQueue();
-    if (queue.length === 0) {
+    if (!isSupabaseEnabled()) {
+      return { syncedCount: 0, remainingCount: loadPendingSyncQueue().length, updatedProducts: [] };
+    }
+    const rawQueue = loadPendingSyncQueue();
+    if (rawQueue.length === 0) {
       return { syncedCount: 0, remainingCount: 0, updatedProducts: [] };
     }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return { syncedCount: 0, remainingCount: queue.length, updatedProducts: [] };
+      return { syncedCount: 0, remainingCount: rawQueue.length, updatedProducts: [] };
     }
     if (!getSupabaseClient()) {
-      return { syncedCount: 0, remainingCount: queue.length, updatedProducts: [] };
+      return { syncedCount: 0, remainingCount: rawQueue.length, updatedProducts: [] };
     }
+
+    // Process pending edits strictly oldest-first (الأقدم أولا)
+    const queue = [...rawQueue].sort((a, b) => (Number(a.queuedAt) || 0) - (Number(b.queuedAt) || 0));
 
     const byId = new Map(currentProducts.map((p) => [p.id, p]));
     const updatedProducts: Product[] = [];
 
     for (const item of queue) {
+      if (!isSupabaseEnabled()) break;
       const base = byId.get(item.id);
       const mergedCandidate: Product = {
         ...(base || {
@@ -4106,6 +4206,20 @@ export async function syncProductsWithSupabase(params: {
 }): Promise<SupabaseSyncResult> {
   const syncedAt = new Date().toISOString();
 
+  if (!isSupabaseEnabled()) {
+    return {
+      success: false,
+      mergedProducts: params.localProducts,
+      newlyDeletedIds: [],
+      clearedLocalDeletedIds: [],
+      pushedCount: 0,
+      deletedPushedCount: 0,
+      pulledCount: 0,
+      syncedAt,
+      error: 'مزامنة Supabase متوقفة (OFF)'
+    };
+  }
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return {
       success: false,
@@ -4332,6 +4446,17 @@ export async function pushOrdersToSupabase(
   );
   if (validOrders.length === 0) {
     return { success: true, syncedIds: [], failedIds: [], tableMissing: false };
+  }
+
+  if (!isSupabaseEnabled()) {
+    return {
+      success: false,
+      syncedIds: [],
+      failedIds: validOrders.map((o) => o.id),
+      tableMissing: false,
+      offline: true,
+      error: 'مزامنة Supabase متوقفة (OFF)'
+    };
   }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
