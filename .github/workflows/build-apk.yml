@@ -90,8 +90,16 @@ jobs:
       - name: Compute monotonic release version
         id: version
         run: |
-          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
-          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          BASE_CODE=$(grep -E '^APP_VERSION_CODE=' android/version.properties | cut -d= -f2 | tr -d '[:space:]')
+          BASE_NAME=$(grep -E '^APP_VERSION_NAME=' android/version.properties | cut -d= -f2 | tr -d '[:space:]')
+          RUN_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          if [ -n "$BASE_CODE" ] && [ "$BASE_CODE" -gt "$RUN_CODE" ]; then
+            VERSION_CODE="$BASE_CODE"
+            VERSION_NAME="$BASE_NAME"
+          else
+            VERSION_CODE="$RUN_CODE"
+            VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          fi
           APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/kadi-pos.apk"
           echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
