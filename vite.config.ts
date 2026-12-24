@@ -12,9 +12,9 @@ function readPackageVersion(): string {
   try {
     const raw = fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8');
     const parsed = JSON.parse(raw) as { version?: string };
-    return parsed.version && parsed.version !== '0.0.0' ? parsed.version : '1.0.136';
+    return parsed.version && parsed.version !== '0.0.0' ? parsed.version : '1.0.137';
   } catch {
-    return '1.0.136';
+    return '1.0.137';
   }
 }
 
@@ -29,7 +29,7 @@ function readAndroidVersionCode(): number {
   } catch {
     // ignore missing version.properties
   }
-  return 1136;
+  return 1137;
 }
 
 export default defineConfig(() => {

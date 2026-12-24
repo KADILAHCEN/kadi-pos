@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.0.136",
+  "version": "1.0.137",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -16,7 +16,7 @@
     "@capacitor/android": "^7.6.11",
     "@capacitor/cli": "^7.6.11",
     "@capacitor/core": "^7.6.11",
-    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/filesystem": "7.1.9",
     "@google/genai": "^3.3.0",
     "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.3",

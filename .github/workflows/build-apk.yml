@@ -93,7 +93,7 @@ jobs:
           BASE_CODE=$(grep -E '^APP_VERSION_CODE=' android/version.properties | cut -d= -f2 | tr -d '[:space:]')
           BASE_NAME=$(grep -E '^APP_VERSION_NAME=' android/version.properties | cut -d= -f2 | tr -d '[:space:]')
           RUN_CODE=$((1000 + GITHUB_RUN_NUMBER))
-          if [ -n "$BASE_CODE" ] && [ "$BASE_CODE" -gt "$RUN_CODE" ]; then
+          if [[ "$BASE_CODE" =~ ^[0-9]+$ ]] && [ "$BASE_CODE" -ge "$RUN_CODE" ]; then
             VERSION_CODE="$BASE_CODE"
             VERSION_NAME="$BASE_NAME"
           else
@@ -101,6 +101,7 @@ jobs:
             VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
           fi
           APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/kadi-pos.apk"
+          echo "Resolved release version: ${VERSION_NAME} (versionCode=${VERSION_CODE})"
           echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "apk_url=$APK_URL" >> "$GITHUB_OUTPUT"
@@ -133,8 +134,14 @@ jobs:
           chmod +x gradlew
           ./gradlew ${{ steps.signing.outputs.build_task }} \
             -PAPP_VERSION_CODE=${{ steps.version.outputs.code }} \
-            -PAPP_VERSION_NAME=${{ steps.version.outputs.name }}
+            -PAPP_VERSION_NAME=${{ steps.version.outputs.name }} \
+            --stacktrace
+          if [ ! -f "${{ steps.signing.outputs.apk_path }}" ]; then
+            echo "ERROR: Expected APK not found at ${{ steps.signing.outputs.apk_path }}"
+            exit 1
+          fi
           cp "${{ steps.signing.outputs.apk_path }}" ../kadi-pos.apk
+          ls -lh ../kadi-pos.apk
           echo "=== Verified APK Signing Certificate ==="
           keytool -printcert -jarfile ../kadi-pos.apk | grep -E "Owner:|SHA256:|Valid from:" || true
 
@@ -149,9 +156,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          test -f kadi-pos.apk
           TAG="v${{ steps.version.outputs.name }}"
-          gh release delete "$TAG" -y || true
+          gh release delete "$TAG" -y --cleanup-tag || true
+          git push origin ":refs/tags/$TAG" 2>/dev/null || true
           gh release create "$TAG" kadi-pos.apk \
             --title "Kadi POS v${{ steps.version.outputs.name }}" \
             --notes "Kadi POS Android APK (${TAG}, build #${{ steps.version.outputs.code }}, package com.kadipos.app). Install directly over your existing Kadi POS app (Mettre à jour) to preserve all store data." \
             --latest
+          gh release view "$TAG" --json tagName,url,assets

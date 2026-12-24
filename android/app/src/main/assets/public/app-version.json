@@ -1,8 +1,8 @@
 {
   "appId": "com.kadipos.app",
   "appName": "Kadi POS",
-  "version": "1.0.136",
-  "versionCode": 1136,
+  "version": "1.0.137",
+  "versionCode": 1137,
   "buildTime": "2026-12-11T14:22:52.204Z",
   "webUrl": "https://kadi-pos.vercel.app",
   "apkDownloadUrl": ""
