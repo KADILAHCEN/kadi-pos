@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AppTabId, usePos } from '../../context/PosContext';
 import {
   BarChart3,
@@ -33,6 +33,12 @@ import {
 } from 'lucide-react';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { normalizeSearchText } from '../../utils/searchUtils';
+import {
+  EmptyStateCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
 interface StoreMapViewProps {
   onSelectSection: (tab: AppTabId) => void;
@@ -76,7 +82,13 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
     publishedWebProductIds
   } = usePos();
 
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(() =>
+    getSavedViewState<string>('store_map.searchQuery', '')
+  );
+  useEffect(() => {
+    setSavedViewState('store_map.searchQuery', searchQuery);
+  }, [searchQuery]);
+  const { ref: scrollRef, onScroll } = useScrollRestore('store_map');
   const isAr = language === 'ar';
   const isFr = language === 'fr';
   const todayYMD = getLocalTodayYMD();
@@ -514,8 +526,23 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
   };
 
   return (
-    <div className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 transition-colors">
-      <div className="max-w-6xl mx-auto space-y-6">
+    <div
+      ref={scrollRef}
+      onScroll={onScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-950 px-3 sm:px-5 pb-20 lg:pb-6 transition-colors"
+    >
+      <div className="max-w-6xl mx-auto space-y-5">
+        <StickyPageHeader
+          title={isAr ? 'المحال ديالي' : isFr ? 'Ma Boutique' : 'My Shop'}
+          subtitle={
+            isAr
+              ? `21 قسم · مبيعات اليوم: ${liveMetrics.todaySales.toFixed(2)} ${currencySymbol} · ${liveMetrics.productsCount} منتج`
+              : `21 Modules · Today: ${liveMetrics.todaySales.toFixed(2)} ${currencySymbol} · ${liveMetrics.productsCount} items`
+          }
+          subtitleTone="green"
+          isAr={isAr}
+        />
         {/* Top Hero Hub: Center Emblem + Title + Quick Search */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6">
           <div className="flex flex-col md:flex-row items-center justify-between gap-6">
@@ -601,18 +628,20 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
 
         {/* Empty filter state */}
         {filteredSections.length === 0 ? (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-3">
-            <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
-              {isAr ? `لا يوجد قسم مطابق لـ "${searchQuery}"` : `No sections matching "${searchQuery}"`}
-            </p>
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold whitespace-nowrap"
-            >
-              {isAr ? 'عرض جميع الأقسام (21)' : 'Show All 21 Sections'}
-            </button>
-          </div>
+          <EmptyStateCard
+            icon={Search}
+            title={
+              isAr ? `لا يوجد قسم مطابق لـ "${searchQuery}"` : `No sections matching "${searchQuery}"`
+            }
+            description={
+              isAr
+                ? 'جرب كلمة بحث أخرى أو اعرض كل الأقسام للوصول السريع.'
+                : 'Try a different keyword or show all sections.'
+            }
+            actionLabel={isAr ? 'عرض جميع الأقسام (21)' : 'Show All 21 Sections'}
+            onAction={() => setSearchQuery('')}
+            tone="amber"
+          />
         ) : (
           <div className="space-y-6">
             {/* Two Main Side-by-Side Pillars: السلعة (Green) & البيع والفلوس (Orange) */}

@@ -16,6 +16,13 @@ import { exportFecCsvFile } from '../../utils/fecExport';
 import { playSound } from '../../utils/audio';
 import { calculateSalesReport } from '../../utils/posLedgerMath';
 import {
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import {
   ResponsiveContainer,
   ComposedChart,
   Bar,
@@ -91,7 +98,21 @@ export const CpuTaxView: React.FC = () => {
   } = usePos();
 
   const isAr = language === 'ar';
-  const [subTab, setSubTab] = useState<CpuSubTab>('overview');
+  const [cpuPage, setCpuPageState] = useState<'hub' | CpuSubTab>(() =>
+    getSavedViewState<'hub' | CpuSubTab>('cpu_tax_active_page', 'hub')
+  );
+  const [subTab, setSubTab] = useState<CpuSubTab>(() =>
+    getSavedViewState<CpuSubTab>('cpu_tax_subtab', 'overview')
+  );
+  const setCpuPage = (next: 'hub' | CpuSubTab) => {
+    setCpuPageState(next);
+    setSavedViewState('cpu_tax_active_page', next);
+    if (next !== 'hub') {
+      setSubTab(next);
+      setSavedViewState('cpu_tax_subtab', next);
+    }
+  };
+  const cpuScroll = useScrollRestore(`cpu_tax_scroll_${cpuPage}`, cpuPage);
   const [showAccountingModal, setShowAccountingModal] = useState(false);
   const [toast, setToast] = useState<{ ok: boolean; warn?: boolean; text: string } | null>(null);
 
@@ -938,8 +959,99 @@ export const CpuTaxView: React.FC = () => {
     showToast(isAr ? 'تمت استعادة الجدول والمعاملات الافتراضية (اضغط حفظ للتأكيد)' : 'Restored defaults');
   };
 
+  const cpuPageTitles: Record<'hub' | CpuSubTab, string> = {
+    hub: isAr ? 'ضرائبي CPU و CNSS' : 'CPU Tax & CNSS',
+    overview: isAr ? 'التصريح والجدول والرسوم البيانية' : 'Trimesters & Charts',
+    simulator: isAr ? 'محاكاة رقم المعاملات المتوقع' : 'Turnover Simulator',
+    retirement: isAr ? 'جدول وبرامج التقاعد' : 'Retirement Schedule',
+    settings: isAr ? 'إعدادات CPU وجدول CNSS' : 'CPU & CNSS Settings'
+  };
+  const unpaidCpuCount = cpuRecords.filter((r) => r.status === 'unpaid').length;
+
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-5">
+    <div
+      ref={cpuScroll.ref}
+      onScroll={cpuScroll.onScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 px-3 sm:px-5 pb-8 space-y-4"
+    >
+      <StickyPageHeader
+        title={cpuPageTitles[cpuPage]}
+        subtitle={
+          cpuPage === 'hub'
+            ? isAr
+              ? `${unpaidCpuCount} أرباع غير مؤداة · التقاعد ${formRetirementEnabled ? 'مفعل' : 'موقف'}`
+              : `${unpaidCpuCount} unpaid quarters · Retirement ${formRetirementEnabled ? 'ON' : 'OFF'}`
+            : undefined
+        }
+        subtitleTone={cpuPage === 'hub' ? (unpaidCpuCount > 0 ? 'amber' : 'green') : 'slate'}
+        isAr={isAr}
+        onBack={cpuPage !== 'hub' ? () => setCpuPage('hub') : undefined}
+        backLabel={isAr ? 'الضرائب' : 'CPU Tax'}
+      />
+
+      {cpuPage === 'hub' ? (
+        <div className="max-w-4xl w-full mx-auto space-y-6 pt-1">
+          <HubGroup title={isAr ? 'التصريح والمتابعة' : 'Declarations & Analysis'} count={2}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'التصريح والجدول والرسوم البيانية' : 'Trimesters & Charts'}
+              status={
+                unpaidCpuCount > 0
+                  ? isAr
+                    ? `${unpaidCpuCount} أرباع غير مؤداة`
+                    : `${unpaidCpuCount} unpaid quarters`
+                  : isAr
+                  ? 'جميع التصريحات مؤداة'
+                  : 'All quarters paid'
+              }
+              icon={TrendingUp}
+              tone="green"
+              statusTone={unpaidCpuCount > 0 ? 'amber' : 'green'}
+              onClick={() => setCpuPage('overview')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'محاكاة رقم المعاملات المتوقع' : 'Turnover Simulator'}
+              status={
+                isAr
+                  ? `خطر تجاوز السقف: ${projectionAndThresholdAnalysis.projectedThresholdRiskPct.toFixed(1)}%`
+                  : `Threshold risk: ${projectionAndThresholdAnalysis.projectedThresholdRiskPct.toFixed(1)}%`
+              }
+              icon={Sparkles}
+              tone="blue"
+              statusTone={projectionAndThresholdAnalysis.projectedThresholdRiskPct >= 80 ? 'red' : 'slate'}
+              onClick={() => setCpuPage('simulator')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'التقاعد والإعدادات' : 'Retirement & Settings'} count={2}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'جدول وبرامج التقاعد (1320 / 3240 يوم)' : 'Retirement Schedule'}
+              status={
+                isAr
+                  ? `معامل التقاعد: ${cpuSettings.retirementCoeff} · ${formRetirementEnabled ? 'مفعل' : 'موقف'}`
+                  : `Coeff: ${cpuSettings.retirementCoeff} · ${formRetirementEnabled ? 'ON' : 'OFF'}`
+              }
+              icon={Award}
+              tone="amber"
+              statusTone={formRetirementEnabled ? 'green' : 'slate'}
+              onClick={() => setCpuPage('retirement')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'إعدادات CPU وجدول CNSS' : 'CPU & CNSS Settings'}
+              status={isAr ? 'تخصيص الشرائح ونسبة الضريبة' : 'Configure brackets & tax rate'}
+              icon={SlidersHorizontal}
+              tone="slate"
+              statusTone="slate"
+              onClick={() => setCpuPage('settings')}
+            />
+          </HubGroup>
+        </div>
+      ) : (
+        <div className="space-y-5">
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -1298,51 +1410,7 @@ export const CpuTaxView: React.FC = () => {
         </div>
       </div>
 
-      {/* Sub-Tabs Navigation */}
-      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-fit">
-        {(
-          [
-            {
-              id: 'overview',
-              label: isAr ? 'التصريح والجدول والرسوم البيانية' : 'Trimesters & Charts',
-              icon: TrendingUp
-            },
-            {
-              id: 'simulator',
-              label: isAr ? 'محاكاة رقم المعاملات المتوقع' : 'Turnover Simulator',
-              icon: Sparkles
-            },
-            {
-              id: 'retirement',
-              label: isAr ? 'جدول وبرامج التقاعد (1320 / 3240 يوم)' : 'Retirement Schedule (1320 / 3240d)',
-              icon: Award
-            },
-            {
-              id: 'settings',
-              label: isAr ? 'إعدادات CPU وجدول CNSS' : 'CPU & CNSS Settings',
-              icon: SlidersHorizontal
-            }
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = subTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setSubTab(tab.id)}
-              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors ${
-                active
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {/* Sub-Tabs Navigation moved to Hub cards above */}
 
       {/* SUB-TAB 1: OVERVIEW (TURNOVER INPUT + RECHARTS + TRIMESTERS TABLE) */}
       {subTab === 'overview' && (
@@ -4922,6 +4990,8 @@ export const CpuTaxView: React.FC = () => {
             </div>
           </div>
         </form>
+      )}
+        </div>
       )}
 
       <AccountingTvaExportModal

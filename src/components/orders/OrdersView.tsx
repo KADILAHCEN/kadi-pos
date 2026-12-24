@@ -60,6 +60,12 @@ import {
   User,
   X
 } from 'lucide-react';
+import {
+  EmptyStateCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
 type ArchiveLevel = 'years' | 'months' | 'days' | 'day';
 type DayStatusFilter = 'all' | 'paid' | 'credit' | 'partial';
@@ -93,17 +99,73 @@ export const OrdersView: React.FC = () => {
   const initialYear = Number(todayYmd.slice(0, 4)) || new Date().getFullYear();
   const initialMonth = Number(todayYmd.slice(5, 7)) || new Date().getMonth() + 1;
 
-  const [viewLevel, setViewLevel] = useState<ArchiveLevel>('years');
-  const [selectedYear, setSelectedYear] = useState<number>(initialYear);
-  const [selectedMonth, setSelectedMonth] = useState<number>(initialMonth);
-  const [selectedDayYmd, setSelectedDayYmd] = useState<string>(todayYmd);
-  const [dayStatusFilter, setDayStatusFilter] = useState<DayStatusFilter>('all');
+  const [viewLevel, setViewLevelState] = useState<ArchiveLevel>(() =>
+    getSavedViewState<ArchiveLevel>('orders.viewLevel', 'years')
+  );
+  const [selectedYear, setSelectedYearState] = useState<number>(() =>
+    getSavedViewState<number>('orders.selectedYear', initialYear)
+  );
+  const [selectedMonth, setSelectedMonthState] = useState<number>(() =>
+    getSavedViewState<number>('orders.selectedMonth', initialMonth)
+  );
+  const [selectedDayYmd, setSelectedDayYmdState] = useState<string>(() =>
+    getSavedViewState<string>('orders.selectedDayYmd', todayYmd)
+  );
+  const [dayStatusFilter, setDayStatusFilterState] = useState<DayStatusFilter>(() =>
+    getSavedViewState<DayStatusFilter>('orders.dayStatusFilter', 'all')
+  );
 
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQueryState] = useState(() =>
+    getSavedViewState<string>('orders.searchQuery', '')
+  );
   const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
 
   const [selectedReceipt, setSelectedReceipt] = useState<Order | null>(null);
-  const [receiptViewMode, setReceiptViewMode] = useState<'thermal' | 'detailed'>('detailed');
+  const [receiptViewMode, setReceiptViewModeState] = useState<'thermal' | 'detailed'>(() =>
+    getSavedViewState<'thermal' | 'detailed'>('orders.receiptViewMode', 'detailed')
+  );
+
+  const setViewLevel = (val: ArchiveLevel) => {
+    setViewLevelState(val);
+    setSavedViewState('orders.viewLevel', val);
+  };
+  const setSelectedYear = (val: number) => {
+    setSelectedYearState(val);
+    setSavedViewState('orders.selectedYear', val);
+  };
+  const setSelectedMonth = (val: number) => {
+    setSelectedMonthState(val);
+    setSavedViewState('orders.selectedMonth', val);
+  };
+  const setSelectedDayYmd = (val: string) => {
+    setSelectedDayYmdState(val);
+    setSavedViewState('orders.selectedDayYmd', val);
+  };
+  const setDayStatusFilter = (val: DayStatusFilter) => {
+    setDayStatusFilterState(val);
+    setSavedViewState('orders.dayStatusFilter', val);
+  };
+  const setSearchQuery = (val: string) => {
+    setSearchQueryState(val);
+    setSavedViewState('orders.searchQuery', val);
+  };
+  const setReceiptViewMode = (val: 'thermal' | 'detailed') => {
+    setReceiptViewModeState(val);
+    setSavedViewState('orders.receiptViewMode', val);
+  };
+
+  const scrollKey =
+    viewLevel === 'day'
+      ? `orders_day_${selectedDayYmd}`
+      : viewLevel === 'days'
+      ? `orders_days_${selectedYear}_${selectedMonth}`
+      : viewLevel === 'months'
+      ? `orders_months_${selectedYear}`
+      : 'orders_years';
+  const { ref: ordersScrollRef, onScroll: handleOrdersScroll } = useScrollRestore(
+    scrollKey,
+    viewLevel
+  );
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [refundConfirmOrder, setRefundConfirmOrder] = useState<Order | null>(null);
   const [exchangeOrder, setExchangeOrder] = useState<Order | null>(null);
@@ -324,28 +386,73 @@ export const OrdersView: React.FC = () => {
   const selectedMonthInfo =
     ARABIC_MONTHS.find((m) => m.month === selectedMonth) || ARABIC_MONTHS[0];
 
+  const handleArchiveBack = () => {
+    if (viewLevel === 'day') {
+      setViewLevel('days');
+    } else if (viewLevel === 'days') {
+      setViewLevel('months');
+    } else if (viewLevel === 'months') {
+      setViewLevel('years');
+    }
+  };
+
+  const headerTitle =
+    viewLevel === 'years'
+      ? 'الفواتير والأرشيف'
+      : viewLevel === 'months'
+      ? `أرشيف سنة ${selectedYear}`
+      : viewLevel === 'days'
+      ? `${selectedMonthInfo.nameAr} ${selectedYear}`
+      : `فواتير ${formatYMDWithArabicDay(selectedDayYmd)}`;
+
+  const headerSubtitle =
+    viewLevel === 'day'
+      ? `${dayTotals.activeCount} فاتورة · ${dayTotals.sales.toFixed(2)} ${currencySymbol}${
+          dayTotals.creditTotal > 0 ? ` · كريدي ${dayTotals.creditTotal.toFixed(2)}` : ''
+        }`
+      : `${orders.length} فاتورة محفوظة${trashedCount > 0 ? ` · ${trashedCount} في سلة المهملات` : ''}`;
+
   return (
     <div
+      ref={ordersScrollRef}
+      onScroll={handleOrdersScroll}
       dir="rtl"
-      className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-950 text-slate-100 p-3 sm:p-6 space-y-4"
+      className="dark flex-1 flex flex-col h-full overflow-y-auto bg-slate-950 text-slate-100 p-3 sm:p-5 space-y-4"
     >
-      {/* Top Bar: Title, Search, Quick Actions */}
-      <div className="rounded-3xl bg-slate-900 border border-slate-800 p-4 sm:p-5 space-y-4 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
-              <Receipt className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-lg sm:text-xl font-black text-white truncate">
-                نظام الفواتير والأرشيف
-              </h2>
-              <p className="text-xs text-slate-400 tabular-nums">
-                {orders.length} فاتورة محفوظة · تصفح حسب السنة والشهر واليوم
-              </p>
-            </div>
-          </div>
+      <StickyPageHeader
+        title={headerTitle}
+        subtitle={headerSubtitle}
+        subtitleTone={
+          viewLevel === 'day' && dayTotals.creditTotal > 0
+            ? 'red'
+            : offlineSalesQueue.length > 0
+            ? 'amber'
+            : 'green'
+        }
+        isAr
+        onBack={viewLevel !== 'years' ? handleArchiveBack : undefined}
+        backLabel={
+          viewLevel === 'day'
+            ? 'أيام الشهر'
+            : viewLevel === 'days'
+            ? 'الشهور'
+            : 'السنوات'
+        }
+        rightSlot={
+          <button
+            type="button"
+            onClick={() => navigateToDay(todayYmd)}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors active:scale-[0.98]"
+          >
+            <Calendar className="w-3.5 h-3.5" />
+            <span>فواتير اليوم</span>
+          </button>
+        }
+      />
 
+      {/* Quick Actions, Existing Search Bar & Breadcrumb */}
+      <div className="rounded-2xl bg-slate-900 border border-slate-800 p-3.5 sm:p-4 space-y-3 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             {offlineSalesQueue.length > 0 && (
               <button
@@ -948,20 +1055,28 @@ export const OrdersView: React.FC = () => {
 
           {/* Day Invoices Cards (Morning -> Night) */}
           {filteredDayInvoices.length === 0 ? (
-            <div className="rounded-3xl bg-slate-900 border border-slate-800 py-14 px-4 text-center space-y-3">
-              <Receipt className="w-10 h-10 mx-auto text-slate-600" />
-              <div className="text-sm font-bold text-slate-300">
-                لا توجد فواتير في هذا اليوم
-              </div>
-              <button
-                type="button"
-                onClick={() => setCurrentTab('invoice_ocr')}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black"
-              >
-                <Plus className="w-4 h-4" />
-                <span>استيراد فاتورة ذكي</span>
-              </button>
-            </div>
+            <EmptyStateCard
+              icon={Receipt}
+              title={
+                dayStatusFilter === 'all'
+                  ? 'لا توجد فواتير في هذا اليوم'
+                  : 'لا توجد فواتير مطابقة لهذا الفلتر'
+              }
+              description={
+                dayStatusFilter === 'all'
+                  ? 'لم يتم تسجيل أي مبيعات في هذا التاريخ بعد.'
+                  : 'جرب اختيار حالة دفع أخرى لعرض فواتير اليوم.'
+              }
+              actionLabel={dayStatusFilter === 'all' ? 'استيراد فاتورة ذكي' : 'عرض جميع فواتير اليوم'}
+              onAction={() => {
+                if (dayStatusFilter === 'all') {
+                  setCurrentTab('invoice_ocr');
+                } else {
+                  setDayStatusFilter('all');
+                }
+              }}
+              tone="slate"
+            />
           ) : (
             <div className="space-y-3">
               {filteredDayInvoices.map((ord) => {

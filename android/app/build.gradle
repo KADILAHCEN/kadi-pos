@@ -9,13 +9,13 @@ if (versionPropsFile.exists()) {
 def resolvedVersionCode = (
     project.hasProperty('APP_VERSION_CODE')
         ? project.property('APP_VERSION_CODE').toString()
-        : (System.getenv('APP_VERSION_CODE') ?: versionProps.getProperty('APP_VERSION_CODE', '1143'))
+        : (System.getenv('APP_VERSION_CODE') ?: versionProps.getProperty('APP_VERSION_CODE', '1144'))
 ).toInteger()
 
 def resolvedVersionName = (
     project.hasProperty('APP_VERSION_NAME')
         ? project.property('APP_VERSION_NAME').toString()
-        : (System.getenv('APP_VERSION_NAME') ?: versionProps.getProperty('APP_VERSION_NAME', '1.0.143'))
+        : (System.getenv('APP_VERSION_NAME') ?: versionProps.getProperty('APP_VERSION_NAME', '1.0.144'))
 ).toString()
 
 def keystorePropsFile = rootProject.file('keystore.properties')

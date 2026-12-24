@@ -58,6 +58,21 @@ import {
   Tooltip,
   Legend
 } from 'recharts';
+import {
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+
+type AnalyticsPage =
+  | 'hub'
+  | 'summary'
+  | 'charts'
+  | 'products_payments'
+  | 'expenses'
+  | 'opportunities_tax';
 
 export const AnalyticsView: React.FC = () => {
   const {
@@ -82,16 +97,71 @@ export const AnalyticsView: React.FC = () => {
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
+  const [activePage, setActivePageState] = useState<AnalyticsPage>(() =>
+    getSavedViewState<AnalyticsPage>('analytics.activePage', 'hub')
+  );
   const [showReportModal, setShowReportModal] = useState(false);
   const [pdfToast, setPdfToast] = useState<string | null>(null);
   const [copiedShopEarSheet, setCopiedShopEarSheet] = useState(false);
-  const [chartGranularity, setChartGranularity] = useState<'daily' | 'weekly'>('daily');
-  const [activeChartMetric, setActiveChartMetric] = useState<'both' | 'profit' | 'orders' | 'sales'>('both');
-  const [chartType, setChartType] = useState<'bar' | 'line'>('bar');
-  const [expensePeriodFilter, setExpensePeriodFilter] = useState<'all' | 'today' | 'month'>('all');
-  const [expenseCatFilter, setExpenseCatFilter] = useState<'all' | ExpenseCategory>('all');
-  const [topProdPeriod, setTopProdPeriod] = useState<'7d' | '30d' | '90d' | 'year' | 'all'>('all');
-  const [topProdSortBy, setTopProdSortBy] = useState<'profit' | 'qty' | 'sales'>('profit');
+  const [chartGranularity, setChartGranularityState] = useState<'daily' | 'weekly'>(() =>
+    getSavedViewState<'daily' | 'weekly'>('analytics.chartGranularity', 'daily')
+  );
+  const [activeChartMetric, setActiveChartMetricState] = useState<'both' | 'profit' | 'orders' | 'sales'>(() =>
+    getSavedViewState<'both' | 'profit' | 'orders' | 'sales'>('analytics.activeChartMetric', 'both')
+  );
+  const [chartType, setChartTypeState] = useState<'bar' | 'line'>(() =>
+    getSavedViewState<'bar' | 'line'>('analytics.chartType', 'bar')
+  );
+  const [expensePeriodFilter, setExpensePeriodFilterState] = useState<'all' | 'today' | 'month'>(() =>
+    getSavedViewState<'all' | 'today' | 'month'>('analytics.expensePeriodFilter', 'all')
+  );
+  const [expenseCatFilter, setExpenseCatFilterState] = useState<'all' | ExpenseCategory>(() =>
+    getSavedViewState<'all' | ExpenseCategory>('analytics.expenseCatFilter', 'all')
+  );
+  const [topProdPeriod, setTopProdPeriodState] = useState<'7d' | '30d' | '90d' | 'year' | 'all'>(() =>
+    getSavedViewState<'7d' | '30d' | '90d' | 'year' | 'all'>('analytics.topProdPeriod', 'all')
+  );
+  const [topProdSortBy, setTopProdSortByState] = useState<'profit' | 'qty' | 'sales'>(() =>
+    getSavedViewState<'profit' | 'qty' | 'sales'>('analytics.topProdSortBy', 'profit')
+  );
+
+  const setActivePage = (page: AnalyticsPage) => {
+    setActivePageState(page);
+    setSavedViewState('analytics.activePage', page);
+  };
+  const setChartGranularity = (val: 'daily' | 'weekly') => {
+    setChartGranularityState(val);
+    setSavedViewState('analytics.chartGranularity', val);
+  };
+  const setActiveChartMetric = (val: 'both' | 'profit' | 'orders' | 'sales') => {
+    setActiveChartMetricState(val);
+    setSavedViewState('analytics.activeChartMetric', val);
+  };
+  const setChartType = (val: 'bar' | 'line') => {
+    setChartTypeState(val);
+    setSavedViewState('analytics.chartType', val);
+  };
+  const setExpensePeriodFilter = (val: 'all' | 'today' | 'month') => {
+    setExpensePeriodFilterState(val);
+    setSavedViewState('analytics.expensePeriodFilter', val);
+  };
+  const setExpenseCatFilter = (val: 'all' | ExpenseCategory) => {
+    setExpenseCatFilterState(val);
+    setSavedViewState('analytics.expenseCatFilter', val);
+  };
+  const setTopProdPeriod = (val: '7d' | '30d' | '90d' | 'year' | 'all') => {
+    setTopProdPeriodState(val);
+    setSavedViewState('analytics.topProdPeriod', val);
+  };
+  const setTopProdSortBy = (val: 'profit' | 'qty' | 'sales') => {
+    setTopProdSortByState(val);
+    setSavedViewState('analytics.topProdSortBy', val);
+  };
+
+  const { ref: analyticsScrollRef, onScroll: handleAnalyticsScroll } = useScrollRestore(
+    `analytics_${activePage}`,
+    activePage
+  );
 
   const handleDownloadDailyPdf = () => {
     const result = generateAndDownloadDailySalesPdf({
@@ -711,52 +781,148 @@ export const AnalyticsView: React.FC = () => {
     }
   };
 
+  const analyticsPageTitles: Record<AnalyticsPage, string> = {
+    hub: isAr ? 'التقارير والأرباح' : t.analytics,
+    summary: isAr ? 'ملخص الأداء والأرباح والمخزون' : 'Performance, Profit & Inventory',
+    charts: isAr ? 'الرسوم البيانية ومقارنة النمو' : 'Revenue Charts & Growth',
+    products_payments: isAr ? 'أفضل المنتجات وطرق الدفع' : 'Top Products & Payments',
+    expenses: isAr ? 'جدول المصاريف وصافي الربح' : 'Expenses Table & Net Profit',
+    opportunities_tax: isAr ? 'الفرص الضائعة، الضريبة والزكاة' : 'Opportunities, Tax & Zakat'
+  };
+
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-6 space-y-4 sm:space-y-6">
-      {/* Title & Daily Report Button */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-            <TrendingUp className="w-5 h-5 text-emerald-600" />
-            <span>{t.analytics}</span>
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {isAr
-              ? 'تقارير المبيعات، اتجاه الإيرادات لـ 30 يوماً، وتحليل طرق الدفع وملخص الطباعة'
-              : 'Sales performance, 30-day revenue trend, and printable daily report'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleDownloadDailyPdf}
-            className="px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold transition-all shadow-xs flex items-center gap-2 active:scale-95 border border-slate-700/60"
-            title={isAr ? 'تحميل تقرير الأداء اليومي بصيغة PDF' : 'Download Daily Sales PDF Report'}
-          >
-            <Download className="w-4 h-4 text-emerald-400" />
-            <span>{isAr ? 'تحميل تقرير PDF اليومي' : 'Download Daily PDF'}</span>
-          </button>
-
+    <div
+      ref={analyticsScrollRef}
+      onScroll={handleAnalyticsScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-5 space-y-4 sm:space-y-5"
+    >
+      <StickyPageHeader
+        title={analyticsPageTitles[activePage]}
+        subtitle={
+          isAr
+            ? `اليوم: ${hourlySparklineSummary.todayTotal.toFixed(0)} ${currencySymbol} (${hourlySparklineSummary.todayOrdersCount} طلب) · صافي الجيب: ${netPocketProfitAfterCpu >= 0 ? '+' : ''}${netPocketProfitAfterCpu.toFixed(0)} ${currencySymbol}`
+            : `Today: ${hourlySparklineSummary.todayTotal.toFixed(0)} ${currencySymbol} · Pocket Net: ${netPocketProfitAfterCpu.toFixed(0)} ${currencySymbol}`
+        }
+        subtitleTone={netPocketProfitAfterCpu >= 0 ? 'green' : 'red'}
+        isAr={isAr}
+        onBack={activePage !== 'hub' ? () => setActivePage('hub') : undefined}
+        backLabel={isAr ? 'التقارير' : 'Reports'}
+        rightSlot={
           <button
             type="button"
             onClick={() => setShowReportModal(true)}
-            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs flex items-center gap-2 active:scale-95"
-            title={isAr ? 'طباعة تقرير المبيعات اليومي' : 'Print Daily Sales Report'}
+            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors flex items-center gap-1.5 active:scale-95"
           >
             <Printer className="w-4 h-4" />
-            <span>{isAr ? 'طباعة تقرير المبيعات اليومي' : 'Print Daily Sales Report'}</span>
+            <span className="hidden sm:inline">{isAr ? 'تقرير اليوم' : 'Daily Report'}</span>
           </button>
-        </div>
-      </div>
+        }
+      />
 
       {pdfToast && (
-        <div className="px-4 py-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center gap-2">
+        <div className="px-4 py-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center gap-2 shrink-0">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>{pdfToast}</span>
         </div>
       )}
 
+      {activePage === 'hub' && (
+        <div className="space-y-5 max-w-4xl w-full mx-auto">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadDailyPdf}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors flex items-center gap-2"
+            >
+              <Download className="w-4 h-4 text-emerald-600" />
+              <span>{isAr ? 'تحميل تقرير PDF اليومي' : 'Download Daily PDF'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowReportModal(true)}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors flex items-center gap-2"
+            >
+              <Printer className="w-4 h-4" />
+              <span>{isAr ? 'طباعة تقرير المبيعات اليومي' : 'Print Daily Report'}</span>
+            </button>
+          </div>
+
+          <HubGroup title={isAr ? 'النتائج المالية والرسوم البيانية' : 'Financials & Charts'} count={2}>
+            <HubSectionCard
+              title={isAr ? 'ملخص الأرباح والأهداف والمخزون' : 'KPIs, Net Profit & Inventory'}
+              status={
+                isAr
+                  ? `المبيعات: ${totalGrossSales.toFixed(0)} ${currencySymbol} · الهامش ${overallMarginPercent}% · صافي الجيب ${netPocketProfitAfterCpu.toFixed(0)} ${currencySymbol}`
+                  : `Sales ${totalGrossSales.toFixed(0)} ${currencySymbol} · Margin ${overallMarginPercent}%`
+              }
+              icon={TrendingUp}
+              tone="green"
+              statusTone={netPocketProfitAfterCpu >= 0 ? 'green' : 'red'}
+              isAr={isAr}
+              onClick={() => setActivePage('summary')}
+            />
+            <HubSectionCard
+              title={isAr ? 'الرسوم البيانية ومقارنة النمو' : 'Sales Charts & YoY/MoM Growth'}
+              status={
+                isAr
+                  ? `نمو الشهر (MoM): ${periodComparison.momPct >= 0 ? '+' : ''}${periodComparison.momPct}% · آخر 30 يوم: ${activeTrendTotals.ordersCount} طلب`
+                  : `MoM ${periodComparison.momPct}% · ${activeTrendTotals.ordersCount} orders`
+              }
+              icon={BarChart3}
+              tone="blue"
+              statusTone={periodComparison.momPct >= 0 ? 'green' : 'amber'}
+              isAr={isAr}
+              onClick={() => setActivePage('charts')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'التفاصيل والالتزامات والفرص' : 'Products, Expenses & Obligations'} count={3}>
+            <HubSectionCard
+              title={isAr ? 'المنتجات الأكثر ربحاً وطرق الدفع' : 'Top Products & Payment Methods'}
+              status={
+                isAr
+                  ? `أفضل منتج: ${topProfitableProducts[0]?.name || '—'} · كاش: ${(paymentTotals.cash || 0).toFixed(0)} ${currencySymbol}`
+                  : `Top: ${topProfitableProducts[0]?.name || '—'}`
+              }
+              icon={Award}
+              tone="green"
+              statusTone="slate"
+              isAr={isAr}
+              onClick={() => setActivePage('products_payments')}
+            />
+            <HubSectionCard
+              title={isAr ? 'جدول المصاريف وصافي الربح' : 'Expenses Table & Net Profit'}
+              status={
+                isAr
+                  ? `هذا الشهر: ${expenseMetrics.operatingMonthTotal.toFixed(0)} ${currencySymbol} · ${expenses.length} مصروف مسجل`
+                  : `Month: ${expenseMetrics.operatingMonthTotal.toFixed(0)} ${currencySymbol} (${expenses.length})`
+              }
+              icon={Wallet}
+              tone="amber"
+              statusTone={expenseMetrics.operatingMonthTotal > 0 ? 'amber' : 'green'}
+              isAr={isAr}
+              onClick={() => setActivePage('expenses')}
+            />
+            <HubSectionCard
+              title={isAr ? 'الفرص الضائعة، الضريبة CPU والزكاة' : 'Opportunities, CPU Tax & Zakat'}
+              status={
+                isAr
+                  ? `ودن الحانوت: ${missedOpportunitiesInsights.weeklyShopEarItems.length} نواقص · ${zakatSummary.isZakatDueNow ? 'الزكاة واجبة الآن' : 'حساب الزكاة و CPU جاهز'}`
+                  : `Shop Ear: ${missedOpportunitiesInsights.weeklyShopEarItems.length} items · Zakat & CPU`
+              }
+              icon={Scale}
+              tone="blue"
+              statusTone={zakatSummary.isZakatDueNow || missedOpportunitiesInsights.weeklyShopEarItems.length > 0 ? 'amber' : 'green'}
+              isAr={isAr}
+              onClick={() => setActivePage('opportunities_tax')}
+            />
+          </HubGroup>
+        </div>
+      )}
+
+      {activePage === 'summary' && (
+        <div className="space-y-4 sm:space-y-6">
       {/* Mini Hourly Sales Sparkline: Today vs Yesterday */}
       <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -1149,6 +1315,11 @@ export const AnalyticsView: React.FC = () => {
           </div>
         </div>
       </div>
+        </div>
+      )}
+
+      {activePage === 'opportunities_tax' && (
+        <div className="space-y-4 sm:space-y-6">
       {/* =================================================================== */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {/* 1. Missed Opportunities Alerts (تنبيهات الفرص الضائعة) */}
@@ -1432,7 +1603,11 @@ export const AnalyticsView: React.FC = () => {
           </div>
         </div>
       )}
+        </div>
+      )}
 
+      {activePage === 'charts' && (
+        <div className="space-y-4 sm:space-y-6">
       {/* Weekly Trend Analysis (Multi-Week WoW, 7-Day vs Prior, Weekday Pattern, Movers) */}
       <WeeklyTrendAnalysisSection />
 
@@ -1890,7 +2065,11 @@ export const AnalyticsView: React.FC = () => {
           </ResponsiveContainer>
         </div>
       </div>
+        </div>
+      )}
 
+      {activePage === 'products_payments' && (
+        <div className="space-y-4 sm:space-y-6">
       {/* Charts & Breakdowns Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Top Selling & Most Profitable Products (with Selectable Period Filter) */}
@@ -2061,7 +2240,11 @@ export const AnalyticsView: React.FC = () => {
           </div>
         </div>
       </div>
+        </div>
+      )}
 
+      {activePage === 'expenses' && (
+        <div className="space-y-4 sm:space-y-6">
       {/* جدول المصاريف في تقرير الأرباح (Expenses Table in Profit Report) */}
       <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -2212,7 +2395,11 @@ export const AnalyticsView: React.FC = () => {
           </table>
         </div>
       </div>
+        </div>
+      )}
 
+      {activePage === 'opportunities_tax' && (
+        <div className="space-y-4 sm:space-y-6">
       {/* رسم بياني للضريبة والاشتراكات (CPU · AMO · CNSS) */}
       {(() => {
         const qOrder: Record<string, number> = { Q1: 1, Q2: 2, Q3: 3, Q4: 4 };
@@ -2331,6 +2518,8 @@ export const AnalyticsView: React.FC = () => {
 
       {/* Trade Zakat & 85g Gold Nisab Calculator */}
       <ZakatCalculatorSection />
+        </div>
+      )}
 
       {/* Printable Daily Sales Summary Report Modal */}
       <DailySalesReportModal

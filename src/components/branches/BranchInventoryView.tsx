@@ -15,7 +15,8 @@ import {
   Trash2,
   Wifi,
   WifiOff,
-  X
+  X,
+  Package
 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { usePos } from '../../context/PosContext';
@@ -25,6 +26,14 @@ import {
   signInWithGoogleForFirestore
 } from '../../firebase';
 import { playSound } from '../../utils/audio';
+import {
+  EmptyStateCard,
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 import {
   addBranchProduct,
   adjustBranchProductStock,
@@ -48,6 +57,8 @@ import {
   setConfiguredRtdbUrl,
   subscribeBranchData
 } from '../../utils/branchRtdbSync';
+
+type BranchPageSection = 'hub' | 'stock' | 'devices_reset' | 'sales_log';
 
 export const BranchInventoryView: React.FC = () => {
   const { activeBranchId, setActiveBranchId, settings, verifyMahalPin } = usePos();
@@ -102,6 +113,17 @@ export const BranchInventoryView: React.FC = () => {
   const [resetPinInput, setResetPinInput] = useState('');
   const [resetPinError, setResetPinError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  const [activeSection, setActiveSectionState] = useState<BranchPageSection>(() =>
+    getSavedViewState<BranchPageSection>('branchInventory.activeSection', 'hub')
+  );
+  const setActiveSection = (section: BranchPageSection) => {
+    setActiveSectionState(section);
+    setSavedViewState('branchInventory.activeSection', section);
+  };
+  const { ref: branchScrollRef, onScroll: handleBranchScroll } = useScrollRestore(
+    `branch_inventory_${activeSection}`
+  );
 
   const showToast = (text: string, isError = false) => {
     setToastMsg({ text, isError });
@@ -274,8 +296,17 @@ export const BranchInventoryView: React.FC = () => {
     [orderedProducts]
   );
 
+  const sectionTitles: Record<BranchPageSection, string> = {
+    hub: `مخزون ${branchConfig.labelAr}`,
+    stock: `سلع وجرد ${branchConfig.labelAr}`,
+    devices_reset: `أجهزة ${branchConfig.shortAr} وإعدادات الإرجاع`,
+    sales_log: `سجل مبيعات ${branchConfig.shortAr}`
+  };
+
   return (
     <div
+      ref={branchScrollRef}
+      onScroll={handleBranchScroll}
       dir="rtl"
       className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-100 dark:bg-slate-950 p-3 sm:p-5 space-y-4 pb-24 lg:pb-6"
     >
@@ -292,53 +323,46 @@ export const BranchInventoryView: React.FC = () => {
         </div>
       )}
 
-      {/* Top Branch + Device Control Header */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Active Branch & RTDB Path */}
-          <div className="flex items-start sm:items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-md">
-              <Building2 className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
-                مخزون {branchConfig.labelAr}
-              </h1>
-              <p className="text-xs sm:text-sm font-bold text-slate-500 dark:text-slate-400 mt-0.5">
-                مخزون ومبيعات مستقلة 100% · البيع هنا ما كينقصش من الفروع الآخرين
-              </p>
-            </div>
-          </div>
+      <StickyPageHeader
+        title={sectionTitles[activeSection]}
+        subtitle={`${totalUnitsLeft} حبة متوفرة · ${branchSalesOnly.length} عملية بيع · ${
+          syncState.rtdbConnected ? 'مزامنة فورية متصلة' : 'تخزين محلي'
+        }`}
+        subtitleTone={syncState.rtdbConnected ? 'green' : 'amber'}
+        isAr={true}
+        onBack={activeSection !== 'hub' ? () => setActiveSection('hub') : undefined}
+        backLabel={branchConfig.shortAr}
+        rightSlot={
+          <button
+            type="button"
+            onClick={() => setShowRtdbModal(true)}
+            className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              syncState.rtdbConnected
+                ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300'
+                : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+            }`}
+          >
+            {syncState.rtdbConnected ? (
+              <Wifi className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <Database className="w-4 h-4 text-amber-600 shrink-0" />
+            )}
+            <span className="hidden sm:inline">
+              {syncState.rtdbConnected
+                ? 'مزامنة فورية'
+                : isProbingRtdb
+                ? 'جاري الاتصال...'
+                : 'إعداد المزامنة'}
+            </span>
+          </button>
+        }
+      />
 
-          {/* Right controls: Sync badge */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowRtdbModal(true)}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-black flex items-center gap-2 transition-colors ${
-                syncState.rtdbConnected
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300'
-                  : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
-              }`}
-            >
-              {syncState.rtdbConnected ? (
-                <Wifi className="w-4 h-4 text-emerald-600 shrink-0" />
-              ) : (
-                <Database className="w-4 h-4 text-amber-600 shrink-0" />
-              )}
-              <span>
-                {syncState.rtdbConnected
-                  ? 'متصل بالمزامنة الفورية'
-                  : isProbingRtdb
-                  ? 'جاري الاتصال...'
-                  : 'إعداد المزامنة السحابية'}
-              </span>
-            </button>
-          </div>
-        </div>
+      {/* Top Branch + Device Switcher Bar */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs">
 
         {/* Big Branch Switcher Pills + Device Name Bar */}
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
           {/* 3 Branches Selector */}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-black text-slate-500 dark:text-slate-400">الفروع (3):</span>
@@ -473,6 +497,46 @@ export const BranchInventoryView: React.FC = () => {
         </div>
       )}
 
+      {activeSection === 'hub' && (
+        <div className="space-y-5 max-w-4xl w-full mx-auto">
+          <HubGroup title={`عمليات وسلع ${branchConfig.labelAr}`} count={2}>
+            <HubSectionCard
+              title="السلع وجرد المخزون (+1 / -1)"
+              status={`${orderedProducts.length} سلعة · إجمالي ${totalUnitsLeft} حبة متوفرة`}
+              icon={Package}
+              tone={totalUnitsLeft > 0 ? 'green' : 'amber'}
+              statusTone={totalUnitsLeft > 0 ? 'green' : 'amber'}
+              isAr={true}
+              onClick={() => setActiveSection('stock')}
+            />
+            <HubSectionCard
+              title={`سجل مبيعات ${branchConfig.shortAr}`}
+              status={`${branchSalesOnly.length} عملية بيع · ${snapshot.sales.length} حركة مسجلة`}
+              icon={History}
+              tone="green"
+              statusTone="slate"
+              isAr={true}
+              onClick={() => setActiveSection('sales_log')}
+            />
+          </HubGroup>
+
+          <HubGroup title="الأجهزة والإدارة الحساسة" count={1}>
+            <HubSectionCard
+              title={`أجهزة ${branchConfig.shortAr} وإرجاع الأصل (PIN)`}
+              status={`الجهاز الحالي: ${deviceInfo.deviceName} · منطقة إرجاع المخزون مقفلة بـ PIN`}
+              icon={Smartphone}
+              tone="amber"
+              statusTone="slate"
+              isAr={true}
+              onClick={() => setActiveSection('devices_reset')}
+            />
+          </HubGroup>
+        </div>
+      )}
+
+      {/* Main Stock Sub-page */}
+      {activeSection === 'stock' && (
+      <>
       {/* KPI & Quick Toolbar */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 border border-slate-200 dark:border-slate-800">
@@ -663,9 +727,12 @@ export const BranchInventoryView: React.FC = () => {
         })}
       </div>
       )}
+      </>
+      )}
 
-      {/* Active Branch Devices (2 devices) + Branch-Only Sales History Log */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      {/* Devices & PIN-Locked Reset Sub-page */}
+      {activeSection === 'devices_reset' && (
+      <div className="space-y-4">
         {/* 2 Devices Card */}
         <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between">
@@ -725,25 +792,34 @@ export const BranchInventoryView: React.FC = () => {
             })}
           </div>
 
-          {/* PIN-Locked Branch Reset control */}
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => {
-                setResetPinInput('');
-                setResetPinError(null);
-                setResetModalStep('pin');
-              }}
-              className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 hover:border-amber-300 text-slate-700 dark:text-slate-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span>إرجاع مخزون {branchConfig.shortAr} للأصل (94/50/80/30)</span>
-            </button>
+          {/* Isolated PIN-Locked Danger Zone Card */}
+          <div className="mt-4 pt-4 border-t border-rose-200 dark:border-rose-900/60">
+            <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-2.5">
+              <div className="text-xs font-black text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>منطقة خطيرة — مقفلة برمز PIN</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetPinInput('');
+                  setResetPinError(null);
+                  setResetModalStep('pin');
+                }}
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>إرجاع مخزون {branchConfig.shortAr} للأصل (94/50/80/30)</span>
+              </button>
+            </div>
           </div>
         </div>
+      </div>
+      )}
 
-        {/* Branch-Only Sales & Restock History Log */}
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col">
+      {/* Branch-Only Sales & Restock History Log Sub-page */}
+      {activeSection === 'sales_log' && (
+        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col">
           <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-800/40">
             <div className="flex items-center gap-2">
               <History className="w-5 h-5 text-emerald-600" />
@@ -764,11 +840,13 @@ export const BranchInventoryView: React.FC = () => {
           </div>
 
           {snapshot.sales.length === 0 ? (
-            <div className="p-10 text-center text-slate-400 flex flex-col items-center justify-center gap-2 flex-1">
-              <CheckCircle2 className="w-9 h-9 text-emerald-500 opacity-75" />
-              <span className="text-sm font-bold">
-                باقي ما كاين حتى عملية في {branchConfig.labelAr} — جرب تضغط على "بيع -1" أو "زيد +1"
-              </span>
+            <div className="p-4">
+              <EmptyStateCard
+                icon={CheckCircle2}
+                title={`لا توجد عمليات في ${branchConfig.shortAr}`}
+                description={`باقي ما كاين حتى عملية في ${branchConfig.labelAr} — جرب تضغط على "بيع -1" أو "زيد +1"`}
+                tone="green"
+              />
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
@@ -814,7 +892,7 @@ export const BranchInventoryView: React.FC = () => {
             </div>
           )}
         </div>
-      </div>
+      )}
 
       {/* Firebase Realtime Database URL Configuration Modal */}
       {showRtdbModal && (

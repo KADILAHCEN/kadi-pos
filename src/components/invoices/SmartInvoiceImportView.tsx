@@ -5,8 +5,6 @@ import {
   Camera,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   ClipboardPaste,
   CloudUpload,
   Code2,
@@ -74,8 +72,11 @@ import {
 } from '../../utils/scanInvoiceService';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { playSound } from '../../utils/audio';
+import { EmptyStateCard, StickyPageHeader, useScrollRestore } from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
 type InputSourceTab = 'file' | 'text';
+type SmartInvoicePage = 'import' | 'history';
 
 interface EditableSmartLine {
   id: string;
@@ -133,7 +134,13 @@ export const SmartInvoiceImportView: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const analyzeSectionRef = useRef<HTMLDivElement>(null);
 
-  const [sourceTab, setSourceTab] = useState<InputSourceTab>('file');
+  const [sourceTab, setSourceTabState] = useState<InputSourceTab>(() =>
+    getSavedViewState<InputSourceTab>('smartInvoice.sourceTab', 'file')
+  );
+  const setSourceTab = (tab: InputSourceTab) => {
+    setSourceTabState(tab);
+    setSavedViewState('smartInvoice.sourceTab', tab);
+  };
   const [rawText, setRawText] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [filePreviewUrl, setFilePreviewUrl] = useState<string>('');
@@ -170,7 +177,16 @@ export const SmartInvoiceImportView: React.FC = () => {
   const [saveError, setSaveError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [saveSummary, setSaveSummary] = useState<SaveSummaryState | null>(null);
-  const [showHistory, setShowHistory] = useState(false);
+  const [activePage, setActivePageState] = useState<SmartInvoicePage>(() =>
+    getSavedViewState<SmartInvoicePage>('smartInvoice.activePage', 'import')
+  );
+  const setActivePage = (page: SmartInvoicePage) => {
+    setActivePageState(page);
+    setSavedViewState('smartInvoice.activePage', page);
+  };
+  const { ref: smartInvoiceScrollRef, onScroll: handleSmartInvoiceScroll } = useScrollRestore(
+    `smart_invoice_${activePage}`
+  );
   const [jsonAlertText, setJsonAlertText] = useState('');
   const [jsonAlertOpen, setJsonAlertOpen] = useState(false);
   const [jsonCopied, setJsonCopied] = useState(false);
@@ -1036,61 +1052,70 @@ export const SmartInvoiceImportView: React.FC = () => {
       className="flex-1 flex flex-col w-full h-full min-h-0 min-w-0 overflow-hidden bg-slate-50 dark:bg-slate-950"
     >
       {/* Scrollable Body (keeps fixed action bar pinned above MobileBottomNav with zero scroll clipping) */}
-      <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden">
-        <div className="w-full max-w-full lg:max-w-5xl lg:mx-auto px-0 lg:px-5 pt-0 lg:pt-4 pb-6 space-y-2 lg:space-y-4">
-          {/* Header */}
-          <div className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-none lg:rounded-2xl border-x-0 border-b lg:border border-slate-200 dark:border-slate-800 px-3 py-2.5 lg:p-4 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <div className="w-9 h-9 lg:w-11 lg:h-11 rounded-xl bg-emerald-600/10 border border-emerald-600/25 flex items-center justify-center shrink-0">
-                <FileSpreadsheet className="w-4 h-4 lg:w-5 lg:h-5 text-emerald-600 dark:text-emerald-400" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h1 className="text-base lg:text-xl font-black text-slate-900 dark:text-white truncate">
-                  استيراد فاتورة ذكي
-                </h1>
-                <p className="text-[11px] lg:text-xs text-slate-500 dark:text-slate-400 truncate">
-                  تحسين الصورة ← Cloudinary ← scan-invoice (Supabase)
-                </p>
-              </div>
-            </div>
+      <div
+        ref={smartInvoiceScrollRef}
+        onScroll={handleSmartInvoiceScroll}
+        className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden"
+      >
+        <div className="w-full max-w-full lg:max-w-5xl lg:mx-auto px-3 lg:px-5 pt-3 lg:pt-4 pb-6 space-y-3 lg:space-y-4">
+          <StickyPageHeader
+            title={activePage === 'history' ? 'سجل الفواتير المستوردة' : 'استيراد فاتورة ذكي'}
+            subtitle={
+              pendingInvoicesCount > 0
+                ? `${formatUnsyncedInvoicesBadge(pendingInvoicesCount)}`
+                : historyData.invoices.length > 0
+                ? `${historyData.invoices.length} فاتورة محفوظة`
+                : 'تصوير أو لصق الفاتورة وتحديث المخزون تلقائياً'
+            }
+            subtitleTone={pendingInvoicesCount > 0 ? 'amber' : 'green'}
+            isAr={true}
+            onBack={activePage === 'history' ? () => setActivePage('import') : undefined}
+            backLabel="استيراد فاتورة"
+            rightSlot={
+              <div className="flex items-center gap-1.5">
+                {pendingInvoicesCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isOnline && !isSyncingPending) {
+                        void runPendingInvoiceSync();
+                      }
+                    }}
+                    className="min-h-[38px] px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] font-black flex items-center gap-1 transition-colors"
+                  >
+                    {isSyncingPending ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{formatUnsyncedInvoicesBadge(pendingInvoicesCount)}</span>
+                  </button>
+                )}
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {pendingInvoicesCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isOnline && !isSyncingPending) {
-                      void runPendingInvoiceSync();
-                    }
-                  }}
-                  className="shrink-0 min-h-[34px] px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/70 dark:hover:bg-amber-900/70 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] font-black flex items-center gap-1.5 transition-colors"
-                  title={
-                    isOnline
-                      ? 'اضغط للمزامنة الآن'
-                      : 'سيتم المزامنة تلقائياً عند عودة الإنترنت'
-                  }
-                >
-                  {isSyncingPending ? (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <WifiOff className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>{formatUnsyncedInvoicesBadge(pendingInvoicesCount)}</span>
-                </button>
-              )}
+                {activePage === 'import' && historyData.invoices.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActivePage('history')}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span>السجل ({historyData.invoices.length})</span>
+                  </button>
+                )}
 
-              {(hasPreview || saveSummary || selectedFile || rawText) && (
-                <button
-                  type="button"
-                  onClick={resetAll}
-                  className="shrink-0 min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 transition-colors"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                  <span>جديدة</span>
-                </button>
-              )}
-            </div>
-          </div>
+                {activePage === 'import' && (hasPreview || saveSummary || selectedFile || rawText) && (
+                  <button
+                    type="button"
+                    onClick={resetAll}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>جديدة</span>
+                  </button>
+                )}
+              </div>
+            }
+          />
 
           {/* Offline Status / Pending Sync Banner */}
           {(!isOnline || pendingInvoicesCount > 0 || syncNotice) && (
@@ -1133,8 +1158,10 @@ export const SmartInvoiceImportView: React.FC = () => {
             </div>
           )}
 
-      {/* Save Success Summary */}
-      {saveSummary && (
+          {/* Main Invoice Import Workspace (preserved via hidden when viewing History) */}
+          <div className={activePage === 'import' ? 'space-y-3 lg:space-y-4' : 'hidden'}>
+          {/* Save Success Summary */}
+          {saveSummary && (
         <div className="w-full min-w-0 bg-emerald-50 dark:bg-emerald-950/35 rounded-none lg:rounded-2xl border-x-0 border-y lg:border border-emerald-200 dark:border-emerald-700/60 px-3 py-3 lg:p-5 space-y-2.5">
           <div className="flex items-start gap-2">
             <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
@@ -1977,57 +2004,51 @@ export const SmartInvoiceImportView: React.FC = () => {
           {/* Bottom inline save bar removed — now pinned permanently at bottom of screen */}
         </div>
       )}
+      </div>
 
-      {/* Normalized Imported Invoices Archive (Supplier -> Customer -> Invoice -> InvoiceLine) */}
-      {historyData.invoices.length > 0 && (
-        <div className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-none lg:rounded-2xl border-x-0 border-y lg:border border-slate-200 dark:border-slate-800 overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setShowHistory((prev) => !prev)}
-            className="w-full px-3 py-3 lg:px-4 flex items-center justify-between text-start hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
-          >
-            <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
-              سجل الفواتير المستوردة ({historyData.invoices.length})
-            </span>
-            {showHistory ? (
-              <ChevronUp className="w-4 h-4 text-slate-500" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-slate-500" />
-            )}
-          </button>
-
-          {showHistory && (
-            <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800">
-              {historyData.invoices.slice(0, 20).map((inv) => {
-                const invLines = historyData.lines.filter((l) => l.invoiceId === inv.id);
-                const supName = supplierNameById.get(inv.supplierId) || 'مورد';
-                const custName = inv.customerId ? customerNameById.get(inv.customerId) : '';
-                return (
-                  <div key={inv.id} className="p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="space-y-0.5">
-                      <div className="font-black text-slate-900 dark:text-white">
-                        {supName} — <span className="font-mono text-slate-500">{inv.invoiceNumber}</span>
-                      </div>
-                      <div className="text-slate-500 dark:text-slate-400">
-                        {inv.date} · {invLines.length} منتوج
-                        {custName ? ` · الزبون: ${custName}` : ''}
-                        {inv.deliveryPerson ? ` · التوصيل: ${inv.deliveryPerson}` : ''}
-                      </div>
+      {/* Normalized Imported Invoices Archive Sub-page (no accordion) */}
+      {activePage === 'history' && (
+        historyData.invoices.length === 0 ? (
+          <EmptyStateCard
+            icon={FileText}
+            title="سجل الفواتير فارغ"
+            description="ستظهر الفواتير المستوردة والمحفوظة هنا."
+            tone="slate"
+          />
+        ) : (
+        <div className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {historyData.invoices.slice(0, 20).map((inv) => {
+              const invLines = historyData.lines.filter((l) => l.invoiceId === inv.id);
+              const supName = supplierNameById.get(inv.supplierId) || 'مورد';
+              const custName = inv.customerId ? customerNameById.get(inv.customerId) : '';
+              return (
+                <div key={inv.id} className="p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="font-black text-slate-900 dark:text-white">
+                      {supName} — <span className="font-mono text-slate-500">{inv.invoiceNumber}</span>
                     </div>
-                    <div className="font-black font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      {Number(inv.total || 0).toFixed(2)} {currencySymbol}
+                    <div className="text-slate-500 dark:text-slate-400">
+                      {inv.date} · {invLines.length} منتوج
+                      {custName ? ` · الزبون: ${custName}` : ''}
+                      {inv.deliveryPerson ? ` · التوصيل: ${inv.deliveryPerson}` : ''}
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
+                  <div className="font-black font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {Number(inv.total || 0).toFixed(2)} {currencySymbol}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
+        )
       )}
         </div>
       </div>
 
       {/* Pinned Bottom Action Bar — always visible on 390px phone, tablet, and desktop (zero scroll needed) */}
+      {activePage === 'import' && (
       <div className="shrink-0 w-full bg-white dark:bg-slate-900 border-t-2 border-slate-200 dark:border-slate-800 px-3 py-2.5 lg:px-5 lg:py-3 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] z-20">
         <div className="w-full max-w-full lg:max-w-5xl lg:mx-auto space-y-2">
           {!hasPreview ? (
@@ -2133,6 +2154,7 @@ export const SmartInvoiceImportView: React.FC = () => {
           )}
         </div>
       </div>
+      )}
 
       {/* In-App JSON Alert Dialog (safe replacement for blocked iframe window.alert) */}
       {jsonAlertOpen && jsonAlertText && (

@@ -18,6 +18,11 @@ import {
 } from '../../utils/exportReports';
 import { playSound } from '../../utils/audio';
 import {
+  EmptyStateCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import {
   ArrowLeft,
   ArrowUpRight,
   ArrowDownRight,
@@ -84,6 +89,7 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
   const [editingVisitors, setEditingVisitors] = useState(false);
   const [visitorsDraft, setVisitorsDraft] = useState('');
   const [dues, setDues] = useState<DueItem[]>(() => loadSavedDues());
+  const { ref: scrollRef, onScroll } = useScrollRestore('fin_mcha_el_mhal');
 
   useEffect(() => {
     const syncDues = () => setDues(loadSavedDues());
@@ -437,43 +443,44 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
 
   return (
     <div
+      ref={scrollRef}
+      onScroll={onScroll}
       dir="rtl"
-      className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 pb-24 lg:pb-8"
+      className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-950 px-3 sm:px-5 pb-24 lg:pb-8"
     >
       <div className="max-w-7xl mx-auto space-y-5">
-        {/* Top Bar: Title & 2 Primary Actions */}
-        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 dark:text-white">
-              فين مشى المحال
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              ملخص أرقام المحال في صفحة وحدة · {settings.storeName || 'Kadi POS'} · {todayYMD}
-            </p>
-          </div>
+        <StickyPageHeader
+          title="فين مشى المحال"
+          subtitle={`${settings.storeName || 'Kadi POS'} · ${todayYMD} · ${todayStats.ordersCount} فواتير`}
+          subtitleTone={todayStats.netSalesMinusExpenses >= 0 ? 'green' : 'amber'}
+          isAr={true}
+          onBack={() => go('store_map')}
+          rightSlot={
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePrintPdf}
+                className="min-h-[44px] px-3 sm:px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-950 text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">طبع التقرير PDF</span>
+                <span className="sm:hidden">PDF</span>
+              </button>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handlePrintPdf}
-              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-950 text-xs sm:text-sm font-black flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-4 h-4 shrink-0" />
-              <span>طبع التقرير PDF</span>
-            </button>
-
-            <a
-              href={whatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={handleWhatsAppCopyToast}
-              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
-            >
-              <MessageCircle className="w-4 h-4 shrink-0" />
-              <span>صيفط في واتساب</span>
-            </a>
-          </div>
-        </header>
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handleWhatsAppCopyToast}
+                className="min-h-[44px] px-3 sm:px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">صيفط في واتساب</span>
+                <span className="sm:hidden">واتساب</span>
+              </a>
+            </div>
+          }
+        />
 
         {actionToast && (
           <div className="px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center gap-2">
@@ -891,7 +898,13 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800 w-full flex-1">
               {bourseTop5.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-500">لا توجد سلع بعد</div>
+                <div className="py-2">
+                  <EmptyStateCard
+                    icon={TrendingUp}
+                    title="لا توجد سلع بعد"
+                    description="ستظهر أهم 5 سلع تلقائياً بعد إضافة المنتجات."
+                  />
+                </div>
               ) : (
                 bourseTop5.map((item, idx) => (
                   <div key={item.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
@@ -954,7 +967,13 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800 w-full flex-1">
               {inventorySummary.top5BestSellers.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-500">لا توجد بيانات مخزون</div>
+                <div className="py-2">
+                  <EmptyStateCard
+                    icon={Package}
+                    title="لا توجد بيانات مخزون"
+                    description="ستظهر السلع الأكثر مبيعاً هنا بعد أول عملية بيع."
+                  />
+                </div>
               ) : (
                 inventorySummary.top5BestSellers.map((item, idx) => (
                   <div key={item.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
@@ -1005,8 +1024,12 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800 w-full flex-1">
               {monthlyBillsSummary.rows.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">
-                  القائمة فارغة — المجموع 0
+                <div className="py-2">
+                  <EmptyStateCard
+                    icon={Receipt}
+                    title="القائمة فارغة"
+                    description="لا توجد فواتير أو اشتراكات مسجلة لهذا الشهر."
+                  />
                 </div>
               ) : (
                 monthlyBillsSummary.rows.map((bill, idx) => (

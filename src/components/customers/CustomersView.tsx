@@ -39,6 +39,8 @@ import {
   Shield
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
+import { StickyPageHeader, useScrollRestore } from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
 const CUSTOMERS_PAGE_SIZE = 40;
 
@@ -69,20 +71,52 @@ export const CustomersView: React.FC = () => {
   const isAr = language === 'ar';
 
   // Navigation Tabs: 'ledger' (كناش الكريدي) vs 'loyalty' (برنامج الولاء والعملاء)
-  const [activeTab, setActiveTab] = useState<'ledger' | 'loyalty'>('ledger');
+  const [activeTab, setActiveTabState] = useState<'ledger' | 'loyalty'>(() =>
+    getSavedViewState<'ledger' | 'loyalty'>('customers_active_tab', 'ledger')
+  );
+  const setActiveTab = (next: 'ledger' | 'loyalty') => {
+    setActiveTabState(next);
+    setSavedViewState('customers_active_tab', next);
+  };
 
   // Dedicated Page per Customer (صفحة الزبون)
-  const [selectedCustomerPageId, setSelectedCustomerPageId] = useState<string | null>(null);
+  const [selectedCustomerPageId, setSelectedCustomerPageIdState] = useState<string | null>(() =>
+    getSavedViewState<string | null>('customers_selected_page_id', null)
+  );
+  const setSelectedCustomerPageId = (next: string | null) => {
+    setSelectedCustomerPageIdState(next);
+    setSavedViewState('customers_selected_page_id', next);
+  };
 
   // Search by Name AND Phone
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(() =>
+    getSavedViewState('customers_search', '')
+  );
 
   // Status Filter: 'all' | 'debtors' | 'overdue' | 'over_limit' | 'settled'
-  const [statusFilter, setStatusFilter] = useState<'all' | 'debtors' | 'overdue' | 'over_limit' | 'settled'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'debtors' | 'overdue' | 'over_limit' | 'settled'>(() =>
+    getSavedViewState<'all' | 'debtors' | 'overdue' | 'over_limit' | 'settled'>('customers_status_filter', 'all')
+  );
 
   // Sort & View mode for Credit Ledger
-  const [sortBy, setSortBy] = useState<'debt_desc' | 'overdue' | 'recent' | 'over_limit' | 'name'>('debt_desc');
-  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
+  const [sortBy, setSortBy] = useState<'debt_desc' | 'overdue' | 'recent' | 'over_limit' | 'name'>(() =>
+    getSavedViewState<'debt_desc' | 'overdue' | 'recent' | 'over_limit' | 'name'>('customers_sort_by', 'debt_desc')
+  );
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>(() =>
+    getSavedViewState<'cards' | 'table'>('customers_view_mode', 'cards')
+  );
+
+  useEffect(() => {
+    setSavedViewState('customers_search', searchQuery);
+    setSavedViewState('customers_status_filter', statusFilter);
+    setSavedViewState('customers_sort_by', sortBy);
+    setSavedViewState('customers_view_mode', viewMode);
+  }, [searchQuery, statusFilter, sortBy, viewMode]);
+
+  const customersListScroll = useScrollRestore(
+    `customers_list_scroll_${activeTab}_${selectedCustomerPageId || 'list'}`,
+    `${activeTab}_${selectedCustomerPageId || 'list'}`
+  );
 
   // Modals state
   const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
@@ -559,24 +593,19 @@ export const CustomersView: React.FC = () => {
           onRebuildLedger={() => rebuildCustomerCreditLedger(selectedPageCustomer.id)}
         />
       ) : (
-        <div className="flex-1 flex flex-col h-full overflow-hidden p-4 sm:p-6">
+        <div className="flex-1 flex flex-col h-full overflow-hidden px-3 sm:px-5 pb-4 space-y-3">
+          <StickyPageHeader
+            title={isAr ? 'كناش الكريدي والعملاء' : 'Credit Ledger & Customers'}
+            subtitle={
+              isAr
+                ? `${customers.length} زبون · ${metrics.debtorsCount} مدين · ${metrics.totalDebt.toFixed(2)} ${currencySymbol}`
+                : `${customers.length} clients · ${metrics.debtorsCount} debtors · ${metrics.totalDebt.toFixed(2)} ${currencySymbol}`
+            }
+            subtitleTone={metrics.overLimitCount > 0 ? 'red' : metrics.debtorsCount > 0 ? 'amber' : 'green'}
+            isAr={isAr}
+          />
       {/* Top Header & Navigation Segmented Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-5 shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
-            <BookOpen className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-normal leading-snug">
-              {isAr ? 'كناش الكريدي والعملاء' : 'Credit Ledger & Customers'}
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
-              {isAr
-                ? 'إدارة ديون الزبناء، تقييد الكريدي، تسديد الدفعات، والبحث السريع بالاسم أو الهاتف'
-                : 'Manage customer credit debts, record payments, and search by name or phone'}
-            </p>
-          </div>
-        </div>
+      <div className="flex flex-wrap items-center justify-end gap-3 shrink-0">
 
         {/* Action Controls: Tabs & Clean Semantic Action Hierarchy */}
         <div className="flex flex-wrap items-center gap-2">
@@ -938,7 +967,11 @@ export const CustomersView: React.FC = () => {
       </div>
 
       {/* Main Customers List / Cards / Table */}
-      <div className="flex-1 overflow-y-auto">
+      <div
+        ref={customersListScroll.ref}
+        onScroll={customersListScroll.onScroll}
+        className="flex-1 overflow-y-auto"
+      >
         {filteredCustomers.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-64 text-center p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
             <Search className="w-10 h-10 mb-2 stroke-1 text-slate-400 dark:text-slate-500" />

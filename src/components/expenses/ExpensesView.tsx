@@ -8,6 +8,13 @@ import {
   markDueAsPaid,
   saveDuesToStorage
 } from '../../utils/duesLedger';
+import { Wallet, CalendarClock, Receipt } from 'lucide-react';
+import {
+  EmptyStateCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
 function formatAmount(val: number): string {
   return Number.isInteger(val) ? String(val) : val.toFixed(2);
@@ -26,7 +33,17 @@ export const ExpensesView: React.FC = () => {
   const unitLabel = currencySymbol === 'DH' ? 'درهم' : currencySymbol;
   const todayStr = getLocalTodayYMD();
 
-  const [activeTab, setActiveTab] = useState<'due' | 'expenses'>('due');
+  const [activeTab, setActiveTabState] = useState<'due' | 'expenses'>(() =>
+    getSavedViewState<'due' | 'expenses'>('expenses.activeTab', 'due')
+  );
+  const setActiveTab = (tab: 'due' | 'expenses') => {
+    setActiveTabState(tab);
+    setSavedViewState('expenses.activeTab', tab);
+  };
+  const { ref: expensesScrollRef, onScroll: handleExpensesScroll } = useScrollRestore(
+    `expenses_${activeTab}`,
+    activeTab
+  );
   const [dues, setDues] = useState<DueItem[]>(() => loadSavedDues());
 
   // Tab Due Form State
@@ -111,17 +128,25 @@ export const ExpensesView: React.FC = () => {
 
   return (
     <div
+      ref={expensesScrollRef}
+      onScroll={handleExpensesScroll}
       dir="rtl"
-      className="flex-1 h-full overflow-y-auto bg-[#f1f5f9] dark:bg-slate-950 p-3 pb-20 sm:p-5"
+      className="flex-1 h-full overflow-y-auto bg-[#f1f5f9] dark:bg-slate-950 p-3 pb-20 sm:p-5 space-y-4"
     >
+      <StickyPageHeader
+        title="المصاريف واستحقاق الدفع"
+        subtitle={`الباقي: ${formatAmount(summary.dueRemaining)} ${unitLabel} · المصاريف: ${formatAmount(summary.totalExp)} ${unitLabel} · الصافي: ${formatAmount(summary.netProfit)} ${unitLabel}`}
+        subtitleTone={
+          summary.netProfit < 0 || summary.dueRemaining > 0
+            ? summary.netProfit < 0
+              ? 'red'
+              : 'amber'
+            : 'green'
+        }
+        isAr
+      />
+
       <div className="max-w-2xl mx-auto space-y-3">
-        {/* Header */}
-        <div className="bg-[#1e293b] text-white rounded-[14px] p-4 text-center shadow-sm">
-          <h2 className="text-lg font-bold m-0">محل - استحقاق الدفع</h2>
-          <p className="text-xs opacity-80 mt-1.5 mb-0">
-            بلا كراء - المجموع {formatAmount(summary.totalDues)} {unitLabel}
-          </p>
-        </div>
 
         {/* Summary Boxes */}
         <div className="bg-white dark:bg-slate-900 rounded-[14px] p-3.5 shadow-sm">
@@ -250,9 +275,12 @@ export const ExpensesView: React.FC = () => {
 
             <div id="dueList" className="space-y-2 pt-1">
               {dues.length === 0 ? (
-                <div className="text-center py-6 text-xs text-[#64748b] dark:text-slate-400">
-                  لا توجد استحقاقات مسجلة
-                </div>
+                <EmptyStateCard
+                  icon={CalendarClock}
+                  title="لا توجد استحقاقات مسجلة"
+                  description="سجل أي التزام أو استحقاق دفع أعلاه لمتابعة الباقي والمدفوع."
+                  tone="amber"
+                />
               ) : (
                 dues.map((d) => (
                   <div
@@ -343,9 +371,12 @@ export const ExpensesView: React.FC = () => {
 
             <div id="expList" className="space-y-2 pt-1">
               {sortedExpenses.length === 0 ? (
-                <div className="text-center py-6 text-xs text-[#64748b] dark:text-slate-400">
-                  لا توجد مصاريف مسجلة بعد
-                </div>
+                <EmptyStateCard
+                  icon={Receipt}
+                  title="لا توجد مصاريف مسجلة بعد"
+                  description="أضف مصاريف المحل اليومية أعلاه لاحتساب صافي الربح بدقة."
+                  tone="slate"
+                />
               ) : (
                 sortedExpenses.map((exp) => (
                   <div

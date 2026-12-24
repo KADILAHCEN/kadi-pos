@@ -27,8 +27,6 @@ import {
   Camera,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Cloud,
   Copy,
   ExternalLink,
@@ -74,6 +72,15 @@ import {
   isProductManualBestseller
 } from '../../utils/bestsellers';
 import { enrichProductWithCategoryNames } from '../../utils/categoryNames';
+import {
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+
+type ScanPublishSection = 'hub' | 'spotlight' | 'batch' | 'website_profile' | 'cloudinary';
 
 const DEFAULT_BATCH_SLOT_COUNT = 30;
 const BATCH_SLOTS_STORAGE_KEY = 'kadi_pos_scan_publish_slots_v1';
@@ -253,7 +260,20 @@ export const ScanPublishView: React.FC = () => {
   const [isWebsiteDraftDirty, setIsWebsiteDraftDirty] = useState(false);
   const [isCompressingWebsiteImage, setIsCompressingWebsiteImage] = useState(false);
   const [isSavingWebsiteProfile, setIsSavingWebsiteProfile] = useState(false);
-  const [isEditWebsiteOpen, setIsEditWebsiteOpen] = useState(true);
+  const [activeSection, setActiveSectionState] = useState<ScanPublishSection>(() =>
+    getSavedViewState<ScanPublishSection>('scanPublish.activeSection', 'hub')
+  );
+  const activeSectionRef = useRef<ScanPublishSection>(activeSection);
+  activeSectionRef.current = activeSection;
+
+  const setActiveSection = useCallback((section: ScanPublishSection) => {
+    setActiveSectionState(section);
+    setSavedViewState('scanPublish.activeSection', section);
+  }, []);
+
+  const { ref: scanPublishScrollRef, onScroll: handleScanPublishScroll } = useScrollRestore(
+    `scan_publish_${activeSection}`
+  );
 
   useEffect(() => {
     if (isWebsiteDraftDirty) return;
@@ -501,8 +521,11 @@ export const ScanPublishView: React.FC = () => {
       } else if (options?.alsoAddToBatch) {
         assignProductToSlot(product);
       }
+      if (activeSectionRef.current !== 'batch' && activeSectionRef.current !== 'spotlight') {
+        setActiveSection('spotlight');
+      }
     },
-    [assignProductToSlot]
+    [assignProductToSlot, setActiveSection]
   );
 
   // Listen if a brand-new product was saved from the unknown-barcode popup
@@ -1435,131 +1458,202 @@ export const ScanPublishView: React.FC = () => {
     );
   }
 
+  const sectionTitles: Record<ScanPublishSection, string> = {
+    hub: isAr ? 'سكان و نشر' : 'Scan & Publish',
+    spotlight: isAr ? 'سكان ونشر منتج واحد' : 'Quick Scan & Publish',
+    batch: isAr ? `نشر ${slots.length} سلعة دقة وحدة` : `Batch Publish (${slots.length} Slots)`,
+    website_profile: isAr ? 'تعديل الموقع الرسمي' : 'Edit Official Website',
+    cloudinary: isAr ? 'النشر التلقائي (Cloudinary)' : 'Cloud Upload (Cloudinary)'
+  };
+
   return (
-    <div className="flex-1 h-full overflow-y-auto bg-stone-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-6 pb-24 lg:pb-10">
-        {/* Clean Storefront Header */}
-        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-4 border-b border-stone-200 dark:border-slate-800">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
-              <ScanLine className="w-6 h-6 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>{isAr ? 'سكان و نشر' : 'Scan & Publish'}</span>
-            </h1>
-            <p className="text-xs sm:text-sm text-stone-600 dark:text-slate-400 mt-1">
-              {isAr
-                ? 'قلّب على السلعة ولا سكانيها، زيد الصورة إذا كانت ناقصة، بدّل الثمن ونشرها فالموقع دابا.'
-                : 'Search or scan items, add missing photos, adjust prices and publish live.'}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-4 text-xs text-stone-600 dark:text-slate-400 px-3 py-2 bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-xl">
-              <div className="flex items-center gap-1.5">
-                <Globe className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>{isAr ? 'فالموقع:' : 'Live:'}</span>
-                <strong className="font-mono tabular-nums text-slate-900 dark:text-white text-sm flex items-center gap-1">
-                  {livePublishedCount === null && isLoadingLivePublished ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
-                  ) : (
-                    displayedPublishedCount
-                  )}
-                  {(isLoadingLivePublished || isSyncingPublishedFromWeb) && livePublishedCount !== null && (
-                    <Loader2 className="w-3 h-3 animate-spin text-orange-500" />
-                  )}
-                </strong>
-              </div>
-              <span className="text-stone-300 dark:text-slate-700">|</span>
-              <div className="flex items-center gap-1.5">
-                <Layers className="w-4 h-4 text-stone-500 shrink-0" />
-                <span>{isAr ? 'البلايص:' : 'Slots:'}</span>
-                <strong className="font-mono tabular-nums text-slate-900 dark:text-white text-sm">
-                  {filledBatchEntries.length}/{slots.length}
-                </strong>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                void refreshPublishedCatalogFromWebsite();
-                setShowPublishedPage(true);
-              }}
-              className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
-            >
-              {isLoadingLivePublished || isSyncingPublishedFromWeb ? (
-                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-              ) : (
-                <Globe className="w-4 h-4 shrink-0" />
-              )}
-              <span>
-                {isAr
-                  ? `المنشورة (${livePublishedCount === null && isLoadingLivePublished ? '...' : displayedPublishedCount})`
-                  : `Published (${livePublishedCount === null && isLoadingLivePublished ? '...' : displayedPublishedCount})`}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handlePublishAllProducts()}
-              disabled={isPublishingAll}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-700 dark:hover:bg-emerald-600 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer disabled:opacity-60"
-            >
-              {isPublishingAll ? (
-                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-              ) : (
-                <Rocket className="w-4 h-4 shrink-0" />
-              )}
-              <span>
-                {isPublishingAll
-                  ? isAr
-                    ? 'جاري النشر...'
-                    : 'Publishing...'
-                  : isAr
-                  ? 'نشر الكل'
-                  : 'Publish All'}
-              </span>
-            </button>
-
+    <div
+      ref={scanPublishScrollRef}
+      onScroll={handleScanPublishScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 h-full overflow-y-auto bg-stone-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+    >
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-5 space-y-5 pb-24 lg:pb-10">
+        <StickyPageHeader
+          title={sectionTitles[activeSection]}
+          subtitle={
+            isAr
+              ? `فالموقع: ${displayedPublishedCount} منتج · البلايص العامرة: ${filledBatchEntries.length}/${slots.length}`
+              : `Live: ${displayedPublishedCount} · Slots: ${filledBatchEntries.length}/${slots.length}`
+          }
+          subtitleTone={displayedPublishedCount > 0 ? 'green' : 'amber'}
+          isAr={isAr}
+          onBack={activeSection !== 'hub' ? () => setActiveSection('hub') : undefined}
+          backLabel={isAr ? 'سكان و نشر' : 'Scan & Publish'}
+          rightSlot={
             <button
               type="button"
               onClick={() => openExternalLinkSafely(liveWebsiteUrl)}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors"
+              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <ExternalLink className="w-4 h-4 shrink-0" />
-              <span>{isAr ? 'فتح الموقع المباشر' : 'Open Live Site'}</span>
+              <span className="hidden sm:inline">{isAr ? 'فتح الموقع' : 'Open Site'}</span>
             </button>
+          }
+        />
 
-            <button
-              type="button"
-              onClick={() => setShowWebsitePreview(true)}
-              className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 hover:border-emerald-500 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
-            >
-              <Eye className="w-4 h-4 text-emerald-600" />
-              <span>{isAr ? 'معاينة داخل التطبيق' : 'Preview'}</span>
-            </button>
+        {/* Hub View */}
+        {activeSection === 'hub' && (
+          <div className="space-y-5 max-w-4xl w-full mx-auto">
+            {/* Quick Live Website Actions */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handlePublishAllProducts()}
+                disabled={isPublishingAll}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-700 dark:hover:bg-emerald-600 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isPublishingAll ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <Rocket className="w-4 h-4 shrink-0" />
+                )}
+                <span>
+                  {isPublishingAll
+                    ? isAr
+                      ? 'جاري النشر...'
+                      : 'Publishing...'
+                    : isAr
+                    ? 'نشر الكل دفعة واحدة'
+                    : 'Publish All'}
+                </span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleCopyWebsiteLink}
-              className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 hover:border-stone-400 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
-            >
-              {copiedLink ? (
-                <Check className="w-4 h-4 text-emerald-600" />
-              ) : (
-                <Copy className="w-4 h-4 text-stone-500" />
-              )}
-              <span>
-                {copiedLink
-                  ? isAr
-                    ? 'تنسخ الرابط'
-                    : 'Copied'
-                  : isAr
-                  ? 'نسخ رابط الموقع'
-                  : 'Copy Link'}
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setShowWebsitePreview(true)}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+              >
+                <Eye className="w-4 h-4 text-emerald-600" />
+                <span>{isAr ? 'معاينة الموقع' : 'Preview'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopyWebsiteLink}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-slate-400 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+              >
+                {copiedLink ? (
+                  <Check className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <Copy className="w-4 h-4 text-slate-500" />
+                )}
+                <span>
+                  {copiedLink
+                    ? isAr
+                      ? 'تنسخ الرابط'
+                      : 'Copied'
+                    : isAr
+                    ? 'نسخ رابط الموقع'
+                    : 'Copy Link'}
+                </span>
+              </button>
+            </div>
+
+            <HubGroup title={isAr ? 'النشر السريع والكتالوج المباشر' : 'Publishing & Live Catalog'} count={3}>
+              <HubSectionCard
+                title={isAr ? 'سكان ونشر منتج واحد' : 'Quick Scan & Publish'}
+                status={
+                  activeProduct
+                    ? isAr
+                      ? `المختار: ${activeProduct.name}`
+                      : `Selected: ${activeProduct.name}`
+                    : isAr
+                    ? `${products.length} سلعة جاهزة للمسح وتعديل الثمن والصورة`
+                    : `${products.length} items ready for photo & price edit`
+                }
+                icon={ScanLine}
+                tone="green"
+                statusTone="slate"
+                isAr={isAr}
+                onClick={() => setActiveSection('spotlight')}
+              />
+              <HubSectionCard
+                title={isAr ? `نشر جماعي (${slots.length} بلاصة)` : `Batch Publish (${slots.length} Slots)`}
+                status={
+                  filledBatchEntries.length > 0
+                    ? isAr
+                      ? `${filledBatchEntries.length} من ${slots.length} بلاصة عامرة وجاهزة للنشر`
+                      : `${filledBatchEntries.length} / ${slots.length} slots filled`
+                    : isAr
+                    ? `${slots.length} بلاصة فارغة — اضغط للتعمير والنشر`
+                    : `${slots.length} slots ready to fill`
+                }
+                icon={Layers}
+                tone={filledBatchEntries.length > 0 ? 'green' : 'amber'}
+                statusTone={filledBatchEntries.length > 0 ? 'green' : 'slate'}
+                isAr={isAr}
+                onClick={() => setActiveSection('batch')}
+              />
+              <HubSectionCard
+                title={isAr ? 'المنتجات المنشورة فالموقع' : 'Published on Website'}
+                status={
+                  isLoadingLivePublished && livePublishedCount === null
+                    ? isAr
+                      ? 'جاري التحقق من الموقع...'
+                      : 'Checking website...'
+                    : isAr
+                    ? `${displayedPublishedCount} منتج معروض حالياً للزبناء`
+                    : `${displayedPublishedCount} products live on storefront`
+                }
+                icon={Globe}
+                tone={displayedPublishedCount > 0 ? 'green' : 'amber'}
+                statusTone={displayedPublishedCount > 0 ? 'green' : 'amber'}
+                isAr={isAr}
+                onClick={() => {
+                  void refreshPublishedCatalogFromWebsite();
+                  setShowPublishedPage(true);
+                }}
+              />
+            </HubGroup>
+
+            <HubGroup title={isAr ? 'مظهر الموقع وإعدادات السحابة' : 'Storefront Profile & Cloud'} count={2}>
+              <HubSectionCard
+                title={isAr ? 'تعديل الموقع الرسمي' : 'Edit Official Website'}
+                status={
+                  isWebsiteDraftDirty
+                    ? isAr
+                      ? 'تعديلات غير محفوظة في بيانات أو صورة المتجر'
+                      : 'Unsaved storefront changes'
+                    : isAr
+                    ? `${savedStoreName || 'المتجر'} · بيانات وصورة المتجر جاهزة`
+                    : `${savedStoreName || 'Storefront'} · Profile synced`
+                }
+                icon={Store}
+                tone={isWebsiteDraftDirty ? 'amber' : 'green'}
+                statusTone={isWebsiteDraftDirty ? 'amber' : 'slate'}
+                isAr={isAr}
+                onClick={() => setActiveSection('website_profile')}
+              />
+              <HubSectionCard
+                title={isAr ? 'النشر التلقائي في السحابة (Cloudinary)' : 'Cloud Image Storage (Cloudinary)'}
+                status={
+                  cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
+                    ? isAr
+                      ? 'إعدادات السحابة ناقصة — تحتاج مراجعة'
+                      : 'Missing Cloudinary configuration'
+                    : effectiveCloudinaryCloudName
+                    ? isAr
+                      ? `متصل بالسحابة: ${effectiveCloudinaryCloudName}`
+                      : `Connected: ${effectiveCloudinaryCloudName}`
+                    : isAr
+                    ? 'جاري فحص إعدادات السحابة...'
+                    : 'Checking cloud config...'
+                }
+                icon={Cloud}
+                tone={cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady ? 'red' : 'green'}
+                statusTone={cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady ? 'red' : 'green'}
+                isAr={isAr}
+                onClick={() => setActiveSection('cloudinary')}
+              />
+            </HubGroup>
           </div>
-        </header>
+        )}
 
         {/* Feedback Toast Banner */}
         {feedbackBanner && (
@@ -1584,8 +1678,14 @@ export const ScanPublishView: React.FC = () => {
           </div>
         )}
 
-        {/* Top Section: "تعديل الموقع" (Official Website Store Info & Photo) */}
-        <section className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+        {/* Sub-page 1: "تعديل الموقع الرسمي" (Official Website Store Info & Photo) */}
+        <section
+          className={
+            activeSection === 'website_profile'
+              ? 'bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs'
+              : 'hidden'
+          }
+        >
           <div className="px-4 sm:px-5 py-3.5 border-b border-stone-100 dark:border-slate-800 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0">
@@ -1607,25 +1707,9 @@ export const ScanPublishView: React.FC = () => {
                 </p>
               </div>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setIsEditWebsiteOpen((v) => !v)}
-              className="px-3 py-1.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0 transition-colors"
-            >
-              <span>
-                {isEditWebsiteOpen ? (isAr ? 'إخفاء' : 'Hide') : isAr ? 'فتح' : 'Open'}
-              </span>
-              {isEditWebsiteOpen ? (
-                <ChevronUp className="w-4 h-4" />
-              ) : (
-                <ChevronDown className="w-4 h-4" />
-              )}
-            </button>
           </div>
 
-          {isEditWebsiteOpen && (
-            <div className="p-4 sm:p-5 space-y-5">
+          <div className="p-4 sm:p-5 space-y-5">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
                 {/* 1. صورة الموقع الرسمي + أزرار صورة من الهاتف / كاميرا مع معاينة مصغّرة داخل نفس الصفحة */}
                 <div className="md:col-span-4 space-y-2.5">
@@ -1854,23 +1938,22 @@ export const ScanPublishView: React.FC = () => {
                     : 'Save Changes'}
                 </span>
               </button>
-            </div>
-          )}
+          </div>
         </section>
 
-        {/* Cloudinary Auto-Publish Cloud Bar */}
+        {/* Sub-page 2: Cloudinary Auto-Publish Cloud Bar */}
         <section
-          className={`bg-white dark:bg-slate-900 border rounded-2xl overflow-hidden shadow-2xs ${
-            cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
-              ? 'border-rose-300 dark:border-rose-800'
-              : 'border-stone-200 dark:border-slate-800'
-          }`}
+          className={
+            activeSection === 'cloudinary'
+              ? `bg-white dark:bg-slate-900 border rounded-2xl overflow-hidden shadow-2xs ${
+                  cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady
+                    ? 'border-rose-300 dark:border-rose-800'
+                    : 'border-stone-200 dark:border-slate-800'
+                }`
+              : 'hidden'
+          }
         >
-          <button
-            type="button"
-            onClick={() => setShowCloudinaryPanel((v) => !v)}
-            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-stone-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
-          >
+          <div className="w-full px-4 py-3.5 flex items-center justify-between gap-3 border-b border-stone-100 dark:border-slate-800">
             <div className="flex items-center gap-2.5 min-w-0">
               <Cloud
                 className={`w-4 h-4 shrink-0 ${
@@ -1896,17 +1979,12 @@ export const ScanPublishView: React.FC = () => {
                   : 'Missing env config'}
               </span>
             </div>
-            {showCloudinaryPanel ? (
-              <ChevronUp className="w-4 h-4 text-stone-500 shrink-0" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-stone-500 shrink-0" />
-            )}
-          </button>
+          </div>
 
           {cloudinaryConfigLoaded && !cloudinaryEnvStatus.isReady && (
             <div
               role="alert"
-              className="mx-4 mb-3 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-start gap-2.5"
+              className="mx-4 mt-3 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-start gap-2.5"
             >
               <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <div className="space-y-1 min-w-0 flex-1">
@@ -1918,8 +1996,7 @@ export const ScanPublishView: React.FC = () => {
             </div>
           )}
 
-          {showCloudinaryPanel && (
-            <div className="px-4 pb-4 pt-2 border-t border-stone-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+          <div className="px-4 pb-4 pt-3 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
               <div className="md:col-span-5 space-y-1">
                 <label
                   htmlFor="cloudinary-cloud-name-input"
@@ -1980,9 +2057,10 @@ export const ScanPublishView: React.FC = () => {
                   : `Unsigned Upload Preset ready (${cloudinaryEnvStatus.uploadPreset})`}
               </div>
             </div>
-          )}
         </section>
 
+        {/* Sub-page 3: Quick Scan & Spotlight Publishing */}
+        <div className={activeSection === 'spotlight' ? 'space-y-5' : 'hidden'}>
         {/* Top Bar: Search by Name + Barcode Scanner Button */}
         <section className="relative z-20 bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 shadow-xs">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
@@ -2556,9 +2634,10 @@ export const ScanPublishView: React.FC = () => {
             </div>
           )}
         </section>
+        </div>
 
-        {/* Batch Publishing Section: 30 Slots + "زيد بلاصة" */}
-        <section className="space-y-4">
+        {/* Sub-page 4: Batch Publishing Section (30 Slots + "زيد بلاصة") */}
+        <section className={activeSection === 'batch' ? 'space-y-4' : 'hidden'}>
           <div className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             <div>
               <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
@@ -2850,19 +2929,6 @@ export const ScanPublishView: React.FC = () => {
             </button>
           </div>
         </section>
-
-        {/* Live Website Published Catalog Section */}
-        <PublishedScreen
-          onSelectProduct={selectSpotlightProduct}
-          onProductPhotoUpdated={(productId, compressed) => {
-            if (selectedProductId === productId) {
-              setPendingPhoto(compressed);
-            }
-          }}
-          onNotify={showToast}
-          onOpenPreview={() => setShowWebsitePreview(true)}
-          liveWebsiteUrl={liveWebsiteUrl}
-        />
       </div>
 
       {/* Slot Product Picker Modal */}

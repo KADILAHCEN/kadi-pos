@@ -26,8 +26,17 @@ import {
   Tooltip,
   Cell
 } from 'recharts';
+import {
+  EmptyStateCard,
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
 type TrafficLight = 'green' | 'amber' | 'red';
+type CustomersPeakSection = 'hub' | 'emergency' | 'peak_hours' | 'loyalty_basket' | 'friday_credits';
 
 interface OpenHourSlot {
   hour: number;
@@ -151,8 +160,32 @@ export const CustomersPeakView: React.FC = () => {
   } = usePos();
 
   const isAr = language === 'ar';
-  const [trafficFilter, setTrafficFilter] = useState<'all' | TrafficLight>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [activeSection, setActiveSectionState] = useState<CustomersPeakSection>(() =>
+    getSavedViewState<CustomersPeakSection>('customersPeak.activeSection', 'hub')
+  );
+  const [trafficFilter, setTrafficFilterState] = useState<'all' | TrafficLight>(() =>
+    getSavedViewState<'all' | TrafficLight>('customersPeak.trafficFilter', 'all')
+  );
+  const [searchQuery, setSearchQueryState] = useState(() =>
+    getSavedViewState<string>('customersPeak.searchQuery', '')
+  );
+
+  const setActiveSection = (section: CustomersPeakSection) => {
+    setActiveSectionState(section);
+    setSavedViewState('customersPeak.activeSection', section);
+  };
+  const setTrafficFilter = (val: 'all' | TrafficLight) => {
+    setTrafficFilterState(val);
+    setSavedViewState('customersPeak.trafficFilter', val);
+  };
+  const setSearchQuery = (val: string) => {
+    setSearchQueryState(val);
+    setSavedViewState('customersPeak.searchQuery', val);
+  };
+
+  const { ref: peakScrollRef, onScroll: handlePeakScroll } = useScrollRestore(
+    `customers_peak_${activeSection}`
+  );
   const [jumuahCutoff, setJumuahCutoff] = useState<string>(() => {
     try {
       return localStorage.getItem('kadi_pos_jumuah_cutoff') || '13:30';
@@ -660,23 +693,119 @@ export const CustomersPeakView: React.FC = () => {
       .slice(0, 6);
   }, [emergencySessions, currentEmergencySession]);
 
-  return (
-    <div className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-6 space-y-5">
-      {/* Page Header & Unified Traffic-Light Filter Bar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
-            {isAr ? 'الزبناء و الذروة' : 'Customers & Peak Hours'}
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {isAr
-              ? 'أوقات الذروة (غير من الصندوق محلول) · وفاء الزبناء · المشتريات مع بعضها · الجمعة · تأخير الكريدي و واتساب'
-              : 'Open-drawer peak hours · customer frequency · basket pairs · Friday split · credit delays'}
-          </p>
-        </div>
+  const sectionTitles: Record<CustomersPeakSection, string> = {
+    hub: isAr ? 'الزبناء و الذروة' : 'Customers & Peak Hours',
+    emergency: isAr ? 'الفتح الاستعجالي والوقت بدل الضائع' : 'Emergency Drawer & Overtime',
+    peak_hours: isAr ? 'أوقات الذروة حسب الساعة' : 'Open-Drawer Peak Hours',
+    loyalty_basket: isAr ? 'وفاء الزبناء والمشتريات المشتركة' : 'Loyalty & Basket Pairs',
+    friday_credits: isAr ? 'مبيعات الجمعة وتأخير الكريدي' : 'Friday Sales & Credit Delays'
+  };
 
-        {/* Traffic-light filter + search */}
-        <div className="flex flex-wrap items-center gap-2">
+  return (
+    <div
+      ref={peakScrollRef}
+      onScroll={handlePeakScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-6 space-y-5"
+    >
+      <StickyPageHeader
+        title={sectionTitles[activeSection]}
+        subtitle={
+          peakAnalysis.peakHour
+            ? isAr
+              ? `ساعة الذروة: ${peakAnalysis.peakHour.label} · ${summaryCounts.frequentGreen} زبون نشيط · ${summaryCounts.delayedCreditRed} كريدي متأخر`
+              : `Peak: ${peakAnalysis.peakHour.label} · ${summaryCounts.frequentGreen} active · ${summaryCounts.delayedCreditRed} overdue`
+            : isAr
+            ? `${customerActivity.length} زبون مسجل`
+            : `${customerActivity.length} customers`
+        }
+        subtitleTone={summaryCounts.delayedCreditRed > 0 ? 'amber' : 'green'}
+        isAr={isAr}
+        onBack={activeSection !== 'hub' ? () => setActiveSection('hub') : undefined}
+        backLabel={isAr ? 'الزبناء والذروة' : 'Customers & Peak'}
+      />
+
+      {activeSection === 'hub' && (
+        <div className="space-y-5 max-w-4xl w-full mx-auto">
+          <HubGroup title={isAr ? 'ساعات العمل وأوقات الذروة' : 'Drawer Hours & Peak Traffic'} count={2}>
+            <HubSectionCard
+              title={isAr ? 'الفتح الاستعجالي والوقت بدل الضائع' : 'Emergency Drawer & Overtime'}
+              status={
+                currentEmergencySession?.status === 'open'
+                  ? isAr
+                    ? `مفتوح الآن استعجالياً · ${todayEmergencyStats.totalSales.toFixed(0)} ${currencySymbol}`
+                    : `Emergency open · ${todayEmergencyStats.totalSales.toFixed(0)} ${currencySymbol}`
+                  : isAr
+                  ? `اليوم: ${todayEmergencyStats.openingsCount} فتح استعجالي (${todayEmergencyStats.customersCount} زبون)`
+                  : `Today: ${todayEmergencyStats.openingsCount} openings`
+              }
+              icon={Zap}
+              tone={currentEmergencySession?.status === 'open' ? 'amber' : 'green'}
+              statusTone={currentEmergencySession?.status === 'open' ? 'amber' : 'slate'}
+              isAr={isAr}
+              onClick={() => setActiveSection('emergency')}
+            />
+            <HubSectionCard
+              title={isAr ? 'أوقات الذروة (غير الصندوق محلول)' : 'Peak Hours Analysis'}
+              status={
+                peakAnalysis.peakHour
+                  ? isAr
+                    ? `الذروة: ${peakAnalysis.peakHour.label} (${peakAnalysis.peakHour.ordersCount} طلب)`
+                    : `Top peak: ${peakAnalysis.peakHour.label}`
+                  : isAr
+                  ? 'افتح الصندوق لعرض ساعات الذروة'
+                  : 'Record open-drawer sales first'
+              }
+              icon={Clock}
+              tone={peakAnalysis.peakHour ? 'green' : 'amber'}
+              statusTone={peakAnalysis.peakHour ? 'green' : 'slate'}
+              isAr={isAr}
+              onClick={() => setActiveSection('peak_hours')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'سلوك الزبناء، الجمعة والكريدي' : 'Customers, Friday & Credit'} count={2}>
+            <HubSectionCard
+              title={isAr ? 'وفاء الزبناء والمشتريات المشتركة' : 'Customer Loyalty & Basket Pairs'}
+              status={
+                summaryCounts.disappearedRed > 0
+                  ? isAr
+                    ? `${summaryCounts.frequentGreen} نشيط · ${summaryCounts.disappearedRed} غبر >21 يوم`
+                    : `${summaryCounts.frequentGreen} active · ${summaryCounts.disappearedRed} absent`
+                  : isAr
+                  ? `${customerActivity.length} زبون · ${coPurchases.length} ثنائي سلع`
+                  : `${customerActivity.length} customers · ${coPurchases.length} pairs`
+              }
+              icon={Users}
+              tone={summaryCounts.disappearedRed > 0 ? 'amber' : 'green'}
+              statusTone={summaryCounts.disappearedRed > 0 ? 'amber' : 'green'}
+              isAr={isAr}
+              onClick={() => setActiveSection('loyalty_basket')}
+            />
+            <HubSectionCard
+              title={isAr ? 'تحليل الجمعة وتأخير الكريدي' : 'Friday Split & Credit Delays'}
+              status={
+                summaryCounts.delayedCreditRed > 0
+                  ? isAr
+                    ? `${summaryCounts.delayedCreditRed} متأخر (${summaryCounts.delayedCreditTotal.toFixed(0)} ${currencySymbol})`
+                    : `${summaryCounts.delayedCreditRed} overdue accounts`
+                  : isAr
+                  ? `${filteredCredits.length} حساب كريدي بدون تأخير خطير`
+                  : `${filteredCredits.length} credit accounts clear`
+              }
+              icon={CreditCard}
+              tone={summaryCounts.delayedCreditRed > 0 ? 'red' : 'green'}
+              statusTone={summaryCounts.delayedCreditRed > 0 ? 'red' : 'green'}
+              isAr={isAr}
+              onClick={() => setActiveSection('friday_credits')}
+            />
+          </HubGroup>
+        </div>
+      )}
+
+      {/* Traffic-light filter + search bar on detail sections */}
+      {(activeSection === 'loyalty_basket' || activeSection === 'friday_credits') && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none" />
             <input
@@ -720,11 +849,12 @@ export const CustomersPeakView: React.FC = () => {
             ))}
           </div>
         </div>
-      </div>
+      )}
 
       {/* =================================================================== */}
       {/* EMERGENCY RE-OPENING & OVERTIME SALES ("الفتح الاستعجالي والوقت بدل الضائع") */}
       {/* =================================================================== */}
+      {activeSection === 'emergency' && (
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
@@ -869,8 +999,10 @@ export const CustomersPeakView: React.FC = () => {
           </div>
         )}
       </section>
+      )}
 
-      {/* Top 4 KPI Summary Strip (Green / Amber / Red explicitly labeled) */}
+      {/* Top 4 KPI Summary Strip (shown on Hub & Peak Hours) */}
+      {(activeSection === 'hub' || activeSection === 'peak_hours') && (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
@@ -948,10 +1080,12 @@ export const CustomersPeakView: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* =================================================================== */}
       {/* SECTION 1: PEAK HOURS (ONLY OPEN REGISTER HOURS) */}
       {/* =================================================================== */}
+      {activeSection === 'peak_hours' && (
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -983,11 +1117,16 @@ export const CustomersPeakView: React.FC = () => {
         </div>
 
         {peakAnalysis.slots.length === 0 ? (
-          <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
-            {isAr
-              ? 'افتح الصندوق وسجل مبيعات باش يبانو أوقات الذروة الحقيقية.'
-              : 'Open the cash drawer and record sales to analyze open peak hours.'}
-          </div>
+          <EmptyStateCard
+            icon={Clock}
+            title={isAr ? 'لا توجد ساعات ذروة بعد' : 'No Peak Hours Yet'}
+            description={
+              isAr
+                ? 'افتح الصندوق وسجل مبيعات باش يبانو أوقات الذروة الحقيقية.'
+                : 'Open the cash drawer and record sales to analyze open peak hours.'
+            }
+            tone="slate"
+          />
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div className="xl:col-span-2 h-64 w-full" dir="ltr">
@@ -1088,10 +1227,12 @@ export const CustomersPeakView: React.FC = () => {
           </div>
         )}
       </section>
+      )}
 
       {/* =================================================================== */}
       {/* SECTIONS 2 & 3: CUSTOMER ACTIVITY + CO-PURCHASE PAIRS */}
       {/* =================================================================== */}
+      {activeSection === 'loyalty_basket' && (
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
         {/* SECTION 2: CUSTOMER ACTIVITY */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col">
@@ -1114,8 +1255,13 @@ export const CustomersPeakView: React.FC = () => {
 
           <div className="max-h-80 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
             {filteredCustomers.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
-                {isAr ? 'ما كاين حتى زبون مطابق للفلتر' : 'No matching customers'}
+              <div className="p-4">
+                <EmptyStateCard
+                  icon={Users}
+                  title={isAr ? 'لا يوجد زبناء مطابقون' : 'No Matching Customers'}
+                  description={isAr ? 'ما كاين حتى زبون مطابق للفلتر' : 'No matching customers'}
+                  tone="slate"
+                />
               </div>
             ) : (
               filteredCustomers.map((cust) => {
@@ -1189,10 +1335,17 @@ export const CustomersPeakView: React.FC = () => {
 
           <div className="max-h-80 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
             {coPurchases.length === 0 ? (
-              <div className="py-10 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                {isAr
-                  ? 'مازال ما كايناش فواتير فيها أكثر من منتج واحد باش يبان الارتباط بين السلع.'
-                  : 'Multi-item receipts are needed to discover product pairs.'}
+              <div className="p-4">
+                <EmptyStateCard
+                  icon={ShoppingBag}
+                  title={isAr ? 'لا توجد بيانات كافية' : 'No Basket Pairs Yet'}
+                  description={
+                    isAr
+                      ? 'مازال ما كايناش فواتير فيها أكثر من منتج واحد باش يبان الارتباط بين السلع.'
+                      : 'Multi-item receipts are needed to discover product pairs.'
+                  }
+                  tone="slate"
+                />
               </div>
             ) : (
               coPurchases.map((pair) => (
@@ -1244,10 +1397,13 @@ export const CustomersPeakView: React.FC = () => {
           </div>
         </section>
       </div>
+      )}
 
       {/* =================================================================== */}
       {/* SECTION 4: FRIDAY ANALYSIS (BEFORE VS AFTER JUMUAH PRAYER) */}
       {/* =================================================================== */}
+      {activeSection === 'friday_credits' && (
+      <>
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -1462,6 +1618,8 @@ export const CustomersPeakView: React.FC = () => {
           </table>
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 };

@@ -40,7 +40,16 @@ import {
   Loader2,
   X
 } from 'lucide-react';
+import {
+  EmptyStateCard,
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
+type RemisePage = 'hub' | 'operations' | 'wallets' | 'history' | 'points';
 type ActionMode = 'invoice' | 'manual' | 'invest';
 type InvestChoice = 'offer' | 'buy' | 'save';
 
@@ -141,7 +150,26 @@ export const RemiseBoxView: React.FC = () => {
   const pointValue = Math.max(0, Number(settings.loyaltyPointValue ?? 1));
 
   const [data, setData] = useState<RemiseBoxData>(() => loadRemiseBoxData());
-  const [actionMode, setActionMode] = useState<ActionMode>('invoice');
+  const [activePage, setActivePageState] = useState<RemisePage>(() =>
+    getSavedViewState<RemisePage>('remise.activePage', 'hub')
+  );
+  const [actionMode, setActionModeState] = useState<ActionMode>(() =>
+    getSavedViewState<ActionMode>('remise.actionMode', 'invoice')
+  );
+
+  const setActivePage = (page: RemisePage) => {
+    setActivePageState(page);
+    setSavedViewState('remise.activePage', page);
+  };
+  const setActionMode = (mode: ActionMode) => {
+    setActionModeState(mode);
+    setSavedViewState('remise.actionMode', mode);
+  };
+
+  const { ref: remiseScrollRef, onScroll: handleRemiseScroll } = useScrollRestore(
+    `remise_${activePage}`,
+    activePage
+  );
 
   // 1. OCR Photo Scanner + Multi-line Invoice Form
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -190,9 +218,15 @@ export const RemiseBoxView: React.FC = () => {
   const [editingGoalValue, setEditingGoalValue] = useState('');
 
   // History filters & safe delete/reset states (no window.confirm)
-  const [historySearch, setHistorySearch] = useState('');
-  const [historyCompanyFilter, setHistoryCompanyFilter] = useState<string>('all');
-  const [historyTypeFilter, setHistoryTypeFilter] = useState<'all' | 'invoice' | 'manual' | 'invest'>('all');
+  const [historySearch, setHistorySearchState] = useState(() =>
+    getSavedViewState<string>('remise.historySearch', '')
+  );
+  const [historyCompanyFilter, setHistoryCompanyFilterState] = useState<string>(() =>
+    getSavedViewState<string>('remise.historyCompanyFilter', 'all')
+  );
+  const [historyTypeFilter, setHistoryTypeFilterState] = useState<'all' | 'invoice' | 'manual' | 'invest'>(() =>
+    getSavedViewState<'all' | 'invoice' | 'manual' | 'invest'>('remise.historyTypeFilter', 'all')
+  );
   const [confirmDeleteHistoryId, setConfirmDeleteHistoryId] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
@@ -200,7 +234,26 @@ export const RemiseBoxView: React.FC = () => {
   const [custNameInput, setCustNameInput] = useState('');
   const [custPhoneInput, setCustPhoneInput] = useState('');
   const [custPointsInput, setCustPointsInput] = useState('1');
-  const [custSearch, setCustSearch] = useState('');
+  const [custSearch, setCustSearchState] = useState(() =>
+    getSavedViewState<string>('remise.custSearch', '')
+  );
+
+  const setHistorySearch = (val: string) => {
+    setHistorySearchState(val);
+    setSavedViewState('remise.historySearch', val);
+  };
+  const setHistoryCompanyFilter = (val: string) => {
+    setHistoryCompanyFilterState(val);
+    setSavedViewState('remise.historyCompanyFilter', val);
+  };
+  const setHistoryTypeFilter = (val: 'all' | 'invoice' | 'manual' | 'invest') => {
+    setHistoryTypeFilterState(val);
+    setSavedViewState('remise.historyTypeFilter', val);
+  };
+  const setCustSearch = (val: string) => {
+    setCustSearchState(val);
+    setSavedViewState('remise.custSearch', val);
+  };
   const [pointsFeedback, setPointsFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const skipLocalSyncDispatchRef = useRef(false);
@@ -990,85 +1043,168 @@ export const RemiseBoxView: React.FC = () => {
       .sort((a, b) => (b.points || 0) - (a.points || 0));
   }, [customers, custSearch]);
 
+  const remiseTitles: Record<RemisePage, string> = {
+    hub: isAr ? 'صندوق الريميز' : 'Remise Box',
+    operations: isAr ? 'قراءة الفاتورة، ريميز يدوي واستثمار' : 'Scan Invoice, Manual & Invest',
+    wallets: isAr ? 'صناديق الشركات والأهداف' : 'Company Wallets & Goals',
+    history: isAr ? 'سجل عمليات الريميز كامل' : 'Full Remise Ledger',
+    points: isAr ? 'نقاط الولاء للزبناء' : 'Customer Loyalty Points'
+  };
+
   return (
-    <div className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-5 lg:p-6">
-      <div className="max-w-7xl mx-auto space-y-5">
-        {/* Top Title & Core Rule */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-              <Coins className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
-                {isAr ? 'صندوق الريميز — قراءة الفواتير تلقائياً' : 'Remise Box & Auto-Invoice OCR'}
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                {isAr
-                  ? 'صور الفاتورة — هو يقراها ويوجد السطور بوحدو · كل شركة عندها صندوق مستقل'
-                  : 'Snap supplier invoices to auto-extract BRUT/NET lines, collect rebates, and reinvest.'}
-              </p>
-            </div>
-          </div>
-
-          <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 shrink-0 tabular-nums">
-            <span>{walletList.length} {isAr ? 'شركة' : 'companies'}</span>
-            <span aria-hidden="true">·</span>
-            <span>{data.history.length} {isAr ? 'عملية مسجلة' : 'entries'}</span>
-          </div>
-        </div>
-
-        {/* 4 Summary Metrics Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {isAr ? 'الرصيد المتاح للاستثمار' : 'Available Remise'}
-            </div>
-            <div className="mt-1 text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-              {fmtMoney(totals.available)} <span className="text-xs font-bold">{currencySymbol}</span>
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {isAr ? 'إجمالي الريميز المجموع' : 'Total Collected'}
-            </div>
-            <div className="mt-1 text-xl sm:text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-              {fmtMoney(totals.collected)} <span className="text-xs font-bold">{currencySymbol}</span>
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {isAr ? 'المستثمر والمصروف' : 'Invested / Used'}
-            </div>
-            <div className="mt-1 text-xl sm:text-2xl font-black text-amber-600 dark:text-amber-400 tabular-nums">
-              {fmtMoney(totals.used)} <span className="text-xs font-bold">{currencySymbol}</span>
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {isAr ? 'صافي أرباح العروض' : 'Offers Net Profit'}
-            </div>
-            <div
-              className={`mt-1 text-xl sm:text-2xl font-black tabular-nums ${
-                totals.offersProfit >= 0
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-rose-600 dark:text-rose-400'
-              }`}
+    <div
+      ref={remiseScrollRef}
+      onScroll={handleRemiseScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-5 space-y-4"
+    >
+      <StickyPageHeader
+        title={remiseTitles[activePage]}
+        subtitle={
+          isAr
+            ? `المتاح: ${fmtMoney(totals.available)} ${currencySymbol} · ${walletList.length} شركة · ${data.history.length} عملية`
+            : `Available: ${fmtMoney(totals.available)} ${currencySymbol} · ${walletList.length} companies`
+        }
+        subtitleTone={totals.available > 0 ? 'green' : 'slate'}
+        isAr={isAr}
+        onBack={activePage !== 'hub' ? () => setActivePage('hub') : undefined}
+        backLabel={isAr ? 'الريميز' : 'Remise'}
+        rightSlot={
+          activePage === 'hub' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setActionMode('invoice');
+                setActivePage('operations');
+              }}
+              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors"
             >
-              {totals.offersProfit >= 0 ? '+' : ''}
-              {fmtMoney(totals.offersProfit)} <span className="text-xs font-bold">{currencySymbol}</span>
-            </div>
-          </div>
-        </div>
+              <FilePlus2 className="w-4 h-4" />
+              <span>{isAr ? 'قراءة فاتورة' : 'Scan Invoice'}</span>
+            </button>
+          ) : undefined
+        }
+      />
 
+      <div className="max-w-5xl mx-auto space-y-5">
+        {activePage === 'hub' && (
+          <div className="space-y-5">
+            {/* 4 Summary Metrics Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
+                <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  {isAr ? 'الرصيد المتاح للاستثمار' : 'Available Remise'}
+                </div>
+                <div className="mt-1 text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  {fmtMoney(totals.available)} <span className="text-xs font-bold">{currencySymbol}</span>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
+                <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  {isAr ? 'إجمالي الريميز المجموع' : 'Total Collected'}
+                </div>
+                <div className="mt-1 text-xl sm:text-2xl font-black text-slate-900 dark:text-white tabular-nums">
+                  {fmtMoney(totals.collected)} <span className="text-xs font-bold">{currencySymbol}</span>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
+                <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  {isAr ? 'المستثمر والمصروف' : 'Invested / Used'}
+                </div>
+                <div className="mt-1 text-xl sm:text-2xl font-black text-amber-600 dark:text-amber-400 tabular-nums">
+                  {fmtMoney(totals.used)} <span className="text-xs font-bold">{currencySymbol}</span>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5">
+                <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  {isAr ? 'صافي أرباح العروض' : 'Offers Net Profit'}
+                </div>
+                <div
+                  className={`mt-1 text-xl sm:text-2xl font-black tabular-nums ${
+                    totals.offersProfit >= 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {totals.offersProfit >= 0 ? '+' : ''}
+                  {fmtMoney(totals.offersProfit)} <span className="text-xs font-bold">{currencySymbol}</span>
+                </div>
+              </div>
+            </div>
+
+            <HubGroup title={isAr ? 'العمليات، الصناديق والسجل' : 'Operations, Wallets & Ledger'} count={3}>
+              <HubSectionCard
+                title={isAr ? 'تسجيل فاتورة OCR، ريميز يدوي واستثمار' : 'Scan Invoice, Manual & Invest'}
+                status={
+                  isAr
+                    ? 'قراءة الفاتورة أوتوماتيكياً · تسجيل ريميز أو استثمار في عروض'
+                    : 'Auto OCR invoice extraction, manual rebate & offers investment'
+                }
+                icon={FilePlus2}
+                tone="blue"
+                statusTone="slate"
+                isAr={isAr}
+                onClick={() => setActivePage('operations')}
+              />
+              <HubSectionCard
+                title={isAr ? 'صناديق الشركات والأهداف' : 'Company Wallets & Goals'}
+                status={
+                  walletList.length > 0
+                    ? isAr
+                      ? `${walletList.length} شركة · المتاح ${fmtMoney(totals.available)} ${currencySymbol}`
+                      : `${walletList.length} wallets · ${fmtMoney(totals.available)} ${currencySymbol}`
+                    : isAr
+                    ? 'لم تُنشأ أي شركة بعد'
+                    : 'No company wallets yet'
+                }
+                icon={Wallet}
+                tone="green"
+                statusTone={totals.available > 0 ? 'green' : 'slate'}
+                isAr={isAr}
+                onClick={() => setActivePage('wallets')}
+              />
+              <HubSectionCard
+                title={isAr ? 'سجل العمليات كامل' : 'Full History Ledger'}
+                status={
+                  isAr
+                    ? `${data.history.length} عملية مسجلة (فواتير، يدوي واستثمار)`
+                    : `${data.history.length} recorded entries`
+                }
+                icon={History}
+                tone="amber"
+                statusTone="slate"
+                isAr={isAr}
+                onClick={() => setActivePage('history')}
+              />
+            </HubGroup>
+
+            <HubGroup title={isAr ? 'الولاء ونقاط الزبناء' : 'Loyalty & Points'} count={1}>
+              <HubSectionCard
+                title={isAr ? 'نقاط الولاء للزبناء' : 'Customer Loyalty Points'}
+                status={
+                  isAr
+                    ? `${customers.length} زبون مربوط بالكاشير · 1 نقطة = ${pointValue} ${currencySymbol}`
+                    : `${customers.length} linked customers · 1 pt = ${pointValue} ${currencySymbol}`
+                }
+                icon={Star}
+                tone="amber"
+                statusTone="green"
+                isAr={isAr}
+                onClick={() => setActivePage('points')}
+              />
+            </HubGroup>
+          </div>
+        )}
+
+        <div className={activePage === 'hub' ? 'hidden' : 'space-y-5'}>
         {/* Main 12-Col Workspace */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left Column (6 cols): OCR + Multi-Line Invoice / Manual / Invest + Customer Points */}
-          <div className="lg:col-span-6 space-y-5">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+        <div className="space-y-5">
+          {/* Operations Column: OCR + Multi-Line Invoice / Manual / Invest + Customer Points */}
+          <div className={activePage === 'operations' || activePage === 'points' ? 'space-y-5' : 'hidden'}>
+            <div className={`${activePage === 'operations' ? '' : 'hidden'} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden`}>
               {/* Segmented Action Tabs */}
               <div className="p-2 bg-slate-100 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-1">
                 <button
@@ -1914,7 +2050,7 @@ export const RemiseBoxView: React.FC = () => {
             </div>
 
             {/* Customer Points Card (Synced directly with POS Customers) */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+            <div className={`${activePage === 'points' ? '' : 'hidden'} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3`}>
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Star className="w-4 h-4 text-amber-500 shrink-0" />
@@ -2048,10 +2184,10 @@ export const RemiseBoxView: React.FC = () => {
             </div>
           </div>
 
-          {/* Right Column (6 cols): Company Wallets with Star Ratings + Full History */}
-          <div className="lg:col-span-6 space-y-5">
+          {/* Right Column: Company Wallets with Star Ratings + Full History */}
+          <div className={activePage === 'wallets' || activePage === 'history' ? 'space-y-5' : 'hidden'}>
             {/* Company Wallets */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+            <div className={`${activePage === 'wallets' ? '' : 'hidden'} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3`}>
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Wallet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -2242,7 +2378,7 @@ export const RemiseBoxView: React.FC = () => {
             </div>
 
             {/* Full History Ledger + Safe Clear All */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+            <div className={`${activePage === 'history' ? '' : 'hidden'} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3`}>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <History className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
@@ -2446,6 +2582,7 @@ export const RemiseBoxView: React.FC = () => {
               )}
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>

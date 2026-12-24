@@ -2,9 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import {
   AlertTriangle,
-  ArrowRight,
-  ArrowLeft,
-  Bell,
   BellRing,
   Calendar,
   Check,
@@ -37,8 +34,16 @@ import {
   parseMoroccanNumber,
   recordPriceAlert
 } from '../../utils/priceAlerts';
+import {
+  EmptyStateCard,
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
-type AlertsFilterTab = 'all' | 'price_alerts' | 'low_stock' | 'expiring' | 'zakat' | 'cpu' | 'theft';
+type AlertsFilterTab = 'hub' | 'price_alerts' | 'low_stock' | 'expiring' | 'zakat' | 'cpu' | 'theft';
 
 export const AlertsView: React.FC = () => {
   const {
@@ -65,9 +70,33 @@ export const AlertsView: React.FC = () => {
 
   const isAr = language === 'ar';
   const isFr = language === 'fr';
-  const [activeFilter, setActiveFilter] = useState<AlertsFilterTab>('all');
-  const [lowStockSubFilter, setLowStockSubFilter] = useState<'all' | 'out' | 'critical' | 'low'>('all');
-  const [expirySubFilter, setExpirySubFilter] = useState<'all' | 'expired' | 'week' | 'month'>('all');
+  const [activeFilter, setActiveFilterState] = useState<AlertsFilterTab>(() =>
+    getSavedViewState<AlertsFilterTab>('alerts.activeFilter', 'hub')
+  );
+  const [lowStockSubFilter, setLowStockSubFilterState] = useState<'all' | 'out' | 'critical' | 'low'>(() =>
+    getSavedViewState<'all' | 'out' | 'critical' | 'low'>('alerts.lowStockSubFilter', 'all')
+  );
+  const [expirySubFilter, setExpirySubFilterState] = useState<'all' | 'expired' | 'week' | 'month'>(() =>
+    getSavedViewState<'all' | 'expired' | 'week' | 'month'>('alerts.expirySubFilter', 'all')
+  );
+
+  const setActiveFilter = (val: AlertsFilterTab) => {
+    setActiveFilterState(val);
+    setSavedViewState('alerts.activeFilter', val);
+  };
+  const setLowStockSubFilter = (val: 'all' | 'out' | 'critical' | 'low') => {
+    setLowStockSubFilterState(val);
+    setSavedViewState('alerts.lowStockSubFilter', val);
+  };
+  const setExpirySubFilter = (val: 'all' | 'expired' | 'week' | 'month') => {
+    setExpirySubFilterState(val);
+    setSavedViewState('alerts.expirySubFilter', val);
+  };
+
+  const { ref: alertsScrollRef, onScroll: handleAlertsScroll } = useScrollRestore(
+    `alerts_${activeFilter}`,
+    activeFilter
+  );
   const [restockedIds, setRestockedIds] = useState<Record<string, number>>({});
   const [copiedReorderToast, setCopiedReorderToast] = useState(false);
   const [discountedIds, setDiscountedIds] = useState<Record<string, boolean>>({});
@@ -272,293 +301,185 @@ export const AlertsView: React.FC = () => {
     }
   };
 
-  const filterPills: {
-    id: AlertsFilterTab;
-    label: string;
-    count?: number;
-    accent: string;
-  }[] = [
-    {
-      id: 'all',
-      label: isAr ? 'الكل' : isFr ? 'Tout' : 'All',
-      count: totalAlerts,
-      accent: 'bg-slate-900 dark:bg-emerald-600 text-white'
-    },
-    {
-      id: 'price_alerts',
-      label: isAr ? 'تنبيهات الأثمنة' : isFr ? 'Prix & Pertes' : 'Price Alerts',
-      count: priceAlertsCount,
-      accent: 'bg-rose-600 text-white'
-    },
-    {
-      id: 'low_stock',
-      label: isAr ? 'المخزون' : isFr ? 'Stock' : 'Low Stock',
-      count: lowStockProducts.length,
-      accent: 'bg-amber-500 text-white'
-    },
-    {
-      id: 'expiring',
-      label: isAr ? 'الصلاحية' : isFr ? 'Expiration' : 'Expiry',
-      count: expiringSoonProducts.length,
-      accent: 'bg-rose-500 text-white'
-    },
-    {
-      id: 'cpu',
-      label: isAr ? 'ضرائبي CPU' : 'CPU Tax',
-      count: cpuAlerts.length,
-      accent: 'bg-slate-800 text-white'
-    },
-    {
-      id: 'zakat',
-      label: isAr ? 'الزكاة' : 'Zakat',
-      count: zakatAlertCount,
-      accent: 'bg-emerald-600 text-white'
-    },
-    {
-      id: 'theft',
-      label: isAr ? 'الأمان' : 'Security',
-      count: unresolvedTheftAlerts.length,
-      accent: 'bg-rose-700 text-white'
-    }
-  ];
+  const showSection = (key: Exclude<AlertsFilterTab, 'hub'>) => activeFilter === key;
 
-  const showSection = (key: Exclude<AlertsFilterTab, 'all'>) =>
-    activeFilter === 'all' || activeFilter === key;
+  const alertsPageTitles: Record<AlertsFilterTab, string> = {
+    hub: isAr ? 'مركز التنبيهات والإشعارات' : isFr ? 'Centre des Alertes' : 'Alerts Center',
+    price_alerts: isAr ? 'تنبيه الأثمنة والمخزون القديم' : 'Price & Cost Alerts',
+    low_stock: isAr ? 'نواقص المخزون والنفاد' : 'Low Stock Alerts',
+    expiring: isAr ? 'تواريخ انتهاء الصلاحية' : 'Expiry Dates',
+    cpu: isAr ? 'أقساط الضريبة CPU' : 'CPU Tax Deadlines',
+    zakat: isAr ? 'زكاة التجارة (2.5%)' : 'Trade Zakat (2.5%)',
+    theft: isAr ? 'الأمان ومراقبة الصندوق' : 'Anti-Theft Security'
+  };
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-6 space-y-4 sm:space-y-6">
-      {/* Page Header */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-start sm:items-center gap-3">
-          <div
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
-              criticalLowStockProducts.length > 0 || unresolvedTheftAlerts.length > 0 || isSirenActive
-                ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400'
-                : totalAlerts > 0
-                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
-                : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
-            }`}
-          >
-            <Bell className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-                {isAr ? 'مركز التنبيهات والإشعارات' : isFr ? 'Centre des Alertes' : 'Alerts & Notifications Center'}
-              </h1>
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 tabular-nums">
-                {totalAlerts}
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {isAr
-                ? 'متابعة نواقص المخزون، تواريخ الصلاحية، الزكاة، مواعيد CPU وتنبيهات الأمان داخل التطبيق'
-                : 'Track low stock, product expiration dates, Zakat Nisab, CPU deadlines, and security alerts'}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {notificationPermission !== 'unsupported' && (
+    <div
+      ref={alertsScrollRef}
+      onScroll={handleAlertsScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-5 space-y-4 sm:space-y-5"
+    >
+      <StickyPageHeader
+        title={alertsPageTitles[activeFilter]}
+        subtitle={
+          totalAlerts > 0
+            ? isAr
+              ? `${totalAlerts} تنبيه نشط · ${criticalLowStockProducts.length} حرج · ${unresolvedTheftAlerts.length} أمان`
+              : `${totalAlerts} active alerts · ${criticalLowStockProducts.length} critical`
+            : isAr
+            ? 'الوضع سليم — لا توجد تنبيهات عاجلة الآن'
+            : 'All clear — no urgent alerts'
+        }
+        subtitleTone={
+          criticalLowStockProducts.length > 0 || unresolvedTheftAlerts.length > 0 || isSirenActive
+            ? 'red'
+            : totalAlerts > 0
+            ? 'amber'
+            : 'green'
+        }
+        isAr={isAr}
+        onBack={activeFilter !== 'hub' ? () => setActiveFilter('hub') : undefined}
+        backLabel={isAr ? 'التنبيهات' : 'Alerts'}
+        rightSlot={
+          notificationPermission !== 'unsupported' ? (
             notificationPermission !== 'granted' ? (
               <button
                 type="button"
                 onClick={() => void requestNotificationPermission()}
-                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors shadow-2xs whitespace-nowrap"
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <BellRing className="w-4 h-4" />
-                <span>{isAr ? 'فعل الإشعارات خارج التطبيق' : 'Enable Push Alerts'}</span>
+                <span className="hidden sm:inline">{isAr ? 'تفعيل الإشعارات' : 'Enable Push'}</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => void triggerTestStockAlert()}
-                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-xs font-extrabold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <BellRing className="w-4 h-4" />
-                <span>{isAr ? 'الإشعارات مفعلة (تجربة)' : 'Push Active (Test)'}</span>
+                <span className="hidden sm:inline">{isAr ? 'إشعارات مفعلة' : 'Push Active'}</span>
               </button>
             )
-          )}
+          ) : undefined
+        }
+      />
 
-          <button
-            type="button"
-            onClick={() => setCurrentTab('pos')}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            {isAr ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
-            <span>{isAr ? 'العودة لنقطة البيع' : 'Back to POS'}</span>
-          </button>
+      {activeFilter === 'hub' && (
+        <div className="space-y-5 max-w-4xl w-full mx-auto">
+          <HubGroup title={isAr ? 'مراقبة المخزون والأسعار والصلاحية' : 'Stock, Price & Expiry'} count={3}>
+            <HubSectionCard
+              title={isAr ? 'تنبيه الأثمنة والمخزون القديم' : 'Price & Cost Advisor'}
+              status={
+                priceAlertsCount > 0
+                  ? isAr
+                    ? `${priceAlertsCount} تنبيه ثمن (${oldStockIssues.length} في المخزون القديم)`
+                    : `${priceAlertsCount} price issues`
+                  : isAr
+                  ? 'كل الأثمنة مضبوطة ورابحة'
+                  : 'All prices healthy'
+              }
+              icon={Coins}
+              tone={priceAlertsCount > 0 ? 'red' : 'green'}
+              statusTone={priceAlertsCount > 0 ? 'red' : 'green'}
+              isAr={isAr}
+              onClick={() => setActiveFilter('price_alerts')}
+            />
+            <HubSectionCard
+              title={isAr ? 'نواقص المخزون والنفاد' : 'Low & Out of Stock'}
+              status={
+                lowStockProducts.length > 0
+                  ? isAr
+                    ? `${lowStockProducts.length} سلعة ناقصة (${criticalLowStockProducts.length} حرج)`
+                    : `${lowStockProducts.length} low (${criticalLowStockProducts.length} critical)`
+                  : isAr
+                  ? 'المخزون متوفر وفوق الحد الأدنى'
+                  : 'All stock levels healthy'
+              }
+              icon={AlertTriangle}
+              tone={criticalLowStockProducts.length > 0 ? 'red' : lowStockProducts.length > 0 ? 'amber' : 'green'}
+              statusTone={criticalLowStockProducts.length > 0 ? 'red' : lowStockProducts.length > 0 ? 'amber' : 'green'}
+              isAr={isAr}
+              onClick={() => setActiveFilter('low_stock')}
+            />
+            <HubSectionCard
+              title={isAr ? 'قرب انتهاء الصلاحية' : 'Expiring & Expired Products'}
+              status={
+                expiringSoonProducts.length > 0
+                  ? isAr
+                    ? `${expiringSoonProducts.length} منتج منتهي أو قريب الانتهاء`
+                    : `${expiringSoonProducts.length} expiring within 30d`
+                  : isAr
+                  ? 'لا توجد منتجات منتهية الصلاحية'
+                  : 'No expiring products'
+              }
+              icon={Calendar}
+              tone={expiringSoonProducts.length > 0 ? 'amber' : 'green'}
+              statusTone={expiringSoonProducts.length > 0 ? 'amber' : 'green'}
+              isAr={isAr}
+              onClick={() => setActiveFilter('expiring')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'الضرائب، الزكاة والأمان' : 'Tax, Zakat & Security'} count={3}>
+            <HubSectionCard
+              title={isAr ? 'تنبيهات ضرائبي CPU' : 'CPU Tax Payment Alerts'}
+              status={
+                cpuAlerts.length > 0
+                  ? isAr
+                    ? `${cpuAlerts.length} تريمستر مستحق أو قريب الدفع`
+                    : `${cpuAlerts.length} payments due`
+                  : isAr
+                  ? 'لا توجد دفعات CPU مستحقة خلال 7 أيام'
+                  : 'All CPU payments clear'
+              }
+              icon={Landmark}
+              tone={cpuAlerts.length > 0 ? 'amber' : 'green'}
+              statusTone={cpuAlerts.length > 0 ? 'amber' : 'green'}
+              isAr={isAr}
+              onClick={() => setActiveFilter('cpu')}
+            />
+            <HubSectionCard
+              title={isAr ? 'زكاة التجارة (2.5%)' : 'Trade Zakat (2.5%)'}
+              status={
+                zakatSummary.isZakatDueNow
+                  ? isAr
+                    ? `الزكاة واجبة الآن: ${zakatSummary.zakatDue.toFixed(0)} ${currencySymbol}`
+                    : `Zakat due: ${zakatSummary.zakatDue.toFixed(0)} ${currencySymbol}`
+                  : isAr
+                  ? `التقدم نحو النصاب: ${zakatSummary.nisabProgressPct}%`
+                  : `Nisab progress: ${zakatSummary.nisabProgressPct}%`
+              }
+              icon={Scale}
+              tone={zakatSummary.isZakatDueNow ? 'amber' : 'green'}
+              statusTone={zakatSummary.isZakatDueNow ? 'amber' : 'slate'}
+              isAr={isAr}
+              onClick={() => setActiveFilter('zakat')}
+            />
+            <HubSectionCard
+              title={isAr ? 'الأمان ومراقبة الصندوق' : 'Anti-Theft Security'}
+              status={
+                unresolvedTheftAlerts.length > 0
+                  ? isAr
+                    ? `${unresolvedTheftAlerts.length} تنبيه أمان يتطلب المراجعة`
+                    : `${unresolvedTheftAlerts.length} alerts need review`
+                  : isAr
+                  ? 'الصندوق محمي — لا توجد تنبيهات مفتوحة'
+                  : 'Protected — zero open alerts'
+              }
+              icon={ShieldAlert}
+              tone={unresolvedTheftAlerts.length > 0 ? 'red' : 'green'}
+              statusTone={unresolvedTheftAlerts.length > 0 ? 'red' : 'green'}
+              isAr={isAr}
+              onClick={() => setActiveFilter('theft')}
+            />
+          </HubGroup>
         </div>
-      </div>
+      )}
 
-      {/* Summary KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
-        <button
-          type="button"
-          onClick={() => setActiveFilter('price_alerts')}
-          className="text-start p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-400 transition-colors"
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
-            <span>{isAr ? 'تنبيه الأثمنة' : 'Price Alerts'}</span>
-            <Coins className="w-4 h-4 text-rose-500" />
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 dark:text-white tabular-nums">
-            {priceAlertsCount}
-          </div>
-          <div className="text-[11px] text-rose-600 dark:text-rose-400 font-bold">
-            {oldStockIssues.length > 0
-              ? isAr
-                ? `${oldStockIssues.length} في المخزون`
-                : `${oldStockIssues.length} in stock`
-              : isAr
-              ? 'ما كيمنعش'
-              : 'Price watch'}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveFilter('low_stock')}
-          className="text-start p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-400 transition-colors"
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
-            <span>{isAr ? 'نواقص المخزون' : 'Low Stock'}</span>
-            <AlertTriangle className="w-4 h-4 text-amber-500" />
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 dark:text-white tabular-nums">
-            {lowStockProducts.length}
-          </div>
-          <div className="text-[11px] text-rose-600 dark:text-rose-400 font-bold">
-            {criticalLowStockProducts.length > 0
-              ? isAr
-                ? `${criticalLowStockProducts.length} حرج`
-                : `${criticalLowStockProducts.length} critical`
-              : isAr
-              ? 'متابعة فورية'
-              : 'Stock watch'}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveFilter('expiring')}
-          className="text-start p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-400 transition-colors"
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
-            <span>{isAr ? 'قرب انتهاء الصلاحية' : 'Expiring Soon'}</span>
-            <Calendar className="w-4 h-4 text-rose-500" />
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 dark:text-white tabular-nums">
-            {expiringSoonProducts.length}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            {isAr ? 'خلال 30 يوم أو منتهي' : 'Within 30 days'}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveFilter('cpu')}
-          className="text-start p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-400 transition-colors"
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
-            <span>{isAr ? 'أقساط CPU' : 'CPU Tax Due'}</span>
-            <Landmark className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 dark:text-white tabular-nums">
-            {cpuAlerts.length}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            {cpuAlerts.length > 0
-              ? isAr
-                ? 'مستحقة الدفع'
-                : 'Due soon'
-              : isAr
-              ? 'الوضع منتظم'
-              : 'All clear'}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveFilter('zakat')}
-          className="text-start p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-400 transition-colors"
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
-            <span>{isAr ? 'زكاة التجارة (2.5%)' : 'Zakat (2.5%)'}</span>
-            <Scale className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="mt-1.5 text-xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-            {zakatSummary.zakatDue.toFixed(0)} <span className="text-xs">{currencySymbol}</span>
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            {zakatSummary.hasReachedNisab
-              ? isAr
-                ? 'بلغ النصاب'
-                : 'Nisab reached'
-              : `${zakatSummary.nisabProgressPct}%`}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveFilter('theft')}
-          className="col-span-2 sm:col-span-1 text-start p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-rose-500 transition-colors"
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
-            <span>{isAr ? 'الأمان ومراقبة الصندوق' : 'Anti-Theft'}</span>
-            <ShieldAlert className="w-4 h-4 text-rose-600" />
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 dark:text-white tabular-nums">
-            {unresolvedTheftAlerts.length}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            {unresolvedTheftAlerts.length > 0
-              ? isAr
-                ? 'تتطلب مراجعة'
-                : 'Needs review'
-              : isAr
-              ? 'لا توجد تنبيهات'
-              : 'Protected'}
-          </div>
-        </button>
-      </div>
-
-      {/* Filter Pills */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {filterPills.map((pill) => {
-          const isActive = activeFilter === pill.id;
-          return (
-            <button
-              key={pill.id}
-              type="button"
-              onClick={() => setActiveFilter(pill.id)}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 whitespace-nowrap shrink-0 transition-all border ${
-                isActive
-                  ? `${pill.accent} border-transparent shadow-xs`
-                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <span>{pill.label}</span>
-              {typeof pill.count === 'number' && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
-                    isActive
-                      ? 'bg-white/20 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  {pill.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Sections Grid */}
-      <div className="space-y-4 sm:space-y-5">
+      {/* Sections Content */}
+      <div className={activeFilter === 'hub' ? 'hidden' : 'space-y-4 sm:space-y-5'}>
         {/* 0. Price Alerts & Moroccan Price Helper Section */}
         {showSection('price_alerts') && (
           <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
@@ -825,9 +746,13 @@ export const AlertsView: React.FC = () => {
               </button>
             </div>
             {unresolvedTheftAlerts.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400 flex flex-col items-center gap-2">
-                <CheckCircle2 className="w-8 h-8 text-emerald-500 opacity-75" />
-                <span>{isAr ? 'لا توجد تنبيهات أمان مفتوحة حالياً' : 'No unresolved theft alerts'}</span>
+              <div className="p-4">
+                <EmptyStateCard
+                  icon={CheckCircle2}
+                  title={isAr ? 'الصندوق محمي' : 'No Unresolved Alerts'}
+                  description={isAr ? 'لا توجد تنبيهات أمان مفتوحة حالياً' : 'No unresolved theft alerts'}
+                  tone="green"
+                />
               </div>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -944,17 +869,29 @@ export const AlertsView: React.FC = () => {
             )}
 
             {filteredLowStock.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-400 flex flex-col items-center gap-2">
-                <PackageCheck className="w-9 h-9 text-emerald-500 opacity-75" />
-                <span>
-                  {lowStockProducts.length === 0
-                    ? isAr
-                      ? 'جميع المنتجات فوق الحد الأدنى المحدد'
-                      : 'All stock levels are healthy'
-                    : isAr
-                    ? 'لا توجد سلع في هذا المستوى'
-                    : 'No items in this severity filter'}
-                </span>
+              <div className="p-4">
+                <EmptyStateCard
+                  icon={PackageCheck}
+                  title={
+                    lowStockProducts.length === 0
+                      ? isAr
+                        ? 'المخزون متوفر'
+                        : 'Stock Healthy'
+                      : isAr
+                      ? 'لا توجد نتائج'
+                      : 'No Matches'
+                  }
+                  description={
+                    lowStockProducts.length === 0
+                      ? isAr
+                        ? 'جميع المنتجات فوق الحد الأدنى المحدد'
+                        : 'All stock levels are healthy'
+                      : isAr
+                      ? 'لا توجد سلع في هذا المستوى'
+                      : 'No items in this severity filter'
+                  }
+                  tone="green"
+                />
               </div>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1072,11 +1009,17 @@ export const AlertsView: React.FC = () => {
             </div>
 
             {filteredExpiring.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-400 flex flex-col items-center gap-2">
-                <PackageCheck className="w-9 h-9 text-emerald-500 opacity-75" />
-                <span>
-                  {isAr ? 'لا توجد منتجات منتهية أو قريبة من انتهاء الصلاحية' : 'No expiring products'}
-                </span>
+              <div className="p-4">
+                <EmptyStateCard
+                  icon={PackageCheck}
+                  title={isAr ? 'الصلاحية سليمة' : 'No Expiring Stock'}
+                  description={
+                    isAr
+                      ? 'لا توجد منتجات منتهية أو قريبة من انتهاء الصلاحية'
+                      : 'No expiring products'
+                  }
+                  tone="green"
+                />
               </div>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1249,9 +1192,8 @@ export const AlertsView: React.FC = () => {
           </section>
         )}
 
-        {/* 4. CPU Tax & Zakat Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {showSection('cpu') && (
+        {/* 4. CPU Tax & Zakat Sub-pages */}
+        {showSection('cpu') && (
             <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs flex flex-col">
               <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-slate-800/40">
                 <div className="flex items-center gap-2">
@@ -1270,11 +1212,15 @@ export const AlertsView: React.FC = () => {
               </div>
 
               {cpuAlerts.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-400 flex flex-col items-center gap-2 flex-1 justify-center">
-                  <CheckCircle2 className="w-9 h-9 text-emerald-500 opacity-75" />
-                  <span>
-                    {isAr ? 'لا توجد دفعات CPU مستحقة خلال 7 أيام' : 'No CPU payments due within 7 days'}
-                  </span>
+                <div className="p-4">
+                  <EmptyStateCard
+                    icon={CheckCircle2}
+                    title={isAr ? 'وضعية CPU سليمة' : 'CPU Clear'}
+                    description={
+                      isAr ? 'لا توجد دفعات CPU مستحقة خلال 7 أيام' : 'No CPU payments due within 7 days'
+                    }
+                    tone="green"
+                  />
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1404,7 +1350,6 @@ export const AlertsView: React.FC = () => {
               </div>
             </section>
           )}
-        </div>
       </div>
     </div>
   );

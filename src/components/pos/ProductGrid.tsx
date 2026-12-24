@@ -59,6 +59,8 @@ import {
   ArrowUpDown,
   Pencil
 } from 'lucide-react';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { useScrollRestore } from '../ui/UnifiedLayout';
 
 interface ProductGridProps {
   onOpenBarcodeScanner: () => void;
@@ -104,8 +106,12 @@ export const ProductGrid = React.memo<ProductGridProps>(({ onOpenBarcodeScanner 
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('cat-all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(() =>
+    getSavedViewState<string>('pos.selectedCategoryId', 'cat-all')
+  );
+  const [searchQuery, setSearchQuery] = useState<string>(() =>
+    getSavedViewState<string>('pos.searchQuery', '')
+  );
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modals state
@@ -183,11 +189,30 @@ export const ProductGrid = React.memo<ProductGridProps>(({ onOpenBarcodeScanner 
   const [barcodeToast, setBarcodeToast] = useState<string | null>(null);
 
   // Quick Expiry filter state (تصفية المنتجات المنتهية أو القريبة من الانتهاء)
-  const [showOnlyExpiring, setShowOnlyExpiring] = useState(false);
+  const [showOnlyExpiring, setShowOnlyExpiring] = useState(() =>
+    getSavedViewState<boolean>('pos.showOnlyExpiring', false)
+  );
 
   // Quick In-Stock filter & Sort state
-  const [showOnlyInStock, setShowOnlyInStock] = useState(false);
-  const [sortBy, setSortBy] = useState<'default' | 'lowest_stock' | 'price_asc' | 'price_desc'>('default');
+  const [showOnlyInStock, setShowOnlyInStock] = useState(() =>
+    getSavedViewState<boolean>('pos.showOnlyInStock', false)
+  );
+  const [sortBy, setSortBy] = useState<'default' | 'lowest_stock' | 'price_asc' | 'price_desc'>(() =>
+    getSavedViewState<'default' | 'lowest_stock' | 'price_asc' | 'price_desc'>(
+      'pos.sortBy',
+      'default'
+    )
+  );
+
+  useEffect(() => {
+    setSavedViewState('pos.selectedCategoryId', selectedCategoryId);
+    setSavedViewState('pos.searchQuery', searchQuery);
+    setSavedViewState('pos.showOnlyExpiring', showOnlyExpiring);
+    setSavedViewState('pos.showOnlyInStock', showOnlyInStock);
+    setSavedViewState('pos.sortBy', sortBy);
+  }, [selectedCategoryId, searchQuery, showOnlyExpiring, showOnlyInStock, sortBy]);
+
+  const { ref: gridScrollRef, onScroll: onGridScroll } = useScrollRestore('pos:product_grid');
 
   // High-capacity pagination state (handles 2,000+ to 10,000+ items smoothly at 60fps)
   const [visibleCount, setVisibleCount] = useState<number>(36);
@@ -969,7 +994,11 @@ export const ProductGrid = React.memo<ProductGridProps>(({ onOpenBarcodeScanner 
       <WeeklyTopProductsWidget onQuickAddProduct={handleProductClick} />
 
       {/* Products Grid */}
-      <div className="flex-1 overflow-y-auto pr-1 rtl:pr-0 rtl:pl-1 pb-20 lg:pb-2">
+      <div
+        ref={gridScrollRef}
+        onScroll={onGridScroll}
+        className="flex-1 overflow-y-auto pr-1 rtl:pr-0 rtl:pl-1 pb-20 lg:pb-2"
+      >
         {filteredProducts.length === 0 ? (
           products.length === 0 && !searchQuery.trim() ? (
             <div className="flex flex-col items-center justify-center h-64 text-center p-6 text-slate-500 dark:text-slate-400">

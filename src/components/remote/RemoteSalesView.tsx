@@ -54,6 +54,13 @@ import {
   Loader2,
   ExternalLink
 } from 'lucide-react';
+import {
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
 type RemoteTab = 'orders' | 'catalog' | 'flyer' | 'zones';
 
@@ -80,9 +87,35 @@ export const RemoteSalesView: React.FC = () => {
   } = usePos();
 
   const isAr = language === 'ar';
-  const [activeTab, setActiveTab] = useState<RemoteTab>('orders');
-  const [statusFilter, setStatusFilter] = useState<'all' | RemoteOrderStatus>('all');
+  const [remotePage, setRemotePageState] = useState<'hub' | RemoteTab>(() =>
+    getSavedViewState<'hub' | RemoteTab>('remote_sales_page', 'hub')
+  );
+  const [activeTab, setActiveTabState] = useState<RemoteTab>(() =>
+    getSavedViewState<RemoteTab>('remote_sales_active_tab', 'orders')
+  );
+  const setActiveTab = (next: RemoteTab) => {
+    setActiveTabState(next);
+    setSavedViewState('remote_sales_active_tab', next);
+    setRemotePageState(next);
+    setSavedViewState('remote_sales_page', next);
+  };
+  const setRemotePage = (next: 'hub' | RemoteTab) => {
+    setRemotePageState(next);
+    setSavedViewState('remote_sales_page', next);
+    if (next !== 'hub') {
+      setActiveTabState(next);
+      setSavedViewState('remote_sales_active_tab', next);
+    }
+  };
+  const [statusFilter, setStatusFilterState] = useState<'all' | RemoteOrderStatus>(() =>
+    getSavedViewState<'all' | RemoteOrderStatus>('remote_sales_status_filter', 'all')
+  );
+  const setStatusFilter = (next: 'all' | RemoteOrderStatus) => {
+    setStatusFilterState(next);
+    setSavedViewState('remote_sales_status_filter', next);
+  };
   const [courierModeToggle, setCourierModeToggle] = useState(false);
+  const remoteScroll = useScrollRestore(`remote_scroll_${remotePage}`, remotePage);
   const isCourierMode = currentUser.role === 'courier' || courierModeToggle;
   const [toastMsg, setToastMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -404,27 +437,103 @@ export const RemoteSalesView: React.FC = () => {
     }
   };
 
-  return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-5">
-      {/* Header & Top "كتالوجي" Quick Action */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-            <Send className="w-5 h-5 text-emerald-600" />
-            <span>{isAr ? 'البيع عن بعد وطلبات واتساب' : 'Remote Sales & WhatsApp Orders'}</span>
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {isAr
-              ? 'رابط كتالوجي بالثمن والصور، استقبال طلبات واتساب، قبول وتحويل لفاتورة، ومناطق التوصيل'
-              : 'Shareable product catalog, incoming WhatsApp orders, invoice conversion & delivery zones'}
-          </p>
-        </div>
+  const remotePageTitles: Record<'hub' | RemoteTab, string> = {
+    hub: isAr ? 'البيع عن بعد والتوصيل' : 'Remote Sales & Delivery',
+    orders: isAr ? 'طلبات واتساب والتوصيل' : 'Orders Inbox & Delivery',
+    catalog: isAr ? 'رابط الكتالوج ومشاركة واتساب' : 'Catalog Link & Share',
+    flyer: isAr ? 'صحيفة العروض PDF وصورة' : 'Promotional Flyer',
+    zones: isAr ? 'مناطق وأثمنة التوصيل' : 'Delivery Zones'
+  };
 
+  return (
+    <div
+      ref={remoteScroll.ref}
+      onScroll={remoteScroll.onScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 px-3 sm:px-5 pb-8 space-y-4"
+    >
+      <StickyPageHeader
+        title={remotePageTitles[remotePage]}
+        subtitle={
+          remotePage === 'hub'
+            ? isAr
+              ? `${counts.new} طلبات جديدة · ${counts.on_the_way} في الطريق · ${deliveryZones.filter((z) => z.active).length} مناطق توصيل`
+              : `${counts.new} new · ${counts.on_the_way} on the way · ${deliveryZones.filter((z) => z.active).length} zones`
+            : undefined
+        }
+        subtitleTone={remotePage === 'hub' ? (counts.new > 0 ? 'amber' : 'green') : 'slate'}
+        isAr={isAr}
+        onBack={remotePage !== 'hub' ? () => setRemotePage('hub') : undefined}
+        backLabel={isAr ? 'البيع عن بعد' : 'Remote'}
+      />
+
+      {remotePage === 'hub' ? (
+        <div className="max-w-4xl w-full mx-auto space-y-6 pt-1">
+          <HubGroup title={isAr ? 'الطلبات والتوصيل' : 'Orders & Delivery'} count={2}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'طلبات واتساب والتتبع' : 'Orders Inbox & Tracking'}
+              status={
+                isAr
+                  ? `${counts.new} جديدة · ${counts.on_the_way} في الطريق · ${counts.delivered} موصلة`
+                  : `${counts.new} new · ${counts.on_the_way} shipping · ${counts.delivered} done`
+              }
+              icon={ShoppingBag}
+              tone={counts.new > 0 ? 'amber' : 'green'}
+              statusTone={counts.new > 0 ? 'amber' : 'green'}
+              onClick={() => setRemotePage('orders')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'مناطق وأثمنة التوصيل' : 'Delivery Zones'}
+              status={
+                isAr
+                  ? `${deliveryZones.filter((z) => z.active).length} مناطق مفعلة للتوصيل`
+                  : `${deliveryZones.filter((z) => z.active).length} active zones`
+              }
+              icon={MapPin}
+              tone="blue"
+              statusTone="slate"
+              onClick={() => setRemotePage('zones')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'الكتالوج والعروض' : 'Catalog & Flyers'} count={2}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'رابط الكتالوج ومشاركة واتساب' : 'Catalog Link & WhatsApp Share'}
+              status={
+                settings.whatsappBusinessPhone
+                  ? settings.whatsappBusinessPhone
+                  : isAr
+                  ? 'اضغط لتوليد الرابط و QR Code'
+                  : 'Generate link & QR code'
+              }
+              icon={Share2}
+              tone="green"
+              statusTone="slate"
+              onClick={() => setRemotePage('catalog')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'صحيفة العروض PDF وصورة' : 'Promotional Flyer PDF/PNG'}
+              status={isAr ? 'تصميم ومشاركة عروض الحانوت' : 'Create & share shop flyer'}
+              icon={Newspaper}
+              tone="amber"
+              statusTone="slate"
+              onClick={() => setRemotePage('flyer')}
+            />
+          </HubGroup>
+        </div>
+      ) : (
+        <div className="space-y-4">
+      {/* Header & Top Quick Actions */}
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleGenerateMyCatalog}
-            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-2 shadow-sm transition-colors"
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-2 shadow-sm transition-colors"
           >
             <Link2 className="w-4 h-4" />
             <span>{isAr ? 'كتالوجي (توليد ومشاركة الرابط)' : 'My Catalog Link'}</span>
@@ -432,17 +541,8 @@ export const RemoteSalesView: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setActiveTab('flyer')}
-            className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black flex items-center gap-1.5 shadow-sm transition-colors"
-          >
-            <Newspaper className="w-4 h-4" />
-            <span>{isAr ? 'صحيفة العروض PDF/صورة' : 'Catalog Flyer'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setShowCatalogPreview(true)}
-            className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold flex items-center gap-1.5"
+            className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold flex items-center gap-1.5"
           >
             <Eye className="w-4 h-4 text-emerald-600" />
             <span>{isAr ? 'صفحة البيع عن بعد (كزبون)' : 'Customer Page'}</span>
@@ -451,7 +551,7 @@ export const RemoteSalesView: React.FC = () => {
           <button
             type="button"
             onClick={() => setCourierModeToggle((prev) => !prev)}
-            className={`px-3.5 py-2.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors border ${
+            className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors border ${
               isCourierMode
                 ? 'bg-slate-900 text-white border-slate-900 dark:bg-emerald-600 dark:border-emerald-600 shadow-sm'
                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -465,7 +565,7 @@ export const RemoteSalesView: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowManualOrderModal(true)}
-            className="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold flex items-center gap-1.5"
+            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold flex items-center gap-1.5"
           >
             <Plus className="w-4 h-4 text-emerald-400" />
             <span>{isAr ? 'تسجيل طلب واتساب' : 'Add WhatsApp Order'}</span>
@@ -517,121 +617,6 @@ export const RemoteSalesView: React.FC = () => {
           {toastMsg.text}
         </div>
       )}
-
-      {/* Summary KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 shadow-2xs">
-          <div className="text-xs font-bold text-amber-700 dark:text-amber-300 flex items-center justify-between">
-            <span>{isAr ? 'طلبات جديدة' : 'New Orders'}</span>
-            <Clock className="w-4 h-4" />
-          </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 font-mono tabular-nums">
-            {counts.new}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {isAr ? 'تنتظر القبول أو الرفض' : 'Awaiting accept/reject'}
-          </div>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-900/60 shadow-2xs">
-          <div className="text-xs font-bold text-sky-700 dark:text-sky-300 flex items-center justify-between">
-            <span>{isAr ? 'في الطريق' : 'On The Way'}</span>
-            <Truck className="w-4 h-4" />
-          </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 font-mono tabular-nums">
-            {counts.on_the_way}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {isAr ? 'تم إشعار الزبائن عبر واتساب' : 'Dispatched for delivery'}
-          </div>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/60 shadow-2xs">
-          <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-between">
-            <span>{isAr ? 'تم التوصيل' : 'Delivered'}</span>
-            <CheckCircle2 className="w-4 h-4" />
-          </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 font-mono tabular-nums">
-            {counts.delivered}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {isAr ? 'مكتملة ومُفوترة' : 'Completed & invoiced'}
-          </div>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
-          <div className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center justify-between">
-            <span>{isAr ? 'مناطق التوصيل' : 'Delivery Zones'}</span>
-            <MapPin className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 font-mono tabular-nums">
-            {deliveryZones.filter((z) => z.active).length}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {isAr ? 'مفعلة في الكتالوج والفواتير' : 'Active in catalog & orders'}
-          </div>
-        </div>
-      </div>
-
-      {/* Section Switcher Tabs */}
-      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-fit">
-        <button
-          type="button"
-          onClick={() => setActiveTab('orders')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors ${
-            activeTab === 'orders'
-              ? 'bg-emerald-600 text-white shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <ShoppingBag className="w-4 h-4" />
-          <span>{isAr ? 'طلبات جديدة والتتبع' : 'Orders Inbox'}</span>
-          {counts.new > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-amber-400 text-slate-950 font-mono">
-              {counts.new}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('catalog')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors ${
-            activeTab === 'catalog'
-              ? 'bg-emerald-600 text-white shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Share2 className="w-4 h-4" />
-          <span>{isAr ? 'كتالوجي ومشاركة واتساب' : 'Catalog & WhatsApp Share'}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('flyer')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors ${
-            activeTab === 'flyer'
-              ? 'bg-amber-500 text-white shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Newspaper className="w-4 h-4" />
-          <span>{isAr ? 'صحيفة العروض للبيع عن بعد' : 'Promotional Flyer'}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('zones')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors ${
-            activeTab === 'zones'
-              ? 'bg-emerald-600 text-white shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Truck className="w-4 h-4" />
-          <span>{isAr ? 'مناطق التوصيل' : 'Delivery Zones'}</span>
-        </button>
-      </div>
 
       {/* TAB 1: ORDERS INBOX */}
       {activeTab === 'orders' && (
@@ -1969,6 +1954,8 @@ export const RemoteSalesView: React.FC = () => {
           initialViewMode="detailed"
           onClose={() => setInvoiceModalOrder(null)}
         />
+      )}
+        </div>
       )}
     </div>
   );

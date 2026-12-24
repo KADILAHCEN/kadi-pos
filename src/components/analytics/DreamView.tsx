@@ -20,6 +20,15 @@ import {
   BarChart3,
   ArrowUpDown
 } from 'lucide-react';
+import {
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+
+type DreamSection = 'hub' | 'monthly_dream' | 'margins_calc' | 'leaks_opportunities';
 
 interface DreamGoalConfig {
   title: string;
@@ -69,9 +78,31 @@ export const DreamView: React.FC = () => {
   const [isEditingMonthlyInline, setIsEditingMonthlyInline] = useState(false);
   const [inlineMonthlyInput, setInlineMonthlyInput] = useState(String(monthlyTarget));
 
-  // Product Margin Table & Interactive Hanout Margin Tool State
-  const [marginSearch, setMarginSearch] = useState('');
-  const [marginSort, setMarginSort] = useState<'profit30d' | 'marginDesc' | 'marginAsc' | 'unitProfit'>('profit30d');
+  // Navigation & Product Margin Table State (ephemeral memory across tab switches)
+  const [activeSection, setActiveSectionState] = useState<DreamSection>(() =>
+    getSavedViewState<DreamSection>('dream.activeSection', 'hub')
+  );
+  const [marginSearch, setMarginSearchState] = useState(() =>
+    getSavedViewState<string>('dream.marginSearch', '')
+  );
+  const [marginSort, setMarginSortState] = useState<'profit30d' | 'marginDesc' | 'marginAsc' | 'unitProfit'>(() =>
+    getSavedViewState<'profit30d' | 'marginDesc' | 'marginAsc' | 'unitProfit'>('dream.marginSort', 'profit30d')
+  );
+  const setActiveSection = (section: DreamSection) => {
+    setActiveSectionState(section);
+    setSavedViewState('dream.activeSection', section);
+  };
+  const setMarginSearch = (val: string) => {
+    setMarginSearchState(val);
+    setSavedViewState('dream.marginSearch', val);
+  };
+  const setMarginSort = (val: 'profit30d' | 'marginDesc' | 'marginAsc' | 'unitProfit') => {
+    setMarginSortState(val);
+    setSavedViewState('dream.marginSort', val);
+  };
+  const { ref: dreamScrollRef, onScroll: handleDreamScroll } = useScrollRestore(
+    `dream_${activeSection}`
+  );
   const [calcProductId, setCalcProductId] = useState<string>('');
   const [calcAchat, setCalcAchat] = useState<string>('10');
   const [calcVente, setCalcVente] = useState<string>('13');
@@ -484,9 +515,32 @@ export const DreamView: React.FC = () => {
     profitAnalytics.requiredDailySalesTurnover > 0 &&
     profitAnalytics.todaySales >= profitAnalytics.requiredDailySalesTurnover;
 
+  const sectionTitles: Record<DreamSection, string> = {
+    hub: 'حلم الحانوت والأهداف المالية',
+    monthly_dream: 'الهدف الشهري والحلم الكبير',
+    margins_calc: 'حاسبة الربح وهامش كل سلعة',
+    leaks_opportunities: 'التوقعات، الخسائر والفرص الضائعة'
+  };
+
   return (
-    <div className="flex-1 h-full overflow-y-auto bg-slate-950 text-white p-3 sm:p-6 space-y-5">
-      {/* Top 3 Always-Visible Profit Numbers: اليوم / هاد السيمانة / هاد الشهر */}
+    <div
+      ref={dreamScrollRef}
+      onScroll={handleDreamScroll}
+      dir="rtl"
+      className="dark flex-1 h-full overflow-y-auto bg-slate-950 text-white p-3 sm:p-6 space-y-5"
+    >
+      <StickyPageHeader
+        title={sectionTitles[activeSection]}
+        subtitle={`اليوم: ${profitAnalytics.todayNet.toFixed(0)} ${currencySymbol} · الشهر: ${profitAnalytics.monthNet.toFixed(0)} ${currencySymbol} · الحلم: ${profitAnalytics.progressPct}%`}
+        subtitleTone={profitAnalytics.todayNet >= 0 ? 'green' : 'amber'}
+        isAr={true}
+        onBack={activeSection !== 'hub' ? () => setActiveSection('hub') : undefined}
+        backLabel="حلم الحانوت"
+      />
+
+      {/* Top 3 Always-Visible Profit Numbers on Hub: اليوم / هاد السيمانة / هاد الشهر */}
+      {activeSection === 'hub' && (
+      <>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs font-bold text-slate-400">
@@ -546,9 +600,48 @@ export const DreamView: React.FC = () => {
         </div>
       </div>
 
+      <div className="space-y-5 max-w-4xl w-full mx-auto">
+        <HubGroup title="الأهداف والأرباح" count={2}>
+          <HubSectionCard
+            title="الهدف الشهري والحلم الكبير"
+            status={`التقدم: ${profitAnalytics.progressPct}% · باقي ${profitAnalytics.remainingAmount.toLocaleString('en-US')} ${currencySymbol}`}
+            icon={Sparkles}
+            tone={todaySalesReachedTarget ? 'green' : 'amber'}
+            statusTone={todaySalesReachedTarget ? 'green' : 'amber'}
+            isAr={true}
+            onClick={() => setActiveSection('monthly_dream')}
+          />
+          <HubSectionCard
+            title="حاسبة الربح وهامش كل سلعة"
+            status={`متوسط الهامش: ${productMarginAnalytics.avgMarginPct}% · ${productMarginAnalytics.totalProducts} سلعة`}
+            icon={BarChart3}
+            tone="green"
+            statusTone="green"
+            isAr={true}
+            onClick={() => setActiveSection('margins_calc')}
+          />
+        </HubGroup>
+
+        <HubGroup title="التوقعات والفرص الضائعة" count={1}>
+          <HubSectionCard
+            title="فين غادي المحال، الخسائر والفرص"
+            status={`توقع 6 شهور: ${profitAnalytics.sixMonthProjectedTotal.toLocaleString('en-US')} ${currencySymbol} · ${growthOpportunities.pendingShopEarCount} طلبات`}
+            icon={Compass}
+            tone={growthOpportunities.pendingShopEarCount > 0 ? 'amber' : 'green'}
+            statusTone={growthOpportunities.pendingShopEarCount > 0 ? 'amber' : 'slate'}
+            isAr={true}
+            onClick={() => setActiveSection('leaks_opportunities')}
+          />
+        </HubGroup>
+      </div>
+      </>
+      )}
+
       {/* =================================================================== */}
       {/* 1. الهدف الشهري (الحلم ديال المحال هاد الشهر) + شحال خاصك تبيع كل نهار */}
       {/* =================================================================== */}
+      {activeSection === 'monthly_dream' && (
+      <>
       <section className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -730,10 +823,13 @@ export const DreamView: React.FC = () => {
           </span>
         </div>
       </section>
+      </>
+      )}
 
       {/* =================================================================== */}
       {/* 3. أداة حساب الربح وهامش الربح لكل سلعة (الربح = البيع - الشراء) */}
       {/* =================================================================== */}
+      {activeSection === 'margins_calc' && (
       <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
@@ -1003,10 +1099,13 @@ export const DreamView: React.FC = () => {
           </div>
         </div>
       </section>
+      )}
 
       {/* =================================================================== */}
-      {/* 4. فين غادي بيك محالك؟ */}
+      {/* 4. فين غادي بيك محالك؟ + 5. شنو كيخسرك؟ + 6. الفرص الضائعة */}
       {/* =================================================================== */}
+      {activeSection === 'leaks_opportunities' && (
+      <>
       <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
         <div className="flex items-center gap-2 text-amber-400 text-xs font-bold">
           <Compass className="w-4 h-4" />
@@ -1227,8 +1326,11 @@ export const DreamView: React.FC = () => {
           </div>
         </div>
       </section>
+      </>
+      )}
 
       {/* Big Bottom Action Button: "بدل الحلم ديالي" */}
+      {(activeSection === 'hub' || activeSection === 'monthly_dream') && (
       <div className="pt-2 pb-4">
         <button
           type="button"
@@ -1245,6 +1347,7 @@ export const DreamView: React.FC = () => {
           <span>بدل الحلم والهدف الشهري</span>
         </button>
       </div>
+      )}
 
       {/* Dream Goal & Monthly Target Editor Modal */}
       {isEditingDream && (

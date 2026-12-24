@@ -97,6 +97,30 @@ import {
   runOneTimeIndexedDbToSqliteMigration,
   type SqliteMigrationReport
 } from '../../utils/sqliteDb';
+import {
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+
+type SettingsPageId =
+  | 'hub'
+  | 'store'
+  | 'currency_tax'
+  | 'theme_palettes'
+  | 'tabs_pwa'
+  | 'printer'
+  | 'scanner_scale'
+  | 'users'
+  | 'branches_logs'
+  | 'zakat'
+  | 'cpu_remote'
+  | 'reports_drive'
+  | 'devices'
+  | 'backup'
+  | 'danger';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -170,9 +194,31 @@ export const SettingsView: React.FC = () => {
     return 'all';
   });
 
+  const [settingsPage, setSettingsPageState] = useState<SettingsPageId>(() => {
+    try {
+      if (sessionStorage.getItem('kadi_settings_subtab') === 'devices') {
+        return 'devices';
+      }
+    } catch {
+      // ignore
+    }
+    return getSavedViewState<SettingsPageId>('settings_active_page', 'hub');
+  });
+
+  const setSettingsPage = (next: SettingsPageId) => {
+    setSettingsPageState(next);
+    setSavedViewState('settings_active_page', next);
+    setSettingsSubTab(next === 'devices' ? 'devices' : 'all');
+  };
+
+  const settingsScroll = useScrollRestore(
+    `settings_scroll_${settingsPage}`,
+    settingsPage
+  );
+
   useEffect(() => {
     const handleOpenDevices = () => {
-      setSettingsSubTab('devices');
+      setSettingsPage('devices');
       try {
         sessionStorage.removeItem('kadi_settings_subtab');
       } catch {
@@ -932,86 +978,231 @@ export const SettingsView: React.FC = () => {
     updateSettings({ storeLogo: undefined });
   };
 
+  const settingsPageTitleMap: Record<SettingsPageId, string> = {
+    hub: t.settings_title,
+    store: isAr ? 'معلومات المتجر والمنشأة' : 'Store Information',
+    currency_tax: isAr ? 'اللغة والعملة والضريبة' : 'Language, Currency & Tax',
+    theme_palettes: isAr ? 'المظهر والألوان' : 'Theme & Color Palettes',
+    tabs_pwa: isAr ? 'تخصيص الأقسام والتطبيق' : 'Tabs & App Install',
+    printer: isAr ? 'الطابعة الحرارية وحجم الورق' : 'Thermal Printer & Paper',
+    scanner_scale: isAr ? 'قارئ الباركود والميزان' : 'Barcode Scanner & Scale',
+    users: isAr ? 'المستخدمين والصلاحيات والـ PIN' : 'Users, Roles & PIN',
+    branches_logs: isAr ? 'الفروع وسجل النشاطات' : 'Branches & Activity Log',
+    zakat: isAr ? 'زكاة التجارة والنصاب' : 'Trade Zakat & Nisab',
+    cpu_remote: isAr ? 'ضرائبي CPU والبيع عن بعد' : 'CPU Tax & Remote Sales',
+    reports_drive: isAr ? 'التقارير اليومية و Google Drive' : 'Daily Reports & Drive',
+    devices: isAr ? 'الأجهزة المتصلة والمزامنة' : 'Connected Devices & Sync',
+    backup: isAr ? 'النسخ الاحتياطي والصور و SQLite' : 'Backup, Images & SQLite',
+    danger: isAr ? 'منطقة الخطر' : 'Danger Zone'
+  };
+
+  const isFormPage =
+    settingsPage === 'store' ||
+    settingsPage === 'currency_tax' ||
+    settingsPage === 'theme_palettes' ||
+    settingsPage === 'tabs_pwa' ||
+    settingsPage === 'printer' ||
+    settingsPage === 'scanner_scale' ||
+    settingsPage === 'users' ||
+    settingsPage === 'zakat' ||
+    settingsPage === 'cpu_remote';
+
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-6 space-y-4 sm:space-y-6">
-      {/* Title & Settings Sub-Page Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-black text-slate-900 dark:text-white">
-            {t.settings_title}
-          </h2>
-          <p className="text-xs text-slate-500">
-            {isAr
-              ? 'إدارة بيانات المتجر، الأجهزة المتصلة، الرقم الضريبي، العملة والنسخ الاحتياطي'
-              : 'Store profile, connected devices, tax number, currency, and data backup'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex p-1 rounded-2xl bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-            <button
-              type="button"
-              onClick={() => setSettingsSubTab('all')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-colors ${
-                settingsSubTab === 'all'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-600" />
-              <span>{isAr ? 'إعدادات المتجر' : 'Store Settings'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsSubTab('devices')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-colors ${
-                settingsSubTab === 'devices'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {isOnline && cloudSyncState.isSignedIn ? (
-                <Wifi className="w-3.5 h-3.5 text-emerald-600" />
-              ) : (
-                <WifiOff className="w-3.5 h-3.5 text-amber-500" />
-              )}
-              <span>{isAr ? 'إدارة الأجهزة المتصلة' : 'Connected Devices'}</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums ${
-                  isOnline && cloudSyncState.isSignedIn
-                    ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
-                }`}
-              >
-                {cloudSyncState.devices.length}
-              </span>
-              {cloudSyncState.isSignedIn && (
-                <span className="hidden sm:inline text-[10px] font-bold text-emerald-700 dark:text-emerald-400 truncate max-w-[160px]">
-                  · {formatConnectedAccountName(cloudSyncState, isAr)}
-                </span>
-              )}
-            </button>
-          </div>
-
-          {savedToast && (
-            <div className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md animate-in fade-in">
-              <Check className="w-4 h-4" />
-              <span>{isAr ? 'تم حفظ الإعدادات بنجاح' : 'Settings saved'}</span>
+    <div
+      ref={settingsScroll.ref}
+      onScroll={settingsScroll.onScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 px-3 sm:px-5 pb-8 space-y-4"
+    >
+      <StickyPageHeader
+        title={settingsPageTitleMap[settingsPage]}
+        subtitle={
+          settingsPage === 'hub'
+            ? isAr
+              ? `${settings.storeName} · ${users.length} مستخدم · ${isOnline ? 'متصل' : 'أوفلاين'}`
+              : `${settings.storeName} · ${users.length} users · ${isOnline ? 'Online' : 'Offline'}`
+            : undefined
+        }
+        subtitleTone={settingsPage === 'hub' ? (isOnline ? 'green' : 'amber') : 'slate'}
+        isAr={isAr}
+        onBack={settingsPage !== 'hub' ? () => setSettingsPage('hub') : undefined}
+        backLabel={isAr ? 'الإعدادات' : 'Settings'}
+        rightSlot={
+          savedToast ? (
+            <div className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5">
+              <Check className="w-3.5 h-3.5" />
+              <span>{isAr ? 'تم الحفظ' : 'Saved'}</span>
             </div>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
 
-      {settingsSubTab === 'devices' ? (
-        <ConnectedDevicesSection />
+      {settingsPage === 'hub' ? (
+        <div className="max-w-4xl w-full mx-auto space-y-6 pt-1">
+          <HubGroup title={isAr ? 'المتجر والعرض' : 'Store & Display'} count={4}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'معلومات المتجر والمنشأة' : 'Store Information'}
+              status={settings.storeName || (isAr ? 'غير محدد' : 'Not set')}
+              icon={Store}
+              tone="green"
+              statusTone="slate"
+              onClick={() => setSettingsPage('store')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'اللغة والعملة والضريبة' : 'Language, Currency & Tax'}
+              status={`${language.toUpperCase()} · ${settings.currency || 'MAD'} · TVA ${settings.taxRate ?? 0}%`}
+              icon={Globe}
+              tone="blue"
+              statusTone="slate"
+              onClick={() => setSettingsPage('currency_tax')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'المظهر والألوان' : 'Theme & Color Palettes'}
+              status={`${activePalette.name || activePalette.nameEn || ''} · ${(settings.themeMode || 'system') === 'dark' ? (isAr ? 'ليلي' : 'Dark') : (settings.themeMode || 'system') === 'light' ? (isAr ? 'نهاري' : 'Light') : isAr ? 'تلقائي' : 'Auto'}`}
+              icon={Palette}
+              tone="blue"
+              statusTone="slate"
+              onClick={() => setSettingsPage('theme_palettes')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'تخصيص الأقسام وتثبيت التطبيق' : 'Tabs & App Install'}
+              status={settings.simpleCashierMode ? (isAr ? 'وضع الكاشير المبسط' : 'Simple mode') : isAr ? 'جميع الأقسام ظاهرة' : 'All modules visible'}
+              icon={SlidersHorizontal}
+              tone="slate"
+              statusTone="slate"
+              onClick={() => setSettingsPage('tabs_pwa')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'الأجهزة والطباعة والباركود' : 'Hardware & Peripherals'} count={2}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'الطابعة الحرارية وحجم الورق' : 'Thermal Printer & Paper'}
+              status={`${settings.receiptPaperWidth || '80mm'} · ${settings.printerConnectionType || 'browser_dialog'}`}
+              icon={Printer}
+              tone="green"
+              statusTone="slate"
+              onClick={() => setSettingsPage('printer')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'قارئ الباركود وباركود الميزان' : 'Scanner & EAN-13 Scale'}
+              status={`${isAr ? 'الباركود' : 'Scanner'}: ${(settings.bluetoothScannerEnabled ?? true) ? (isAr ? 'شغال' : 'ON') : isAr ? 'موقف' : 'OFF'} · ${isAr ? 'الميزان' : 'Scale'}: ${(settings.scaleBarcodeConfig?.enabled ?? true) ? (isAr ? 'شغال' : 'ON') : isAr ? 'موقف' : 'OFF'}`}
+              icon={Bluetooth}
+              tone="blue"
+              statusTone={(settings.bluetoothScannerEnabled ?? true) ? 'green' : 'amber'}
+              onClick={() => setSettingsPage('scanner_scale')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'الأمان والفريق والفروع' : 'Security, Team & Branches'} count={2}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'المستخدمين والصلاحيات والـ PIN' : 'Users, Roles & PIN'}
+              status={isAr ? `${users.length} حساب · حماية الأقسام بالرقم السري` : `${users.length} users · PIN protection`}
+              icon={Users}
+              tone="amber"
+              statusTone="slate"
+              locked
+              onClick={() => setSettingsPage('users')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'الفروع وسجل النشاطات' : 'Branches & Activity Log'}
+              status={isAr ? 'إدارة الفروع والرقابة والتغييرات' : 'Multi-branch & audit log'}
+              icon={ShieldCheck}
+              tone="blue"
+              statusTone="slate"
+              onClick={() => setSettingsPage('branches_logs')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'المالية والضرائب والتقارير' : 'Finance, Tax & Reports'} count={3}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'زكاة التجارة والنصاب' : 'Trade Zakat & Nisab'}
+              status={zakatNisabType === 'silver' ? (isAr ? 'نصاب الفضة (595 غرام)' : 'Silver Nisab 595g') : isAr ? 'نصاب الذهب (85 غرام)' : 'Gold Nisab 85g'}
+              icon={Scale}
+              tone="amber"
+              statusTone="slate"
+              onClick={() => setSettingsPage('zakat')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'ضرائبي CPU و CNSS والبيع عن بعد' : 'CPU Tax, CNSS & WhatsApp'}
+              status={settings.whatsappBusinessPhone ? settings.whatsappBusinessPhone : isAr ? 'أضف رقم واتساب للتوصيل' : 'Set WhatsApp number'}
+              icon={Landmark}
+              tone="green"
+              statusTone={settings.whatsappBusinessPhone ? 'green' : 'amber'}
+              onClick={() => setSettingsPage('cpu_remote')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'التقارير اليومية و Google Drive' : 'Daily Reports & Google Drive'}
+              status={isAr ? 'تقرير المبيعات PDF والمزامنة مع Drive' : 'PDF email report & Drive sync'}
+              icon={FileText}
+              tone="blue"
+              statusTone="slate"
+              onClick={() => setSettingsPage('reports_drive')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'السحابة والنسخ الاحتياطي' : 'Cloud, Devices & Backup'} count={2}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'الأجهزة المتصلة والمزامنة' : 'Connected Devices & Sync'}
+              status={`${cloudSyncState.devices.length} ${isAr ? 'أجهزة' : 'devices'} · Supabase: ${supabaseEnabled ? 'ON' : 'OFF'} · ${pendingSyncStats.count} ${isAr ? 'في الانتظار' : 'pending'}`}
+              icon={isOnline ? Wifi : WifiOff}
+              tone={supabaseEnabled ? 'green' : 'amber'}
+              statusTone={supabaseEnabled && isOnline ? 'green' : 'amber'}
+              onClick={() => setSettingsPage('devices')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'النسخ الاحتياطي والصور و SQLite' : 'Backup, Images & SQLite'}
+              status={
+                apkImageStats
+                  ? `${apkImageStats.count} ${isAr ? 'صورة' : 'images'} · ${apkImageStats.formattedSize}`
+                  : isAr
+                  ? 'حماية كاملة ونسخ JSON مشفرة بالـ PIN'
+                  : 'Full backup & PIN-locked JSON'
+              }
+              icon={Database}
+              tone="green"
+              statusTone="slate"
+              locked
+              onClick={() => setSettingsPage('backup')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'منطقة الخطر' : 'Danger Zone'} tone="danger">
+            <HubSectionCard
+              isAr={isAr}
+              variant="danger"
+              title={isAr ? 'الاستعادة والحذف وسلة المهملات' : 'Reset, Clear Invoices & Trash'}
+              status={isAr ? 'عمليات حساسة محمية بالرقم السري' : 'Sensitive PIN-protected actions'}
+              icon={AlertTriangle}
+              locked
+              onClick={() => setSettingsPage('danger')}
+            />
+          </HubGroup>
+        </div>
+      ) : settingsPage === 'devices' || settingsSubTab === 'devices' ? (
+        <div className="max-w-4xl w-full mx-auto pt-1">
+          <ConnectedDevicesSection />
+        </div>
       ) : (
         <>
-          <ConnectedDevicesSection />
-
-          <form onSubmit={handleSave} className="space-y-6 max-w-4xl">
+          <form
+            onSubmit={handleSave}
+            className={`space-y-6 max-w-4xl w-full mx-auto pt-1 ${isFormPage ? '' : 'hidden'}`}
+          >
         {/* Store Profile Card */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+        <div className={`${settingsPage === 'store' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4`}>
           <h3 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-2">
             <Store className="w-4 h-4 text-emerald-600" />
             <span>{isAr ? 'معلومات المنشأة والمتجر' : 'Store Information'}</span>
@@ -1195,7 +1386,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Thermal Printer & Paper Size Configuration Card */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+        <div className={`${settingsPage === 'printer' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4`}>
           <div className="flex items-center justify-between">
             <h3 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-2">
               <Printer className="w-4 h-4 text-emerald-600" />
@@ -1361,7 +1552,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Currency & Tax & Regional */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+        <div className={`${settingsPage === 'currency_tax' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4`}>
           <h3 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-2">
             <Globe className="w-4 h-4 text-emerald-600" />
             <span>{isAr ? 'العملة واللغة والضريبة' : 'Currency, Tax & Language'}</span>
@@ -2106,7 +2297,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Zakat al-Tijarah & 85g Gold / 595g Silver Nisab Settings (إعدادات زكاة التجارة والنصاب) */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 shadow-xs space-y-4">
+        <div className={`${settingsPage === 'zakat' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 shadow-xs space-y-4`}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-2">
               <Scale className="w-4 h-4 text-amber-500" />
@@ -2366,7 +2557,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Theme Mode & Auto Eye Comfort Switching (الوضع الليلي الحقيقي وراحة العين) */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+        <div className={`${settingsPage === 'theme_palettes' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4`}>
           <div className="flex items-center justify-between">
             <h3 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-2">
               <Moon className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
@@ -2452,7 +2643,7 @@ export const SettingsView: React.FC = () => {
         {/* App Palettes Studio & Custom Color Switcher (إنشاء والتبديل بين لوحات الألوان) */}
         <div
           id="palette-studio"
-          className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5"
+          className={`${settingsPage === 'theme_palettes' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5`}
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -2862,7 +3053,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* User Management & Security PIN Protection (إدارة المستخدمين والصلاحيات وحماية الأقسام) */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5">
+        <div className={`${settingsPage === 'users' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-2">
@@ -3332,7 +3523,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Moroccan CPU Tax, CNSS AMO & Retirement Settings + WhatsApp Business Phone */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/60 shadow-xs space-y-4">
+        <div className={`${settingsPage === 'cpu_remote' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/60 shadow-xs space-y-4`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-2">
@@ -3494,15 +3685,17 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* POS Tab Icons & Colors Customization */}
-        <TabCustomizationSection />
+        <div className={settingsPage === 'tabs_pwa' ? 'space-y-4' : 'hidden'}>
+          <TabCustomizationSection />
 
-        {/* PWA Application Installation (تحميل التطبيق على الهاتف والكمبيوتر) */}
-        <div className="space-y-2">
-          <PWAInstallButton variant="settings" />
+          {/* PWA Application Installation (تحميل التطبيق على الهاتف والكمبيوتر) */}
+          <div className="space-y-2">
+            <PWAInstallButton variant="settings" />
+          </div>
         </div>
 
         {/* Bluetooth Barcode Scanner Integration (HID Mode) */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+        <div className={`${settingsPage === 'scanner_scale' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-black text-sm text-slate-900 dark:text-white flex items-center gap-2">
               <Bluetooth className="w-4 h-4 text-blue-600" />
@@ -3565,7 +3758,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Electronic Scale EAN-13 Barcode Configuration (باركود الميزان الإلكتروني) */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+        <div className={`${settingsPage === 'scanner_scale' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-black text-sm text-slate-900 dark:text-white flex items-center gap-2">
               <Scale className="w-4 h-4 text-emerald-600" />
@@ -3661,10 +3854,10 @@ export const SettingsView: React.FC = () => {
       </form>
 
       {/* Multi-Branch Management Section (إدارة الفروع المتعددة والمزامنة السحابية) */}
-      <BranchManagementSection />
+      <div className={`${settingsPage === 'branches_logs' ? '' : 'hidden'} space-y-6 max-w-4xl w-full mx-auto pt-1`}>
+        <BranchManagementSection />
 
-      {/* Audit Activity Log (سجل النشاطات والعمليات الرقابية) */}
-      <div className="max-w-4xl">
+        {/* Audit Activity Log (سجل النشاطات والعمليات الرقابية) */}
         <ActivityLogSection />
       </div>
 
@@ -3680,11 +3873,11 @@ export const SettingsView: React.FC = () => {
         onClose={() => setShowBluetoothPrinterModal(false)}
       />
 
-      {/* Daily Sales Summary PDF Email Report */}
-      <DailySalesEmailPdfCard />
-
-      {/* Google Drive & Gmail Cloud Sync Section */}
-      <GoogleWorkspaceSyncSection />
+      {/* Daily Sales Summary PDF Email Report & Google Drive Cloud Sync */}
+      <div className={`${settingsPage === 'reports_drive' ? '' : 'hidden'} space-y-6 max-w-4xl w-full mx-auto pt-1`}>
+        <DailySalesEmailPdfCard />
+        <GoogleWorkspaceSyncSection />
+      </div>
 
       {/* Backup, Restore & Reset Section */}
       {(() => {
@@ -3736,7 +3929,24 @@ export const SettingsView: React.FC = () => {
         };
 
         return (
-          <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4 max-w-4xl">
+          <div className={`${settingsPage === 'backup' || settingsPage === 'danger' ? '' : 'hidden'} p-6 rounded-3xl bg-white dark:bg-slate-900 border ${settingsPage === 'danger' ? 'border-rose-300 dark:border-rose-800 bg-rose-50/30 dark:bg-rose-950/15' : 'border-slate-200 dark:border-slate-800'} shadow-xs space-y-4 max-w-4xl w-full mx-auto pt-6`}>
+            {settingsPage === 'danger' ? (
+              <div className="flex items-start gap-3 pb-3 border-b border-rose-200 dark:border-rose-900/60">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-sm text-rose-700 dark:text-rose-300">
+                    {isAr ? 'منطقة الخطر وإعادة الضبط' : 'Danger Zone & Reset'}
+                  </h3>
+                  <p className="text-[11px] text-rose-600/80 dark:text-rose-400/80 mt-0.5">
+                    {isAr
+                      ? 'إجراءات حساسة محمية بالرمز السري — خذ نسخة احتياطية قبل أي مسح أو إعادة ضبط.'
+                      : 'Sensitive PIN-protected actions — take a backup before clearing or resetting data.'}
+                  </p>
+                </div>
+              </div>
+            ) : (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-2">
@@ -3769,6 +3979,9 @@ export const SettingsView: React.FC = () => {
                 </span>
               </div>
             </div>
+            )}
+
+            <div className={settingsPage === 'backup' ? 'space-y-4' : 'hidden'}>
 
             {/* Primary Complete Backup & Restore Actions (تصدير واسترجاع في ملف واحد) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -4533,43 +4746,6 @@ export const SettingsView: React.FC = () => {
                 <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
                 <span>{isAr ? 'استيراد قائمة المنتجات من إكسل / CSV' : 'Import Products (Excel/CSV)'}</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setRestorePinInput('');
-                  setRestorePermissionError(null);
-                  setShowRestoreDefaultsModal(true);
-                }}
-                className="px-4 py-2.5 text-xs font-bold rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 transition-colors flex items-center gap-2 shadow-2xs"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <RefreshCw className="w-4 h-4" />
-                <span>{t.reset_demo}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowClearAllInvoicesModal(true)}
-                className="px-4 py-2.5 text-xs font-bold rounded-xl border border-rose-300 dark:border-rose-800/80 bg-rose-100/80 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 hover:bg-rose-200/70 transition-colors flex items-center gap-2 shadow-2xs"
-              >
-                <Trash2 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                <span>{isAr ? 'مسح جميع الفواتير' : 'Clear All Invoices'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowInvoicesTrashModal(true)}
-                className="px-4 py-2.5 text-xs font-bold rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 transition-colors flex items-center gap-2 shadow-2xs"
-              >
-                <Trash2 className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                <span>
-                  {isAr ? 'سلة المهملات (30 يوم)' : 'Invoices Trash (30d)'}
-                  {invoicesTrashState.batches.length > 0
-                    ? ` (${invoicesTrashState.batches.reduce((s, b) => s + b.orders.length, 0)})`
-                    : ''}
-                </span>
-              </button>
             </div>
 
             {/* بطاقة ذاكرة صور المنتجات الداخلية في التطبيق وزر تحميل كل الصور أوفلاين */}
@@ -4694,6 +4870,48 @@ export const SettingsView: React.FC = () => {
                 ? `الصور المحفوظة محلياً حالياً: ${products.filter((p) => Boolean(p.image || p.localImagePath)).length} صورة سلعة · ${categories.filter((c) => Boolean(c.image || c.localImagePath)).length} صورة قسم`
                 : `Local images stored: ${products.filter((p) => Boolean(p.image || p.localImagePath)).length} products · ${categories.filter((c) => Boolean(c.image || c.localImagePath)).length} categories`}
             </p>
+            </div>
+
+            {settingsPage === 'danger' && (
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRestorePinInput('');
+                    setRestorePermissionError(null);
+                    setShowRestoreDefaultsModal(true);
+                  }}
+                  className="min-h-[44px] px-4 py-2.5 text-xs font-black rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 hover:bg-rose-100 transition-colors flex items-center gap-2 shadow-2xs"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <RefreshCw className="w-4 h-4" />
+                  <span>{t.reset_demo}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowClearAllInvoicesModal(true)}
+                  className="min-h-[44px] px-4 py-2.5 text-xs font-black rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-600 hover:bg-rose-700 text-white transition-colors flex items-center gap-2 shadow-2xs"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{isAr ? 'مسح جميع الفواتير' : 'Clear All Invoices'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowInvoicesTrashModal(true)}
+                  className="min-h-[44px] px-4 py-2.5 text-xs font-bold rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 transition-colors flex items-center gap-2 shadow-2xs"
+                >
+                  <Trash2 className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    {isAr ? 'سلة المهملات (30 يوم)' : 'Invoices Trash (30d)'}
+                    {invoicesTrashState.batches.length > 0
+                      ? ` (${invoicesTrashState.batches.reduce((s, b) => s + b.orders.length, 0)})`
+                      : ''}
+                  </span>
+                </button>
+              </div>
+            )}
 
             {/* Permission-Gated Modal for Restoring Default Data (إذن استعادة البيانات الافتراضية) */}
             {showRestoreDefaultsModal && (() => {

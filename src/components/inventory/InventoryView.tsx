@@ -53,6 +53,8 @@ import { SupplyOrderInitialPreset, SupplyOrderModal } from './SupplyOrderModal';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { playSound } from '../../utils/audio';
 import { matchesProductSearch } from '../../utils/searchUtils';
+import { StickyPageHeader, useScrollRestore } from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 import {
   exportInventoryToExcel,
   exportInventoryToPdf,
@@ -179,7 +181,14 @@ export const InventoryView: React.FC = () => {
   type SortField = 'name' | 'stock' | 'price' | 'costPrice' | 'margin';
   type SortOrder = 'asc' | 'desc';
 
-  const [activeTab, setActiveTab] = useState<'catalog' | 'stocktake' | 'movements' | 'ai_prediction'>('catalog');
+  const [activeTab, setActiveTabState] = useState<'catalog' | 'stocktake' | 'movements' | 'ai_prediction'>(() =>
+    getSavedViewState<'catalog' | 'stocktake' | 'movements' | 'ai_prediction'>('inv_active_tab', 'catalog')
+  );
+  const setActiveTab = (next: 'catalog' | 'stocktake' | 'movements' | 'ai_prediction') => {
+    setActiveTabState(next);
+    setSavedViewState('inv_active_tab', next);
+  };
+  const invScroll = useScrollRestore(`inv_scroll_${activeTab}`, activeTab);
 
   React.useEffect(() => {
     const handleOpenStocktake = () => setActiveTab('stocktake');
@@ -208,17 +217,29 @@ export const InventoryView: React.FC = () => {
   const [aiSubView, setAiSubView] = useState<'supplier_po' | 'forecast_table'>('supplier_po');
   const [onlyNeedsReorder, setOnlyNeedsReorder] = useState<boolean>(false);
   const [copiedSupplierKey, setCopiedSupplierKey] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCat, setSelectedCat] = useState('all');
-  const [selectedUnit, setSelectedUnit] = useState<string>('all');
-  const [onlyLowStock, setOnlyLowStock] = useState(false);
-  const [onlyOutOfStock, setOnlyOutOfStock] = useState(false);
-  const [onlyExpiring, setOnlyExpiring] = useState(false);
-  const [onlyStagnant, setOnlyStagnant] = useState(false);
-  const [sortField, setSortField] = useState<SortField>('stock');
-  const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
+  const [searchQuery, setSearchQuery] = useState(() => getSavedViewState('inv_search', ''));
+  const [selectedCat, setSelectedCat] = useState(() => getSavedViewState('inv_cat', 'all'));
+  const [selectedUnit, setSelectedUnit] = useState<string>(() => getSavedViewState('inv_unit', 'all'));
+  const [onlyLowStock, setOnlyLowStock] = useState(() => getSavedViewState('inv_low', false));
+  const [onlyOutOfStock, setOnlyOutOfStock] = useState(() => getSavedViewState('inv_out', false));
+  const [onlyExpiring, setOnlyExpiring] = useState(() => getSavedViewState('inv_exp', false));
+  const [onlyStagnant, setOnlyStagnant] = useState(() => getSavedViewState('inv_stag', false));
+  const [sortField, setSortField] = useState<SortField>(() => getSavedViewState<SortField>('inv_sort_field', 'stock'));
+  const [sortOrder, setSortOrder] = useState<SortOrder>(() => getSavedViewState<SortOrder>('inv_sort_order', 'asc'));
   const [tablePage, setTablePage] = useState<number>(1);
   const pageSize = 20;
+
+  useEffect(() => {
+    setSavedViewState('inv_search', searchQuery);
+    setSavedViewState('inv_cat', selectedCat);
+    setSavedViewState('inv_unit', selectedUnit);
+    setSavedViewState('inv_low', onlyLowStock);
+    setSavedViewState('inv_out', onlyOutOfStock);
+    setSavedViewState('inv_exp', onlyExpiring);
+    setSavedViewState('inv_stag', onlyStagnant);
+    setSavedViewState('inv_sort_field', sortField);
+    setSavedViewState('inv_sort_order', sortOrder);
+  }, [searchQuery, selectedCat, selectedUnit, onlyLowStock, onlyOutOfStock, onlyExpiring, onlyStagnant, sortField, sortOrder]);
   const [listScrollMode, setListScrollMode] = useState<'infinite' | 'paged'>(() => {
     try {
       return localStorage.getItem('kadi_pos_inv_scroll_mode') === 'paged' ? 'paged' : 'infinite';
@@ -751,23 +772,31 @@ export const InventoryView: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto lg:overflow-hidden bg-slate-50 dark:bg-slate-950 p-2 sm:p-4">
+    <div
+      ref={invScroll.ref}
+      onScroll={invScroll.onScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 flex flex-col h-full overflow-y-auto lg:overflow-hidden bg-slate-50 dark:bg-slate-950 px-3 sm:px-5 pb-4 space-y-2.5"
+    >
       {productToast && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 bg-emerald-600 text-white rounded-xl shadow-sm text-xs font-extrabold flex items-center gap-2">
           <span>{productToast}</span>
         </div>
       )}
 
+      <StickyPageHeader
+        title={isAr ? 'إدارة المخزون والسلع والأصناف' : isFr ? 'Inventaire, Produits & Catégories' : 'Inventory, Products & Categories'}
+        subtitle={
+          isAr
+            ? `${products.length} سلعة · ${lowStockProducts.length} ناقصة · ${expiringSoonProducts.length} صلاحية`
+            : `${products.length} products · ${lowStockProducts.length} low · ${expiringSoonProducts.length} expiring`
+        }
+        subtitleTone={lowStockProducts.length > 0 || expiringSoonProducts.length > 0 ? 'amber' : 'green'}
+        isAr={isAr}
+      />
+
       {/* Always-Visible Top Action Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 sm:mb-3 shrink-0">
-        <div>
-          <h2 className="text-base sm:text-xl font-black text-slate-900 dark:text-white leading-tight">
-            {isAr ? 'إدارة المخزون والسلع والأصناف' : isFr ? 'Inventaire, Produits & Catégories' : 'Inventory, Products & Categories'}
-          </h2>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            {isAr ? 'إضافة السلع والأصناف ومراقبة الرصيد وحركات التوريد' : 'Add items, organize categories, and track stock movements'}
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
 
         <div className="flex items-center gap-1.5 shrink-0 w-full sm:w-auto">
           <button

@@ -23,7 +23,6 @@ import {
   PackagePlus,
   Calendar,
   ArrowUpRight,
-  ArrowRight,
   ArrowLeft,
   Layers,
   AlertCircle,
@@ -37,6 +36,10 @@ import {
   RefreshCw,
   X
 } from 'lucide-react';
+import { EmptyStateCard, StickyPageHeader, useScrollRestore } from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+
+type MarketRadarSubView = 'eye' | 'eye_visits' | 'eye_carts' | 'eye_searches' | 'radar';
 
 interface ClassifiedCategoryResult {
   categoryKey: string;
@@ -242,9 +245,16 @@ export const MarketRadarView: React.FC = () => {
   const isAr = language === 'ar';
   const todayYMD = getLocalTodayYMD();
 
-  const [subView, setSubView] = useState<
-    'eye' | 'eye_visits' | 'eye_carts' | 'eye_searches' | 'radar'
-  >('eye');
+  const [subView, setSubViewState] = useState<MarketRadarSubView>(() =>
+    getSavedViewState<MarketRadarSubView>('marketRadar.subView', 'eye')
+  );
+  const setSubView = (next: MarketRadarSubView) => {
+    setSubViewState(next);
+    setSavedViewState('marketRadar.subView', next);
+  };
+  const { ref: radarScrollRef, onScroll: handleRadarScroll } = useScrollRestore(
+    `market_radar_${subView}`
+  );
   const [eyeVisits, setEyeVisits] = useState<WebsiteEyeEventRow[]>([]);
   const [eyeAbandonedCarts, setEyeAbandonedCarts] = useState<WebsiteEyeEventRow[]>([]);
   const [eyeSearches, setEyeSearches] = useState<ConsolidatedSearchEntry[]>([]);
@@ -317,10 +327,38 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
     };
   }, []);
 
-  const [periodDays, setPeriodDays] = useState<7 | 14 | 0>(7);
-  const [availabilityMode, setAvailabilityMode] = useState<'unavailable_only' | 'all_missing'>('unavailable_only');
-  const [selectedCategoryKey, setSelectedCategoryKey] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [periodDays, setPeriodDaysState] = useState<7 | 14 | 0>(() =>
+    getSavedViewState<7 | 14 | 0>('marketRadar.periodDays', 7)
+  );
+  const [availabilityMode, setAvailabilityModeState] = useState<'unavailable_only' | 'all_missing'>(() =>
+    getSavedViewState<'unavailable_only' | 'all_missing'>('marketRadar.availabilityMode', 'unavailable_only')
+  );
+  const [selectedCategoryKey, setSelectedCategoryKeyState] = useState<string>(() =>
+    getSavedViewState<string>('marketRadar.selectedCategoryKey', 'all')
+  );
+  const [searchQuery, setSearchQueryState] = useState<string>(() =>
+    getSavedViewState<string>('marketRadar.searchQuery', '')
+  );
+
+  const setPeriodDays = (d: 7 | 14 | 0) => {
+    setPeriodDaysState(d);
+    setSavedViewState('marketRadar.periodDays', d);
+  };
+  const setAvailabilityMode = (m: 'unavailable_only' | 'all_missing') => {
+    setAvailabilityModeState(m);
+    setSavedViewState('marketRadar.availabilityMode', m);
+  };
+  const setSelectedCategoryKey = (k: string | ((prev: string) => string)) => {
+    setSelectedCategoryKeyState((prev) => {
+      const next = typeof k === 'function' ? k(prev) : k;
+      setSavedViewState('marketRadar.selectedCategoryKey', next);
+      return next;
+    });
+  };
+  const setSearchQuery = (q: string) => {
+    setSearchQueryState(q);
+    setSavedViewState('marketRadar.searchQuery', q);
+  };
   const [copiedReport, setCopiedReport] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -748,31 +786,33 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
   if (subView === 'eye') {
     return (
       <div
-        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-8 flex flex-col justify-between gap-8"
+        ref={radarScrollRef}
+        onScroll={handleRadarScroll}
+        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 flex flex-col justify-between gap-6"
         dir={isAr ? 'rtl' : 'ltr'}
       >
-        <div className="max-w-6xl w-full mx-auto space-y-8">
-          <header className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1.5">
-              <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight text-balance">
-                {isAr ? 'عين الموقع' : 'Website Eye'}
-              </h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                {isAr
-                  ? 'نظرة مباشرة على زوار الموقع، السلات المتروكة، وأكثر الكلمات اللي قلبو عليها.'
-                  : 'Live view of store visitors, abandoned carts, and website searches.'}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void refreshWebsiteEye()}
-              disabled={eyeLoading}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shrink-0 disabled:opacity-60"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${eyeLoading ? 'animate-spin' : ''}`} />
-              <span>{isAr ? 'تحديث' : 'Refresh'}</span>
-            </button>
-          </header>
+        <div className="max-w-6xl w-full mx-auto space-y-6">
+          <StickyPageHeader
+            title={isAr ? 'عين الموقع' : 'Website Eye'}
+            subtitle={
+              isAr
+                ? `${todayVisits.length} زيارة اليوم · ${eyeAbandonedCarts.length} سلة متروكة`
+                : `${todayVisits.length} visits today · ${eyeAbandonedCarts.length} abandoned carts`
+            }
+            subtitleTone={eyeAbandonedCarts.length > 0 ? 'amber' : 'green'}
+            isAr={isAr}
+            rightSlot={
+              <button
+                type="button"
+                onClick={() => void refreshWebsiteEye()}
+                disabled={eyeLoading}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${eyeLoading ? 'animate-spin' : ''}`} />
+                <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+              </button>
+            }
+          />
 
           {eyeMissingTable && (
             <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 space-y-2">
@@ -925,24 +965,22 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
   if (subView === 'eye_visits') {
     return (
       <div
-        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-6"
+        ref={radarScrollRef}
+        onScroll={handleRadarScroll}
+        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-5"
         dir={isAr ? 'rtl' : 'ltr'}
       >
         <div className="max-w-5xl mx-auto space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => setSubView('eye')}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-2 whitespace-nowrap"
-            >
-              <ArrowRight className="w-4 h-4 shrink-0" />
-              <span>{isAr ? 'الرجوع إلى عين الموقع' : 'Back to Website Eye'}</span>
-            </button>
-            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <Eye className="w-5 h-5 text-emerald-600 shrink-0" />
-              <span>{isAr ? 'تفاصيل الزوار (شحال دخل)' : 'Visitor Details'}</span>
-            </h1>
-          </div>
+          <StickyPageHeader
+            title={isAr ? 'تفاصيل الزوار (شحال دخل)' : 'Visitor Details'}
+            subtitle={
+              isAr ? `${todayVisits.length} زائر اليوم · ${eyeVisits.length} إجمالي` : `${todayVisits.length} today`
+            }
+            subtitleTone="green"
+            isAr={isAr}
+            onBack={() => setSubView('eye')}
+            backLabel={isAr ? 'عين الموقع' : 'Website Eye'}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
@@ -1015,8 +1053,13 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
             </div>
 
             {eyeVisits.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
-                {isAr ? 'مازال ما تسجلات حتى زيارة فـ الموقع.' : 'No website visits recorded yet.'}
+              <div className="p-4">
+                <EmptyStateCard
+                  icon={Eye}
+                  title={isAr ? 'لا توجد زيارات بعد' : 'No Visits Yet'}
+                  description={isAr ? 'مازال ما تسجلات حتى زيارة فـ الموقع.' : 'No website visits recorded yet.'}
+                  tone="slate"
+                />
               </div>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1063,31 +1106,28 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
   if (subView === 'eye_carts') {
     return (
       <div
-        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-6"
+        ref={radarScrollRef}
+        onScroll={handleRadarScroll}
+        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-5"
         dir={isAr ? 'rtl' : 'ltr'}
       >
         <div className="max-w-5xl mx-auto space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => setSubView('eye')}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-2 whitespace-nowrap"
-            >
-              <ArrowRight className="w-4 h-4 shrink-0" />
-              <span>{isAr ? 'الرجوع إلى عين الموقع' : 'Back to Website Eye'}</span>
-            </button>
-            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <ShoppingCart className="w-5 h-5 text-amber-600 shrink-0" />
-              <span>{isAr ? 'تفاصيل السلة المتروكة' : 'Abandoned Carts Details'}</span>
-            </h1>
-          </div>
+          <StickyPageHeader
+            title={isAr ? 'تفاصيل السلة المتروكة' : 'Abandoned Carts Details'}
+            subtitle={isAr ? `${eyeAbandonedCarts.length} سلة متروكة` : `${eyeAbandonedCarts.length} abandoned carts`}
+            subtitleTone={eyeAbandonedCarts.length > 0 ? 'amber' : 'green'}
+            isAr={isAr}
+            onBack={() => setSubView('eye')}
+            backLabel={isAr ? 'عين الموقع' : 'Website Eye'}
+          />
 
           {eyeAbandonedCarts.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              {isAr
-                ? 'ما كاينا حتى سلة متروكة حالياً.'
-                : 'No abandoned carts recorded yet.'}
-            </div>
+            <EmptyStateCard
+              icon={ShoppingCart}
+              title={isAr ? 'لا توجد سلات متروكة' : 'No Abandoned Carts'}
+              description={isAr ? 'ما كاينا حتى سلة متروكة حالياً.' : 'No abandoned carts recorded yet.'}
+              tone="green"
+            />
           ) : (
             <div className="space-y-4">
               {eyeAbandonedCarts.map((cartRow, idx) => {
@@ -1148,24 +1188,20 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
   if (subView === 'eye_searches') {
     return (
       <div
-        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-6"
+        ref={radarScrollRef}
+        onScroll={handleRadarScroll}
+        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-5"
         dir={isAr ? 'rtl' : 'ltr'}
       >
         <div className="max-w-5xl mx-auto space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => setSubView('eye')}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-2 whitespace-nowrap"
-            >
-              <ArrowRight className="w-4 h-4 shrink-0" />
-              <span>{isAr ? 'الرجوع إلى عين الموقع' : 'Back to Website Eye'}</span>
-            </button>
-            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <Search className="w-5 h-5 text-slate-600 dark:text-slate-300 shrink-0" />
-              <span>{isAr ? 'شنو قلبو عليه — القائمة كاملة' : 'All Website Searches'}</span>
-            </h1>
-          </div>
+          <StickyPageHeader
+            title={isAr ? 'شنو قلبو عليه — القائمة كاملة' : 'All Website Searches'}
+            subtitle={isAr ? `${eyeSearches.length} كلمة بحث مسجلة` : `${eyeSearches.length} search terms`}
+            subtitleTone="slate"
+            isAr={isAr}
+            onBack={() => setSubView('eye')}
+            backLabel={isAr ? 'عين الموقع' : 'Website Eye'}
+          />
 
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
@@ -1178,8 +1214,13 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
             </div>
 
             {eyeSearches.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
-                {isAr ? 'مازال ما تقلب على حتى حاجة فـ الموقع.' : 'No website searches recorded yet.'}
+              <div className="p-4">
+                <EmptyStateCard
+                  icon={Search}
+                  title={isAr ? 'لا توجد كلمات بحث' : 'No Searches Yet'}
+                  description={isAr ? 'مازال ما تقلب على حتى حاجة فـ الموقع.' : 'No website searches recorded yet.'}
+                  tone="slate"
+                />
               </div>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1219,77 +1260,51 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
 
   return (
     <div
-      className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-6"
+      ref={radarScrollRef}
+      onScroll={handleRadarScroll}
+      className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-5"
       dir={isAr ? 'rtl' : 'ltr'}
     >
-      {/* Page Header & Top Actions */}
-      <header className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
-            <Compass className="w-6 h-6" />
+      <StickyPageHeader
+        title={isAr ? 'رادار اتجاهات السوق' : 'Market Trends Radar'}
+        subtitle={
+          isAr
+            ? `${unavailableCount} سلعة مفقودة غير متوفرة · ${totalPeriodRequests} طلب`
+            : `${unavailableCount} unavailable · ${totalPeriodRequests} requests`
+        }
+        subtitleTone={unavailableCount > 0 ? 'amber' : 'green'}
+        isAr={isAr}
+        onBack={() => setSubView('eye')}
+        backLabel={isAr ? 'عين الموقع' : 'Website Eye'}
+        rightSlot={
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('kadi:open-shop-ear-modal'))}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Mic className="w-4 h-4 text-amber-600 shrink-0" />
+              <span className="hidden sm:inline">{isAr ? 'تسجيل طلب مفقود' : 'Log Missing'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyReportText}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              {copiedReport ? <Check className="w-4 h-4 text-emerald-600 shrink-0" /> : <Copy className="w-4 h-4 text-slate-500 shrink-0" />}
+              <span className="hidden sm:inline">{copiedReport ? (isAr ? 'تم النسخ' : 'Copied') : isAr ? 'نسخ' : 'Copy'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleGeneratePdf}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-black flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">{isAr ? 'PDF أسبوعي' : 'Weekly PDF'}</span>
+            </button>
           </div>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight text-balance">
-              {isAr ? 'رادار اتجاهات السوق' : 'Market Trends Radar'}
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              {isAr
-                ? 'تحليل تكرار طلبات الزبناء للسلع المفقودة · تقرير أسبوعي لأكثر 5 سلع طلباً وغير متوفرة · اقتراح الموردين حسب التصنيف'
-                : 'Customer missing-item frequency analytics · Weekly Top 5 unavailable items report · Category-based supplier suggestions'}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSubView('eye')}
-            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
-          >
-            <Eye className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
-            <span>{isAr ? 'عين الموقع' : 'Website Eye'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent('kadi:open-shop-ear-modal'))}
-            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
-          >
-            <Mic className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>{isAr ? 'تسجيل طلب مفقود' : 'Log Missing Request'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleCopyReportText}
-            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
-          >
-            {copiedReport ? (
-              <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <Copy className="w-4 h-4 text-slate-500 shrink-0" />
-            )}
-            <span>
-              {copiedReport
-                ? isAr
-                  ? 'تم النسخ'
-                  : 'Copied'
-                : isAr
-                ? 'نسخ التقرير'
-                : 'Copy Report'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleGeneratePdf}
-            className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-black flex items-center gap-1.5 whitespace-nowrap transition-colors"
-          >
-            <Download className="w-4 h-4 shrink-0" />
-            <span>{isAr ? 'توليد تقرير أسبوعي PDF' : 'Export Weekly PDF'}</span>
-          </button>
-        </div>
-      </header>
+        }
+      />
 
       {toastMsg && (
         <div className="px-4 py-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center gap-2">

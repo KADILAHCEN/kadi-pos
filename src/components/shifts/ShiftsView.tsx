@@ -51,6 +51,13 @@ import {
   Legend
 } from 'recharts';
 import { PinGateModal } from '../auth/PinGateModal';
+import {
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
 const CHART_PALETTE = [
   '#059669',
@@ -158,8 +165,29 @@ export const ShiftsView: React.FC = () => {
   const [retainedFloat, setRetainedFloat] = useState<number>(currentShift.startingCash || 0);
   const [reopenNextShift, setReopenNextShift] = useState<boolean>(true);
   const [copiedReport, setCopiedReport] = useState<boolean>(false);
-  const [eodChartMode, setEodChartMode] = useState<'periods' | 'categories'>('periods');
-  const [eodScope, setEodScope] = useState<'today' | 'shift'>('today');
+  const [eodChartMode, setEodChartModeState] = useState<'periods' | 'categories'>(() =>
+    getSavedViewState<'periods' | 'categories'>('shifts_chart_mode', 'periods')
+  );
+  const setEodChartMode = (next: 'periods' | 'categories') => {
+    setEodChartModeState(next);
+    setSavedViewState('shifts_chart_mode', next);
+  };
+  const [eodScope, setEodScopeState] = useState<'today' | 'shift'>(() =>
+    getSavedViewState<'today' | 'shift'>('shifts_eod_scope', 'today')
+  );
+  const setEodScope = (next: 'today' | 'shift') => {
+    setEodScopeState(next);
+    setSavedViewState('shifts_eod_scope', next);
+  };
+  type ShiftPageId = 'hub' | 'drawer' | 'charts' | 'history';
+  const [shiftPage, setShiftPageState] = useState<ShiftPageId>(() =>
+    getSavedViewState<ShiftPageId>('shifts_active_page', 'hub')
+  );
+  const setShiftPage = (next: ShiftPageId) => {
+    setShiftPageState(next);
+    setSavedViewState('shifts_active_page', next);
+  };
+  const shiftsScroll = useScrollRestore(`shifts_scroll_${shiftPage}`, shiftPage);
 
   // Compute live current shift / end-of-day numbers
   const shiftMetrics = useMemo(() => {
@@ -632,8 +660,83 @@ export const ShiftsView: React.FC = () => {
     }
   };
 
+  const shiftPageTitles: Record<ShiftPageId, string> = {
+    hub: isAr ? 'الصندوق والورديات' : 'Cash Box & Shifts',
+    drawer: isAr ? 'الوردية الحالية والصندوق' : 'Current Shift & Cash Drawer',
+    charts: isAr ? 'ملخص نهاية اليوم وصافي الربح' : 'End-of-Day Summary & Net Profit',
+    history: isAr ? 'حركات الصندوق وسجل الإغلاقات' : 'Transactions & Closed Shifts'
+  };
+
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-6 space-y-4 sm:space-y-6">
+    <div
+      ref={shiftsScroll.ref}
+      onScroll={shiftsScroll.onScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 px-3 sm:px-5 pb-8 space-y-4"
+    >
+      <StickyPageHeader
+        title={shiftPageTitles[shiftPage]}
+        subtitle={
+          shiftPage === 'hub'
+            ? `${currentShift.status === 'open' ? (isAr ? 'مفتوحة' : 'Open') : isAr ? 'مغلقة' : 'Closed'} #${currentShift.shiftNumber} · ${shiftMetrics.expectedCashInDrawer.toFixed(2)} ${currencySymbol}`
+            : undefined
+        }
+        subtitleTone={shiftPage === 'hub' ? (currentShift.status === 'open' ? 'green' : 'amber') : 'slate'}
+        isAr={isAr}
+        onBack={shiftPage !== 'hub' ? () => setShiftPage('hub') : undefined}
+        backLabel={isAr ? 'الوردية' : 'Shifts'}
+      />
+
+      {shiftPage === 'hub' ? (
+        <div className="max-w-4xl w-full mx-auto space-y-6 pt-1">
+          <HubGroup title={isAr ? 'الوردية والصندوق' : 'Shift & Cash Drawer'} count={2}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'الوردية الحالية والصندوق' : 'Current Shift & Cash Drawer'}
+              status={
+                isAr
+                  ? `${currentShift.status === 'open' ? 'مفتوحة' : 'مغلقة'} · في الصندوق: ${shiftMetrics.expectedCashInDrawer.toFixed(2)} ${currencySymbol}`
+                  : `${currentShift.status === 'open' ? 'Open' : 'Closed'} · Drawer: ${shiftMetrics.expectedCashInDrawer.toFixed(2)} ${currencySymbol}`
+              }
+              icon={Wallet}
+              tone={currentShift.status === 'open' ? 'green' : 'amber'}
+              statusTone={currentShift.status === 'open' ? 'green' : 'amber'}
+              onClick={() => setShiftPage('drawer')}
+            />
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'ملخص نهاية اليوم وصافي الربح' : 'End-of-Day Summary & Net Profit'}
+              status={
+                isAr
+                  ? `صافي الربح: ${shiftMetrics.netProfit.toFixed(2)} ${currencySymbol} · المبيعات: ${shiftMetrics.liveGrossSales.toFixed(2)} ${currencySymbol}`
+                  : `Net: ${shiftMetrics.netProfit.toFixed(2)} ${currencySymbol} · Sales: ${shiftMetrics.liveGrossSales.toFixed(2)} ${currencySymbol}`
+              }
+              icon={BarChart3}
+              tone="blue"
+              statusTone="slate"
+              onClick={() => setShiftPage('charts')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'الحركات والسجل' : 'Ledger & History'} count={1}>
+            <HubSectionCard
+              isAr={isAr}
+              title={isAr ? 'حركات الصندوق وسجل الإغلاقات' : 'Pay-In/Out & Closed Shifts'}
+              status={
+                isAr
+                  ? `${currentShift.cashTransactions?.length || 0} حركة في الوردية · ${shiftsHistory.length} إغلاق سابق`
+                  : `${currentShift.cashTransactions?.length || 0} tx · ${shiftsHistory.length} closed shifts`
+              }
+              icon={History}
+              tone="slate"
+              statusTone="slate"
+              onClick={() => setShiftPage('history')}
+            />
+          </HubGroup>
+        </div>
+      ) : (
+        <div className="space-y-4">
+      <div className={`${shiftPage === 'drawer' ? '' : 'hidden'} space-y-4`}>
       {/* Top Banner / Current Shift Overview */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div>
@@ -1012,8 +1115,10 @@ export const ShiftsView: React.FC = () => {
         </div>
       </div>
 
+      </div>
+
       {/* End-of-Day Summary Chart & Net Profit After Expenses Statement */}
-      <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 space-y-6">
+      <section className={`${shiftPage === 'charts' ? '' : 'hidden'} bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 space-y-6`}>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
           <div className="space-y-1">
             <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
@@ -1433,6 +1538,7 @@ export const ShiftsView: React.FC = () => {
         </div>
       </section>
 
+      <div className={`${shiftPage === 'history' ? '' : 'hidden'} space-y-4`}>
       {/* Cash Drawer Transactions Table (Pay In / Pay Out) */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
         <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
@@ -1628,6 +1734,7 @@ export const ShiftsView: React.FC = () => {
             </div>
           </div>
         )}
+      </div>
       </div>
 
       {/* Pay In Modal */}
@@ -2400,6 +2507,8 @@ export const ShiftsView: React.FC = () => {
             : 'Enter Manager PIN to open Physical Stocktake.'
         }
       />
+        </div>
+      )}
     </div>
   );
 };

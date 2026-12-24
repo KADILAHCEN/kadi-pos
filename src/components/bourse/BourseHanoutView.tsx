@@ -27,7 +27,8 @@ import {
   ExternalLink,
   Printer,
   CalendarClock,
-  Receipt
+  Receipt,
+  BarChart3
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -38,8 +39,17 @@ import {
   Tooltip,
   CartesianGrid
 } from 'recharts';
+import {
+  EmptyStateCard,
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 
 type AdvisorFilterType = 'all' | BourseAdvisorAction | 'EXPIRING';
+type BourseSection = 'hub' | 'index' | 'gainers_losers' | 'expenses_obligations' | 'stocks';
 
 const MiniStockSparkline: React.FC<{
   series: { label: string; sales: number }[];
@@ -146,10 +156,40 @@ export const BourseHanoutView: React.FC = () => {
 
   const { index: idx, stocks, topGainers, topLosers, counts } = snapshot;
 
-  // Filters & inspector selection
-  const [searchQuery, setSearchQuery] = useState('');
-  const [advisorFilter, setAdvisorFilter] = useState<AdvisorFilterType>('all');
-  const [selectedStockId, setSelectedStockId] = useState<string | null>(null);
+  // Section navigation & filters (ephemeral memory across tab switches)
+  const [activeSection, setActiveSectionState] = useState<BourseSection>(() =>
+    getSavedViewState<BourseSection>('bourse.activeSection', 'hub')
+  );
+  const [searchQuery, setSearchQueryState] = useState(() =>
+    getSavedViewState<string>('bourse.searchQuery', '')
+  );
+  const [advisorFilter, setAdvisorFilterState] = useState<AdvisorFilterType>(() =>
+    getSavedViewState<AdvisorFilterType>('bourse.advisorFilter', 'all')
+  );
+  const [selectedStockId, setSelectedStockIdState] = useState<string | null>(() =>
+    getSavedViewState<string | null>('bourse.selectedStockId', null)
+  );
+
+  const setActiveSection = (section: BourseSection) => {
+    setActiveSectionState(section);
+    setSavedViewState('bourse.activeSection', section);
+  };
+  const setSearchQuery = (q: string) => {
+    setSearchQueryState(q);
+    setSavedViewState('bourse.searchQuery', q);
+  };
+  const setAdvisorFilter = (f: AdvisorFilterType) => {
+    setAdvisorFilterState(f);
+    setSavedViewState('bourse.advisorFilter', f);
+  };
+  const setSelectedStockId = (id: string | null) => {
+    setSelectedStockIdState(id);
+    setSavedViewState('bourse.selectedStockId', id);
+  };
+
+  const { ref: bourseScrollRef, onScroll: handleBourseScroll } = useScrollRestore(
+    `bourse_${activeSection}`
+  );
 
   // Quick Add Ad-hoc Expense State
   const [showAddExpenseBox, setShowAddExpenseBox] = useState(false);
@@ -430,9 +470,52 @@ export const BourseHanoutView: React.FC = () => {
     { id: 'purchase_increase', label: isAr ? 'زيادة الشراء (+12%)' : 'Purchase +12%' }
   ];
 
+  const sectionTitles: Record<BourseSection, string> = {
+    hub: isAr ? 'بورصة الحانوت' : 'Bourse Hanout',
+    index: isAr ? 'مؤشر الحانوت والنبض الأسبوعي' : 'Market Index & Weekly Pulse',
+    gainers_losers: isAr ? 'الرابحون والخاسرون اليوم' : 'Top Gainers & Losers',
+    expenses_obligations: isAr ? 'المصاريف اليومية والالتزامات' : 'Daily Expenses & Obligations',
+    stocks: isAr ? 'أسهم السلع والمستشار الذكي' : 'Product Stocks & Advisor'
+  };
+
+  const openStockInStocksView = (stockId: string) => {
+    setSelectedStockId(stockId);
+    setActiveSection('stocks');
+  };
+
   return (
-    <div className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6">
+    <div
+      ref={bourseScrollRef}
+      onScroll={handleBourseScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6"
+    >
       <div className="max-w-7xl mx-auto space-y-5 pb-12">
+        <StickyPageHeader
+          title={sectionTitles[activeSection]}
+          subtitle={
+            isAr
+              ? `مبيعات اليوم: ${fmtMoney(idx.todaySales)} ${currencySymbol} · الصافي: ${
+                  idx.netProfitToday >= 0 ? '+' : ''
+                }${fmtMoney(idx.netProfitToday)} ${currencySymbol}`
+              : `Today: ${fmtMoney(idx.todaySales)} ${currencySymbol} · Net: ${fmtMoney(idx.netProfitToday)}`
+          }
+          subtitleTone={idx.netProfitToday >= 0 ? 'green' : 'red'}
+          isAr={isAr}
+          onBack={activeSection !== 'hub' ? () => setActiveSection('hub') : undefined}
+          backLabel={isAr ? 'البورصة' : 'Bourse'}
+          rightSlot={
+            <button
+              type="button"
+              onClick={() => setCurrentTab('pos')}
+              className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <ShoppingBag className="w-4 h-4 shrink-0" />
+              <span>{isAr ? 'بيعة جديدة' : 'New Sale'}</span>
+            </button>
+          }
+        />
+
         {/* Top Feedback Banner */}
         {syncSavedFeedback && (
           <div className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-between gap-2">
@@ -450,8 +533,81 @@ export const BourseHanoutView: React.FC = () => {
           </div>
         )}
 
+        {/* Hub View */}
+        {activeSection === 'hub' && (
+          <div className="space-y-5 max-w-4xl w-full mx-auto">
+            <HubGroup title={isAr ? 'المؤشر العام وأسهم السلع' : 'Market Index & Stocks'} count={2}>
+              <HubSectionCard
+                title={isAr ? 'مؤشر الحانوت ووضع السوق' : 'Hanout Index & Market Mode'}
+                status={
+                  isAr
+                    ? `${fmtMoney(idx.todaySales)} ${currencySymbol} مبيعات اليوم · ${modeMeta.labelAr}`
+                    : `${fmtMoney(idx.todaySales)} ${currencySymbol} today · ${modeMeta.labelEn}`
+                }
+                icon={BarChart3}
+                tone={idx.netProfitToday >= 0 ? 'green' : 'amber'}
+                statusTone={idx.netProfitToday >= 0 ? 'green' : 'amber'}
+                isAr={isAr}
+                onClick={() => setActiveSection('index')}
+              />
+              <HubSectionCard
+                title={isAr ? 'أسهم السلع والمستشار الذكي' : 'Product Stocks & Smart Advisor'}
+                status={
+                  counts.stop + counts.expiring > 0
+                    ? isAr
+                      ? `${stocks.length} سلعة · ${counts.stop + counts.expiring} تنبيه يحتاج مراجعة`
+                      : `${stocks.length} stocks · ${counts.stop + counts.expiring} alerts`
+                    : isAr
+                    ? `${stocks.length} سلعة — الأداء والهوامش مضبوطة`
+                    : `${stocks.length} stocks healthy`
+                }
+                icon={Package}
+                tone={counts.stop + counts.expiring > 0 ? 'amber' : 'green'}
+                statusTone={counts.stop + counts.expiring > 0 ? 'amber' : 'green'}
+                isAr={isAr}
+                onClick={() => setActiveSection('stocks')}
+              />
+            </HubGroup>
+
+            <HubGroup title={isAr ? 'الأداء اليومي والمصاريف والالتزامات' : 'Performance & Obligations'} count={2}>
+              <HubSectionCard
+                title={isAr ? 'الرابحون والخاسرون اليوم' : 'Top Gainers & Losers'}
+                status={
+                  isAr
+                    ? `${topGainers.length} أسهم رابحة · ${topLosers.length} أسهم نازلة`
+                    : `${topGainers.length} gainers · ${topLosers.length} losers`
+                }
+                icon={TrendingUp}
+                tone={topLosers.length > 0 ? 'amber' : 'green'}
+                statusTone={topLosers.length > 0 ? 'amber' : 'green'}
+                isAr={isAr}
+                onClick={() => setActiveSection('gainers_losers')}
+              />
+              <HubSectionCard
+                title={isAr ? 'المصاريف اليومية والالتزامات (CPU/AMO/الزكاة)' : 'Daily Expenses & Obligations'}
+                status={
+                  isAr
+                    ? `مصاريف اليوم: ${fmtMoney(idx.todayExpensesTotal)} ${currencySymbol} · اشتراكات: ${fmtMoney(idx.todaySubscriptionsTotal)}`
+                    : `Daily exp: ${fmtMoney(idx.todayExpensesTotal)} ${currencySymbol}`
+                }
+                icon={Receipt}
+                tone="amber"
+                statusTone="slate"
+                isAr={isAr}
+                onClick={() => setActiveSection('expenses_obligations')}
+              />
+            </HubGroup>
+          </div>
+        )}
+
         {/* 1. TOP: HANOUT INDEX CARD + MARKET MODE + LIVE FLASH */}
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5">
+        <section
+          className={
+            activeSection === 'index'
+              ? 'rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5'
+              : 'hidden'
+          }
+        >
           {/* Header Row */}
           <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
             <div>
@@ -717,7 +873,13 @@ export const BourseHanoutView: React.FC = () => {
         </section>
 
         {/* WEEKLY TREND PULSE BAR (LIVE LINK TO FULL WEEKLY TREND ANALYSIS) */}
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <section
+          className={
+            activeSection === 'index'
+              ? 'rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3'
+              : 'hidden'
+          }
+        >
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
             <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
               <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -780,7 +942,11 @@ export const BourseHanoutView: React.FC = () => {
         </section>
 
         {/* 2. TOP GAINERS & TOP LOSERS OF THE DAY */}
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <section
+          className={
+            activeSection === 'gainers_losers' ? 'grid grid-cols-1 lg:grid-cols-2 gap-4' : 'hidden'
+          }
+        >
           {/* Top Gainers */}
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
@@ -794,18 +960,23 @@ export const BourseHanoutView: React.FC = () => {
             </div>
 
             {topGainers.length === 0 ? (
-              <div className="text-xs text-slate-500 dark:text-slate-400 py-3">
-                {isAr
-                  ? 'ما كاينينش أسهم طالعة اليوم بعد — غادي يبانو هنا مباشرة مع كل بيعة'
-                  : 'No gainers recorded today yet — updates live with every sale'}
-              </div>
+              <EmptyStateCard
+                icon={TrendingUp}
+                title={isAr ? 'لا توجد أسهم طالعة بعد' : 'No Gainers Yet'}
+                description={
+                  isAr
+                    ? 'ما كاينينش أسهم طالعة اليوم بعد — غادي يبانو هنا مباشرة مع كل بيعة'
+                    : 'No gainers recorded today yet — updates live with every sale'
+                }
+                tone="slate"
+              />
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {topGainers.map((g) => (
                   <button
                     key={g.id}
                     type="button"
-                    onClick={() => setSelectedStockId(g.id)}
+                    onClick={() => openStockInStocksView(g.id)}
                     className="w-full py-2 px-2 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20 rounded-lg flex items-center justify-between gap-3 text-start transition-colors"
                   >
                     <div className="min-w-0">
@@ -845,18 +1016,23 @@ export const BourseHanoutView: React.FC = () => {
             </div>
 
             {topLosers.length === 0 ? (
-              <div className="text-xs text-slate-500 dark:text-slate-400 py-3">
-                {isAr
-                  ? 'ممتاز! ما كاين حتى سهم خاسر ولا هابط اليوم'
-                  : 'No declining or loss-making products today'}
-              </div>
+              <EmptyStateCard
+                icon={Check}
+                title={isAr ? 'لا توجد خسائر اليوم' : 'No Losers Today'}
+                description={
+                  isAr
+                    ? 'ممتاز! ما كاين حتى سهم خاسر ولا هابط اليوم'
+                    : 'No declining or loss-making products today'
+                }
+                tone="green"
+              />
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {topLosers.map((l) => (
                   <button
                     key={l.id}
                     type="button"
-                    onClick={() => setSelectedStockId(l.id)}
+                    onClick={() => openStockInStocksView(l.id)}
                     className="w-full py-2 px-2 hover:bg-rose-50/50 dark:hover:bg-rose-950/20 rounded-lg flex items-center justify-between gap-3 text-start transition-colors"
                   >
                     <div className="min-w-0">
@@ -884,7 +1060,11 @@ export const BourseHanoutView: React.FC = () => {
         </section>
 
         {/* 3. LINKED SYSTEM: DETAILED EXPENSES + DYNAMIC SUBSCRIPTIONS (CPU+AMO+CNSS) + YEARLY TARGET + ZAKAT */}
-        <section className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <section
+          className={
+            activeSection === 'expenses_obligations' ? 'grid grid-cols-1 xl:grid-cols-12 gap-4' : 'hidden'
+          }
+        >
           {/* Detailed Daily Expenses (Rent/Day, Electricity/Day, Internet/Day, Transport, Other + Add Expense) */}
           <div className="xl:col-span-7 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -1122,6 +1302,8 @@ export const BourseHanoutView: React.FC = () => {
           </div>
         </section>
 
+        {/* 4 & 5. Product Stocks & Smart Advisor Sub-page */}
+        <div className={activeSection === 'stocks' ? 'space-y-5' : 'hidden'}>
         {/* 4. FILTER & ADVISOR SEGMENTED BAR (5 Actions + Expiring + Search) */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
@@ -1205,11 +1387,13 @@ export const BourseHanoutView: React.FC = () => {
             } gap-4`}
           >
             {filteredStocks.length === 0 ? (
-              <div className="col-span-full p-10 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-2">
-                <Package className="w-8 h-8 text-slate-400 mx-auto" />
-                <div className="text-sm font-bold text-slate-700 dark:text-slate-200">
-                  {isAr ? 'ما كاين حتى منتوج بهاد الفلتر' : 'No matching product stocks'}
-                </div>
+              <div className="col-span-full">
+                <EmptyStateCard
+                  icon={Package}
+                  title={isAr ? 'لا توجد أسهم مطابقة' : 'No Matching Stocks'}
+                  description={isAr ? 'ما كاين حتى منتوج بهاد الفلتر' : 'No matching product stocks'}
+                  tone="slate"
+                />
               </div>
             ) : (
               filteredStocks.map((item) => {
@@ -1645,6 +1829,7 @@ export const BourseHanoutView: React.FC = () => {
               </form>
             </aside>
           )}
+        </div>
         </div>
       </div>
     </div>

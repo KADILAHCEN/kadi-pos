@@ -39,6 +39,15 @@ import {
   Award,
   Calendar
 } from 'lucide-react';
+import {
+  HubGroup,
+  HubSectionCard,
+  StickyPageHeader,
+  useScrollRestore
+} from '../ui/UnifiedLayout';
+import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+
+type ShopEarPage = 'hub' | 'live_requests' | 'wholesale' | 'replenishment' | 'archive';
 
 interface AggregatedShopEarItem {
   normalizedName: string;
@@ -202,7 +211,17 @@ export const ShopEarView: React.FC = () => {
   const currentHour = new Date().getHours();
   const isEvening = currentHour >= 18 || currentHour < 5;
 
-  const [activeTab, setActiveTab] = useState<'current' | 'archive'>('current');
+  const [activePage, setActivePageState] = useState<ShopEarPage>(() =>
+    getSavedViewState<ShopEarPage>('shop_ear.activePage', 'hub')
+  );
+  const setActivePage = (page: ShopEarPage) => {
+    setActivePageState(page);
+    setSavedViewState('shop_ear.activePage', page);
+  };
+  const { ref: shopEarScrollRef, onScroll: handleShopEarScroll } = useScrollRestore(
+    `shop_ear_${activePage}`,
+    activePage
+  );
   const [rawEarRows, setRawEarRows] = useState<
     Array<{ id?: string | number; search_term?: string; count?: number; created_at?: string; [k: string]: unknown }>
   >([]);
@@ -317,9 +336,36 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
   const [pdfFeedback, setPdfFeedback] = useState<string | null>(null);
   const [inlinePhones, setInlinePhones] = useState<Record<string, string>>({});
   const [restockQuantities, setRestockQuantities] = useState<Record<string, number>>({});
-  const [logFilter, setLogFilter] = useState<'all' | 'pending' | 'arrived' | 'notified'>('all');
-  const [highDemandOnly, setHighDemandOnly] = useState(false);
-  const [wholesaleSortBy, setWholesaleSortBy] = useState<'demand' | 'margin'>('demand');
+  const [logFilter, setLogFilterState] = useState<'all' | 'pending' | 'arrived' | 'notified'>(() =>
+    getSavedViewState<'all' | 'pending' | 'arrived' | 'notified'>('shop_ear.logFilter', 'all')
+  );
+  const [highDemandOnly, setHighDemandOnlyState] = useState(() =>
+    getSavedViewState<boolean>('shop_ear.highDemandOnly', false)
+  );
+  const [wholesaleSortBy, setWholesaleSortByState] = useState<'demand' | 'margin'>(() =>
+    getSavedViewState<'demand' | 'margin'>('shop_ear.wholesaleSortBy', 'demand')
+  );
+
+  const setLogFilter = (val: 'all' | 'pending' | 'arrived' | 'notified') => {
+    setLogFilterState(val);
+    setSavedViewState('shop_ear.logFilter', val);
+  };
+  const setHighDemandOnly = (val: boolean | ((prev: boolean) => boolean)) => {
+    setHighDemandOnlyState((prev) => {
+      const next = typeof val === 'function' ? val(prev) : val;
+      setSavedViewState('shop_ear.highDemandOnly', next);
+      return next;
+    });
+  };
+  const setWholesaleSortBy = (
+    val: 'demand' | 'margin' | ((prev: 'demand' | 'margin') => 'demand' | 'margin')
+  ) => {
+    setWholesaleSortByState((prev) => {
+      const next = typeof val === 'function' ? val(prev) : val;
+      setSavedViewState('shop_ear.wholesaleSortBy', next);
+      return next;
+    });
+  };
 
   const [pricingOverrides, setPricingOverrides] = useState<Record<string, PricingDraft>>(() => {
     try {
@@ -978,78 +1024,53 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
     }
   };
 
+  const shopEarTitles: Record<ShopEarPage, string> = {
+    hub: isAr ? 'ودن الحانوت — السلعة المطلوبة' : 'Shop Ear — Missing Items',
+    live_requests: isAr ? 'الطلبات المباشرة وسجل الحانوت' : 'Live Requests & Loss Log',
+    wholesale: isAr ? 'ورقة الجملة والرادار والهامش' : 'Wholesale Sheet & Market Radar',
+    replenishment: isAr ? 'تنبؤ التوريد الذكي للموردين' : 'Smart Replenishment Predictor',
+    archive: isAr ? 'الأرشيف الشهري وأكثر الطلبات' : 'Monthly Requests Archive'
+  };
+
+  const openArchivePage = () => {
+    setActivePage('archive');
+    void fetchEarArchiveFromSupabase().then((res) => {
+      setArchiveRows(res.rows);
+      setArchiveError(res.error);
+      setArchiveMissingTable(Boolean(res.isMissingTable));
+      setArchiveLoading(false);
+    });
+  };
+
   return (
-    <div className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-6 space-y-5">
-      {/* Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
-            <Ear className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
-              {isAr ? 'ودن الحانوت — السلعة المطلوبة وتوريد الجملة' : 'Shop Ear — Missing Items & Replenishment'}
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              {isAr
-                ? 'سجل أي سلعة سول عليها زبون · ورقة الجملة مع حاسبة الهامش الربحي · تنبؤ التوريد الذكي · الأرشيف الشهري.'
-                : 'Voice/manual missed item logging · Wholesale sheet with margin calculator · Smart replenishment · Monthly Archive.'}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-            <button
-              type="button"
-              onClick={() => setActiveTab('current')}
-              className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-black flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                activeTab === 'current'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Ear className="w-4 h-4 text-amber-500" />
-              <span>{isAr ? 'الطلبات الحالية' : 'Current Requests'}</span>
-              <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
-                ({rawEarRows.length})
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('archive');
-                void fetchEarArchiveFromSupabase().then((res) => {
-                  setArchiveRows(res.rows);
-                  setArchiveError(res.error);
-                  setArchiveMissingTable(Boolean(res.isMissingTable));
-                  setArchiveLoading(false);
-                });
-              }}
-              className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-black flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                activeTab === 'archive'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Archive className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>{isAr ? 'الأرشيف' : 'Archive'}</span>
-              <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
-                ({monthlyArchiveGroups.length})
-              </span>
-            </button>
-          </div>
-
+    <div
+      ref={shopEarScrollRef}
+      onScroll={handleShopEarScroll}
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-5 space-y-4 sm:space-y-5"
+    >
+      <StickyPageHeader
+        title={shopEarTitles[activePage]}
+        subtitle={
+          isAr
+            ? `اليوم: ${totalTodayRequests} · الأسبوع: ${totalWeekRequests} (${wholesaleRows.length} أصناف) · ربح متوقع +${totalWholesaleExpectedProfit.toFixed(0)} ${currencySymbol}`
+            : `Today: ${totalTodayRequests} · 7d: ${totalWeekRequests} · Est. Profit +${totalWholesaleExpectedProfit.toFixed(0)} ${currencySymbol}`
+        }
+        subtitleTone={totalWeekRequests > 0 ? 'amber' : 'green'}
+        isAr={isAr}
+        onBack={activePage !== 'hub' ? () => setActivePage('hub') : undefined}
+        backLabel={isAr ? 'ودن الحانوت' : 'Shop Ear'}
+        rightSlot={
           <button
             type="button"
             onClick={openQuickModal}
-            className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm font-black flex items-center gap-2 transition-colors whitespace-nowrap"
+            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <Mic className="w-4 h-4" />
-            <span>{isAr ? 'زر ودن الحانوت (+ بالصوت أو الكتابة)' : 'Log Missing Item'}</span>
+            <span className="hidden sm:inline">{isAr ? 'تسجيل طلب' : 'Log Item'}</span>
           </button>
-        </div>
-      </div>
+        }
+      />
 
       {pdfFeedback && (
         <div className="px-4 py-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center gap-2">
@@ -1101,7 +1122,69 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
         </div>
       )}
 
-      {activeTab === 'archive' ? (
+      {activePage === 'hub' && (
+        <div className="space-y-5 max-w-4xl w-full mx-auto">
+          <HubGroup title={isAr ? 'الطلبات الحالية والتوريد' : 'Current Requests & Supply'} count={3}>
+            <HubSectionCard
+              title={isAr ? 'الطلبات المباشرة وسجل الحانوت' : 'Live Requests & WhatsApp Back-in-Stock'}
+              status={
+                isAr
+                  ? `${rawEarRows.length} طلب مباشر · اليوم ${totalTodayRequests} · فائت ${totalEstimatedLostRevenue.toFixed(0)} ${currencySymbol}`
+                  : `${rawEarRows.length} live · Today ${totalTodayRequests}`
+              }
+              icon={Ear}
+              tone={rawEarRows.length > 0 ? 'amber' : 'green'}
+              statusTone={totalEstimatedLostRevenue > 0 ? 'red' : 'slate'}
+              isAr={isAr}
+              onClick={() => setActivePage('live_requests')}
+            />
+            <HubSectionCard
+              title={isAr ? 'ورقة الجملة والرادار والهامش' : 'Wholesale Sheet & Market Radar'}
+              status={
+                isAr
+                  ? `${wholesaleRows.length} أصناف للتوريد · ربح متوقع +${totalWholesaleExpectedProfit.toFixed(0)} ${currencySymbol}`
+                  : `${wholesaleRows.length} items · +${totalWholesaleExpectedProfit.toFixed(0)} ${currencySymbol} profit`
+              }
+              icon={ClipboardList}
+              tone="green"
+              statusTone={totalWholesaleExpectedProfit > 0 ? 'green' : 'slate'}
+              isAr={isAr}
+              onClick={() => setActivePage('wholesale')}
+            />
+            <HubSectionCard
+              title={isAr ? 'تنبؤ التوريد الذكي للموردين' : 'Smart Replenishment Predictor'}
+              status={
+                isAr
+                  ? `${replenishmentBySupplier.length} مورد مقترح · ${arrivedReadyToNotify.length} جاهز للواتساب`
+                  : `${replenishmentBySupplier.length} suppliers · ${arrivedReadyToNotify.length} arrived`
+              }
+              icon={Boxes}
+              tone="blue"
+              statusTone={replenishmentBySupplier.length > 0 ? 'amber' : 'green'}
+              isAr={isAr}
+              onClick={() => setActivePage('replenishment')}
+            />
+          </HubGroup>
+
+          <HubGroup title={isAr ? 'الأرشيف والإحصائيات' : 'Archive & History'} count={1}>
+            <HubSectionCard
+              title={isAr ? 'الأرشيف الشهري وأكثر 5 طلبات' : 'Monthly Archive & Top 5'}
+              status={
+                isAr
+                  ? `${monthlyArchiveGroups.length} شهر مؤرشف · ${archiveRows.length} سجل محفوظ`
+                  : `${monthlyArchiveGroups.length} archived months · ${archiveRows.length} rows`
+              }
+              icon={Archive}
+              tone="slate"
+              statusTone="slate"
+              isAr={isAr}
+              onClick={openArchivePage}
+            />
+          </HubGroup>
+        </div>
+      )}
+
+      {activePage === 'archive' ? (
         <div className="space-y-5">
           {/* TOP 5 MOST REQUESTED OF ALL TIME */}
           <section className="bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-2xl p-4 sm:p-5 space-y-3">
@@ -1210,8 +1293,9 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
             )}
           </section>
         </div>
-      ) : (
+      ) : activePage !== 'hub' ? (
         <>
+          <div className={activePage === 'live_requests' ? 'space-y-5' : 'hidden'}>
           {/* DIRECT RAW `ear_requests` ROWS (no date filter, no count filter, no localStorage) */}
           <section className="bg-white dark:bg-slate-900 border-2 border-amber-400/70 dark:border-amber-500/60 rounded-2xl p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1449,7 +1533,9 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
           </div>
         </section>
       )}
+          </div>
 
+          <div className={activePage === 'wholesale' ? 'space-y-5' : 'hidden'}>
       {/* ===================================================================== */}
       {/* WEEKLY MARKET TRENDS RADAR ("رادار اتجاهات السوق الأسبوعي") */}
       {/* ===================================================================== */}
@@ -1783,7 +1869,9 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
           </table>
         </div>
       </section>
+          </div>
 
+          <div className={activePage === 'replenishment' ? 'space-y-5' : 'hidden'}>
       {/* ===================================================================== */}
       {/* SMART REPLENISHMENT PREDICTOR ("تنبؤ التوريد الذكي حسب المورد") */}
       {/* ===================================================================== */}
@@ -1914,7 +2002,9 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
           </div>
         )}
       </section>
+          </div>
 
+          <div className={activePage === 'live_requests' ? 'space-y-5' : 'hidden'}>
       {/* ===================================================================== */}
       {/* NIGHTLY LOSS SUMMARY ("التطبيق يجمع و يقول ليك في الليل") */}
       {/* ===================================================================== */}
@@ -2142,8 +2232,9 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
           )}
         </div>
       </section>
+          </div>
         </>
-      )}
+      ) : null}
     </div>
   );
 };
