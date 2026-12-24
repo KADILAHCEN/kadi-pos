@@ -6,8 +6,45 @@ import {
 } from '../supabaseAssistantData';
 
 describe('supabaseAssistantData', () => {
+  const prevUrl = process.env.VITE_SUPABASE_URL;
+  const prevKey = process.env.VITE_SUPABASE_ANON_KEY;
+
   beforeEach(() => {
     vi.restoreAllMocks();
+    process.env.VITE_SUPABASE_URL = 'https://bievmhnziumddtwmmgyz.supabase.co';
+    process.env.VITE_SUPABASE_ANON_KEY = 'test-anon-key';
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('supabaseEnabled');
+      localStorage.removeItem('kadi_supabase_enabled_v1');
+      localStorage.removeItem('kadi_supabase_assistant_metrics_v1');
+    }
+  });
+
+  it('blocks all fetch calls when supabaseEnabled is OFF', async () => {
+    const mockStorage: Record<string, string> = { supabaseEnabled: 'false' };
+    const origLS = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: (k: string) => (k in mockStorage ? mockStorage[k] : null),
+        setItem: (k: string, v: string) => { mockStorage[k] = String(v); },
+        removeItem: (k: string) => { delete mockStorage[k]; },
+        clear: () => { Object.keys(mockStorage).forEach((k) => delete mockStorage[k]); }
+      }
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const result = await fetchLiveSupabaseStoreMetrics({ forceRefresh: true });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.isOffline).toBe(true);
+    expect(result.error).toContain('OFF');
+    if (origLS !== undefined) {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: origLS });
+    } else {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+    process.env.VITE_SUPABASE_URL = prevUrl;
+    process.env.VITE_SUPABASE_ANON_KEY = prevKey;
   });
 
   it('buildSupabaseGeminiContext generates clean structured prompt context', () => {

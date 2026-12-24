@@ -342,13 +342,10 @@ export const ScanPublishView: React.FC = () => {
   const [showWebsitePreview, setShowWebsitePreview] = useState(false);
   const [showPublishedPage, setShowPublishedPage] = useState(false);
 
-  // Refresh live count from Supabase when returning from the Published page
+  // Keep live count local when returning from the Published page (no redundant full refetch)
   useEffect(() => {
-    if (prevShowPublishedPageRef.current && !showPublishedPage) {
-      void loadLivePublishedFromSupabase();
-    }
     prevShowPublishedPageRef.current = showPublishedPage;
-  }, [showPublishedPage, loadLivePublishedFromSupabase]);
+  }, [showPublishedPage]);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Clean feedback banner
@@ -731,7 +728,6 @@ export const ScanPublishView: React.FC = () => {
       }
 
       markPublishedLocally([activeProduct.id]);
-      void loadLivePublishedFromSupabase(true);
       if (!cloudinaryUrl) {
         playSound('beep');
         const warnPublishedMsg = isAr
@@ -906,7 +902,6 @@ export const ScanPublishView: React.FC = () => {
       }
 
       markPublishedLocally([activeProduct.id]);
-      void loadLivePublishedFromSupabase(true);
       playSound('beep');
       const okMsg = isAr
         ? `تم النشر: "${activeProduct.name}" (${cleanPrice.toFixed(2)} ${currencySymbol})`
@@ -1011,7 +1006,6 @@ export const ScanPublishView: React.FC = () => {
       }
 
       markPublishedLocally([productId]);
-      void loadLivePublishedFromSupabase(true);
       if (!cloudinaryUrl) {
         playSound('beep');
         showToast(
@@ -1109,7 +1103,6 @@ export const ScanPublishView: React.FC = () => {
       }
 
       markPublishedLocally(batchIds);
-      void loadLivePublishedFromSupabase(true);
       playSound('beep');
       showToast(
         isAr
@@ -1155,13 +1148,12 @@ export const ScanPublishView: React.FC = () => {
       if (localIds.length > 0) {
         markPublishedLocally(localIds);
       }
-      const freshCount = await loadLivePublishedFromSupabase(true);
-      void refreshPublishedCatalogFromWebsite();
+      const freshCount = localIds.length;
       playSound('beep');
       showToast(
         isAr
-          ? `تم نشر جميع المنتجات في الموقع (${freshCount ?? localIds.length} منتوج)`
-          : `Published all products (${freshCount ?? localIds.length} live)`
+          ? `تم نشر جميع المنتجات في الموقع (${freshCount} منتوج)`
+          : `Published all products (${freshCount} live)`
       );
     } catch {
       playSound('error');
@@ -2404,7 +2396,6 @@ export const ScanPublishView: React.FC = () => {
                             const res = await unpublishProductFromWeb(activeProduct.id);
                             if (res.cloudSynced) {
                               markUnpublishedLocally(activeProduct.id);
-                              void loadLivePublishedFromSupabase(true);
                               playSound('click');
                               const okMsg = isAr
                                 ? `تم إخفاء "${activeProduct.name}" من الموقع (is_published = false)`

@@ -9,7 +9,8 @@
  * 100% resilient to offline conditions, schema evolution, and missing tables.
  */
 
-import { getSupabaseConfig, EXPECTED_SUPABASE_PROJECT_REF } from './supabaseSync';
+import { getSupabaseConfig, isSupabaseEnabled } from './supabaseSync';
+import { recordSupabaseOperationBytes } from './supabaseUsageGuard';
 
 export interface SupabaseProductRow {
   id: string;
@@ -106,13 +107,13 @@ export interface SupabaseStoreMetrics {
   };
 }
 
-const SUPABASE_REST_FALLBACK_URL = `https://${EXPECTED_SUPABASE_PROJECT_REF}.supabase.co`;
-const SUPABASE_REST_FALLBACK_KEY = 'sb_publishable_SrG37MIjMRJj3ENUSrpk7Q_P1yu1U4J';
-
 function getActiveSupabaseCreds(): { url: string; key: string } {
+  if (!isSupabaseEnabled()) {
+    return { url: '', key: '' };
+  }
   const cfg = getSupabaseConfig();
-  const url = (cfg.url && /^https?:\/\//i.test(cfg.url) ? cfg.url : SUPABASE_REST_FALLBACK_URL).replace(/\/+$/, '');
-  const key = cfg.key || SUPABASE_REST_FALLBACK_KEY;
+  const url = cfg.url && /^https?:\/\//i.test(cfg.url) ? cfg.url.replace(/\/+$/, '') : '';
+  const key = cfg.key || '';
   return { url, key };
 }
 
@@ -131,7 +132,13 @@ async function fetchSupabaseTable<T>(
   tableName: string,
   query = `select=${PRODUCTS_ASSISTANT_SELECT}`
 ): Promise<{ data: T[]; status: 'ok' | 'empty' | 'missing' | 'error'; error?: string }> {
+  if (!isSupabaseEnabled()) {
+    return { data: [], status: 'empty', error: 'مزامنة Supabase متوقفة (OFF)' };
+  }
   const { url, key } = getActiveSupabaseCreds();
+  if (!url || !key) {
+    return { data: [], status: 'empty', error: 'إعدادات Supabase غير مكتملة' };
+  }
   const endpoint = `${url}/rest/v1/${tableName}?${query}`;
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -159,6 +166,21 @@ async function fetchSupabaseTable<T>(
     }
 
     const json = (await res.json()) as unknown;
+    try {
+      const contentLen =
+        res?.headers && typeof res.headers.get === 'function'
+          ? Number(res.headers.get('content-length') || 0)
+          : 0;
+      const estimatedBytes =
+        Number.isFinite(contentLen) && contentLen > 0
+          ? contentLen
+          : JSON.stringify(json ?? '').length;
+      if (estimatedBytes > 0) {
+        recordSupabaseOperationBytes(estimatedBytes);
+      }
+    } catch {
+      // ignore metering errors
+    }
     if (Array.isArray(json)) {
       return {
         data: json as T[],
@@ -190,6 +212,64 @@ export async function fetchLiveSupabaseStoreMetrics(options?: {
   forceRefresh?: boolean;
 }): Promise<SupabaseStoreMetrics> {
   const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+  const supabaseEnabled = isSupabaseEnabled();
+
+  if (!supabaseEnabled) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(ASSISTANT_METRICS_CACHE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { fetchedAt?: number; metrics?: SupabaseStoreMetrics } | null;
+          if (parsed?.metrics) {
+            return {
+              ...parsed.metrics,
+              isOffline: true,
+              error: 'مزامنة Supabase متوقفة (OFF)'
+            };
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      isLoaded: true,
+      isOffline: true,
+      lastSyncedAt: null,
+      error: 'مزامنة Supabase متوقفة (OFF)',
+      tablesStatus: { products: 'empty', sales: 'empty', customers: 'empty', credits: 'empty' },
+      products: {
+        count: 0,
+        totalCostValuation: 0,
+        totalRetailValuation: 0,
+        outOfStockCount: 0,
+        lowStockCount: 0,
+        expiringSoonCount: 0,
+        items: []
+      },
+      sales: {
+        count: 0,
+        totalRevenue: 0,
+        totalProfit: 0,
+        totalDiscount: 0,
+        averageOrderValue: 0,
+        items: []
+      },
+      customers: {
+        count: 0,
+        totalBalance: 0,
+        overLimitCount: 0,
+        items: []
+      },
+      credits: {
+        count: 0,
+        totalRemaining: 0,
+        totalPaid: 0,
+        overdueCount: 0,
+        items: []
+      }
+    };
+  }
 
   if (!options?.forceRefresh) {
     try {

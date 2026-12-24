@@ -868,7 +868,7 @@ interface PosContextType {
   cloudSyncState: FirestoreSyncState;
   pendingProductSyncCount: number;
   supabaseSyncState: SupabaseSyncState;
-  syncSupabaseNow: (options?: { silent?: boolean }) => Promise<{
+  syncSupabaseNow: (options?: { silent?: boolean; fullSync?: boolean }) => Promise<{
     success: boolean;
     message: string;
     error?: string;
@@ -10999,10 +10999,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     error?: string;
   }> | null>(null);
   const skipNextSupabaseAutoPushRef = useRef(false);
+  const lastSupabaseProductsSigRef = useRef<string | null>(null);
 
   const syncSupabaseNow = useCallback(
     async (options?: {
       silent?: boolean;
+      fullSync?: boolean;
     }): Promise<{ success: boolean; message: string; error?: string }> => {
       if (supabaseSyncInFlightRef.current) {
         return supabaseSyncInFlightRef.current;
@@ -11083,7 +11085,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             localProducts: latestProductsRef.current.filter(
               (p) => !isSyntheticOrDemoProduct(p)
             ),
-            localDeletedMap: combinedDeletedMap
+            localDeletedMap: combinedDeletedMap,
+            fullSync: options?.fullSync
           });
 
           // Honor remote soft deletes (`deleted = true`) locally
@@ -11155,7 +11158,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           setLiveWebsiteCatalogSynced(true);
 
           if (res.success) {
-            const summary = `تمت المزامنة: +${res.pushedCount} منتج · ${res.deletedPushedCount} حذف · ↓ ${res.pulledCount} من Supabase`;
+            const modeLabel = res.syncMode === 'delta' ? 'Delta' : 'كاملة';
+            const summary = `تمت المزامنة (${modeLabel}): +${res.pushedCount} منتج · ${res.deletedPushedCount} حذف · ↓ ${res.pulledCount} من Supabase`;
             setSupabaseSyncState({
               configured: true,
               isSyncing: false,
@@ -11196,16 +11200,21 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     []
   );
 
+  // Decoupled from Supabase: Firebase cloud push must never trigger `syncSupabaseNow()`
   const pushCurrentStoreToCloud = useCallback(
     async (
       _activityLabel?: string,
       _onlineFlag: boolean = true,
       _options?: { overwriteRemoteStore?: boolean }
     ): Promise<{ success: boolean; error?: string }> => {
-      const res = await syncSupabaseNow();
-      return { success: res.success, error: res.error };
+      try {
+        saveLocalCloudBackup(buildCurrentLocalPayload());
+      } catch {
+        // ignore local backup errors
+      }
+      return { success: true };
     },
-    [syncSupabaseNow]
+    [buildCurrentLocalPayload]
   );
 
   useEffect(() => {
@@ -11259,6 +11268,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const delayMs = delaysMs[Math.min(syncRetryAttemptRef.current, delaysMs.length - 1)];
 
     const timer = setTimeout(() => {
+      if (!isSupabaseEnabled()) return;
       syncRetryAttemptRef.current = Math.min(syncRetryAttemptRef.current + 1, delaysMs.length - 1);
       void (async () => {
         const queuedIds = loadSupabasePendingSyncIds();
@@ -11271,7 +11281,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
           }
         }
-        if (cloudSyncEnabledRef.current) {
+        const stillPending =
+          loadPendingSyncQueue().length > 0 || loadSupabasePendingSyncIds().length > 0;
+        if (stillPending && isSupabaseAutoSyncEnabled()) {
           void syncSupabaseNow({ silent: true });
         }
       })();
@@ -11562,7 +11574,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : isOnline;
     const authed = isCloudAuthenticatedUser(firebaseUser);
 
-    // When optional cloud sync is OFF, local storage/IndexedDB is already updated; do zero Firestore pushes
+    // Local storage/IndexedDB backup already completed above.
+    // Supabase sync is decoupled from non-product store mutations and only fires on real product changes or manual button.
     if (!cloudSyncEnabled) {
       return;
     }
@@ -11572,13 +11585,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setHasPendingLocalChanges(true);
       return;
     }
-
-    if (syncDebounceTimerRef.current) {
-      clearTimeout(syncDebounceTimerRef.current);
-    }
-    syncDebounceTimerRef.current = setTimeout(() => {
-      void pushCurrentStoreToCloud(activity, true);
-    }, 350);
 
     return () => {
       if (syncDebounceTimerRef.current) {
@@ -11617,31 +11623,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     pushCurrentStoreToCloud
   ]);
 
-  // Periodic heartbeat (every 35s) & tab-focus sync (ONLY when optional cloudSyncEnabled is ON)
+  // Removed 35s setInterval heartbeat and visibilitychange cloud sync triggers to stop egress waste.
+  // Local backup save on hidden/pagehide + device registry offline update remain intact.
   useEffect(() => {
-    if (
-      !shouldRunCloudSync({
-        cloudSyncEnabled,
-        isOnline,
-        isAuthenticated: isCloudAuthenticatedUser(firebaseUser),
-        isCoreHydrated: true
-      })
-    ) {
-      return;
-    }
-
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void pushCurrentStoreToCloud('متصل ونشط (نبض المزامنة)', true);
-      }
-    }, 35_000);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
-        void pushCurrentStoreToCloud('نشط ومتزامن', true);
-      }
-    };
-
     const handlePageHide = () => {
       try {
         saveLocalCloudBackup(buildCurrentLocalPayload());
@@ -11688,17 +11672,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     };
 
-    document.addEventListener('visibilitychange', handleVisibility);
     document.addEventListener('visibilitychange', handleVisibilityOfflineSave);
     window.addEventListener('pagehide', handlePageHide);
 
     return () => {
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', handleVisibility);
       document.removeEventListener('visibilitychange', handleVisibilityOfflineSave);
       window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [cloudSyncEnabled, isOnline, firebaseUser, pushCurrentStoreToCloud, buildCurrentLocalPayload]);
+  }, [activeStoreDocId, buildCurrentLocalPayload]);
 
   // Always flush local backup on pagehide/background even while offline or unauthenticated
   useEffect(() => {
@@ -11729,16 +11710,60 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [buildCurrentLocalPayload]);
 
-  // Online / Offline listeners: seamlessly switch between Firestore & localStorage and auto-sync on reconnect
+  // Unified Online / Offline listener (replaces 3 duplicate online listeners)
   useEffect(() => {
+    const flushQueuedEdits = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (!productsHydrated || !isSupabaseEnabled()) return;
+
+      if (loadPendingSyncQueue().length > 0) {
+        const res = await flushPendingSyncQueue(latestProductsRef.current);
+        if (res.updatedProducts.length > 0) {
+          const refreshedMap = new Map(res.updatedProducts.map((p) => [p.id, p]));
+          const nextList = latestProductsRef.current.map((p) => refreshedMap.get(p.id) || p);
+          for (const refreshed of res.updatedProducts) {
+            if (!latestProductsRef.current.some((p) => p.id === refreshed.id)) {
+              nextList.unshift(refreshed);
+            }
+          }
+          skipNextSupabaseAutoPushRef.current = true;
+          persistProductsNow(nextList);
+          setProducts(nextList);
+        }
+      }
+
+      if (getPendingScannedInvoicesCount() > 0) {
+        await syncPendingScannedInvoices({
+          getLatestProducts: () => latestProductsRef.current
+        });
+      }
+
+      const remaining = Math.max(
+        loadPendingSyncQueue().length,
+        loadSupabasePendingSyncIds().length
+      );
+      setPendingProductSyncCount(remaining);
+      setHasPendingLocalChanges(
+        remaining > 0 ||
+          getPendingScannedInvoicesCount() > 0 ||
+          Boolean(getPendingCloudSyncFlag())
+      );
+    };
+
     const handleOnline = () => {
       setIsOnline(true);
       if (offlineQueueRef.current.length > 0) {
         void syncPendingOfflineSales();
       }
-      if (cloudSyncEnabledRef.current && isCloudAuthenticatedUser(auth.currentUser)) {
-        void pushCurrentStoreToCloud('استعادة الاتصال والمزامنة التلقائية', true);
-      }
+      if (!productsHydrated || !isSupabaseEnabled()) return;
+      void (async () => {
+        await flushQueuedEdits();
+        const hasPendingEdits =
+          loadPendingSyncQueue().length > 0 || loadSupabasePendingSyncIds().length > 0;
+        if (isSupabaseAutoSyncEnabled() && (hasPendingEdits || isSupabaseProductsCacheExpired())) {
+          void syncSupabaseNow({ silent: true });
+        }
+      })();
     };
 
     const handleOffline = () => {
@@ -11753,7 +11778,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [syncPendingOfflineSales, pushCurrentStoreToCloud]);
+  }, [productsHydrated, syncPendingOfflineSales, syncSupabaseNow]);
 
   const signInCloudSync = useCallback(async (): Promise<{
     success: boolean;
@@ -11856,13 +11881,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     [pushCurrentStoreToCloud]
   );
 
-  // Unconditional auto-flush for offline `pending_sync` edits & pending scanned invoices whenever internet is available or returns
+  // Startup-only flush for offline `pending_sync` edits & pending scanned invoices (online event is handled by unified listener above)
   useEffect(() => {
-    if (!productsHydrated) return;
+    if (!productsHydrated || !isSupabaseEnabled()) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
-    const flushQueuedEdits = async () => {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-
+    void (async () => {
       if (loadPendingSyncQueue().length > 0) {
         const res = await flushPendingSyncQueue(latestProductsRef.current);
         if (res.updatedProducts.length > 0) {
@@ -11895,40 +11919,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           getPendingScannedInvoicesCount() > 0 ||
           Boolean(getPendingCloudSyncFlag())
       );
-    };
 
-    void flushQueuedEdits();
-
-    const handleOnlineFlush = () => {
-      void flushQueuedEdits();
-    };
-    window.addEventListener('online', handleOnlineFlush);
-    return () => {
-      window.removeEventListener('online', handleOnlineFlush);
-    };
-  }, [productsHydrated]);
-
-  // On startup / reconnect: sync ONLY if cache is expired (>10 min) or dirty/pending edits exist (zero recurring polling)
-  useEffect(() => {
-    if (!productsHydrated || !isSupabaseAutoSyncEnabled()) return;
-
-    const hasPendingEdits =
-      loadPendingSyncQueue().length > 0 || loadSupabasePendingSyncIds().length > 0;
-    if (
-      (typeof navigator === 'undefined' || navigator.onLine !== false) &&
-      (hasPendingEdits || isSupabaseProductsCacheExpired())
-    ) {
-      void syncSupabaseNow({ silent: true });
-    }
-
-    const handleReconnect = () => {
-      void syncSupabaseNow({ silent: true });
-    };
-    window.addEventListener('online', handleReconnect);
-
-    return () => {
-      window.removeEventListener('online', handleReconnect);
-    };
+      if (
+        isSupabaseAutoSyncEnabled() &&
+        (remaining > 0 || isSupabaseProductsCacheExpired())
+      ) {
+        void syncSupabaseNow({ silent: true });
+      }
+    })();
   }, [productsHydrated, syncSupabaseNow]);
 
   // Hydrate Trade Zakat settings (Hijri Hawl + Nisab type + gold/silver prices) from Supabase `store_settings` using 10-min cache
@@ -11978,13 +11976,31 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, []);
 
-  // Quick debounced push when local catalog changes while online (only if Supabase auto-sync is enabled)
+  // Single debounced product-change watcher: triggers Delta Sync ONLY when a product actually changes (skips mount & remote applies)
   useEffect(() => {
-    if (!productsHydrated || !isSupabaseAutoSyncEnabled()) return;
-    if (skipNextSupabaseAutoPushRef.current) {
-      skipNextSupabaseAutoPushRef.current = false;
+    if (!productsHydrated) return;
+    const sig = products
+      .map(
+        (p) =>
+          `${p.id}|${p.updatedAt ?? ''}|${p.price}|${p.stock}|${p.name}|${p.is_published ?? p.published ? 1 : 0}|${p.image_url || p.imageUrl || p.image || ''}`
+      )
+      .join('~');
+
+    if (lastSupabaseProductsSigRef.current === null) {
+      lastSupabaseProductsSigRef.current = sig;
       return;
     }
+    if (skipNextSupabaseAutoPushRef.current) {
+      skipNextSupabaseAutoPushRef.current = false;
+      lastSupabaseProductsSigRef.current = sig;
+      return;
+    }
+    if (lastSupabaseProductsSigRef.current === sig) {
+      return;
+    }
+    lastSupabaseProductsSigRef.current = sig;
+
+    if (!isSupabaseAutoSyncEnabled()) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const timer = window.setTimeout(() => {
       void syncSupabaseNow({ silent: true });
@@ -12570,11 +12586,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, []);
 
-  // Keep published list refreshed whenever user opens Scan & Publish
-  useEffect(() => {
-    if (currentTab !== 'scan_publish') return;
-    void refreshPublishedCatalogFromWebsite();
-  }, [currentTab, refreshPublishedCatalogFromWebsite]);
+  // Scan & Publish reads cached/local published catalog on mount (avoids duplicate network fetch on every tab switch)
 
   const publishProductsToWeb = async (
     productIds: string[],

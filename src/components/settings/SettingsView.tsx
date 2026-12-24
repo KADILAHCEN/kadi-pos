@@ -81,7 +81,8 @@ import {
   pushZakatNisabToSupabase,
   isSupabaseEnabled,
   setSupabaseEnabled,
-  getPendingSyncStats
+  getPendingSyncStats,
+  getSupabaseLastSyncedAt
 } from '../../utils/supabaseSync';
 import {
   getAppImageFilesystemStats,
@@ -3839,53 +3840,93 @@ export const SettingsView: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <button
-                type="button"
-                disabled={!supabaseEnabled || supabaseSyncState.isSyncing}
-                onClick={async () => {
-                  setImportError(null);
-                  setImportSuccess(null);
-                  const res = await syncSupabaseNow();
-                  setPendingSyncStats(getPendingSyncStats());
-                  if (res.success) {
-                    setImportSuccess(res.message);
-                    setTimeout(() => setImportSuccess(null), 6000);
-                  } else {
-                    setImportError(res.error || res.message);
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!supabaseEnabled || supabaseSyncState.isSyncing}
+                  onClick={async () => {
+                    setImportError(null);
+                    setImportSuccess(null);
+                    const res = await syncSupabaseNow();
+                    setPendingSyncStats(getPendingSyncStats());
+                    if (res.success) {
+                      setImportSuccess(res.message);
+                      setTimeout(() => setImportSuccess(null), 6000);
+                    } else {
+                      setImportError(res.error || res.message);
+                    }
+                  }}
+                  className={`px-4 py-2 text-xs font-black rounded-xl border transition-colors flex items-center gap-2 shadow-2xs ${
+                    !supabaseEnabled
+                      ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60'
+                      : 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 shrink-0 ${supabaseSyncState.isSyncing ? 'animate-spin' : ''}`}
+                  />
+                  <span>
+                    {supabaseSyncState.isSyncing
+                      ? isAr
+                        ? 'جاري المزامنة مع Supabase...'
+                        : 'Syncing with Supabase...'
+                      : !supabaseEnabled
+                      ? isAr
+                        ? 'مزامنة الآن (Supabase معطل)'
+                        : 'Sync Now (Disabled)'
+                      : isAr
+                      ? 'مزامنة الآن (Supabase)'
+                      : 'Sync Now (Supabase)'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!supabaseEnabled || supabaseSyncState.isSyncing}
+                  onClick={async () => {
+                    setImportError(null);
+                    setImportSuccess(null);
+                    const res = await syncSupabaseNow({ fullSync: true });
+                    setPendingSyncStats(getPendingSyncStats());
+                    if (res.success) {
+                      setImportSuccess(res.message);
+                      setTimeout(() => setImportSuccess(null), 6000);
+                    } else {
+                      setImportError(res.error || res.message);
+                    }
+                  }}
+                  title={
+                    isAr
+                      ? 'يسحب جدول المنتجات كامل (مفيد لالتقاط الحذف من جهاز آخر)'
+                      : 'Pulls the entire products table (detects remote deletes)'
                   }
-                }}
-                className={`px-4 py-2 text-xs font-black rounded-xl border transition-colors flex items-center gap-2 shadow-2xs ${
-                  !supabaseEnabled
-                    ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60'
-                    : 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
-                }`}
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 shrink-0 ${supabaseSyncState.isSyncing ? 'animate-spin' : ''}`}
-                />
+                  className={`px-3 py-2 text-xs font-black rounded-xl border transition-colors flex items-center gap-1.5 shadow-2xs ${
+                    !supabaseEnabled
+                      ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60'
+                      : 'border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300'
+                  }`}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${supabaseSyncState.isSyncing ? 'animate-spin' : ''}`} />
+                  <span>{isAr ? 'مزامنة كاملة' : 'Full Sync'}</span>
+                </button>
+              </div>
+              <div className="flex flex-col items-end gap-0.5 text-[11px] font-bold text-slate-500 dark:text-slate-400">
                 <span>
-                  {supabaseSyncState.isSyncing
+                  {supabaseSyncState.lastSyncedAt
                     ? isAr
-                      ? 'جاري المزامنة مع Supabase...'
-                      : 'Syncing with Supabase...'
-                    : !supabaseEnabled
-                    ? isAr
-                      ? 'مزامنة الآن (Supabase معطل)'
-                      : 'Sync Now (Disabled)'
+                      ? `آخر مزامنة (Delta عند التغيير أو يدوياً): ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString('ar-MA')}`
+                      : `Last sync (Delta on change / manual): ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString()}`
                     : isAr
-                    ? 'مزامنة الآن (Supabase)'
-                    : 'Sync Now (Supabase)'}
+                    ? 'حفظ محلي في kadi_db + مزامنة Delta عند تغيير منتج أو يدوياً'
+                    : 'Saved in kadi_db + Delta sync on product change or manual'}
                 </span>
-              </button>
-              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                {supabaseSyncState.lastSyncedAt
-                  ? isAr
-                    ? `آخر مزامنة (kadi_db ⇄ Supabase عند الحفظ): ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString('ar-MA')}`
-                    : `Last sync (on save / manual): ${new Date(supabaseSyncState.lastSyncedAt).toLocaleTimeString()}`
-                  : isAr
-                  ? 'حفظ محلي في kadi_db + مزامنة عند الحفظ أو يدوياً (بدون طلبات متكررة)'
-                  : 'Saved in kadi_db + sync on save or manually'}
-              </span>
+                {getSupabaseLastSyncedAt() && (
+                  <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
+                    {isAr
+                      ? `علامة Delta من السيرفر: ${new Date(getSupabaseLastSyncedAt()!).toLocaleString('ar-MA')}`
+                      : `Server Delta watermark: ${new Date(getSupabaseLastSyncedAt()!).toLocaleString()}`}
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* سطر: مزامنة Supabase التلقائية [ON/OFF] وتحتو الحالة وعدد التغييرات في الانتظار */}

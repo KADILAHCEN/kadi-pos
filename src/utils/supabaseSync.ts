@@ -39,6 +39,7 @@ import {
   uploadAnyProductImageSafe,
   uploadProductImageToCloudinary
 } from './cloudinaryUpload';
+import { recordSupabaseOperationBytes } from './supabaseUsageGuard';
 
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_DIRECT_PRODUCTS_TABLE = 'kadi_products';
@@ -72,6 +73,12 @@ export const SUPABASE_PUBLISHED_CACHE_KEY = 'kadi_supabase_published_cache_v1';
 export const SUPABASE_SETTINGS_CACHE_KEY = 'kadi_supabase_store_settings_cache_v1';
 export const SUPABASE_PRODUCTS_DIRTY_KEY = 'kadi_supabase_products_dirty_v1';
 export const SUPABASE_SHOP_EAR_LAST_FETCH_KEY = 'kadi_supabase_shop_ear_last_fetch_v1';
+export const SUPABASE_EAR_REQUESTS_CACHE_KEY = 'kadi_supabase_ear_requests_cache_v1';
+export const SUPABASE_EAR_REQUESTS_CACHE_TTL_MS = 10 * 60 * 1000;
+export const SUPABASE_LAST_SYNCED_AT_KEY = 'kadi_supabase_last_synced_at_v1';
+export const SUPABASE_DELTA_OVERLAP_MS = 5 * 60 * 1000;
+export const SUPABASE_DELTA_PAGE_SIZE = 100;
+export const SUPABASE_IMAGE_FETCH_CHUNK_SIZE = 75;
 
 export const SUPABASE_PRODUCT_CORE_COLUMNS = [
   'id',
@@ -194,7 +201,42 @@ export interface SupabaseSyncResult {
   deletedPushedCount: number;
   pulledCount: number;
   syncedAt: string;
+  syncMode?: 'full' | 'delta';
+  serverMaxUpdatedAt?: string | null;
   error?: string;
+}
+
+export function getSupabaseLastSyncedAt(): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(SUPABASE_LAST_SYNCED_AT_KEY);
+    if (!raw) return null;
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms) || ms <= 0) return null;
+    return new Date(ms).toISOString();
+  } catch {
+    return null;
+  }
+}
+
+export function setSupabaseLastSyncedAt(isoTimestamp: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const ms = Date.parse(isoTimestamp);
+    if (!Number.isFinite(ms) || ms <= 0) return;
+    localStorage.setItem(SUPABASE_LAST_SYNCED_AT_KEY, new Date(ms).toISOString());
+  } catch {
+    // ignore
+  }
+}
+
+export function clearSupabaseLastSyncedAt(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(SUPABASE_LAST_SYNCED_AT_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 const VALID_UNIT_TYPES: ReadonlySet<UnitType> = new Set([
@@ -258,9 +300,54 @@ export function setSupabaseAutoSyncEnabled(enabled: boolean): void {
   }
 }
 
+function estimateRequestBodyBytes(body: BodyInit | null | undefined): number {
+  if (!body) return 0;
+  if (typeof body === 'string') return body.length;
+  if (typeof ArrayBuffer !== 'undefined' && body instanceof ArrayBuffer) return body.byteLength;
+  if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(body)) return body.byteLength;
+  if (typeof Blob !== 'undefined' && body instanceof Blob) return body.size;
+  return 0;
+}
+
+function recordSupabaseResponseBytesSafely(res: Response, reqBytes: number): void {
+  try {
+    const contentLen =
+      res?.headers && typeof res.headers.get === 'function'
+        ? Number(res.headers.get('content-length') || 0)
+        : 0;
+    if (Number.isFinite(contentLen) && contentLen > 0) {
+      recordSupabaseOperationBytes(reqBytes + contentLen);
+      return;
+    }
+    if (res && typeof res.clone === 'function') {
+      const cloned = res.clone();
+      if (cloned && typeof cloned.arrayBuffer === 'function') {
+        cloned
+          .arrayBuffer()
+          .then((buf) => {
+            recordSupabaseOperationBytes(reqBytes + (buf?.byteLength || 0));
+          })
+          .catch(() => {
+            if (reqBytes > 0) recordSupabaseOperationBytes(reqBytes);
+          });
+        return;
+      }
+    }
+    if (reqBytes > 0) {
+      recordSupabaseOperationBytes(reqBytes);
+    }
+  } catch {
+    // never disrupt network call
+  }
+}
+
 function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const reqBytes = estimateRequestBodyBytes(init?.body);
   if (typeof AbortController === 'undefined') {
-    return fetch(input, init);
+    return fetch(input, init).then((res) => {
+      recordSupabaseResponseBytesSafely(res, reqBytes);
+      return res;
+    });
   }
   const controller = new AbortController();
   const externalSignal = init?.signal;
@@ -275,9 +362,14 @@ function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise
     controller.abort();
   }, SUPABASE_REQUEST_TIMEOUT_MS);
 
-  return fetch(input, { ...init, signal: controller.signal }).finally(() => {
-    clearTimeout(timer);
-  });
+  return fetch(input, { ...init, signal: controller.signal })
+    .then((res) => {
+      recordSupabaseResponseBytesSafely(res, reqBytes);
+      return res;
+    })
+    .finally(() => {
+      clearTimeout(timer);
+    });
 }
 
 export function getSupabaseClient(): SupabaseClient | null {
@@ -1101,6 +1193,8 @@ export function mergeLocalAndSupabaseProducts(params: {
   localProducts: Product[];
   remoteRows: Record<string, unknown>[];
   localDeletedMap?: DeletedProductInput;
+  isDelta?: boolean;
+  deltaCutoffMs?: number;
 }): {
   mergedProducts: Product[];
   productsToPush: Product[];
@@ -1226,7 +1320,11 @@ export function mergeLocalAndSupabaseProducts(params: {
         is_published: Boolean(localProd.is_published ?? localProd.published ?? false)
       };
       mergedProducts.push(normalizedLocal);
-      productsToPush.push(normalizedLocal);
+      // In Delta Sync mode, a local product absent from the delta response is NOT missing remotely;
+      // only push it if it was modified since the delta cutoff (with 5-min overlap).
+      if (!params.isDelta || (typeof params.deltaCutoffMs === 'number' && localProdTs >= params.deltaCutoffMs)) {
+        productsToPush.push(normalizedLocal);
+      }
       continue;
     }
 
@@ -1736,10 +1834,16 @@ export async function fetchProductImagesFromSupabase(
     ? [cachedProductImagesSchemaMode]
     : ['full', 'position', 'minimal'];
 
-  const filterSuffix =
-    cleanIds && cleanIds.length > 0 && cleanIds.length <= 100
-      ? `&product_id=in.(${encodeURIComponent(cleanIds.map((id) => `"${id.replace(/"/g, '')}"`).join(','))})`
-      : '';
+  const chunks: Array<string[] | null> =
+    cleanIds && cleanIds.length > 0
+      ? (() => {
+          const out: string[][] = [];
+          for (let i = 0; i < cleanIds.length; i += SUPABASE_IMAGE_FETCH_CHUNK_SIZE) {
+            out.push(cleanIds.slice(i, i + SUPABASE_IMAGE_FETCH_CHUNK_SIZE));
+          }
+          return out;
+        })()
+      : [null];
 
   const headers: Record<string, string> = {
     apikey: key,
@@ -1748,50 +1852,66 @@ export async function fetchProductImagesFromSupabase(
     Pragma: 'no-cache'
   };
 
-  for (const mode of tryModes) {
-    const query =
-      mode === 'full'
-        ? `select=product_id,image_url,sort_order,slot&order=sort_order.asc${filterSuffix}`
-        : mode === 'position'
-        ? `select=product_id,image_url,position,created_at&order=position.asc,created_at.asc${filterSuffix}`
-        : `select=product_id,image_url,created_at&order=created_at.asc${filterSuffix}`;
+  const results: SupabaseProductImageRow[] = [];
 
-    try {
-      const endpoint = `${baseUrl}/rest/v1/${SUPABASE_PRODUCT_IMAGES_TABLE}?${query}`;
-      const res = await fetch(endpoint, {
-        method: 'GET',
-        headers,
-        cache: 'no-store'
-      });
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        if (isMissingColumnErrorText(errText) && mode !== 'minimal') {
-          continue;
-        }
-        return [];
-      }
-      const data = await res.json().catch(() => []);
-      if (!Array.isArray(data)) return [];
-      cachedProductImagesSchemaMode = mode;
-      return (data as Array<Record<string, unknown>>)
-        .filter((r) => r && typeof r.product_id === 'string' && typeof r.image_url === 'string')
-        .map((r, idx) => {
-          const rawOrder = r.sort_order ?? r.position;
-          const numericOrder = Number(rawOrder);
-          return {
-            product_id: String(r.product_id),
-            image_url: String(r.image_url),
-            sort_order: Number.isFinite(numericOrder) ? numericOrder : idx + 1,
-            ...(typeof r.position === 'number' ? { position: r.position } : {}),
-            ...(typeof r.slot === 'string' ? { slot: r.slot } : {}),
-            ...(typeof r.created_at === 'string' ? { created_at: r.created_at } : {})
-          };
+  for (const chunkIds of chunks) {
+    const filterSuffix =
+      chunkIds && chunkIds.length > 0
+        ? `&product_id=in.(${encodeURIComponent(chunkIds.map((id) => `"${id.replace(/"/g, '')}"`).join(','))})`
+        : '';
+
+    let chunkFetched = false;
+    for (const mode of tryModes) {
+      const query =
+        mode === 'full'
+          ? `select=product_id,image_url,sort_order,slot&order=sort_order.asc${filterSuffix}`
+          : mode === 'position'
+          ? `select=product_id,image_url,position,created_at&order=position.asc,created_at.asc${filterSuffix}`
+          : `select=product_id,image_url,created_at&order=created_at.asc${filterSuffix}`;
+
+      try {
+        const endpoint = `${baseUrl}/rest/v1/${SUPABASE_PRODUCT_IMAGES_TABLE}?${query}`;
+        const res = await fetchWithTimeout(endpoint, {
+          method: 'GET',
+          headers,
+          cache: 'no-store'
         });
-    } catch {
-      return [];
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          if (isMissingColumnErrorText(errText) && mode !== 'minimal') {
+            continue;
+          }
+          break;
+        }
+        const data = await res.json().catch(() => []);
+        if (!Array.isArray(data)) break;
+        cachedProductImagesSchemaMode = mode;
+        const mapped = (data as Array<Record<string, unknown>>)
+          .filter((r) => r && typeof r.product_id === 'string' && typeof r.image_url === 'string')
+          .map((r, idx) => {
+            const rawOrder = r.sort_order ?? r.position;
+            const numericOrder = Number(rawOrder);
+            return {
+              product_id: String(r.product_id),
+              image_url: String(r.image_url),
+              sort_order: Number.isFinite(numericOrder) ? numericOrder : idx + 1,
+              ...(typeof r.position === 'number' ? { position: r.position } : {}),
+              ...(typeof r.slot === 'string' ? { slot: r.slot } : {}),
+              ...(typeof r.created_at === 'string' ? { created_at: r.created_at } : {})
+            };
+          });
+        results.push(...mapped);
+        chunkFetched = true;
+        break;
+      } catch {
+        break;
+      }
+    }
+    if (!chunkFetched && chunks.length === 1) {
+      return results;
     }
   }
-  return [];
+  return results;
 }
 
 export interface SupabaseCategoryRow {
@@ -1814,7 +1934,7 @@ export async function fetchCategoriesFromSupabase(): Promise<SupabaseCategoryRow
   const baseUrl = url.replace(/\/+$/, '');
   try {
     const endpoint = `${baseUrl}/rest/v1/${SUPABASE_CATEGORIES_TABLE}?select=id,name,name_fr,name_en,color,image_url,updated_at`;
-    const res = await fetch(endpoint, {
+    const res = await fetchWithTimeout(endpoint, {
       method: 'GET',
       headers: {
         apikey: key,
@@ -2818,25 +2938,12 @@ export async function saveProductEditDirectToSupabase(params: {
       await syncProductAdditionalImagesToSupabase(prod.id, localEditedWithImg);
     }
 
-    // 3. Re-read directly from Supabase `kadi_products` ONLY after confirmed UPDATE/INSERT
+    // 3. Reuse row already returned by UPDATE/INSERT `.select(...)` (eliminates redundant second SELECT)
     let reReadProduct: Product | null = null;
-    try {
-      const { data: freshRow, error: selectErr } = await client
-        .from(SUPABASE_DIRECT_PRODUCTS_TABLE)
-        .select(buildProductSelectString(true))
-        .eq('id', prod.id)
-        .single();
-
-      if (!selectErr && freshRow && typeof freshRow === 'object') {
-        const mapped = mapSupabaseRowToProduct(freshRow as Record<string, unknown>);
-        if (mapped.product) {
-          reReadProduct = mapped.product;
-        }
-      }
-    } catch {
-      if (confirmedRows[0]) {
-        const mapped = mapSupabaseRowToProduct(confirmedRows[0]);
-        if (mapped.product) reReadProduct = mapped.product;
+    if (confirmedRows[0]) {
+      const mapped = mapSupabaseRowToProduct(confirmedRows[0]);
+      if (mapped.product) {
+        reReadProduct = mapped.product;
       }
     }
 
@@ -3051,6 +3158,11 @@ export async function pushProductsBatchToSupabase(products: Product[]): Promise<
     return { cloudSynced: true, savedCount: 0 };
   }
 
+  if (!isSupabaseEnabled()) {
+    enqueueSupabasePendingSyncIds(validProducts.map((p) => p.id));
+    return { cloudSynced: false, savedCount: 0, error: 'مزامنة Supabase متوقفة (OFF)' };
+  }
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     enqueueSupabasePendingSyncIds(validProducts.map((p) => p.id));
     return {
@@ -3120,6 +3232,10 @@ export async function pushDeletedProductToSupabase(
   const cleanId = String(snapshot?.id || '').trim();
   if (!cleanId) return { success: true };
 
+  if (!isSupabaseEnabled()) {
+    return { success: false, error: 'مزامنة Supabase متوقفة (OFF)' };
+  }
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { success: false, error: formatSupabaseSyncError('offline', true) };
   }
@@ -3156,6 +3272,10 @@ export async function pushDeletedProductsBatchToSupabase(
   );
   if (ids.length === 0) {
     return { success: true, pushed: 0 };
+  }
+
+  if (!isSupabaseEnabled()) {
+    return { success: false, pushed: 0, error: 'مزامنة Supabase متوقفة (OFF)' };
   }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -3748,7 +3868,7 @@ export async function setProductBestsellerInSupabase(
   const baseUrl = url.replace(/\/+$/, '');
   try {
     const endpoint = `${baseUrl}/rest/v1/${SUPABASE_PRODUCTS_TABLE}?id=eq.${encodeURIComponent(cleanId)}`;
-    const res = await fetch(endpoint, {
+    const res = await fetchWithTimeout(endpoint, {
       method: 'PATCH',
       headers: {
         apikey: key,
@@ -3802,7 +3922,7 @@ export async function publishAllProductsInSupabase(): Promise<{
   const baseUrl = url.replace(/\/+$/, '');
   try {
     const endpoint = `${baseUrl}/rest/v1/${SUPABASE_PRODUCTS_TABLE}?id=not.is.null`;
-    const res = await fetch(endpoint, {
+    const res = await fetchWithTimeout(endpoint, {
       method: 'PATCH',
       headers: {
         apikey: key,
@@ -3811,7 +3931,10 @@ export async function publishAllProductsInSupabase(): Promise<{
         Prefer: 'return=minimal',
         'Cache-Control': 'no-cache, no-store, must-revalidate'
       },
-      body: JSON.stringify({ is_published: true }),
+      body: JSON.stringify({
+        is_published: true,
+        updated_at: new Date().toISOString()
+      }),
       cache: 'no-store'
     });
 
@@ -3824,6 +3947,63 @@ export async function publishAllProductsInSupabase(): Promise<{
     }
 
     cachedFlavor.disallowedCols.delete('is_published');
+    invalidateSupabaseProductsCache();
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: formatSupabaseSyncError(err, true)
+    };
+  }
+}
+
+/**
+ * Unpublishes a single product in Supabase `kadi_products` via direct PATCH (`is_published = false`, `updated_at = now`).
+ * Never fetches the full table beforehand and uses `Prefer: return=minimal`.
+ */
+export async function unpublishSingleProductInSupabase(
+  productId: string
+): Promise<{ success: boolean; error?: string }> {
+  const cleanId = String(productId || '').trim();
+  if (!cleanId) {
+    return { success: false, error: 'معرف المنتج غير صالح' };
+  }
+  if (!isSupabaseEnabled()) {
+    return { success: false, error: 'مزامنة Supabase متوقفة (OFF)' };
+  }
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) {
+    return { success: false, error: 'إعدادات Supabase غير مكتملة' };
+  }
+
+  const baseUrl = url.replace(/\/+$/, '');
+  try {
+    const endpoint = `${baseUrl}/rest/v1/${SUPABASE_PRODUCTS_TABLE}?id=eq.${encodeURIComponent(cleanId)}`;
+    const nowIso = new Date().toISOString();
+    const res = await fetchWithTimeout(endpoint, {
+      method: 'PATCH',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+        'Cache-Control': 'no-cache, no-store, must-revalidate'
+      },
+      body: JSON.stringify({
+        is_published: false,
+        updated_at: nowIso
+      }),
+      cache: 'no-store'
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return {
+        success: false,
+        error: formatSupabaseSyncError(errText || `HTTP ${res.status}`, true)
+      };
+    }
+
     invalidateSupabaseProductsCache();
     return { success: true };
   } catch (err) {
@@ -4203,8 +4383,15 @@ export async function pushZakatNisabToSupabase(params: {
 export async function syncProductsWithSupabase(params: {
   localProducts: Product[];
   localDeletedMap: DeletedProductInput;
+  fullSync?: boolean;
 }): Promise<SupabaseSyncResult> {
   const syncedAt = new Date().toISOString();
+  const savedWatermark = getSupabaseLastSyncedAt();
+  const useDelta = !params.fullSync && Boolean(savedWatermark);
+  const syncMode: 'full' | 'delta' = useDelta ? 'delta' : 'full';
+  const savedWatermarkMs = savedWatermark ? Date.parse(savedWatermark) : 0;
+  const deltaCutoffMs = useDelta ? Math.max(0, savedWatermarkMs - SUPABASE_DELTA_OVERLAP_MS) : 0;
+  const deltaCutoffIso = useDelta ? new Date(deltaCutoffMs).toISOString() : '';
 
   if (!isSupabaseEnabled()) {
     return {
@@ -4216,6 +4403,8 @@ export async function syncProductsWithSupabase(params: {
       deletedPushedCount: 0,
       pulledCount: 0,
       syncedAt,
+      syncMode,
+      serverMaxUpdatedAt: savedWatermark,
       error: 'مزامنة Supabase متوقفة (OFF)'
     };
   }
@@ -4230,6 +4419,8 @@ export async function syncProductsWithSupabase(params: {
       deletedPushedCount: 0,
       pulledCount: 0,
       syncedAt,
+      syncMode,
+      serverMaxUpdatedAt: savedWatermark,
       error: 'أوفلاين: التغييرات محفوظة محلياً في kadi_db وستتزامن تلقائياً عند عودة الإنترنت'
     };
   }
@@ -4245,6 +4436,8 @@ export async function syncProductsWithSupabase(params: {
       deletedPushedCount: 0,
       pulledCount: 0,
       syncedAt,
+      syncMode,
+      serverMaxUpdatedAt: savedWatermark,
       error: 'إعدادات Supabase غير مكتملة'
     };
   }
@@ -4259,26 +4452,55 @@ export async function syncProductsWithSupabase(params: {
   // 1. Keep local Base64 images strictly local (Cloudinary URLs only for Supabase)
   const localPreparedProducts = params.localProducts;
 
-  // 2. Pull existing rows directly from Supabase `kadi_products` with explicit column selection
-  let remoteData: unknown[] | null = null;
+  // 2. Pull rows from Supabase `kadi_products` with pagination (and `.gt('updated_at', cutoff)` for Delta Sync)
+  const remoteRows: Record<string, unknown>[] = [];
+  const selectStr = buildProductSelectString(true);
   try {
-    const res = await client
-      .from(SUPABASE_PRODUCTS_TABLE)
-      .select(buildProductSelectString(true));
-    if (res.error) {
-      return {
-        success: false,
-        mergedProducts: localPreparedProducts,
-        newlyDeletedIds: [],
-        clearedLocalDeletedIds: [],
-        pushedCount: 0,
-        deletedPushedCount: 0,
-        pulledCount: 0,
-        syncedAt,
-        error: formatSupabaseSyncError(res.error.message || res.error.code, true)
-      };
+    let offset = 0;
+    const MAX_PAGES = 100;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let query = client
+        .from(SUPABASE_PRODUCTS_TABLE)
+        .select(selectStr);
+
+      if (useDelta && deltaCutoffIso) {
+        query = query.gt('updated_at', deltaCutoffIso);
+      }
+
+      if (typeof (query as any).order === 'function') {
+        query = (query as any).order('updated_at', { ascending: true });
+      }
+      if (typeof (query as any).range === 'function') {
+        query = (query as any).range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
+      }
+
+      const res = await query;
+      if (res.error) {
+        return {
+          success: false,
+          mergedProducts: localPreparedProducts,
+          newlyDeletedIds: [],
+          clearedLocalDeletedIds: [],
+          pushedCount: 0,
+          deletedPushedCount: 0,
+          pulledCount: 0,
+          syncedAt,
+          syncMode,
+          serverMaxUpdatedAt: savedWatermark,
+          error: formatSupabaseSyncError(res.error.message || res.error.code, true)
+        };
+      }
+
+      const pageRows = Array.isArray(res.data)
+        ? (res.data as unknown as Record<string, unknown>[])
+        : [];
+      remoteRows.push(...pageRows);
+
+      if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || typeof (query as any).range !== 'function') {
+        break;
+      }
+      offset += SUPABASE_DELTA_PAGE_SIZE;
     }
-    remoteData = res.data;
   } catch (err) {
     return {
       success: false,
@@ -4289,14 +4511,23 @@ export async function syncProductsWithSupabase(params: {
       deletedPushedCount: 0,
       pulledCount: 0,
       syncedAt,
+      syncMode,
+      serverMaxUpdatedAt: savedWatermark,
       error: formatSupabaseSyncError(err, true)
     };
   }
 
-  const remoteRows = Array.isArray(remoteData)
-    ? (remoteData as Record<string, unknown>[])
-    : [];
   detectSchemaFlavorFromRows(remoteRows);
+
+  // Track the maximum `updated_at` returned strictly by the server (never phone clock)
+  let maxServerUpdatedAtMs = 0;
+  for (const row of remoteRows) {
+    const rawTs = row?.updated_at ?? row?.updatedAt;
+    const ms = parseTimestampMs(rawTs);
+    if (Number.isFinite(ms) && ms > maxServerUpdatedAtMs) {
+      maxServerUpdatedAtMs = ms;
+    }
+  }
 
   // Protect any item still in `pending_sync` from being overwritten by stale remote rows
   const safeRemoteRows =
@@ -4308,7 +4539,9 @@ export async function syncProductsWithSupabase(params: {
   const merged = mergeLocalAndSupabaseProducts({
     localProducts: localPreparedProducts,
     remoteRows: safeRemoteRows,
-    localDeletedMap: params.localDeletedMap
+    localDeletedMap: params.localDeletedMap,
+    isDelta: useDelta,
+    deltaCutoffMs: useDelta ? deltaCutoffMs : undefined
   });
 
   // Execute remote deletes directly if any
@@ -4357,6 +4590,8 @@ export async function syncProductsWithSupabase(params: {
         deletedPushedCount: 0,
         pulledCount: remoteRows.length,
         syncedAt,
+        syncMode,
+        serverMaxUpdatedAt: savedWatermark,
         error: pushRes.error
       };
     }
@@ -4374,6 +4609,13 @@ export async function syncProductsWithSupabase(params: {
     }
   }
 
+  // Advance Delta watermark ONLY after full sync success, strictly using server max `updated_at`
+  let nextWatermark = savedWatermark;
+  if (maxServerUpdatedAtMs > 0 && (!savedWatermarkMs || maxServerUpdatedAtMs >= savedWatermarkMs)) {
+    nextWatermark = new Date(maxServerUpdatedAtMs).toISOString();
+    setSupabaseLastSyncedAt(nextWatermark);
+  }
+
   // Clear pending IDs that succeeded and update 10-min cache
   saveSupabasePendingSyncIds([]);
   saveCachedSupabaseProducts(merged.mergedProducts, SUPABASE_PRODUCTS_CACHE_KEY, {
@@ -4389,7 +4631,9 @@ export async function syncProductsWithSupabase(params: {
     pushedCount: preparedToPush.length,
     deletedPushedCount: merged.deletedToPush.length,
     pulledCount: remoteRows.length,
-    syncedAt
+    syncedAt,
+    syncMode,
+    serverMaxUpdatedAt: nextWatermark
   };
 }
 
@@ -4626,20 +4870,49 @@ export function mapSupabaseRowToShopEarRequest(row: Record<string, unknown>): Sh
   };
 }
 
-export async function fetchRawEarRequestsFromSupabase(): Promise<{
+export async function fetchRawEarRequestsFromSupabase(options?: {
+  forceRefresh?: boolean;
+}): Promise<{
   rows: Array<{ id?: string | number; search_term?: string; count?: number; created_at?: string; [k: string]: unknown }>;
   error: string | null;
   url: string;
+  fromCache?: boolean;
 }> {
   const { url, key } = getSupabaseConfig();
+  if (!isSupabaseEnabled()) {
+    return { rows: [], error: 'مزامنة Supabase متوقفة (OFF)', url };
+  }
+
+  if (!options?.forceRefresh) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(SUPABASE_EAR_REQUESTS_CACHE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            fetchedAt?: number;
+            rows?: Array<{ id?: string | number; search_term?: string; count?: number; created_at?: string; [k: string]: unknown }>;
+          } | null;
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (parsed && Array.isArray(parsed.rows) && typeof parsed.fetchedAt === 'number') {
+            if (!isOnline || Date.now() - parsed.fetchedAt < SUPABASE_EAR_REQUESTS_CACHE_TTL_MS) {
+              return { rows: parsed.rows, error: null, url, fromCache: true };
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore cache errors
+    }
+  }
+
   if (!url || !key) {
     console.log('[ear_requests] Missing Supabase config:', { url, hasKey: Boolean(key) });
     return { rows: [], error: 'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY', url };
   }
 
   try {
-    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?select=${encodeURIComponent(SUPABASE_EAR_REQUESTS_SELECT)}`;
-    const res = await fetch(endpoint, {
+    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?select=${encodeURIComponent(SUPABASE_EAR_REQUESTS_SELECT)}&order=created_at.desc&limit=200`;
+    const res = await fetchWithTimeout(endpoint, {
       method: 'GET',
       headers: {
         apikey: key,
@@ -4656,21 +4929,26 @@ export async function fetchRawEarRequestsFromSupabase(): Promise<{
     }
 
     const data = await res.json().catch(() => null);
+    const rows = Array.isArray(data)
+      ? (data as Array<{ id?: string | number; search_term?: string; count?: number; created_at?: string; [k: string]: unknown }>)
+      : [];
+
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(SUPABASE_SHOP_EAR_LAST_FETCH_KEY, String(Date.now()));
+        localStorage.setItem(
+          SUPABASE_EAR_REQUESTS_CACHE_KEY,
+          JSON.stringify({ fetchedAt: Date.now(), rows })
+        );
       }
     } catch {
       // ignore
     }
 
-    const rows = Array.isArray(data)
-      ? (data as Array<{ id?: string | number; search_term?: string; count?: number; created_at?: string; [k: string]: unknown }>)
-      : [];
     return { rows, error: null, url };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.log('[ear_requests] SELECT * exception:', msg);
+    console.log('[ear_requests] SELECT exception:', msg);
     return { rows: [], error: msg, url };
   }
 }
@@ -4746,8 +5024,8 @@ export async function logMissingItemSearchToSupabase(
     try {
       let targetRowId = options?.replaceRowId;
       if (targetRowId === undefined || targetRowId === null) {
-        const lookupRes = await fetch(
-          `${baseUrl}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?search_term=eq.${encodeURIComponent(prevTerm)}&order=id.desc&limit=1`,
+        const lookupRes = await fetchWithTimeout(
+          `${baseUrl}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?select=id,search_term,count&search_term=eq.${encodeURIComponent(prevTerm)}&order=id.desc&limit=1`,
           {
             method: 'GET',
             headers: {
@@ -4824,8 +5102,8 @@ export async function logMissingItemSearchToSupabase(
     // Duplicate unique search_term -> increment existing row's `count`
     if (res.status === 409 || errText.includes('23505')) {
       try {
-        const getRes = await fetch(
-          `${baseUrl}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?search_term=eq.${encodeURIComponent(clean)}&limit=1`,
+        const getRes = await fetchWithTimeout(
+          `${baseUrl}/rest/v1/${SUPABASE_SHOP_EAR_TABLE}?select=id,search_term,count&search_term=eq.${encodeURIComponent(clean)}&limit=1`,
           {
             method: 'GET',
             headers: {
@@ -5883,7 +6161,7 @@ export async function fetchWebsiteEyeDataFromSupabase(): Promise<{
   if (url && key) {
     try {
       const baseUrl = url.replace(/\/+$/, '');
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=${encodeURIComponent(SUPABASE_WEBSITE_EYE_SELECT)}&order=created_at.desc&limit=500`,
         {
           method: 'GET',

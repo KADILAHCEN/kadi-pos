@@ -537,13 +537,9 @@ export async function syncPublishedWebCatalog(params: {
     }
   }
 
-  // 3. Refetch directly from Supabase `kadi_products` (`is_published = true`) to verify
-  const freshCatalog = await fetchPublicStorefrontCatalog(catalogId);
-  const freshStorefrontProducts = freshCatalog?.products || [];
-  const freshPosProducts =
-    freshStorefrontProducts.length > 0
-      ? freshStorefrontProducts.map(storefrontProductToPosProduct)
-      : resolved;
+  // 3. Return locally resolved published products without triggering an unnecessary full-table refetch
+  const unpubSet = new Set(params.unpublishProductIds || []);
+  const freshPosProducts = resolved.filter((p) => !unpubSet.has(p.id));
 
   notifyCatalogBroadcast(freshPosProducts.length);
 

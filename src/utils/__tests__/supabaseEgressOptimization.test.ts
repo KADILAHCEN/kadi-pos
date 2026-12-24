@@ -1,21 +1,33 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  SUPABASE_EAR_REQUESTS_CACHE_KEY,
+  SUPABASE_IMAGE_FETCH_CHUNK_SIZE,
+  SUPABASE_LAST_SYNCED_AT_KEY,
   SUPABASE_PRODUCTS_CACHE_KEY,
   SUPABASE_PRODUCTS_CACHE_TTL_MS,
   SUPABASE_PRODUCTS_PAGE_SIZE,
   SUPABASE_SETTINGS_CACHE_KEY,
   buildProductSelectString,
+  clearSupabaseLastSyncedAt,
+  fetchProductImagesFromSupabase,
   fetchProductsFromSupabase,
   fetchProductsPageFromSupabase,
   fetchPublishedProductsFromSupabase,
+  fetchRawEarRequestsFromSupabase,
   fetchStoreSettingsFromSupabase,
+  getSupabaseLastSyncedAt,
   invalidateSupabaseProductsCache,
   mapProductToSupabaseRow,
+  mergeLocalAndSupabaseProducts,
   resetSupabaseSyncStateForTests,
+  setSupabaseLastSyncedAt,
   subscribeShopEarRequestsFromSupabase,
   subscribeWebsiteEyeFromSupabase,
-  toCloudinaryOnlyImageUrl
+  syncProductsWithSupabase,
+  toCloudinaryOnlyImageUrl,
+  unpublishSingleProductInSupabase
 } from '../supabaseSync';
+import { loadSupabaseUsageState } from '../supabaseUsageGuard';
 import {
   WEBSITE_CATALOG_CACHE_KEY,
   WEBSITE_PAGE_SIZE,
@@ -67,6 +79,7 @@ function makeProduct(overrides: Partial<Product> = {}): Product {
 }
 
 describe('Supabase Egress Optimization (Cloudinary-only, Zero Realtime, 20-item Pagination, 10m Cache)', () => {
+  const prevUrl = process.env.VITE_SUPABASE_URL;
   const prevKey = process.env.VITE_SUPABASE_ANON_KEY;
   const origWindow = globalThis.window;
   const origNavigator = globalThis.navigator;
@@ -116,12 +129,14 @@ describe('Supabase Egress Optimization (Cloudinary-only, Zero Realtime, 20-item 
     mockOnline = true;
     localStorageMock.clear();
     resetSupabaseSyncStateForTests();
+    process.env.VITE_SUPABASE_URL = 'https://bievmhnziumddtwmmgyz.supabase.co';
     process.env.VITE_SUPABASE_ANON_KEY = 'test-anon-key';
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
     mockOnline = true;
+    process.env.VITE_SUPABASE_URL = prevUrl;
     process.env.VITE_SUPABASE_ANON_KEY = prevKey;
   });
 
@@ -358,5 +373,168 @@ describe('Supabase Egress Optimization (Cloudinary-only, Zero Realtime, 20-item 
         sourceLastUpdated: Date.now() - (SUPABASE_PRODUCTS_CACHE_TTL_MS + 5_000)
       })
     ).toBe(false);
+  });
+
+  it('runs Full Sync on first run and Delta Sync with 5-minute overlap afterwards, advancing watermark only from server max updated_at', async () => {
+    clearSupabaseLastSyncedAt();
+    expect(getSupabaseLastSyncedAt()).toBeNull();
+
+    const capturedUrls: string[] = [];
+    const serverTime1 = '2026-12-20T10:00:00.000Z';
+    const serverTime2 = '2026-12-20T10:30:00.000Z';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      capturedUrls.push(url);
+      if (url.includes('updated_at=gt.')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'p2',
+              name: 'سكر معدل',
+              price: 11,
+              cost: 8,
+              stock: 20,
+              updated_at: serverTime2,
+              is_published: true
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'p1',
+            name: 'أتاي',
+            price: 15,
+            cost: 10,
+            stock: 10,
+            updated_at: serverTime1,
+            is_published: true
+          }
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    const first = await syncProductsWithSupabase({
+      localProducts: [],
+      localDeletedMap: {}
+    });
+    expect(first.success).toBe(true);
+    expect(first.syncMode).toBe('full');
+    expect(getSupabaseLastSyncedAt()).toBe(serverTime1);
+    expect(localStorageMock.getItem(SUPABASE_LAST_SYNCED_AT_KEY)).toBe(serverTime1);
+
+    // Second sync should use Delta mode with 5-minute overlap before serverTime1 (09:55:00Z)
+    const oldLocal = makeProduct({
+      id: 'p-old',
+      name: 'قديم',
+      updatedAt: Date.parse('2026-12-19T00:00:00.000Z')
+    });
+    const delta = await syncProductsWithSupabase({
+      localProducts: [oldLocal],
+      localDeletedMap: {}
+    });
+    expect(delta.success).toBe(true);
+    expect(delta.syncMode).toBe('delta');
+    expect(delta.pushedCount).toBe(0); // oldLocal must NOT be re-pushed in delta mode
+    expect(getSupabaseLastSyncedAt()).toBe(serverTime2);
+
+    const deltaUrl = capturedUrls.find((u) => u.includes('updated_at=gt.'));
+    expect(deltaUrl).toBeDefined();
+    expect(decodeURIComponent(deltaUrl!)).toContain('2026-12-20T09:55:00.000Z');
+
+    // Explicit fullSync ignores watermark
+    const explicitFull = await syncProductsWithSupabase({
+      localProducts: [],
+      localDeletedMap: {},
+      fullSync: true
+    });
+    expect(explicitFull.syncMode).toBe('full');
+
+    // Usage Guard should have recorded real bytes from the requests above
+    expect(loadSupabaseUsageState().usedBytes).toBeGreaterThan(125 * 1024 * 1024);
+  });
+
+  it('does not push unchanged local products during delta merge', () => {
+    const cutoffMs = Date.parse('2026-12-20T09:55:00.000Z');
+    const oldLocal = makeProduct({
+      id: 'old-1',
+      updatedAt: Date.parse('2026-12-19T08:00:00.000Z')
+    });
+    const newLocal = makeProduct({
+      id: 'new-1',
+      updatedAt: Date.parse('2026-12-20T09:58:00.000Z')
+    });
+    const res = mergeLocalAndSupabaseProducts({
+      localProducts: [oldLocal, newLocal],
+      remoteRows: [],
+      isDelta: true,
+      deltaCutoffMs: cutoffMs
+    });
+    expect(res.mergedProducts.map((p) => p.id)).toEqual(['old-1', 'new-1']);
+    expect(res.productsToPush.map((p) => p.id)).toEqual(['new-1']);
+  });
+
+  it('chunks fetchProductImagesFromSupabase instead of dropping filter when >100 IDs', async () => {
+    const ids = Array.from({ length: 160 }, (_, i) => `prod-${i}`);
+    const urls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      urls.push(String(input));
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    await fetchProductImagesFromSupabase(ids);
+    const expectedChunks = Math.ceil(ids.length / SUPABASE_IMAGE_FETCH_CHUNK_SIZE);
+    expect(urls).toHaveLength(expectedChunks);
+    for (const u of urls) {
+      expect(u).toContain('product_id=in.');
+    }
+  });
+
+  it('unpublishes a single product via direct PATCH with updated_at and return=minimal', async () => {
+    let capturedUrl = '';
+    let capturedInit: RequestInit | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      capturedUrl = String(input);
+      capturedInit = init;
+      return new Response(null, { status: 204 });
+    });
+
+    const res = await unpublishSingleProductInSupabase('prod-xyz');
+    expect(res.success).toBe(true);
+    expect(capturedUrl).toContain('id=eq.prod-xyz');
+    expect(capturedInit?.method).toBe('PATCH');
+    const body = JSON.parse(String(capturedInit?.body || '{}')) as Record<string, unknown>;
+    expect(body.is_published).toBe(false);
+    expect(typeof body.updated_at).toBe('string');
+    const headers = capturedInit?.headers as Record<string, string>;
+    expect(headers?.Prefer).toBe('return=minimal');
+  });
+
+  it('caches ear_requests for 10 minutes and applies limit=200', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      expect(String(input)).toContain('limit=200');
+      expect(String(input)).toContain('order=created_at.desc');
+      return new Response(JSON.stringify([{ id: 1, search_term: 'أتاي', count: 3 }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    });
+
+    const first = await fetchRawEarRequestsFromSupabase();
+    expect(first.rows).toHaveLength(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(localStorageMock.getItem(SUPABASE_EAR_REQUESTS_CACHE_KEY)).not.toBeNull();
+
+    const second = await fetchRawEarRequestsFromSupabase();
+    expect(second.fromCache).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    setSupabaseLastSyncedAt('2026-12-20T10:00:00.000Z');
+    await fetchRawEarRequestsFromSupabase({ forceRefresh: true });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 });

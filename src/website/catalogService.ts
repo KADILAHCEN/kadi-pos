@@ -11,6 +11,7 @@ import {
   invalidateSupabaseProductsCache,
   logMissingItemSearchToSupabase,
   pushSingleProductToSupabase,
+  unpublishSingleProductInSupabase,
   SUPABASE_PRODUCTS_CACHE_TTL_MS,
   SUPABASE_PRODUCTS_PAGE_SIZE
 } from '../utils/supabaseSync';
@@ -863,31 +864,8 @@ export async function removeProductFromCatalog(
   try {
     const cleanId = String(productId || '').trim();
     if (!cleanId) return false;
-    const res = await fetchPublishedProductsFromSupabase();
-    const existing = res.success ? res.products.find((p) => p.id === cleanId) : undefined;
-    const payload: Product = existing
-      ? { ...existing, published: false, is_published: false, updatedAt: Date.now() }
-      : {
-          id: cleanId,
-          name: '',
-          nameEn: '',
-          sku: '',
-          barcode: '',
-          categoryId: 'general',
-          price: 0,
-          costPrice: 0,
-          stock: 0,
-          lowStockThreshold: 5,
-          unitType: 'piece',
-          published: false,
-          is_published: false,
-          updatedAt: Date.now()
-        };
-    const pushRes = await pushSingleProductToSupabase(payload);
-    if (pushRes.cloudSynced) {
-      invalidateSupabaseProductsCache();
-    }
-    return pushRes.cloudSynced;
+    const res = await unpublishSingleProductInSupabase(cleanId);
+    return res.success;
   } catch (err) {
     console.error('Error unpublishing product in Supabase kadi_products:', err);
     return false;

@@ -187,11 +187,11 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
     expect(res.cloudSynced).toBe(true);
     expect(res.queuedOffline).toBe(false);
 
-    // Verify ONE PATCH to /rest/v1/kadi_products?id=eq.prod-101 followed by a GET re-read
+    // Verify ONE PATCH to /rest/v1/kadi_products?id=eq.prod-101 with NO redundant second GET re-read
     const patchCalls = calls.filter((c) => c.url.includes('/rest/v1/kadi_products') && c.method === 'PATCH');
     const getCalls = calls.filter((c) => c.url.includes('/rest/v1/kadi_products') && c.method === 'GET');
     expect(patchCalls).toHaveLength(1);
-    expect(getCalls).toHaveLength(1);
+    expect(getCalls).toHaveLength(0);
 
     const sentPayload = patchCalls[0].body as Record<string, unknown>;
     expect(sentPayload.price).toBe(110);
@@ -279,9 +279,7 @@ describe('Direct Product Edit Save, Image Storage Wait, Pending Sync & Expiry Da
     expect(timeline.indexOf('storage_upload_complete')).toBeLessThan(
       timeline.indexOf('supabase_products_patch')
     );
-    expect(timeline.indexOf('supabase_products_patch')).toBeLessThan(
-      timeline.indexOf('supabase_products_reread')
-    );
+    expect(timeline).not.toContain('supabase_products_reread');
   });
 
   it('queues offline edits in pending_sync and automatically flushes & removes them when online returns', async () => {
