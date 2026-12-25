@@ -249,8 +249,11 @@ import {
 } from '../utils/firestoreSync';
 import {
   fetchBestFirestoreBackupReadOnly,
+  mergeCategoriesNonDestructively,
   mergeRecoveredProductsNonDestructively,
-  pullProductsFromSupabaseReadOnly
+  pullCategoriesFromSupabaseReadOnly,
+  pullProductsFromSupabaseReadOnly,
+  type SupabaseReadOnlyDownloadProgress
 } from '../utils/cloudRecovery';
 import {
   InvoicesTrashState,
@@ -301,6 +304,10 @@ import {
   type OfflineImageDownloadProgress,
   saveLocalDataUrlToDirectoryData
 } from '../utils/capacitorProductImageFilesystem';
+import {
+  getOfflineCatalogStorageStats,
+  saveOfflineCatalogSnapshotToDirectoryData
+} from '../utils/capacitorOfflineCatalogStorage';
 import {
   buildPortableCatalogHtml,
   parseUnifiedCatalogContent,
@@ -1007,6 +1014,24 @@ interface PosContextType {
     deletedCount?: number;
     deletedNames?: DeletedProductNameEntry[];
     imagesDownloadedCount?: number;
+    error?: string;
+  }>;
+  downloadAllCatalogDataOffline: (options?: {
+    onProgress?: (progress: SupabaseReadOnlyDownloadProgress) => void;
+  }) => Promise<{
+    success: boolean;
+    supabaseDisabled?: boolean;
+    beforeLocalCount?: number;
+    pulledCount?: number;
+    addedCount?: number;
+    updatedCount?: number;
+    categoriesPulledCount?: number;
+    categoriesAddedCount?: number;
+    totalProductsInMemory?: number;
+    totalCategoriesInMemory?: number;
+    formattedSize?: string;
+    totalSizeBytes?: number;
+    lastUpdatedAt?: number | null;
     error?: string;
   }>;
   exportImagesBackupJson: () => {
@@ -2535,16 +2560,40 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   useEffect(() => {
     if (!productsHydratedRef.current) return;
+    let cancelled = false;
     markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
-    void saveProductsToIndexedDB(products);
-    void mirrorProductsToSqlite(products);
+    void (async () => {
+      await Promise.all([
+        saveProductsToIndexedDB(products),
+        mirrorProductsToSqlite(products),
+        saveOfflineCatalogSnapshotToDirectoryData(products, latestCategoriesRef.current)
+      ]);
+      if (!cancelled && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('kadi:offline-catalog-updated'));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [products]);
 
   useEffect(() => {
     if (!categoriesHydratedRef.current) return;
+    let cancelled = false;
     markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories);
     safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(categories));
-    void saveCategoriesToIndexedDB(categories);
+    void (async () => {
+      await Promise.all([
+        saveCategoriesToIndexedDB(categories),
+        saveOfflineCatalogSnapshotToDirectoryData(latestProductsRef.current, categories)
+      ]);
+      if (!cancelled && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('kadi:offline-catalog-updated'));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [categories]);
 
 
@@ -10759,6 +10808,144 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  const downloadAllCatalogDataOffline: PosContextType['downloadAllCatalogDataOffline'] = async (
+    options
+  ) => {
+    // Requirement 4: Manual trigger ONLY; warn BEFORE starting if Supabase sync switch is OFF
+    if (!isSupabaseEnabled()) {
+      return {
+        success: false,
+        supabaseDisabled: true,
+        error:
+          'مزامنة Supabase متوقفة (OFF). شغّل زر المزامنة أعلاه أولاً باش تقدر تنزل جميع السلعة والبيانات أوفلاين.'
+      };
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        error: 'لا يوجد اتصال بالإنترنت — البيانات المحلية محفوظة ولم يتم تغيير أي شيء.'
+      };
+    }
+
+    const beforeLocalCount = latestProductsRef.current.filter(
+      (p) => !p.deleted && !isSyntheticOrDemoProduct(p)
+    ).length;
+
+    try {
+      // Stage 1: Pull everything into memory FIRST (existing SQLite / IDB / Directory.Data untouched)
+      const [prodRes, remoteCategories] = await Promise.all([
+        pullProductsFromSupabaseReadOnly({
+          onProgress: options?.onProgress
+        }),
+        pullCategoriesFromSupabaseReadOnly()
+      ]);
+
+      // Requirement 6: If interrupted/failed mid-download, preserve local storage untouched
+      if (!prodRes.success) {
+        return {
+          success: false,
+          beforeLocalCount,
+          error:
+            prodRes.error ||
+            'توقف التنزيل قبل ما يكمل — البيانات المحلية الموجودة عندك بقات محفوظة كيف ما هي.'
+        };
+      }
+
+      if (prodRes.products.length === 0) {
+        return {
+          success: false,
+          beforeLocalCount,
+          pulledCount: 0,
+          error: 'ما لقيناش حتى سلعة نشطة في السحابة — البيانات المحلية بقات كيف ما هي.'
+        };
+      }
+
+      // Stage 2: Merge non-destructively in memory
+      const { merged: mergedCategories, addedCount: categoriesAddedCount } =
+        mergeCategoriesNonDestructively(latestCategoriesRef.current, remoteCategories);
+
+      const { merged, addedCount, updatedCount } = mergeRecoveredProductsNonDestructively(
+        latestProductsRef.current,
+        prodRes.products
+      );
+
+      const hydrated = hydrateProductsWithImageVault(merged, productImagesVaultRef.current);
+      const snapshotTimestamp = Date.now();
+
+      // Stage 3: Atomic commit to Directory.Data FIRST (aborts cleanly if write fails)
+      const snapshotWrite = await saveOfflineCatalogSnapshotToDirectoryData(
+        hydrated,
+        mergedCategories,
+        snapshotTimestamp
+      );
+      if (!snapshotWrite.success) {
+        return {
+          success: false,
+          beforeLocalCount,
+          error:
+            snapshotWrite.error ||
+            'تعذر حفظ ملف البيانات في Directory.Data — البيانات السابقة بقات محفوظة.'
+        };
+      }
+
+      for (const p of hydrated) {
+        if (p?.id) {
+          clearDeletedProductTombstone(p.id, p.barcode);
+          delete deletedProductSnapshotsRef.current[p.id];
+          void clearDeletedProductSnapshotFromKadiDB(p.id);
+        }
+      }
+
+      skipNextLocalPushRef.current = true;
+      skipNextSupabaseAutoPushRef.current = true;
+      latestCategoriesRef.current = mergedCategories;
+      latestProductsRef.current = hydrated;
+      syncProductsIntoVault(hydrated);
+      safeLocalStorageSet('kadi_pos_categories_v3', JSON.stringify(mergedCategories));
+      persistProductsNow(hydrated);
+      await Promise.all([
+        saveCategoriesToIndexedDB(mergedCategories),
+        mirrorProductsToSqlite(hydrated)
+      ]);
+      setCategories(mergedCategories);
+      setProducts(hydrated);
+      markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.products);
+      markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.categories);
+      markAppBootstrappedSync();
+      void markAppBootstrappedInIDB();
+
+      const stats = await getOfflineCatalogStorageStats(hydrated, mergedCategories);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('kadi:offline-catalog-updated'));
+      }
+
+      return {
+        success: true,
+        beforeLocalCount,
+        pulledCount: prodRes.products.length,
+        addedCount,
+        updatedCount,
+        categoriesPulledCount: remoteCategories.length,
+        categoriesAddedCount,
+        totalProductsInMemory: stats.productCount,
+        totalCategoriesInMemory: stats.categoryCount,
+        formattedSize: stats.formattedTotalSize,
+        totalSizeBytes: stats.totalSizeBytes,
+        lastUpdatedAt: stats.lastUpdatedAt
+      };
+    } catch (err) {
+      return {
+        success: false,
+        beforeLocalCount,
+        error:
+          err instanceof Error
+            ? `توقف التنزيل (${err.message}) — البيانات المحلية بقات محفوظة كيف ما هي.`
+            : 'توقف التنزيل — البيانات المحلية بقات محفوظة كيف ما هي.'
+      };
+    }
+  };
+
   const importDatabaseJson = (jsonStr: string): boolean => {
     try {
       const data = extractCompleteBackupPayload(jsonStr);
@@ -13705,6 +13892,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     restoreCompleteBackupFile,
     restoreFromFirestoreReadOnly,
     restoreProductsFromSupabaseReadOnly,
+    downloadAllCatalogDataOffline,
     exportImagesBackupJson,
     importImagesBackupJson,
     exportUnifiedCatalogHtmlFile,
@@ -13871,6 +14059,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     restoreCompleteBackupFile,
     restoreFromFirestoreReadOnly,
     restoreProductsFromSupabaseReadOnly,
+    downloadAllCatalogDataOffline,
     exportImagesBackupJson,
     importImagesBackupJson,
     exportUnifiedCatalogHtmlFile,
@@ -14037,6 +14226,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       restoreCompleteBackupFile: (...args: Parameters<PosContextType['restoreCompleteBackupFile']>) => liveActionsRef.current.restoreCompleteBackupFile(...args),
       restoreFromFirestoreReadOnly: () => liveActionsRef.current.restoreFromFirestoreReadOnly(),
       restoreProductsFromSupabaseReadOnly: () => liveActionsRef.current.restoreProductsFromSupabaseReadOnly(),
+      downloadAllCatalogDataOffline: (...args: Parameters<PosContextType['downloadAllCatalogDataOffline']>) =>
+        liveActionsRef.current.downloadAllCatalogDataOffline(...args),
       exportImagesBackupJson: () => liveActionsRef.current.exportImagesBackupJson(),
       importImagesBackupJson: (...args: Parameters<PosContextType['importImagesBackupJson']>) => liveActionsRef.current.importImagesBackupJson(...args),
       exportUnifiedCatalogHtmlFile: () => liveActionsRef.current.exportUnifiedCatalogHtmlFile(),

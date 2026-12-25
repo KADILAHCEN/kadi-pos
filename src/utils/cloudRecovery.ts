@@ -23,6 +23,7 @@ import {
   buildProductSelectString,
   type DeletedProductNameEntry,
   extractMissingColumnFromSupabaseError,
+  fetchCategoriesFromSupabase,
   formatSupabaseSyncError,
   getSupabaseClient,
   isSupabaseEnabled,
@@ -92,6 +93,12 @@ export function mergeRecoveredProductsNonDestructively(
   };
 }
 
+export interface SupabaseReadOnlyDownloadProgress {
+  page: number;
+  fetchedCount: number;
+  estimatedTotal: number | null;
+}
+
 export interface SupabaseReadOnlyRecoveryResult {
   success: boolean;
   products: Product[];
@@ -107,7 +114,9 @@ export interface SupabaseReadOnlyRecoveryResult {
  * - Paginates in `SUPABASE_DELTA_PAGE_SIZE` chunks, handles missing columns adaptively,
  *   and records bytes via `recordSupabaseOperationBytes`.
  */
-export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOnlyRecoveryResult> {
+export async function pullProductsFromSupabaseReadOnly(options?: {
+  onProgress?: (progress: SupabaseReadOnlyDownloadProgress) => void;
+}): Promise<SupabaseReadOnlyRecoveryResult> {
   if (!isSupabaseEnabled()) {
     return {
       success: false,
@@ -142,6 +151,7 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
   const rowsById = new Map<string, Record<string, unknown>>();
   const rowsNoId: Record<string, unknown>[] = [];
   let fetchedCount = 0;
+  let estimatedTotal: number | null = null;
   let offset = 0;
   const MAX_PAGES = 100;
 
@@ -153,7 +163,10 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
 
       for (let attempt = 0; attempt < 20; attempt++) {
         const selectStr = buildProductSelectString(true);
-        let query = client.from(SUPABASE_PRODUCTS_TABLE).select(selectStr);
+        let query = client.from(SUPABASE_PRODUCTS_TABLE).select(
+          selectStr,
+          page === 0 ? { count: 'exact' } : undefined
+        );
         if (typeof (query as any).order === 'function') {
           query = (query as any).order('updated_at', { ascending: true });
           if (typeof (query as any).order === 'function') {
@@ -170,6 +183,12 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
           pageRows = Array.isArray(res.data)
             ? (res.data as unknown as Record<string, unknown>[])
             : [];
+          if (page === 0 && typeof (res as { count?: unknown }).count === 'number') {
+            const c = Number((res as { count?: number }).count);
+            if (Number.isFinite(c) && c >= 0) {
+              estimatedTotal = c;
+            }
+          }
           pageError = null;
           break;
         }
@@ -208,6 +227,12 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
         // ignore usage tracking errors
       }
 
+      options?.onProgress?.({
+        page: page + 1,
+        fetchedCount,
+        estimatedTotal
+      });
+
       if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || !supportsRange) {
         break;
       }
@@ -244,6 +269,73 @@ export async function pullProductsFromSupabaseReadOnly(): Promise<SupabaseReadOn
     products: activeProducts,
     totalRows: allRows.length,
     deletedItems
+  };
+}
+
+/**
+ * Strictly READ-ONLY pull of categories from Supabase `kadi_categories`,
+ * honoring `isSupabaseEnabled()` unconditionally (zero network calls when OFF).
+ */
+export async function pullCategoriesFromSupabaseReadOnly(): Promise<Category[]> {
+  if (!isSupabaseEnabled()) return [];
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
+  try {
+    const rows = await fetchCategoriesFromSupabase();
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      nameEn: row.name_en || row.name_fr || row.name,
+      ...(row.name_fr ? { nameFr: row.name_fr } : {}),
+      ...(row.color ? { color: row.color } : {}),
+      ...(row.image_url ? { image: row.image_url } : {})
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export function mergeCategoriesNonDestructively(
+  localCategories: Category[],
+  remoteCategories: Category[]
+): { merged: Category[]; addedCount: number; updatedCount: number } {
+  const byId = new Map<string, Category>();
+  for (const cat of localCategories || []) {
+    if (cat && cat.id) byId.set(cat.id, cat);
+  }
+  let addedCount = 0;
+  let updatedCount = 0;
+  for (const rem of remoteCategories || []) {
+    if (!rem || !rem.id || rem.id === 'cat-all') continue;
+    const existing = byId.get(rem.id);
+    if (!existing) {
+      byId.set(rem.id, rem);
+      addedCount += 1;
+    } else {
+      const next: Category = {
+        ...existing,
+        name: rem.name || existing.name,
+        nameEn: rem.nameEn || existing.nameEn,
+        ...(rem.nameFr ? { nameFr: rem.nameFr } : {}),
+        ...(rem.color ? { color: rem.color } : {}),
+        ...(rem.image || existing.image ? { image: rem.image || existing.image } : {}),
+        ...(existing.localImagePath ? { localImagePath: existing.localImagePath } : {})
+      };
+      if (
+        next.name !== existing.name ||
+        next.nameEn !== existing.nameEn ||
+        next.nameFr !== existing.nameFr ||
+        next.color !== existing.color ||
+        next.image !== existing.image
+      ) {
+        updatedCount += 1;
+      }
+      byId.set(rem.id, next);
+    }
+  }
+  return {
+    merged: Array.from(byId.values()),
+    addedCount,
+    updatedCount
   };
 }
 

@@ -49,6 +49,7 @@ export interface Product {
   nameEn: string;
   sku: string;
   barcode: string;
+  description?: string;
   categoryId: string;
   categoryName?: string; // اسم الصنف بالعربية (مثال: مستلزمات طبية)
   categoryNameFr?: string; // اسم الصنف بالفرنسية (مثال: Fournitures médicales)

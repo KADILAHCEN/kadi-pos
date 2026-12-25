@@ -34,6 +34,7 @@ import {
   EyeOff,
   Globe,
   ImagePlus,
+  KeyRound,
   Layers,
   Loader2,
   MapPin,
@@ -63,10 +64,14 @@ import {
 } from '../../utils/cloudinaryUpload';
 import {
   fetchPublishedProductsFromSupabase,
-  publishAllProductsInSupabase,
   pushStoreSettingsToSupabase,
   setProductBestsellerInSupabase
 } from '../../utils/supabaseSync';
+import {
+  getStoredPublishKey,
+  publishProductsToCloudflareWorker,
+  saveStoredPublishKey
+} from '../../utils/cloudflarePublish';
 import {
   getProductSoldCount,
   isProductManualBestseller
@@ -187,6 +192,12 @@ export const ScanPublishView: React.FC = () => {
   const [livePublishedCount, setLivePublishedCount] = useState<number | null>(null);
   const [isLoadingLivePublished, setIsLoadingLivePublished] = useState<boolean>(true);
   const [isPublishingAll, setIsPublishingAll] = useState<boolean>(false);
+  const [publishKey, setPublishKey] = useState<string>(() => getStoredPublishKey());
+  const [showPublishKey, setShowPublishKey] = useState<boolean>(false);
+  const [cloudflarePublishStatus, setCloudflarePublishStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const prevShowPublishedPageRef = useRef<boolean>(false);
 
   const loadLivePublishedFromSupabase = useCallback(async (forceRefresh = false): Promise<number | null> => {
@@ -1142,45 +1153,24 @@ export const ScanPublishView: React.FC = () => {
   const handlePublishAllProducts = async () => {
     if (isPublishingAll) return;
     setIsPublishingAll(true);
+    setCloudflarePublishStatus(null);
     try {
-      const localIds = products.map((p) => p.id).filter(Boolean);
-      const enrichedProducts = products.map((p) =>
-        enrichProductWithCategoryNames(p, categories)
-      );
-      let pushedLocalOk = true;
-      if (localIds.length > 0) {
-        const pushRes = await publishProductsToWeb(localIds, {
-          mode: 'merge',
-          productsOverride: enrichedProducts
-        });
-        pushedLocalOk = pushRes.cloudSynced;
-      }
-
-      const res = await publishAllProductsInSupabase();
-      if (!res.success && !pushedLocalOk) {
+      saveStoredPublishKey(publishKey);
+      const res = await publishProductsToCloudflareWorker(products, publishKey);
+      if (res.ok) {
+        playSound('beep');
+        setCloudflarePublishStatus({ ok: true, message: 'Publication réussie' });
+        showToast('Publication réussie', true);
+      } else {
         playSound('error');
-        showToast(
-          isAr
-            ? `فشل نشر الكل: ${res.error || 'خطأ في Supabase'}`
-            : `Publish all failed: ${res.error || 'Supabase error'}`,
-          false
-        );
-        return;
+        const msg = res.status === 403 ? 'Clé incorrecte' : res.message;
+        setCloudflarePublishStatus({ ok: false, message: msg });
+        showToast(msg, false);
       }
-
-      if (localIds.length > 0) {
-        markPublishedLocally(localIds);
-      }
-      const freshCount = localIds.length;
-      playSound('beep');
-      showToast(
-        isAr
-          ? `تم نشر جميع المنتجات في الموقع (${freshCount} منتوج)`
-          : `Published all products (${freshCount} live)`
-      );
     } catch {
       playSound('error');
-      showToast(isAr ? 'تعذر نشر جميع المنتجات، عاود المحاولة' : 'Publish all failed', false);
+      setCloudflarePublishStatus({ ok: false, message: 'Erreur réseau' });
+      showToast('Erreur réseau', false);
     } finally {
       setIsPublishingAll(false);
     }
@@ -1501,58 +1491,101 @@ export const ScanPublishView: React.FC = () => {
         {activeSection === 'hub' && (
           <div className="space-y-5 max-w-4xl w-full mx-auto">
             {/* Quick Live Website Actions */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => void handlePublishAllProducts()}
-                disabled={isPublishingAll}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-700 dark:hover:bg-emerald-600 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                {isPublishingAll ? (
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                ) : (
-                  <Rocket className="w-4 h-4 shrink-0" />
-                )}
-                <span>
-                  {isPublishingAll
-                    ? isAr
-                      ? 'جاري النشر...'
-                      : 'Publishing...'
-                    : isAr
-                    ? 'نشر الكل دفعة واحدة'
-                    : 'Publish All'}
-                </span>
-              </button>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative flex-1 min-w-[200px] max-w-xs">
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                  <input
+                    type={showPublishKey ? 'text' : 'password'}
+                    value={publishKey}
+                    onChange={(e) => {
+                      const nextKey = e.target.value;
+                      setPublishKey(nextKey);
+                      saveStoredPublishKey(nextKey);
+                    }}
+                    placeholder={isAr ? 'مفتاح النشر السري (x-cle)' : 'Clé secrète de publication'}
+                    aria-label={isAr ? 'مفتاح النشر السري' : 'Clé secrète de publication'}
+                    className="w-full min-h-[42px] ps-9 pe-9 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPublishKey((prev) => !prev)}
+                    aria-label={showPublishKey ? 'Hide key' : 'Show key'}
+                    className="absolute top-1/2 -translate-y-1/2 end-2.5 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    {showPublishKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
 
-              <button
-                type="button"
-                onClick={() => setShowWebsitePreview(true)}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
-              >
-                <Eye className="w-4 h-4 text-emerald-600" />
-                <span>{isAr ? 'معاينة الموقع' : 'Preview'}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => void handlePublishAllProducts()}
+                  disabled={isPublishingAll}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-700 dark:hover:bg-emerald-600 text-xs font-extrabold text-white flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {isPublishingAll ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <Rocket className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {isPublishingAll
+                      ? isAr
+                        ? 'جاري النشر...'
+                        : 'Publication...'
+                      : isAr
+                      ? 'نشر الكل (Publier)'
+                      : 'Publier'}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                onClick={handleCopyWebsiteLink}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-slate-400 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
-              >
-                {copiedLink ? (
-                  <Check className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <Copy className="w-4 h-4 text-slate-500" />
-                )}
-                <span>
-                  {copiedLink
-                    ? isAr
-                      ? 'تنسخ الرابط'
-                      : 'Copied'
-                    : isAr
-                    ? 'نسخ رابط الموقع'
-                    : 'Copy Link'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setShowWebsitePreview(true)}
+                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+                >
+                  <Eye className="w-4 h-4 text-emerald-600" />
+                  <span>{isAr ? 'معاينة الموقع' : 'Preview'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCopyWebsiteLink}
+                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-slate-400 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+                >
+                  {copiedLink ? (
+                    <Check className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-4 h-4 text-slate-500" />
+                  )}
+                  <span>
+                    {copiedLink
+                      ? isAr
+                        ? 'تنسخ الرابط'
+                        : 'Copied'
+                      : isAr
+                      ? 'نسخ رابط الموقع'
+                      : 'Copy Link'}
+                  </span>
+                </button>
+              </div>
+
+              {cloudflarePublishStatus && (
+                <div
+                  className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                    cloudflarePublishStatus.ok
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {cloudflarePublishStatus.ok ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{cloudflarePublishStatus.message}</span>
+                </div>
+              )}
             </div>
 
             <HubGroup title={isAr ? 'النشر السريع والكتالوج المباشر' : 'Publishing & Live Catalog'} count={3}>

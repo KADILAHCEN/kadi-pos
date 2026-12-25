@@ -92,6 +92,11 @@ import {
   type AppImageFilesystemStats,
   type OfflineImageDownloadProgress
 } from '../../utils/capacitorProductImageFilesystem';
+import {
+  getOfflineCatalogStorageStats,
+  type OfflineCatalogStorageStats
+} from '../../utils/capacitorOfflineCatalogStorage';
+import type { SupabaseReadOnlyDownloadProgress } from '../../utils/cloudRecovery';
 import { formatCompactBytes } from '../../utils/imageUtils';
 import {
   getLiveSqliteTableCountsReport,
@@ -140,6 +145,7 @@ export const SettingsView: React.FC = () => {
     restoreCompleteBackupFile,
     restoreFromFirestoreReadOnly,
     restoreProductsFromSupabaseReadOnly,
+    downloadAllCatalogDataOffline,
     buildFullBackupObject,
     buildCompleteUnifiedBackupObject,
     exportImagesBackupJson,
@@ -283,6 +289,18 @@ export const SettingsView: React.FC = () => {
   const [apkImageStats, setApkImageStats] = useState<AppImageFilesystemStats | null>(null);
   const [isDownloadingAllImages, setIsDownloadingAllImages] = useState(false);
   const [imageDownloadProgress, setImageDownloadProgress] = useState<OfflineImageDownloadProgress | null>(null);
+  const [offlineCatalogStats, setOfflineCatalogStats] = useState<OfflineCatalogStorageStats | null>(null);
+  const [isDownloadingAllCatalogData, setIsDownloadingAllCatalogData] = useState(false);
+  const [catalogDownloadProgress, setCatalogDownloadProgress] =
+    useState<SupabaseReadOnlyDownloadProgress | null>(null);
+  const [catalogDownloadError, setCatalogDownloadError] = useState<string | null>(null);
+  const [catalogDownloadResult, setCatalogDownloadResult] = useState<{
+    totalProducts: number;
+    totalCategories: number;
+    formattedSize: string;
+    addedCount: number;
+    updatedCount: number;
+  } | null>(null);
   const [sqliteReport, setSqliteReport] = useState<SqliteMigrationReport | null>(() =>
     loadSavedSqliteMigrationReport()
   );
@@ -345,15 +363,31 @@ export const SettingsView: React.FC = () => {
       }
       setPendingSyncStats(getPendingSyncStats());
     };
+    const onCatalogUpdated = () => {
+      void getOfflineCatalogStorageStats(products, categories).then(setOfflineCatalogStats);
+    };
     window.addEventListener('kadi:supabase-enabled-changed', onEnabledChange);
+    window.addEventListener('kadi:offline-catalog-updated', onCatalogUpdated);
     const interval = window.setInterval(() => {
       setPendingSyncStats(getPendingSyncStats());
     }, 4000);
     return () => {
       window.removeEventListener('kadi:supabase-enabled-changed', onEnabledChange);
+      window.removeEventListener('kadi:offline-catalog-updated', onCatalogUpdated);
       window.clearInterval(interval);
     };
   }, []);
+
+  // Reactive real DB stats update whenever a product or category is added/edited/deleted
+  useEffect(() => {
+    let active = true;
+    void getOfflineCatalogStorageStats(products, categories).then((stats) => {
+      if (active) setOfflineCatalogStats(stats);
+    });
+    return () => {
+      active = false;
+    };
+  }, [products, categories, sqliteReport]);
 
   useEffect(() => {
     return bluetoothPrinter.subscribe(setBtPrinterState);
@@ -5080,121 +5114,346 @@ export const SettingsView: React.FC = () => {
               </button>
             </div>
 
-            {/* بطاقة ذاكرة صور المنتجات الداخلية في التطبيق وزر تحميل كل الصور أوفلاين */}
-            <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                    <Database className="w-5 h-5" />
+            {/* بطاقتا الذاكرة الداخلية في التطبيق: صور المنتجات + السلعة والبيانات الكاملة */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {/* بطاقة ذاكرة صور المنتجات الداخلية في التطبيق وزر تحميل كل الصور أوفلاين */}
+              <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                        <Database className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-black text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                          <span>{isAr ? 'ذاكرة صور المنتجات الداخلية (APK Storage)' : 'Internal App Image Storage (APK)'}</span>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                            Directory.Data
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                          {isAr
+                            ? 'تُخزن الصور في مساحة التطبيق الداخلية الدائمة، ولا تُمسح أبداً عند مسح كاش المتصفح أو التاريخ.'
+                            : 'Permanently saved in internal app files (Directory.Data), never wiped on cache clear.'}
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <div className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-2">
-                      <span>{isAr ? 'ذاكرة صور المنتجات الداخلية (APK Storage)' : 'Internal App Image Storage (APK)'}</span>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                        Directory.Data
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-xs font-black text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">
+                      {apkImageStats
+                        ? `${apkImageStats.count} ${isAr ? 'صورة' : 'images'} (${apkImageStats.productCount} ${isAr ? 'سلعة' : 'P'} + ${apkImageStats.categoryCount} ${isAr ? 'قسم' : 'C'}) · ${apkImageStats.formattedSize}`
+                        : isAr
+                        ? 'جاري الفحص...'
+                        : 'Scanning...'}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isDownloadingAllImages}
+                      onClick={async () => {
+                        setIsDownloadingAllImages(true);
+                        setImageDownloadProgress(null);
+                        setImportError(null);
+                        setImportSuccess(null);
+                        try {
+                          // Migrates local Base64 first (works offline) and downloads ONLY missing Cloudinary images
+                          const res = await downloadAllImagesOffline(
+                            products || [],
+                            categories || [],
+                            {
+                              onProgress: (p) => setImageDownloadProgress(p)
+                            }
+                          );
+                          const updated = await getAppImageFilesystemStats();
+                          setApkImageStats(updated);
+                          if (res.failedCount > 0) {
+                            setImportError(
+                              isAr
+                                ? `نُفذ ${res.downloadedCount} تنزيل · ${res.migratedCount} نقل · ${res.skippedCount} متخطى · أخطاء: ${res.failedCount}`
+                                : `Downloaded: ${res.downloadedCount} · Migrated: ${res.migratedCount} · Skipped: ${res.skippedCount} · Failed: ${res.failedCount}`
+                            );
+                          } else {
+                            setImportSuccess(
+                              isAr
+                                ? `جاهز! ${res.downloadedCount} نزل · ${res.migratedCount} اتنقل لـ Directory.Data · ${res.skippedCount} كان موجود وتخطيناه.`
+                                : `Done! ${res.downloadedCount} downloaded · ${res.migratedCount} migrated · ${res.skippedCount} skipped.`
+                            );
+                            setTimeout(() => setImportSuccess(null), 7000);
+                          }
+                        } catch {
+                          setImportError(isAr ? 'حدث خطأ أثناء حفظ الصور' : 'Failed to store images');
+                        } finally {
+                          setIsDownloadingAllImages(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs flex items-center gap-1.5 shadow-sm transition-colors"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isDownloadingAllImages ? 'animate-spin' : ''}`} />
+                      <span>{isAr ? 'تحميل كل التصاور أوفلاين' : 'Download All Images Offline'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {imageDownloadProgress && (
+                  <div className="space-y-1.5 pt-2 border-t border-emerald-200/80 dark:border-emerald-800/70">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-300 font-mono tabular-nums">
+                      <span>
+                        {imageDownloadProgress.processedCount} / {imageDownloadProgress.totalCount}
+                        {imageDownloadProgress.currentLabel ? ` · ${imageDownloadProgress.currentLabel}` : ''}
+                      </span>
+                      <span>
+                        {isAr
+                          ? `نزل: ${imageDownloadProgress.downloadedCount} · نقل: ${imageDownloadProgress.migratedCount} · متخطى: ${imageDownloadProgress.skippedCount} · أخطاء: ${imageDownloadProgress.failedCount}`
+                          : `DL: ${imageDownloadProgress.downloadedCount} · Mig: ${imageDownloadProgress.migratedCount} · Skip: ${imageDownloadProgress.skippedCount} · Err: ${imageDownloadProgress.failedCount}`}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                      {isAr
-                        ? 'تُخزن الصور في مساحة التطبيق الداخلية الدائمة، ولا تُمسح أبداً عند مسح كاش المتصفح أو التاريخ.'
-                        : 'Permanently saved in internal app files (Directory.Data), never wiped on cache clear.'}
-                    </p>
+                    <div className="w-full h-2 rounded-full bg-emerald-100 dark:bg-emerald-950 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-600 transition-all duration-150"
+                        style={{
+                          width: `${
+                            imageDownloadProgress.totalCount > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round(
+                                    (imageDownloadProgress.processedCount / imageDownloadProgress.totalCount) * 100
+                                  )
+                                )
+                              : 0
+                          }%`
+                        }}
+                      />
+                    </div>
+                    {imageDownloadProgress.errors.length > 0 && (
+                      <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                        {isAr ? 'آخر الأخطاء: ' : 'Recent errors: '}
+                        {imageDownloadProgress.errors.join('، ')}
+                      </p>
+                    )}
                   </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-xs font-black text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">
-                    {apkImageStats
-                      ? `${apkImageStats.count} ${isAr ? 'صورة' : 'images'} (${apkImageStats.productCount} ${isAr ? 'سلعة' : 'P'} + ${apkImageStats.categoryCount} ${isAr ? 'قسم' : 'C'}) · ${apkImageStats.formattedSize}`
-                      : isAr
-                      ? 'جاري الفحص...'
-                      : 'Scanning...'}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={isDownloadingAllImages}
-                    onClick={async () => {
-                      setIsDownloadingAllImages(true);
-                      setImageDownloadProgress(null);
-                      setImportError(null);
-                      setImportSuccess(null);
-                      try {
-                        // Migrates local Base64 first (works offline) and downloads ONLY missing Cloudinary images
-                        const res = await downloadAllImagesOffline(
-                          products || [],
-                          categories || [],
-                          {
-                            onProgress: (p) => setImageDownloadProgress(p)
-                          }
-                        );
-                        const updated = await getAppImageFilesystemStats();
-                        setApkImageStats(updated);
-                        if (res.failedCount > 0) {
-                          setImportError(
-                            isAr
-                              ? `نُفذ ${res.downloadedCount} تنزيل · ${res.migratedCount} نقل · ${res.skippedCount} متخطى · أخطاء: ${res.failedCount}`
-                              : `Downloaded: ${res.downloadedCount} · Migrated: ${res.migratedCount} · Skipped: ${res.skippedCount} · Failed: ${res.failedCount}`
-                          );
-                        } else {
-                          setImportSuccess(
-                            isAr
-                              ? `جاهز! ${res.downloadedCount} نزل · ${res.migratedCount} اتنقل لـ Directory.Data · ${res.skippedCount} كان موجود وتخطيناه.`
-                              : `Done! ${res.downloadedCount} downloaded · ${res.migratedCount} migrated · ${res.skippedCount} skipped.`
-                          );
-                          setTimeout(() => setImportSuccess(null), 7000);
-                        }
-                      } catch {
-                        setImportError(isAr ? 'حدث خطأ أثناء حفظ الصور' : 'Failed to store images');
-                      } finally {
-                        setIsDownloadingAllImages(false);
-                      }
-                    }}
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs flex items-center gap-1.5 shadow-sm transition-colors"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isDownloadingAllImages ? 'animate-spin' : ''}`} />
-                    <span>{isAr ? 'تحميل كل التصاور أوفلاين' : 'Download All Images Offline'}</span>
-                  </button>
-                </div>
+                )}
               </div>
 
-              {imageDownloadProgress && (
-                <div className="space-y-1.5 pt-2 border-t border-emerald-200/80 dark:border-emerald-800/70">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-300 font-mono tabular-nums">
-                    <span>
-                      {imageDownloadProgress.processedCount} / {imageDownloadProgress.totalCount}
-                      {imageDownloadProgress.currentLabel ? ` · ${imageDownloadProgress.currentLabel}` : ''}
-                    </span>
-                    <span>
-                      {isAr
-                        ? `نزل: ${imageDownloadProgress.downloadedCount} · نقل: ${imageDownloadProgress.migratedCount} · متخطى: ${imageDownloadProgress.skippedCount} · أخطاء: ${imageDownloadProgress.failedCount}`
-                        : `DL: ${imageDownloadProgress.downloadedCount} · Mig: ${imageDownloadProgress.migratedCount} · Skip: ${imageDownloadProgress.skippedCount} · Err: ${imageDownloadProgress.failedCount}`}
-                    </span>
+              {/* بطاقة ذاكرة السلعة والبيانات الداخلية (APK Storage) */}
+              <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                        <PackageCheck className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-black text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                          <span>{isAr ? 'ذاكرة السلعة والبيانات الداخلية (APK Storage)' : 'Internal Catalog & Data Storage (APK)'}</span>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                            SQLite + Directory.Data
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                          {isAr
+                            ? 'جميع معلومات التطبيق مسجلة أوفلاين في هاد الذاكرة: السلعة بالاسم والثمن والعدد في المخزون والقسم والوصف، والأقسام، والأثمان.'
+                            : 'All catalog data stored offline: products (name, price, stock, category, description), categories, and prices.'}
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                  <div className="w-full h-2 rounded-full bg-emerald-100 dark:bg-emerald-950 overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-600 transition-all duration-150"
-                      style={{
-                        width: `${
-                          imageDownloadProgress.totalCount > 0
-                            ? Math.min(
-                                100,
-                                Math.round(
-                                  (imageDownloadProgress.processedCount / imageDownloadProgress.totalCount) * 100
-                                )
-                              )
-                            : 0
-                        }%`
-                      }}
-                    />
+
+                  {/* إحصائيات حقيقية حية من SQLite و Directory.Data */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800">
+                      <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        {isAr ? 'السلع المسجلة' : 'Stored Products'}
+                      </div>
+                      <div className="text-xs font-black text-emerald-700 dark:text-emerald-300 font-mono tabular-nums mt-0.5">
+                        {offlineCatalogStats
+                          ? `${offlineCatalogStats.productCount} ${isAr ? 'سلعة' : 'items'}`
+                          : '...'}
+                      </div>
+                      <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        {offlineCatalogStats
+                          ? `${offlineCatalogStats.categoryCount} ${isAr ? 'قسم' : 'cats'}`
+                          : ''}
+                      </div>
+                    </div>
+
+                    <div className="px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800">
+                      <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        {isAr ? 'حجم SQLite' : 'SQLite Size'}
+                      </div>
+                      <div className="text-xs font-black text-emerald-700 dark:text-emerald-300 font-mono tabular-nums mt-0.5">
+                        {offlineCatalogStats ? offlineCatalogStats.formattedSqliteSize : '...'}
+                      </div>
+                      <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        {offlineCatalogStats
+                          ? `${isAr ? 'الملف:' : 'File:'} ${offlineCatalogStats.formattedCatalogFileSize}`
+                          : ''}
+                      </div>
+                    </div>
+
+                    <div className="px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800">
+                      <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        {isAr ? 'آخر تحديث' : 'Last Updated'}
+                      </div>
+                      <div className="text-[11px] font-black text-slate-800 dark:text-slate-200 font-mono tabular-nums mt-0.5 leading-tight">
+                        {offlineCatalogStats?.lastUpdatedAt
+                          ? new Date(offlineCatalogStats.lastUpdatedAt).toLocaleString(
+                              isAr ? 'ar-MA' : 'fr-MA',
+                              {
+                                month: '2-digit',
+                                day: '2-digit',
+                                hour: '2-digit',
+                                minute: '2-digit'
+                              }
+                            )
+                          : '—'}
+                      </div>
+                    </div>
                   </div>
-                  {imageDownloadProgress.errors.length > 0 && (
-                    <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
-                      {isAr ? 'آخر الأخطاء: ' : 'Recent errors: '}
-                      {imageDownloadProgress.errors.join('، ')}
-                    </p>
+
+                  {!supabaseEnabled && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        {isAr
+                          ? 'مزامنة Supabase طافية بزر الإيقاف (OFF) — شغّلها أولاً باش تقدر تنزل البيانات.'
+                          : 'Supabase sync is switched OFF — turn it ON first before downloading.'}
+                      </span>
+                    </div>
                   )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                      {isAr ? 'التحميل يدوي بضغطة زر فقط (لا يبدأ تلقائياً)' : 'Manual button trigger only'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isDownloadingAllCatalogData}
+                      onClick={async () => {
+                        setCatalogDownloadError(null);
+                        setCatalogDownloadResult(null);
+                        if (!isSupabaseEnabled()) {
+                          const offWarning = isAr
+                            ? 'تنبيه: مزامنة Supabase متوقفة بزر الإيقاف (OFF). شغّل زر المزامنة أعلاه أولاً قبل بدء تحميل السلعة والبيانات.'
+                            : 'Warning: Supabase sync is OFF. Enable sync above first before downloading catalog data.';
+                          setCatalogDownloadError(offWarning);
+                          setImportError(offWarning);
+                          return;
+                        }
+                        setIsDownloadingAllCatalogData(true);
+                        setCatalogDownloadProgress({ page: 0, fetchedCount: 0, estimatedTotal: null });
+                        setImportError(null);
+                        setImportSuccess(null);
+                        try {
+                          const res = await downloadAllCatalogDataOffline({
+                            onProgress: (p) => setCatalogDownloadProgress(p)
+                          });
+                          const refreshedStats = await getOfflineCatalogStorageStats();
+                          setOfflineCatalogStats(refreshedStats);
+                          if (!res.success) {
+                            const errMsg =
+                              res.error ||
+                              (isAr
+                                ? 'توقف التنزيل قبل ما يكمل — بياناتك المحلية بقات محفوظة كيف ما هي.'
+                                : 'Download interrupted — existing local data remained intact.');
+                            setCatalogDownloadError(errMsg);
+                            setImportError(errMsg);
+                          } else {
+                            setCatalogDownloadResult({
+                              totalProducts: res.totalProductsInMemory ?? refreshedStats.productCount,
+                              totalCategories: res.totalCategoriesInMemory ?? refreshedStats.categoryCount,
+                              formattedSize: res.formattedSize ?? refreshedStats.formattedTotalSize,
+                              addedCount: res.addedCount ?? 0,
+                              updatedCount: res.updatedCount ?? 0
+                            });
+                            setImportSuccess(
+                              isAr
+                                ? `تم تحميل وحفظ ${res.totalProductsInMemory ?? refreshedStats.productCount} سلعة و ${res.totalCategoriesInMemory ?? refreshedStats.categoryCount} قسم في الذاكرة الداخلية (${res.formattedSize ?? refreshedStats.formattedTotalSize})`
+                                : `Saved ${res.totalProductsInMemory ?? refreshedStats.productCount} products & ${res.totalCategoriesInMemory ?? refreshedStats.categoryCount} categories offline (${res.formattedSize ?? refreshedStats.formattedTotalSize})`
+                            );
+                            setTimeout(() => setImportSuccess(null), 8000);
+                          }
+                        } catch {
+                          const fallbackErr = isAr
+                            ? 'توقف التنزيل — البيانات المحلية بقات محفوظة كيف ما هي.'
+                            : 'Download failed — existing local data preserved.';
+                          setCatalogDownloadError(fallbackErr);
+                          setImportError(fallbackErr);
+                        } finally {
+                          setIsDownloadingAllCatalogData(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs flex items-center gap-1.5 shadow-sm transition-colors"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isDownloadingAllCatalogData ? 'animate-spin' : ''}`} />
+                      <span>
+                        {isAr ? 'تحميل جميع السلعة والبيانات أوفلاين' : 'Download All Catalog Data Offline'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
-              )}
+
+                {isDownloadingAllCatalogData && catalogDownloadProgress && (
+                  <div className="space-y-1.5 pt-2 border-t border-emerald-200/80 dark:border-emerald-800/70">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-300 font-mono tabular-nums">
+                      <span>
+                        {catalogDownloadProgress.estimatedTotal && catalogDownloadProgress.estimatedTotal > 0
+                          ? `${catalogDownloadProgress.fetchedCount} / ${catalogDownloadProgress.estimatedTotal} ${isAr ? 'سلعة' : 'products'}`
+                          : `${catalogDownloadProgress.fetchedCount} ${isAr ? 'سلعة نزلت' : 'fetched'}`}
+                      </span>
+                      <span>
+                        {catalogDownloadProgress.page > 0
+                          ? `${isAr ? 'دفعة' : 'Page'} ${catalogDownloadProgress.page}`
+                          : isAr
+                          ? 'جاري الاتصال...'
+                          : 'Connecting...'}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-emerald-100 dark:bg-emerald-950 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-600 transition-all duration-150"
+                        style={{
+                          width: `${
+                            catalogDownloadProgress.estimatedTotal && catalogDownloadProgress.estimatedTotal > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round(
+                                    (catalogDownloadProgress.fetchedCount /
+                                      catalogDownloadProgress.estimatedTotal) *
+                                      100
+                                  )
+                                )
+                              : catalogDownloadProgress.fetchedCount > 0
+                              ? 65
+                              : 15
+                          }%`
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {catalogDownloadResult && !isDownloadingAllCatalogData && (
+                  <div className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-[11px] font-black text-emerald-800 dark:text-emerald-300 space-y-0.5">
+                    <div>
+                      {isAr
+                        ? `النتيجة: ${catalogDownloadResult.totalProducts} سلعة مسجلة في الذاكرة · ${catalogDownloadResult.totalCategories} قسم · الحجم: ${catalogDownloadResult.formattedSize}`
+                        : `Result: ${catalogDownloadResult.totalProducts} products stored · ${catalogDownloadResult.totalCategories} categories · Size: ${catalogDownloadResult.formattedSize}`}
+                    </div>
+                    <div className="text-[10px] font-bold text-slate-600 dark:text-slate-400">
+                      {isAr
+                        ? `تزادت ${catalogDownloadResult.addedCount} جديدة · تحدثت ${catalogDownloadResult.updatedCount}`
+                        : `Added ${catalogDownloadResult.addedCount} · Updated ${catalogDownloadResult.updatedCount}`}
+                    </div>
+                  </div>
+                )}
+
+                {catalogDownloadError && !isDownloadingAllCatalogData && (
+                  <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-300">
+                    {catalogDownloadError}
+                  </div>
+                )}
+              </div>
             </div>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400">

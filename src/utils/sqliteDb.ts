@@ -852,3 +852,102 @@ export async function readSqliteProductAudit(): Promise<SqliteProductAudit | nul
     return null;
   }
 }
+
+export interface SqliteCatalogStorageMetrics {
+  nativeActive: boolean;
+  activeProductCount: number;
+  deletedProductCount: number;
+  lastUpdatedAt: number | null;
+  sqliteBytes: number;
+  payloadBytes: number;
+}
+
+export async function readSqliteCatalogStorageMetrics(): Promise<SqliteCatalogStorageMetrics | null> {
+  if (!isNativePlatform()) return null;
+  try {
+    const db = await openKadiSqliteConnection();
+    if (!db) return null;
+
+    const summaryRes = await db.query(
+      'SELECT COUNT(*) AS active_cnt, MAX(COALESCE(updated_at, 0)) AS max_updated_at, COALESCE(SUM(LENGTH(data_json)), 0) AS payload_bytes FROM products WHERE COALESCE(deleted, 0) = 0;'
+    );
+    const summaryRow = (summaryRes.values?.[0] || {}) as {
+      active_cnt?: number;
+      max_updated_at?: number;
+      payload_bytes?: number;
+    };
+    const activeProductCount = Number(summaryRow.active_cnt ?? 0) || 0;
+    const maxProductUpdatedAt = Number(summaryRow.max_updated_at ?? 0) || 0;
+    const payloadBytes = Number(summaryRow.payload_bytes ?? 0) || 0;
+
+    const delRes = await db.query(
+      'SELECT COUNT(*) AS del_cnt FROM products WHERE COALESCE(deleted, 0) = 1;'
+    );
+    const deletedProductCount = Number((delRes.values?.[0] as { del_cnt?: number } | undefined)?.del_cnt ?? 0) || 0;
+
+    let metaUpdatedAt = 0;
+    try {
+      const metaRes = await db.query(
+        'SELECT updated_at FROM meta WHERE key = ? LIMIT 1;',
+        ['offline_catalog_last_updated_at']
+      );
+      metaUpdatedAt = Number((metaRes.values?.[0] as { updated_at?: number } | undefined)?.updated_at ?? 0) || 0;
+    } catch {
+      // ignore meta query failure
+    }
+
+    let sqliteBytes = 0;
+    try {
+      const [pageCountRes, pageSizeRes] = await Promise.all([
+        db.query('PRAGMA page_count;'),
+        db.query('PRAGMA page_size;')
+      ]);
+      const pageCount = Number(Object.values((pageCountRes.values?.[0] as Record<string, unknown>) || {})[0] ?? 0) || 0;
+      const pageSize = Number(Object.values((pageSizeRes.values?.[0] as Record<string, unknown>) || {})[0] ?? 0) || 0;
+      if (pageCount > 0 && pageSize > 0) {
+        sqliteBytes = pageCount * pageSize;
+      }
+    } catch {
+      // ignore pragma failure on older webview/driver
+    }
+
+    const bestUpdatedAt = Math.max(maxProductUpdatedAt, metaUpdatedAt);
+    return {
+      nativeActive: true,
+      activeProductCount,
+      deletedProductCount,
+      lastUpdatedAt: bestUpdatedAt > 0 ? bestUpdatedAt : null,
+      sqliteBytes: sqliteBytes > 0 ? sqliteBytes : payloadBytes,
+      payloadBytes
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function recordOfflineCatalogMetaInSqlite(meta: {
+  productCount: number;
+  categoryCount: number;
+  updatedAt: number;
+}): Promise<void> {
+  if (!isNativePlatform()) return;
+  try {
+    const db = await openKadiSqliteConnection();
+    if (!db) return;
+    await db.run(
+      'INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES (?, ?, ?);',
+      [
+        'offline_catalog_last_updated_at',
+        JSON.stringify({
+          productCount: meta.productCount,
+          categoryCount: meta.categoryCount,
+          updatedAt: meta.updatedAt
+        }),
+        meta.updatedAt
+      ]
+    );
+  } catch {
+    // ignore safely
+  }
+}
+
