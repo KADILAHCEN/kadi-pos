@@ -34,6 +34,7 @@ import {
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
+import { StoreIntelligenceHub } from './StoreIntelligenceHub';
 
 export interface AiAssistantViewProps {
   onClose?: () => void;
@@ -78,8 +79,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     )
   );
 
-  const [assistantSection, setAssistantSection] = useState<'suggestions' | 'chat'>(() =>
-    getSavedViewState<'suggestions' | 'chat'>('ai_assistant.section', 'suggestions')
+  const [assistantSection, setAssistantSection] = useState<'intelligence' | 'suggestions' | 'chat'>(() =>
+    getSavedViewState<'intelligence' | 'suggestions' | 'chat'>('ai_assistant.section', 'intelligence')
   );
   useEffect(() => {
     setSavedViewState('ai_assistant.section', assistantSection);
@@ -226,10 +227,14 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   };
 
   const quickPrompts = [
+    'فين مشات الفلوس؟ حسب ليا دورة الفلوس',
+    'فين يدور الربح؟ شنو نشري دابا؟',
+    'شنو هي السلعة الحابسة اللي مجمدة رأس المال؟',
+    'شكون هما المنتوجات اللي كياكلو بعضياتهم فالمحل؟',
+    'شنو هي ساعة الربح فالمتجر؟',
     'شحال بعت وشحال الأرباح الصافية فالمتجر؟',
     'شنو السلعة اللي قربات تسالي فالمخزون؟',
-    'شكون هما الزبائن اللي عندهم أكبر كريدي؟',
-    'عطيني نصيحة تجارية لتحسين مدخول المحل اليوم'
+    'شكون هما الزبائن اللي عندهم أكبر كريدي؟'
   ];
 
   return (
@@ -282,36 +287,59 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         </div>
       )}
 
-      {/* Section Switcher: Actionable Agent Suggestions vs Live Chat & Supabase Data */}
-      <div className="px-2.5 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 grid grid-cols-2 sm:flex items-center gap-1.5 sm:gap-2 shrink-0 w-full min-w-0">
+      {/* Section Switcher: Store Intelligence vs Actionable Agent Suggestions vs Live Chat & Supabase Data */}
+      <div className="px-2 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-1.5 sm:gap-2 shrink-0 w-full min-w-0 overflow-x-auto overscroll-x-contain">
         <button
           type="button"
-          onClick={() => setAssistantSection('suggestions')}
-          className={`min-h-[40px] sm:min-h-[38px] px-2 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors min-w-0 text-center leading-tight ${
-            assistantSection === 'suggestions'
-              ? 'bg-emerald-600 text-white'
+          onClick={() => setAssistantSection('intelligence')}
+          className={`min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shrink-0 whitespace-nowrap leading-tight ${
+            assistantSection === 'intelligence'
+              ? 'bg-emerald-600 text-white shadow-xs'
               : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
           }`}
         >
-          <Sparkles className="w-3.5 h-3.5 shrink-0" />
-          <span className="break-words">اقتراحات الوكيل القابلة للتنفيذ</span>
+          <Sparkles className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+          <span>عقل التجارة (20 أداة)</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setAssistantSection('suggestions')}
+          className={`min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shrink-0 whitespace-nowrap leading-tight ${
+            assistantSection === 'suggestions'
+              ? 'bg-emerald-600 text-white shadow-xs'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+          }`}
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          <span>اقتراحات الوكيل السريعة</span>
+        </button>
+
         <button
           type="button"
           onClick={() => setAssistantSection('chat')}
-          className={`min-h-[40px] sm:min-h-[38px] px-2 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors min-w-0 text-center leading-tight ${
+          className={`min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shrink-0 whitespace-nowrap leading-tight ${
             assistantSection === 'chat'
-              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
               : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
           }`}
         >
           <Bot className="w-3.5 h-3.5 shrink-0" />
-          <span className="break-words">المحادثة والأرقام المباشرة</span>
+          <span>المحادثة والأرقام المباشرة</span>
         </button>
       </div>
 
       {/* Main Content Body */}
-      {assistantSection === 'suggestions' ? (
+      {assistantSection === 'intelligence' ? (
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full mx-auto">
+          <StoreIntelligenceHub
+            onSelectAction={(actionText) => {
+              setAssistantSection('chat');
+              void handleSendQuestion(actionText);
+            }}
+          />
+        </div>
+      ) : assistantSection === 'suggestions' ? (
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full mx-auto">
           <AgentSuggestionsPanel mode="full" />
         </div>

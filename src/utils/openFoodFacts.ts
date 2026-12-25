@@ -23,6 +23,11 @@ export interface OpenFoodFactsResult {
   brand: string;
   imageUrl: string;
   quantityLabel: string;
+  ingredients?: string;
+  allergens?: string;
+  nutriscore?: string;
+  nova?: string;
+  nutriments?: Record<string, any>;
   error?: string;
 }
 
@@ -41,6 +46,14 @@ interface OpenFactsApiResponse {
     image_front_small_url?: string;
     image_front_url?: string;
     image_url?: string;
+    ingredients_text?: string;
+    ingredients_text_ar?: string;
+    ingredients_text_fr?: string;
+    allergens?: string;
+    allergens_tags?: string[];
+    nutriscore_grade?: string;
+    nova_group?: number | string;
+    nutriments?: Record<string, any>;
   };
 }
 
@@ -255,6 +268,12 @@ export async function lookupProductByBarcode(
         continue;
       }
 
+      const ingredients = cleanText(p.ingredients_text_ar || p.ingredients_text_fr || p.ingredients_text);
+      const allergens = cleanText(p.allergens || (Array.isArray(p.allergens_tags) ? p.allergens_tags.join(', ') : ''));
+      const nutriscore = cleanText(p.nutriscore_grade)?.toUpperCase();
+      const nova = p.nova_group !== undefined && p.nova_group !== null ? String(p.nova_group) : undefined;
+      const nutriments = p.nutriments && typeof p.nutriments === 'object' ? p.nutriments : undefined;
+
       const hit: OpenFoodFactsResult = {
         found: true,
         fromCache: false,
@@ -265,7 +284,12 @@ export async function lookupProductByBarcode(
         nameEn: formattedLatin || formattedPrimary,
         brand,
         imageUrl,
-        quantityLabel
+        quantityLabel,
+        ingredients,
+        allergens,
+        nutriscore,
+        nova,
+        nutriments
       };
 
       // 3. Cache into IndexedDB (including compressed local product photo) for future offline scans

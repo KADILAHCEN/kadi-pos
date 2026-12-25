@@ -321,6 +321,7 @@ export const ScanPublishView: React.FC = () => {
     ok: boolean;
     message: string;
     imageUrl?: string;
+    canRetryImage?: boolean;
   } | null>(null);
 
   // Cloudinary Auto-Publish Config
@@ -915,8 +916,13 @@ export const ScanPublishView: React.FC = () => {
 
       if (!workerRes.ok) {
         playSound('error');
+        const isImageErr = workerRes.status === 0;
         const failMsg = workerRes.status === 403 ? 'Clé incorrecte' : workerRes.message;
-        setPublishResultStatus({ ok: false, message: failMsg });
+        setPublishResultStatus({
+          ok: false,
+          message: failMsg,
+          canRetryImage: isImageErr
+        });
         showToast(failMsg, false);
         return;
       }
@@ -960,8 +966,9 @@ export const ScanPublishView: React.FC = () => {
     } catch (err) {
       playSound('error');
       const failMsg = err instanceof Error && err.message ? err.message : 'Erreur réseau';
-      setPublishResultStatus({ ok: false, message: failMsg });
-      showToast(failMsg, false);
+      const formattedMsg = `الصورة ما ترفعاتش، المنتج ما تنشرش. عاود المحاولة من بعد ما تصلح Cloudinary. (${failMsg})`;
+      setPublishResultStatus({ ok: false, message: formattedMsg, canRetryImage: true });
+      showToast(formattedMsg, false);
     } finally {
       setIsPublishingSingle(false);
     }
@@ -2570,7 +2577,7 @@ export const ScanPublishView: React.FC = () => {
                   {publishResultStatus && (
                     <div
                       role="status"
-                      className={`px-3.5 py-2.5 rounded-xl border text-xs font-extrabold flex flex-col gap-1 ${
+                      className={`px-3.5 py-2.5 rounded-xl border text-xs font-extrabold flex flex-col gap-2 ${
                         publishResultStatus.ok
                           ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
                           : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
@@ -2581,6 +2588,21 @@ export const ScanPublishView: React.FC = () => {
                         <span className="font-mono text-[10px] opacity-80 truncate" dir="ltr">
                           image_url: {publishResultStatus.imageUrl}
                         </span>
+                      )}
+                      {publishResultStatus.canRetryImage && (
+                        <button
+                          type="button"
+                          onClick={handlePublishSpotlightNow}
+                          disabled={isPublishingSingle}
+                          className="mt-1 py-2 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm disabled:opacity-60"
+                        >
+                          {isPublishingSingle ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Upload className="w-4 h-4" />
+                          )}
+                          <span>{isAr ? 'عاود رفع الصورة' : 'Retry Image Upload'}</span>
+                        </button>
                       )}
                     </div>
                   )}

@@ -316,12 +316,12 @@ function formatUnsignedCloudinaryError(
 ): string {
   const clean = (rawMessage || '').trim();
   if (/upload preset.*not found|invalid upload_preset|preset must be whitelisted|unsigned/i.test(clean)) {
-    return `إعداد Upload Preset "${uploadPreset}" غير موجود أو غير مفعّل كـ Unsigned في حساب Cloudinary (${cloudName}). أنشئ Unsigned Upload Preset باسم "${uploadPreset}" من Settings > Upload > Upload presets.`;
+    return `Upload preset غير موجود أو غير مفعّل: "${uploadPreset}" في cloud name "${cloudName}". يرجى التحقق من إعدادات Cloudinary أو إنشاء Unsigned Upload Preset بهذا الاسم.`;
   }
   if (/cloud_name|unknown cloud|not found/i.test(clean) && status === 401) {
-    return `Cloud Name غير صحيح في Cloudinary (${cloudName}). تأكد من VITE_CLOUDINARY_CLOUD_NAME.`;
+    return `Cloud Name غير صحيح: "${cloudName}" (Preset: "${uploadPreset}"). تأكد من صحة إعدادات Cloudinary.`;
   }
-  return clean || `فشل رفع الصورة إلى Cloudinary (${status})`;
+  return clean || `فشل رفع الصورة إلى Cloudinary (Cloud: "${cloudName}", Preset: "${uploadPreset}", Status: ${status})`;
 }
 
 async function uploadViaUnsignedPreset(params: {

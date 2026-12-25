@@ -97,6 +97,13 @@ export interface Product {
   deleted?: boolean; // حذف ناعم محلي قبل المزامنة
   deletedAt?: number; // وقت الحذف الناعم
   updatedAt?: number; // Timestamp ms for conflict merge
+  internalFacts?: {
+    ingredients?: string;
+    allergens?: string;
+    nutriscore?: string;
+    nova?: string;
+    nutriments?: Record<string, any>;
+  };
 }
 
 export interface Branch {

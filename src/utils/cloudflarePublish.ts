@@ -425,10 +425,11 @@ export async function publishProductsToCloudflareWorker(
       }
     }
   } catch (uploadErr) {
+    const detail = uploadErr instanceof Error ? uploadErr.message : 'فشل رفع صور المنتج إلى Cloudinary';
     return {
       ok: false,
       status: 0,
-      message: uploadErr instanceof Error ? uploadErr.message : 'فشل رفع صور المنتج إلى Cloudinary'
+      message: `الصورة ما ترفعاتش، المنتج ما تنشرش. عاود المحاولة من بعد ما تصلح Cloudinary. (${detail})`
     };
   }
 

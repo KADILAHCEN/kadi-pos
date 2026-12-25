@@ -26,8 +26,12 @@ import {
   Search,
   Globe,
   Pencil,
-  Upload
+  Upload,
+  Bot,
+  AlertTriangle,
+  Save
 } from 'lucide-react';
+import { findSimilarExistingProducts, ProductMatchResult } from '../../utils/smartProductMatching';
 import { AddCategoryModal } from '../inventory/AddCategoryModal';
 import { ProductImageThumb } from './ProductImageThumb';
 import {
@@ -159,8 +163,19 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   const isProcessingImage =
     uploadingSlots.box || uploadingSlots.product || uploadingSlots.usage || Boolean(uploadingSlots.extra);
   const [publishToWebsite, setPublishToWebsite] = useState<boolean>(false);
-
-  // Reset form cleanly whenever modal is opened
+  const [fetchedInternalFacts, setFetchedInternalFacts] = useState<{
+    ingredients?: string;
+    allergens?: string;
+    nutriscore?: string;
+    nova?: string;
+    nutriments?: Record<string, any>;
+  } | undefined>(undefined);
+  const [confirmedNewProductDespiteSimilar, setConfirmedNewProductDespiteSimilar] = useState(false);
+  const [selectedMatchForAdd, setSelectedMatchForAdd] = useState<Product | null>(null);
+  const [addStockQty, setAddStockQty] = useState<string>('1');
+  const [addStockCostPrice, setAddStockCostPrice] = useState<string>('');
+  const [addStockSellPrice, setAddStockSellPrice] = useState<string>('');
+  const [isSubmittingAddStock, setIsSubmittingAddStock] = useState<boolean>(false);
   React.useEffect(() => {
     if (isOpen) {
       localDraftProductIdRef.current = null;
@@ -208,6 +223,13 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       setNewCatImage('');
       setNewCatImageError(null);
       setIsProcessingNewCatImage(false);
+      setSelectedMatchForAdd(null);
+      setAddStockQty('1');
+      setAddStockCostPrice('');
+      setAddStockSellPrice('');
+      setIsSubmittingAddStock(false);
+      setConfirmedNewProductDespiteSimilar(false);
+      setFetchedInternalFacts(undefined);
     }
   }, [isOpen, defaultCategoryId]);
 
@@ -271,6 +293,17 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     const clean = barcode.trim().toLowerCase();
     return products.find((p) => p.barcode && p.barcode.trim().toLowerCase() === clean);
   }, [barcode, products]);
+
+  const similarMatches = useMemo(() => {
+    if (!name.trim() && !barcode.trim()) return [];
+    return findSimilarExistingProducts(
+      {
+        name: name.trim(),
+        barcode: barcode.trim()
+      },
+      products
+    );
+  }, [name, barcode, products]);
 
   if (!isOpen) return null;
 
@@ -340,6 +373,15 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               prev && prev.imageUrl === res.imageUrl ? { ...prev, imageUrl: localDataUrl } : prev
             );
           }
+        });
+      }
+      if (res.ingredients || res.allergens || res.nutriscore || res.nova || res.nutriments) {
+        setFetchedInternalFacts({
+          ingredients: res.ingredients,
+          allergens: res.allergens,
+          nutriscore: res.nutriscore,
+          nova: res.nova,
+          nutriments: res.nutriments
         });
       }
       if (settings.enableSoundEffects) playSound('beep');
@@ -437,12 +479,56 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     );
   };
 
+  const handleConfirmAddStock = async (targetProduct: Product) => {
+    const parsedQty = parseFloat(addStockQty.replace(',', '.'));
+    if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+      alert(isAr ? 'يرجى إدخال كمية صحيحة أكبر من 0' : 'Enter valid quantity > 0');
+      return;
+    }
+    setIsSubmittingAddStock(true);
+    try {
+      const newStock = Number((targetProduct.stock + parsedQty).toFixed(3));
+      const parsedCost = parseMoroccanNumber(addStockCostPrice);
+      const parsedSell = parseMoroccanNumber(addStockSellPrice);
+
+      const patch: Partial<Product> = {
+        stock: newStock,
+        ...(parsedCost > 0 ? { costPrice: parsedCost } : {}),
+        ...(parsedSell > 0 ? { price: parsedSell } : {})
+      };
+
+      const res = await updateProductAndSync(targetProduct.id, patch);
+      playSound('success');
+      onProductAdded?.(
+        { ...targetProduct, ...patch },
+        { cloudSynced: res.cloudSynced, updatedExisting: true }
+      );
+      onClose();
+    } catch (err) {
+      playSound('error');
+    } finally {
+      setIsSubmittingAddStock(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
     if (!name.trim()) {
       playSound('error');
       setBarcodeErrorAlert(isAr ? 'يرجى إدخال اسم السلعة أولاً لحفظها' : 'Please enter item name first');
+      formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (!confirmedNewProductDespiteSimilar && similarMatches.length > 0) {
+      playSound('error');
+      setBarcodeErrorAlert(
+        isAr
+          ? `وقف! كاين بحالها ديجا ("${similarMatches[0].product.name}")، باش ما تتسجلش معاودة. تأكد واش هي بيدها ولا اضغط حفظ مرة أخرى كسلعة جديدة.`
+          : `Stop! A similar item already exists ("${similarMatches[0].product.name}"). Click Save again to confirm as a new product.`
+      );
+      setConfirmedNewProductDespiteSimilar(true);
       formBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -535,6 +621,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       ...(finalImageProduct ? { imageProduct: finalImageProduct, image_2: finalImageProduct } : {}),
       ...(finalImageUsage ? { imageUsage: finalImageUsage, image_3: finalImageUsage } : {}),
       ...(finalAdditionalImages.length > 0 ? { additionalImages: finalAdditionalImages } : {}),
+      ...(fetchedInternalFacts ? { internalFacts: fetchedInternalFacts } : {}),
       hasVariants: Boolean(hasVariants),
       variants: parsedVariants,
       expiryDate: expiryDate ? expiryDate : '',
@@ -838,6 +925,302 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
             </div>
           )}
 
+          {/* Top Big Button & Smart Assistant */}
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => {
+                formBodyRef.current?.scrollBy({ top: 320, behavior: 'smooth' });
+                playSound('click');
+              }}
+              className="w-full py-3.5 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-sm sm:text-base font-black flex items-center justify-center gap-2.5 shadow-md transition-all cursor-pointer"
+            >
+              <Sparkles className="w-5 h-5 animate-pulse" />
+              <span>{isAr ? 'سلعة جديدة دخل نيشان' : 'Direct New Product Form'}</span>
+            </button>
+
+            {/* Smart Assistant Card */}
+            <div className="p-4 rounded-2xl bg-blue-50/80 dark:bg-blue-950/30 border-2 border-blue-200 dark:border-blue-800/80 space-y-3 shadow-sm">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="font-black text-blue-950 dark:text-blue-200 flex items-center gap-2 text-xs sm:text-sm">
+                  <Bot className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>{isAr ? 'المساعد الذكي: واش عندك بحالها ديجا؟' : 'Smart Assistant: Do you already have this?'}</span>
+                </div>
+                <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-900/60 px-2 py-0.5 rounded-full">
+                  {isAr ? 'فحص تلقائي ذكي' : 'Smart Scan'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fileInput = document.createElement('input');
+                    fileInput.type = 'file';
+                    fileInput.accept = SAFE_RASTER_IMAGE_ACCEPT;
+                    fileInput.onchange = async (ev) => {
+                      const file = (ev.target as HTMLInputElement).files?.[0];
+                      if (file) {
+                        pendingImageFileRef.current = file;
+                        const compressed = await compressImageFile(file, 800, 800, 0.7);
+                        setSelectedImage(compressed);
+                        setCustomCapturedImage(compressed);
+                        playSound('beep');
+                      }
+                    };
+                    fileInput.click();
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-200 dark:border-blue-800 text-slate-900 dark:text-white font-bold text-xs flex flex-col items-center justify-center gap-1 transition-all cursor-pointer shadow-xs"
+                >
+                  <Camera className="w-4 h-4 text-blue-600" />
+                  <span>{isAr ? 'صوّر' : 'Take Photo'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBarcodeScanner(true)}
+                  className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-200 dark:border-blue-800 text-slate-900 dark:text-white font-bold text-xs flex flex-col items-center justify-center gap-1 transition-all cursor-pointer shadow-xs"
+                >
+                  <Barcode className="w-4 h-4 text-emerald-600" />
+                  <span>{isAr ? 'سكاني الكود بار' : 'Scan Barcode'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nameInputEl = document.getElementById('product-name-input');
+                    if (nameInputEl) nameInputEl.focus();
+                    playSound('click');
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-200 dark:border-blue-800 text-slate-900 dark:text-white font-bold text-xs flex flex-col items-center justify-center gap-1 transition-all cursor-pointer shadow-xs"
+                >
+                  <Search className="w-4 h-4 text-amber-600" />
+                  <span>{isAr ? 'كتب الاسم' : 'Type Name'}</span>
+                </button>
+              </div>
+
+              {similarMatches.length > 0 && !confirmedNewProductDespiteSimilar && (
+                <div className="mt-3 p-3.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-700 space-y-3 shadow-md">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-amber-950 dark:text-amber-200 font-black text-xs sm:text-sm">
+                      <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+                      <span>{isAr ? 'واش عندك بحالها ديجا في المخزون؟' : 'Do you already have this in stock?'}</span>
+                    </div>
+                    <span className="text-[10px] font-black text-amber-800 dark:text-amber-300 bg-amber-200/70 dark:bg-amber-900/60 px-2.5 py-0.5 rounded-full">
+                      {similarMatches[0].matchReasons.join(' · ')}
+                    </span>
+                  </div>
+
+                  {/* Side-by-side: Old Product vs New Product */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {/* Old Product Column */}
+                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 space-y-2">
+                      <div className="text-[10px] font-black text-amber-700 dark:text-amber-400 uppercase tracking-wider flex items-center gap-1">
+                        <Package className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'السلعة القديمة في المخزون' : 'Existing in Stock'}</span>
+                      </div>
+                      <div className="flex items-start gap-2.5">
+                        <img
+                          src={similarMatches[0].product.image || similarMatches[0].product.imageUrl || similarMatches[0].product.image_url || ''}
+                          alt={similarMatches[0].product.name}
+                          className="w-12 h-12 rounded-xl object-cover border border-slate-200 bg-slate-100 shrink-0"
+                          onError={(e) => {
+                            e.currentTarget.src = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="%2394a3b8" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>';
+                          }}
+                        />
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-black text-slate-900 dark:text-white text-xs truncate">
+                            {similarMatches[0].product.name}
+                          </div>
+                          {similarMatches[0].product.barcode && (
+                            <div className="text-[10px] font-mono text-slate-500">
+                              {similarMatches[0].product.barcode}
+                            </div>
+                          )}
+                          <div className="text-[11px] text-slate-700 dark:text-slate-300 font-bold flex flex-wrap gap-x-2">
+                            <span>{isAr ? 'المخزون:' : 'Stock:'} <b className="text-emerald-700 dark:text-emerald-400 font-black">{similarMatches[0].product.stock} {similarMatches[0].product.unitType}</b></span>
+                            <span>{isAr ? 'البيع:' : 'Sell:'} <b>{similarMatches[0].product.price.toFixed(2)} {currencySymbol}</b></span>
+                            {similarMatches[0].product.costPrice > 0 && (
+                              <span>{isAr ? 'الشراء:' : 'Cost:'} <b>{similarMatches[0].product.costPrice.toFixed(2)} {currencySymbol}</b></span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* New Product Column */}
+                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-900 space-y-2">
+                      <div className="text-[10px] font-black text-blue-700 dark:text-blue-400 uppercase tracking-wider flex items-center gap-1">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'السلعة الجديدة اللي كتدخل' : 'New Incoming Item'}</span>
+                      </div>
+                      <div className="flex items-start gap-2.5">
+                        <img
+                          src={selectedImage || customCapturedImage || ''}
+                          alt={name || 'New Item'}
+                          className="w-12 h-12 rounded-xl object-cover border border-slate-200 bg-slate-100 shrink-0"
+                          onError={(e) => {
+                            e.currentTarget.src = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="%2394a3b8" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>';
+                          }}
+                        />
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-black text-slate-900 dark:text-white text-xs truncate">
+                            {name.trim() || (isAr ? 'بدون اسم محدد' : 'No name entered')}
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-500">
+                            {barcode.trim() || '—'}
+                          </div>
+                          <div className="text-[11px] text-slate-700 dark:text-slate-300 font-bold flex flex-wrap gap-x-2">
+                            <span>{isAr ? 'البيع:' : 'Sell:'} <b>{price > 0 ? `${price.toFixed(2)} ${currencySymbol}` : '—'}</b></span>
+                            <span>{isAr ? 'الشراء:' : 'Cost:'} <b>{costPrice > 0 ? `${costPrice.toFixed(2)} ${currencySymbol}` : '—'}</b></span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Question & Actions */}
+                  {!selectedMatchForAdd ? (
+                    <div className="flex flex-col sm:flex-row items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const oldP = similarMatches[0].product;
+                          setSelectedMatchForAdd(oldP);
+                          setAddStockQty('1');
+                          setAddStockCostPrice(costPriceInput || (oldP.costPrice ? String(oldP.costPrice) : ''));
+                          setAddStockSellPrice(priceInput || (oldP.price ? String(oldP.price) : ''));
+                          playSound('click');
+                        }}
+                        className="w-full sm:flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>{isAr ? 'آه هي هادي زيد عليها' : 'Yes, Add to It'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmedNewProductDespiteSimilar(true);
+                          setSelectedMatchForAdd(null);
+                          playSound('click');
+                        }}
+                        className="w-full sm:w-auto py-2.5 px-4 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>{isAr ? 'لا، سلعة جديدة' : 'No, New Product'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    /* Inline Panel to specify quantity added, cost price, and sell price */
+                    <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-black text-emerald-900 dark:text-emerald-200 text-xs">
+                          {isAr ? `إضافة كمية إلى: "${selectedMatchForAdd.name}"` : `Add stock to: "${selectedMatchForAdd.name}"`}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMatchForAdd(null)}
+                          className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                            {isAr
+                              ? `شحال زدت (${selectedMatchForAdd.unitType === 'kg' ? 'بالكيلو' : selectedMatchForAdd.unitType === 'liter' ? 'باللتر' : selectedMatchForAdd.unitType === 'gram' ? 'بالغرام' : selectedMatchForAdd.unitType === 'box' ? 'بالكرتون' : 'بالحبة'})`
+                              : `Qty to add (${selectedMatchForAdd.unitType})`} *
+                          </label>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cur = Math.max(1, (parseFloat(addStockQty) || 1) - 1);
+                                setAddStockQty(String(cur));
+                              }}
+                              className="w-8 h-8 rounded-lg bg-slate-200 dark:bg-slate-700 font-black text-slate-700 dark:text-slate-200 flex items-center justify-center"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="text"
+                              value={addStockQty}
+                              onChange={(e) => setAddStockQty(e.target.value)}
+                              placeholder="1"
+                              className="w-full text-center px-2 py-1.5 bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 rounded-lg font-black text-xs text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cur = (parseFloat(addStockQty) || 0) + 1;
+                                setAddStockQty(String(cur));
+                              }}
+                              className="w-8 h-8 rounded-lg bg-slate-200 dark:bg-slate-700 font-black text-slate-700 dark:text-slate-200 flex items-center justify-center"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                            {isAr ? 'ثمن الشراء الجديد' : 'New Cost Price'} ({currencySymbol})
+                          </label>
+                          <input
+                            type="text"
+                            value={addStockCostPrice}
+                            onChange={(e) => setAddStockCostPrice(e.target.value)}
+                            placeholder={selectedMatchForAdd.costPrice ? String(selectedMatchForAdd.costPrice) : '0.00'}
+                            className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 rounded-lg font-bold text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                            {isAr ? 'ثمن البيع (إذا تبدل)' : 'New Sell Price (Optional)'} ({currencySymbol})
+                          </label>
+                          <input
+                            type="text"
+                            value={addStockSellPrice}
+                            onChange={(e) => setAddStockSellPrice(e.target.value)}
+                            placeholder={selectedMatchForAdd.price ? String(selectedMatchForAdd.price) : '0.00'}
+                            className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 rounded-lg font-bold text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-400 bg-white/70 dark:bg-slate-900/60 p-2 rounded-lg">
+                        <span>{isAr ? 'المخزون بعد الزيادة:' : 'Stock after addition:'}</span>
+                        <span className="font-black text-emerald-700 dark:text-emerald-400">
+                          {selectedMatchForAdd.stock} + {parseFloat(addStockQty) || 0} = {(selectedMatchForAdd.stock + (parseFloat(addStockQty) || 0)).toFixed(2)} {selectedMatchForAdd.unitType}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={isSubmittingAddStock}
+                          onClick={() => handleConfirmAddStock(selectedMatchForAdd)}
+                          className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                        >
+                          {isSubmittingAddStock ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                          <span>{isAr ? 'تأكيد الزيادة في المخزون وحفظ' : 'Confirm & Update Stock'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMatchForAdd(null)}
+                          className="py-2.5 px-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold"
+                        >
+                          {isAr ? 'إلغاء' : 'Cancel'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Section 1: Barcode & SKU (Placed First for Instant Scan / Lookup) */}
           <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/25 border-2 border-emerald-200 dark:border-emerald-800/80 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -973,6 +1356,59 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                     )}
                   </div>
                 )}
+
+                {fetchedInternalFacts && (
+                  <div className="mt-2.5 p-3 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="font-black text-purple-900 dark:text-purple-200 flex items-center gap-1.5">
+                        <Info className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                        <span>{isAr ? 'معلومات داخلية من Open Food Facts (خاصة بك فقط، ما كتبانش في الموقع):' : 'Internal Product Facts (Offline/Internal only):'}</span>
+                      </div>
+                      <span className="text-[10px] font-bold text-purple-700 dark:text-purple-300 bg-purple-100 dark:bg-purple-900/60 px-2 py-0.5 rounded-full">
+                        {isAr ? 'للمراجعة قبل الحفظ' : 'Review'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {fetchedInternalFacts.nutriscore && (
+                        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 px-2 py-1 rounded-lg border border-purple-200 dark:border-purple-800 text-[11px] font-bold">
+                          <span className="text-slate-500">Nutri-Score:</span>
+                          <span className={`px-1.5 py-0.5 rounded font-black text-white ${
+                            fetchedInternalFacts.nutriscore === 'A' ? 'bg-emerald-600' :
+                            fetchedInternalFacts.nutriscore === 'B' ? 'bg-lime-600' :
+                            fetchedInternalFacts.nutriscore === 'C' ? 'bg-amber-500' :
+                            fetchedInternalFacts.nutriscore === 'D' ? 'bg-orange-500' : 'bg-rose-600'
+                          }`}>
+                            {fetchedInternalFacts.nutriscore}
+                          </span>
+                        </div>
+                      )}
+
+                      {fetchedInternalFacts.nova && (
+                        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 px-2 py-1 rounded-lg border border-purple-200 dark:border-purple-800 text-[11px] font-bold">
+                          <span className="text-slate-500">NOVA:</span>
+                          <span className="px-1.5 py-0.5 rounded font-black bg-purple-600 text-white">
+                            Group {fetchedInternalFacts.nova}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {fetchedInternalFacts.ingredients && (
+                      <div className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed bg-white/70 dark:bg-slate-900/60 p-2 rounded-lg">
+                        <span className="font-bold text-slate-900 dark:text-white">{isAr ? 'المكونات: ' : 'Ingredients: '}</span>
+                        <span>{fetchedInternalFacts.ingredients}</span>
+                      </div>
+                    )}
+
+                    {fetchedInternalFacts.allergens && (
+                      <div className="text-[11px] text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 p-2 rounded-lg font-bold">
+                        <span>{isAr ? 'مسببات الحساسية: ' : 'Allergens: '}</span>
+                        <span>{fetchedInternalFacts.allergens}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {duplicateProduct && (
                   <div className="mt-2.5 p-3 rounded-xl bg-amber-500/15 border-2 border-amber-500 text-amber-950 dark:text-amber-200 text-xs font-bold shadow-sm flex items-start gap-2.5">
                     <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -1035,6 +1471,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                   {isAr ? 'اسم الصنف (بالعربية)' : 'Item Name (Arabic)'} *
                 </label>
                 <input
+                  id="product-name-input"
                   type="text"
                   value={name}
                   onChange={(e) => {
