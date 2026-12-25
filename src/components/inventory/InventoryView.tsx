@@ -71,6 +71,7 @@ import {
 } from '../../utils/priceLabelQueue';
 import { calculateInventoryReport } from '../../utils/posLedgerMath';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 
 const resolveProductSupplier = (
   product: Product,
@@ -835,6 +836,9 @@ export const InventoryView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Actionable Inventory & Margin Suggestions */}
+      <AgentSuggestionsPanel mode="compact" domainFilter="inventory" maxCompactItems={2} />
 
       {/* Stock Alert Banner (Dedicated exclusively inside Inventory page) */}
       {lowStockProducts.length > 0 && (

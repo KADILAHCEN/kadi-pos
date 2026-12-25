@@ -22,6 +22,7 @@ import {
   StickyPageHeader,
   useScrollRestore
 } from '../ui/UnifiedLayout';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -656,6 +657,14 @@ export const FinMchaElMhalView: React.FC<FinMchaElMhalViewProps> = ({ onNavigate
             </p>
           </div>
         </section>
+
+        {/* Actionable Agent Suggestions Strip */}
+        <AgentSuggestionsPanel
+          mode="compact"
+          domainFilter="all"
+          maxCompactItems={3}
+          onOpenAll={() => go('ai_assistant')}
+        />
 
         {/* SECTION GRID 1: Focal Hero Summary Row (اليوم + الصندوق + الكريدي) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">

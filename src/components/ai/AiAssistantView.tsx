@@ -33,6 +33,7 @@ import {
   useScrollRestore
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
 
 export interface AiAssistantViewProps {
   onClose?: () => void;
@@ -76,6 +77,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       'overview'
     )
   );
+
+  const [assistantSection, setAssistantSection] = useState<'suggestions' | 'chat'>(() =>
+    getSavedViewState<'suggestions' | 'chat'>('ai_assistant.section', 'suggestions')
+  );
+  useEffect(() => {
+    setSavedViewState('ai_assistant.section', assistantSection);
+  }, [assistantSection]);
 
   useEffect(() => {
     setSavedViewState('ai_assistant.activeTableTab', activeTableTab);
@@ -227,8 +235,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   return (
     <div
       dir="rtl"
-      className={`flex flex-col h-full min-h-[600px] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 ${className} ${
-        isModal ? 'max-w-5xl mx-auto rounded-3xl overflow-hidden shadow-sm border border-slate-200 dark:border-slate-800' : ''
+      className={`flex-1 flex flex-col w-full max-w-full min-w-0 h-full min-h-0 lg:min-h-[600px] overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 ${className} ${
+        isModal ? 'max-w-5xl mx-auto rounded-3xl shadow-sm border border-slate-200 dark:border-slate-800' : ''
       }`}
     >
       <StickyPageHeader
@@ -240,6 +248,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         }
         subtitleTone={metricsError ? 'amber' : 'green'}
         isAr={true}
+        bleed={false}
         onBack={onClose}
         backLabel={onClose ? 'إغلاق' : undefined}
         rightSlot={
@@ -247,7 +256,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             type="button"
             onClick={loadSupabaseData}
             disabled={isLoadingMetrics}
-            className="min-h-[44px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+            className="min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors shrink-0"
             title="تحديث البيانات الحية من جداول Supabase"
           >
             <RefreshCw className={`w-4 h-4 ${isLoadingMetrics ? 'animate-spin text-emerald-500' : ''}`} />
@@ -258,59 +267,92 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
       {/* Connection & Offline Status Alert */}
       {metricsError && (
-        <div className="bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-300">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800 px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-amber-800 dark:text-amber-300 shrink-0 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             <WifiOff className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span className="truncate">{metricsError}</span>
+            <span className="break-words sm:truncate min-w-0">{metricsError}</span>
           </div>
           <button
             type="button"
             onClick={loadSupabaseData}
-            className="px-2.5 py-1 rounded-lg bg-amber-200/80 dark:bg-amber-900/60 font-bold hover:bg-amber-300 transition-colors shrink-0"
+            className="px-2.5 py-1 rounded-lg bg-amber-200/80 dark:bg-amber-900/60 font-bold hover:bg-amber-300 transition-colors shrink-0 whitespace-nowrap"
           >
             إعادة المحاولة
           </button>
         </div>
       )}
 
+      {/* Section Switcher: Actionable Agent Suggestions vs Live Chat & Supabase Data */}
+      <div className="px-2.5 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 grid grid-cols-2 sm:flex items-center gap-1.5 sm:gap-2 shrink-0 w-full min-w-0">
+        <button
+          type="button"
+          onClick={() => setAssistantSection('suggestions')}
+          className={`min-h-[40px] sm:min-h-[38px] px-2 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors min-w-0 text-center leading-tight ${
+            assistantSection === 'suggestions'
+              ? 'bg-emerald-600 text-white'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+          <span className="break-words">اقتراحات الوكيل القابلة للتنفيذ</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setAssistantSection('chat')}
+          className={`min-h-[40px] sm:min-h-[38px] px-2 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors min-w-0 text-center leading-tight ${
+            assistantSection === 'chat'
+              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+          }`}
+        >
+          <Bot className="w-3.5 h-3.5 shrink-0" />
+          <span className="break-words">المحادثة والأرقام المباشرة</span>
+        </button>
+      </div>
+
       {/* Main Content Body */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+      {assistantSection === 'suggestions' ? (
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full mx-auto">
+          <AgentSuggestionsPanel mode="full" />
+        </div>
+      ) : (
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full max-w-full overflow-y-auto overflow-x-hidden lg:overflow-hidden pb-24 lg:pb-0">
         {/* Left/Main Column: 4 Real KPI Cards & Live Supabase Data View */}
         <div
           ref={dataPaneScrollRef}
           onScroll={onDataPaneScroll}
-          className="w-full lg:w-[48%] border-b lg:border-b-0 lg:border-l border-slate-200 dark:border-slate-800 flex flex-col min-h-0 overflow-y-auto p-4 space-y-4"
+          className="w-full min-w-0 lg:w-[48%] border-b lg:border-b-0 lg:border-l border-slate-200 dark:border-slate-800 flex flex-col shrink-0 lg:shrink lg:min-h-0 lg:overflow-y-auto px-2.5 py-3 sm:p-4 space-y-3 sm:space-y-4"
         >
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Database className="w-3.5 h-3.5 text-emerald-500" />
-              <span>الأرقام الحقيقية من Supabase</span>
+          <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+            <h2 className="text-[11px] sm:text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1.5 min-w-0">
+              <Database className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span className="truncate">الأرقام الحقيقية من Supabase</span>
             </h2>
-            <div className="flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md">
-              <Wifi className="w-3 h-3" />
+            <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md shrink-0">
+              <Wifi className="w-3 h-3 shrink-0" />
               <span>مباشر بدون أرقام وهمية</span>
             </div>
           </div>
 
           {/* 4 Real Metric KPI Cards */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-2 sm:gap-3 w-full min-w-0">
             {/* Card 1: Products */}
             <div
               onClick={() => setActiveTableTab('products')}
-              className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+              className={`p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer min-w-0 ${
                 activeTableTab === 'products'
                   ? 'border-emerald-500 ring-2 ring-emerald-500/20 bg-emerald-50/40 dark:bg-emerald-950/30'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
               }`}
             >
-              <div className="flex items-center justify-between text-slate-700 dark:text-slate-300 mb-1.5">
-                <span className="text-xs font-black">المنتجات (products)</span>
-                <Package className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <div className="flex items-center justify-between gap-1 text-slate-700 dark:text-slate-300 mb-1 sm:mb-1.5 min-w-0">
+                <span className="text-[11px] sm:text-xs font-black truncate">المنتجات (products)</span>
+                <Package className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               </div>
-              <div className="text-xl font-black text-slate-900 dark:text-white tabular-nums">
+              <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
                 {isLoadingMetrics ? '...' : `${metrics?.products.count || 0}`}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5">
+              <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
                 <div>قيمة السلعة: <span className="font-bold text-slate-700 dark:text-slate-200">{metrics?.products.totalCostValuation || 0} د.م</span></div>
                 <div className="text-amber-600 dark:text-amber-400 font-semibold">
                   {metrics?.products.outOfStockCount || 0} نافذ · {metrics?.products.lowStockCount || 0} قليل
@@ -321,20 +363,20 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             {/* Card 2: Sales */}
             <div
               onClick={() => setActiveTableTab('sales')}
-              className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+              className={`p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer min-w-0 ${
                 activeTableTab === 'sales'
                   ? 'border-emerald-500 ring-2 ring-emerald-500/20 bg-emerald-50/40 dark:bg-emerald-950/30'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-emerald-300'
               }`}
             >
-              <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-1.5">
-                <span className="text-xs font-black">المبيعات (sales)</span>
-                <TrendingUp className="w-4 h-4" />
+              <div className="flex items-center justify-between gap-1 text-emerald-600 dark:text-emerald-400 mb-1 sm:mb-1.5 min-w-0">
+                <span className="text-[11px] sm:text-xs font-black truncate">المبيعات (sales)</span>
+                <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               </div>
-              <div className="text-xl font-black text-slate-900 dark:text-white tabular-nums">
+              <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
                 {isLoadingMetrics ? '...' : `${metrics?.sales.totalRevenue || 0} د.م`}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5">
+              <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
                 <div>الربح الصافي: <span className="font-bold text-emerald-600 dark:text-emerald-400">+{metrics?.sales.totalProfit || 0} د.م</span></div>
                 <div>عدد الطلبيات: <span className="font-bold">{metrics?.sales.count || 0} بيعة</span></div>
               </div>
@@ -343,20 +385,20 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             {/* Card 3: Customers */}
             <div
               onClick={() => setActiveTableTab('customers')}
-              className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+              className={`p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer min-w-0 ${
                 activeTableTab === 'customers'
                   ? 'border-blue-500 ring-2 ring-blue-500/20 bg-blue-50/40 dark:bg-blue-950/30'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-blue-300'
               }`}
             >
-              <div className="flex items-center justify-between text-blue-600 dark:text-blue-400 mb-1.5">
-                <span className="text-xs font-black">الزبائن (customers)</span>
-                <Users className="w-4 h-4" />
+              <div className="flex items-center justify-between gap-1 text-blue-600 dark:text-blue-400 mb-1 sm:mb-1.5 min-w-0">
+                <span className="text-[11px] sm:text-xs font-black truncate">الزبائن (customers)</span>
+                <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               </div>
-              <div className="text-xl font-black text-slate-900 dark:text-white tabular-nums">
+              <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
                 {isLoadingMetrics ? '...' : `${metrics?.customers.count || 0}`}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5">
+              <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
                 <div>كريدي الزبائن: <span className="font-bold text-amber-600">{metrics?.customers.totalBalance || 0} د.م</span></div>
                 <div>تجاوز السقف: <span className="font-bold text-rose-500">{metrics?.customers.overLimitCount || 0}</span></div>
               </div>
@@ -365,20 +407,20 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             {/* Card 4: Credits */}
             <div
               onClick={() => setActiveTableTab('credits')}
-              className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+              className={`p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer min-w-0 ${
                 activeTableTab === 'credits'
                   ? 'border-amber-500 ring-2 ring-amber-500/20 bg-amber-50/40 dark:bg-amber-950/30'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-amber-300'
               }`}
             >
-              <div className="flex items-center justify-between text-amber-700 dark:text-amber-400 mb-1.5">
-                <span className="text-xs font-black">الكريدي (credits)</span>
-                <CreditCard className="w-4 h-4" />
+              <div className="flex items-center justify-between gap-1 text-amber-700 dark:text-amber-400 mb-1 sm:mb-1.5 min-w-0">
+                <span className="text-[11px] sm:text-xs font-black truncate">الكريدي (credits)</span>
+                <CreditCard className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               </div>
-              <div className="text-xl font-black text-slate-900 dark:text-white tabular-nums">
+              <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
                 {isLoadingMetrics ? '...' : `${metrics?.credits.totalRemaining || 0} د.م`}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5">
+              <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
                 <div>المسترد: <span className="font-bold text-emerald-600">{metrics?.credits.totalPaid || 0} د.م</span></div>
                 <div>متأخرات: <span className="font-bold text-rose-500">{metrics?.credits.overdueCount || 0}</span></div>
               </div>
@@ -386,9 +428,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           </div>
 
           {/* Table Rows Inspector */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 flex-1 min-h-[220px] flex flex-col">
-            <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300">
-              <span>
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-2.5 sm:p-3.5 lg:flex-1 max-h-[260px] lg:max-h-none min-h-[160px] lg:min-h-[220px] flex flex-col min-w-0">
+            <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-100 dark:border-slate-800 text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300 min-w-0">
+              <span className="truncate min-w-0">
                 {activeTableTab === 'overview' && 'معاينة عينات البيانات المسجلة'}
                 {activeTableTab === 'products' && `سجلات جدول المنتجات (${metrics?.products.count || 0})`}
                 {activeTableTab === 'sales' && `سجلات جدول المبيعات (${metrics?.sales.count || 0})`}
@@ -398,13 +440,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTableTab('overview')}
-                className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline"
+                className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline shrink-0"
               >
                 الكل
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-2 text-xs">
+            <div className="flex-1 overflow-y-auto space-y-2 text-xs min-w-0">
               {isLoadingMetrics ? (
                 <div className="h-32 flex items-center justify-center text-slate-400 gap-2">
                   <Loader2 className="w-4 h-4 animate-spin text-emerald-500" />
@@ -419,9 +461,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                   />
                 ) : (
                   metrics?.products.items.map((p) => (
-                    <div key={p.id} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between">
-                      <div className="font-bold truncate max-w-[200px]">{p.name}</div>
-                      <div className="flex items-center gap-3 tabular-nums">
+                    <div key={p.id} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2 min-w-0">
+                      <div className="font-bold truncate min-w-0 flex-1">{p.name}</div>
+                      <div className="flex items-center gap-2 sm:gap-3 tabular-nums shrink-0">
                         <span className="text-slate-500">المخزون: {p.stock}</span>
                         <span className="font-bold text-emerald-600">{p.price} د.م</span>
                       </div>
@@ -437,12 +479,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                   />
                 ) : (
                   metrics?.sales.items.map((s) => (
-                    <div key={s.id} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between">
-                      <div>
-                        <div className="font-bold">{s.order_number} · {s.customer_name || 'زبون عادي'}</div>
+                    <div key={s.id} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2 min-w-0">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold truncate">{s.order_number} · {s.customer_name || 'زبون عادي'}</div>
                         <div className="text-[10px] text-slate-400">{s.created_at ? new Date(s.created_at).toLocaleTimeString('ar-MA') : ''}</div>
                       </div>
-                      <div className="font-black text-emerald-600 tabular-nums">{s.total_amount} د.م</div>
+                      <div className="font-black text-emerald-600 tabular-nums shrink-0">{s.total_amount} د.م</div>
                     </div>
                   ))
                 )
@@ -455,12 +497,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                   />
                 ) : (
                   metrics?.customers.items.map((c) => (
-                    <div key={c.id} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between">
-                      <div>
-                        <div className="font-bold">{c.name}</div>
-                        <div className="text-[10px] text-slate-400">{c.phone || 'بدون هاتف'}</div>
+                    <div key={c.id} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2 min-w-0">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold truncate">{c.name}</div>
+                        <div className="text-[10px] text-slate-400 truncate">{c.phone || 'بدون هاتف'}</div>
                       </div>
-                      <div className="font-bold text-amber-600 tabular-nums">الكريدي: {c.balance} د.م</div>
+                      <div className="font-bold text-amber-600 tabular-nums shrink-0">الكريدي: {c.balance} د.م</div>
                     </div>
                   ))
                 )
@@ -473,32 +515,32 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                   />
                 ) : (
                   metrics?.credits.items.map((cr) => (
-                    <div key={cr.id} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between">
-                      <div>
-                        <div className="font-bold">{cr.customer_name}</div>
-                        <div className="text-[10px] text-slate-400">الحالة: {cr.status || 'pending'}</div>
+                    <div key={cr.id} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2 min-w-0">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold truncate">{cr.customer_name}</div>
+                        <div className="text-[10px] text-slate-400 truncate">الحالة: {cr.status || 'pending'}</div>
                       </div>
-                      <div className="font-bold text-amber-700 dark:text-amber-400 tabular-nums">{cr.remaining_amount} د.م متبقية</div>
+                      <div className="font-bold text-amber-700 dark:text-amber-400 tabular-nums shrink-0">{cr.remaining_amount} د.م متبقية</div>
                     </div>
                   ))
                 )
               ) : (
-                <div className="space-y-2 text-slate-600 dark:text-slate-300">
-                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
-                    <span>حالة المنتجات:</span>
-                    <span className="font-bold text-slate-900 dark:text-white">{metrics?.products.count || 0} منتج مسجل في Supabase</span>
+                <div className="space-y-2 text-slate-600 dark:text-slate-300 min-w-0">
+                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between gap-2 min-w-0">
+                    <span className="truncate">حالة المنتجات:</span>
+                    <span className="font-bold text-slate-900 dark:text-white shrink-0">{metrics?.products.count || 0} منتج مسجل في Supabase</span>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
-                    <span>المداخيل المسجلة:</span>
-                    <span className="font-bold text-emerald-600">{metrics?.sales.totalRevenue || 0} د.م</span>
+                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between gap-2 min-w-0">
+                    <span className="truncate">المداخيل المسجلة:</span>
+                    <span className="font-bold text-emerald-600 shrink-0">{metrics?.sales.totalRevenue || 0} د.م</span>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
-                    <span>زبائن عليهم ديون:</span>
-                    <span className="font-bold text-amber-600">{metrics?.customers.totalBalance || 0} د.م</span>
+                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between gap-2 min-w-0">
+                    <span className="truncate">زبائن عليهم ديون:</span>
+                    <span className="font-bold text-amber-600 shrink-0">{metrics?.customers.totalBalance || 0} د.م</span>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
-                    <span>إجمالي الكريدي المتبقي:</span>
-                    <span className="font-bold text-amber-700 dark:text-amber-400">{metrics?.credits.totalRemaining || 0} د.م</span>
+                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between gap-2 min-w-0">
+                    <span className="truncate">إجمالي الكريدي المتبقي:</span>
+                    <span className="font-bold text-amber-700 dark:text-amber-400 shrink-0">{metrics?.credits.totalRemaining || 0} د.م</span>
                   </div>
                 </div>
               )}
@@ -507,15 +549,15 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         </div>
 
         {/* Right Column: Interactive Gemini Chat Grounded in Live Data */}
-        <div className="w-full lg:w-[52%] flex flex-col min-h-0 bg-white dark:bg-slate-900">
+        <div className="w-full min-w-0 lg:w-[52%] flex flex-col min-h-[380px] lg:min-h-0 flex-1 bg-white dark:bg-slate-900">
           {/* Chat Messages Stream */}
-          <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
+          <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-3 sm:p-4 space-y-3 sm:space-y-3.5">
             {chatHistory.map((msg, idx) => {
               const isUser = msg.role === 'user';
               return (
-                <div key={idx} className={`flex items-start gap-2.5 ${isUser ? 'flex-row-reverse' : ''}`}>
+                <div key={idx} className={`flex items-start gap-2 sm:gap-2.5 min-w-0 ${isUser ? 'flex-row-reverse' : ''}`}>
                   <div
-                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-xs font-bold ${
+                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 text-[11px] sm:text-xs font-bold ${
                       isUser
                         ? 'bg-slate-900 dark:bg-slate-700 text-white'
                         : 'bg-emerald-600 text-white shadow-sm'
@@ -524,9 +566,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                     {isUser ? 'أنا' : <Bot className="w-4 h-4" />}
                   </div>
 
-                  <div className={`max-w-[85%] space-y-1 ${isUser ? 'items-end' : ''}`}>
+                  <div className={`max-w-[85%] min-w-0 space-y-1 ${isUser ? 'items-end' : ''}`}>
                     <div
-                      className={`p-3.5 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap ${
+                      className={`p-2.5 sm:p-3.5 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
                         isUser
                           ? 'bg-emerald-600 text-white rounded-tr-xs'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-tl-xs border border-slate-200/60 dark:border-slate-700/60'
@@ -568,12 +610,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             })}
 
             {isSendingChat && (
-              <div className="flex items-start gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                   <Bot className="w-4 h-4" />
                 </div>
-                <div className="p-3.5 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin text-emerald-500" />
+                <div className="p-2.5 sm:p-3.5 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-4 h-4 animate-spin text-emerald-500 shrink-0" />
                   <span>جاري تحليل أرقامك الحقيقية عبر Gemini API...</span>
                 </div>
               </div>
@@ -581,14 +623,14 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           </div>
 
           {/* Quick Prompts Bar */}
-          <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 flex items-center gap-1.5 overflow-x-auto shrink-0">
+          <div className="w-full max-w-full min-w-0 px-2.5 sm:px-4 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 flex items-center gap-1.5 overflow-x-auto overscroll-x-contain shrink-0">
             {quickPrompts.map((qp, i) => (
               <button
                 key={i}
                 type="button"
                 onClick={() => void handleSendQuestion(qp)}
                 disabled={isSendingChat}
-                className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-300 hover:border-emerald-500 dark:hover:border-emerald-500 whitespace-nowrap transition-colors shrink-0"
+                className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-300 hover:border-emerald-500 dark:hover:border-emerald-500 whitespace-nowrap transition-colors shrink-0"
               >
                 {qp}
               </button>
@@ -597,12 +639,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
           {/* Chat Error Bar */}
           {chatError && (
-            <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/50 border-t border-rose-200 dark:border-rose-800 flex items-center justify-between text-xs text-rose-700 dark:text-rose-300">
-              <span className="truncate">{chatError}</span>
+            <div className="px-2.5 sm:px-4 py-2 bg-rose-50 dark:bg-rose-950/50 border-t border-rose-200 dark:border-rose-800 flex items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300 min-w-0">
+              <span className="break-words min-w-0">{chatError}</span>
               <button
                 type="button"
                 onClick={() => handleSendQuestion()}
-                className="font-bold underline shrink-0 ms-2"
+                className="font-bold underline shrink-0 ms-2 whitespace-nowrap"
               >
                 إعادة المحاولة
               </button>
@@ -610,7 +652,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           )}
 
           {/* Input & Send Strip */}
-          <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-2 shrink-0">
+          <div className="px-2.5 py-2.5 sm:p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0 w-full">
             <input
               type="text"
               value={chatInput}
@@ -623,22 +665,23 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               }}
               placeholder="اكتب سؤالك هنا (مثلاً: شحال المداخيل اليوم؟ شكون عليه الكريدي؟)..."
               disabled={isSendingChat}
-              className="flex-1 h-10 px-3 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-900 dark:text-white"
+              className="flex-1 min-w-0 h-10 px-2.5 sm:px-3 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-900 dark:text-white"
             />
 
             <button
               type="button"
               onClick={() => void handleSendQuestion()}
               disabled={isSendingChat || !chatInput.trim()}
-              className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
+              className="h-10 px-3 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm shrink-0"
               title="إرسال السؤال"
             >
               <span>سول</span>
-              <Send className="w-3.5 h-3.5 rtl:rotate-180" />
+              <Send className="w-3.5 h-3.5 rtl:rotate-180 shrink-0" />
             </button>
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

@@ -34,6 +34,7 @@ import {
   useScrollRestore
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 import {
   addBranchProduct,
   adjustBranchProductStock,
@@ -499,6 +500,7 @@ export const BranchInventoryView: React.FC = () => {
 
       {activeSection === 'hub' && (
         <div className="space-y-5 max-w-4xl w-full mx-auto">
+          <AgentSuggestionsPanel mode="compact" domainFilter="inventory" maxCompactItems={2} />
           <HubGroup title={`عمليات وسلع ${branchConfig.labelAr}`} count={2}>
             <HubSectionCard
               title="السلع وجرد المخزون (+1 / -1)"

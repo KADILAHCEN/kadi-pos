@@ -47,6 +47,7 @@ import {
   useScrollRestore
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 
 type AdvisorFilterType = 'all' | BourseAdvisorAction | 'EXPIRING';
 type BourseSection = 'hub' | 'index' | 'gainers_losers' | 'expenses_obligations' | 'stocks';
@@ -536,6 +537,7 @@ export const BourseHanoutView: React.FC = () => {
         {/* Hub View */}
         {activeSection === 'hub' && (
           <div className="space-y-5 max-w-4xl w-full mx-auto">
+            <AgentSuggestionsPanel mode="compact" domainFilter="pricing" maxCompactItems={2} />
             <HubGroup title={isAr ? 'المؤشر العام وأسهم السلع' : 'Market Index & Stocks'} count={2}>
               <HubSectionCard
                 title={isAr ? 'مؤشر الحانوت ووضع السوق' : 'Hanout Index & Market Mode'}

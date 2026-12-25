@@ -73,6 +73,7 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 import { AccountingTvaExportModal } from './AccountingTvaExportModal';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 
 type CpuSubTab = 'overview' | 'simulator' | 'retirement' | 'settings';
 
@@ -992,6 +993,7 @@ export const CpuTaxView: React.FC = () => {
 
       {cpuPage === 'hub' ? (
         <div className="max-w-4xl w-full mx-auto space-y-6 pt-1">
+          <AgentSuggestionsPanel mode="compact" domainFilter="finance" maxCompactItems={2} />
           <HubGroup title={isAr ? 'التصريح والمتابعة' : 'Declarations & Analysis'} count={2}>
             <HubSectionCard
               isAr={isAr}

@@ -15,6 +15,7 @@ import {
   useScrollRestore
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 
 function formatAmount(val: number): string {
   return Number.isInteger(val) ? String(val) : val.toFixed(2);
@@ -147,6 +148,7 @@ export const ExpensesView: React.FC = () => {
       />
 
       <div className="max-w-2xl mx-auto space-y-3">
+        <AgentSuggestionsPanel mode="compact" domainFilter="finance" maxCompactItems={2} />
 
         {/* Summary Boxes */}
         <div className="bg-white dark:bg-slate-900 rounded-[14px] p-3.5 shadow-sm">

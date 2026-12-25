@@ -84,6 +84,7 @@ import {
   useScrollRestore
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 
 type ScanPublishSection = 'hub' | 'spotlight' | 'batch' | 'website_profile' | 'cloudinary';
 
@@ -1618,6 +1619,8 @@ export const ScanPublishView: React.FC = () => {
                 </div>
               )}
             </div>
+
+            <AgentSuggestionsPanel mode="compact" domainFilter="website" maxCompactItems={2} />
 
             <HubGroup title={isAr ? 'النشر السريع والكتالوج المباشر' : 'Publishing & Live Catalog'} count={3}>
               <HubSectionCard

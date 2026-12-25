@@ -46,6 +46,7 @@ import {
   useScrollRestore
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 
 type ShopEarPage = 'hub' | 'live_requests' | 'wholesale' | 'replenishment' | 'archive';
 
@@ -1124,6 +1125,7 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
 
       {activePage === 'hub' && (
         <div className="space-y-5 max-w-4xl w-full mx-auto">
+          <AgentSuggestionsPanel mode="compact" domainFilter="website" maxCompactItems={2} />
           <HubGroup title={isAr ? 'الطلبات الحالية والتوريد' : 'Current Requests & Supply'} count={3}>
             <HubSectionCard
               title={isAr ? 'الطلبات المباشرة وسجل الحانوت' : 'Live Requests & WhatsApp Back-in-Stock'}

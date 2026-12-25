@@ -42,6 +42,7 @@ import {
   useScrollRestore
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 
 type AlertsFilterTab = 'hub' | 'price_alerts' | 'low_stock' | 'expiring' | 'zakat' | 'cpu' | 'theft';
 
@@ -368,6 +369,7 @@ export const AlertsView: React.FC = () => {
 
       {activeFilter === 'hub' && (
         <div className="space-y-5 max-w-4xl w-full mx-auto">
+          <AgentSuggestionsPanel mode="compact" domainFilter="all" maxCompactItems={3} />
           <HubGroup title={isAr ? 'مراقبة المخزون والأسعار والصلاحية' : 'Stock, Price & Expiry'} count={3}>
             <HubSectionCard
               title={isAr ? 'تنبيه الأثمنة والمخزون القديم' : 'Price & Cost Advisor'}

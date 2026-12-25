@@ -35,6 +35,7 @@ export interface StickyPageHeaderProps {
   onBack?: () => void;
   backLabel?: string;
   rightSlot?: React.ReactNode;
+  bleed?: boolean;
 }
 
 /**
@@ -48,12 +49,15 @@ export const StickyPageHeader: React.FC<StickyPageHeaderProps> = ({
   isAr = true,
   onBack,
   backLabel,
-  rightSlot
+  rightSlot,
+  bleed = true
 }) => {
   return (
     <header
       dir={isAr ? 'rtl' : 'ltr'}
-      className="sticky top-0 z-20 -mx-3 sm:-mx-5 px-3 sm:px-5 py-2.5 bg-white/95 dark:bg-slate-900/95 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0"
+      className={`sticky top-0 z-20 ${
+        bleed ? '-mx-3 sm:-mx-5 ' : ''
+      }px-3 sm:px-5 py-2.5 bg-white/95 dark:bg-slate-900/95 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 sm:gap-3 shrink-0 min-w-0 w-auto`}
     >
       <div className="flex items-center gap-2.5 min-w-0">
         {onBack && (

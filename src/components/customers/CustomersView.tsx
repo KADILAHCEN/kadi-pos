@@ -41,6 +41,7 @@ import {
 import { playSound } from '../../utils/audio';
 import { StickyPageHeader, useScrollRestore } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 
 const CUSTOMERS_PAGE_SIZE = 40;
 
@@ -709,6 +710,11 @@ export const CustomersView: React.FC = () => {
           </button>
         </div>
       )}
+
+      {/* Actionable Customer & Credit Suggestions */}
+      <div className="mb-4 shrink-0">
+        <AgentSuggestionsPanel mode="compact" domainFilter="customers" maxCompactItems={2} />
+      </div>
 
       {/* Summary KPI Cards for Credit Ledger */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4 shrink-0">

@@ -65,6 +65,7 @@ import {
   useScrollRestore
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 
 type AnalyticsPage =
   | 'hub'
@@ -847,6 +848,8 @@ export const AnalyticsView: React.FC = () => {
               <span>{isAr ? 'طباعة تقرير المبيعات اليومي' : 'Print Daily Report'}</span>
             </button>
           </div>
+
+          <AgentSuggestionsPanel mode="compact" domainFilter="seasons" maxCompactItems={2} />
 
           <HubGroup title={isAr ? 'النتائج المالية والرسوم البيانية' : 'Financials & Charts'} count={2}>
             <HubSectionCard
