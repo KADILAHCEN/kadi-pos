@@ -855,7 +855,7 @@ export const ScanPublishView: React.FC = () => {
     );
   };
 
-  // Single focal CTA: "نشر في الموقع" — sends Name + Price + Barcode + image_url to Firestore & Website!
+  // Single focal CTA: "نشر في الموقع" — uploads slot_1..slot_3 sequentially, sends images[], imageUrl, exact category, zero base64 to Worker!
   const handlePublishSpotlightNow = async () => {
     if (!activeProduct) return;
     const cleanPrice = parsePriceNumber(draftPrice);
@@ -869,49 +869,72 @@ export const ScanPublishView: React.FC = () => {
     setIsPublishingSingle(true);
     setPublishResultStatus(null);
     try {
-      const resolvedImageUrl =
-        (pendingPhoto && /^https?:\/\//i.test(pendingPhoto) ? pendingPhoto : '') ||
-        activeProduct.image_url ||
-        activeProduct.imageUrl ||
-        '';
-      const resolvedDisplayImg =
-        resolvedImageUrl || pendingPhoto || activeProduct.image || '';
+      saveStoredPublishKey(publishKey);
 
-      const updates: Partial<Product> = {};
-      const nextProductsOverride = products.map((p) => {
-        if (p.id !== activeProduct.id) return p;
-        const priceChanged = Number(cleanPrice) !== Number(p.price);
-        const photoChanged = Boolean(
-          resolvedDisplayImg && resolvedDisplayImg !== (p.image_url || p.imageUrl || p.image || '')
-        );
-        if (priceChanged) updates.price = cleanPrice;
-        if (photoChanged) {
-          updates.image = resolvedDisplayImg;
-          if (resolvedImageUrl) {
-            updates.imageUrl = resolvedImageUrl;
-            updates.image_url = resolvedImageUrl;
-          }
-        }
-        return {
-          ...p,
-          ...(priceChanged ? { price: cleanPrice } : {}),
-          ...(photoChanged ? { image: resolvedDisplayImg } : {}),
-          ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl, image_url: resolvedImageUrl } : {}),
-          updatedAt: Date.now()
-        };
+      const trimmedPending = (pendingPhoto || '').trim();
+      const hasNewHttpPending = Boolean(trimmedPending && /^https?:\/\//i.test(trimmedPending));
+      const hasNewLocalPending = Boolean(
+        trimmedPending && /^(data:image\/|blob:)/i.test(trimmedPending)
+      );
+      const pendingDiffersFromSaved =
+        Boolean(trimmedPending) &&
+        trimmedPending !==
+          (activeProduct.image_url || activeProduct.imageUrl || activeProduct.image || '').trim();
+
+      const candidateProduct: Product = {
+        ...activeProduct,
+        price: cleanPrice,
+        updatedAt: Date.now(),
+        ...(hasNewHttpPending
+          ? {
+              image: trimmedPending,
+              imageUrl: trimmedPending,
+              image_url: trimmedPending
+            }
+          : hasNewLocalPending && pendingDiffersFromSaved
+          ? {
+              image: trimmedPending,
+              imageUrl: undefined,
+              image_url: undefined
+            }
+          : {})
+      };
+
+      const workerRes = await publishProductsToCloudflareWorker([candidateProduct], publishKey, {
+        categories,
+        cloudinaryConfig: {
+          cloudNameOverride: effectiveCloudinaryCloudName,
+          uploadPresetOverride:
+            cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
+          folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
+        },
+        forceUploadSlot1: hasNewLocalPending && pendingDiffersFromSaved
       });
 
+      if (!workerRes.ok) {
+        playSound('error');
+        const failMsg = workerRes.status === 403 ? 'Clé incorrecte' : workerRes.message;
+        setPublishResultStatus({ ok: false, message: failMsg });
+        showToast(failMsg, false);
+        return;
+      }
+
+      const publishedItem = workerRes.publishedProducts?.[0];
+      const resolvedPrimaryUrl = publishedItem?.imageUrl || '';
+      const localImagePatch = workerRes.localImageUpdates?.[activeProduct.id] || {};
+      const updates: Partial<Product> = { ...localImagePatch };
+
+      if (Number(cleanPrice) !== Number(activeProduct.price)) {
+        updates.price = cleanPrice;
+      }
+      if (hasNewHttpPending && pendingDiffersFromSaved) {
+        updates.image = trimmedPending;
+        updates.imageUrl = trimmedPending;
+        updates.image_url = trimmedPending;
+      }
+
       if (Object.keys(updates).length > 0) {
-        const syncRes = await updateProductAndSync(activeProduct.id, updates);
-        if (isOnline && !syncRes.cloudSynced) {
-          playSound('error');
-          const failMsg = isAr
-            ? `فشل النشر: تعذر الحفظ في Supabase (${syncRes.error || 'خطأ غير معروف'})`
-            : `Publish failed: Supabase error (${syncRes.error || 'Unknown error'})`;
-          setPublishResultStatus({ ok: false, message: failMsg });
-          showToast(failMsg, false);
-          return;
-        }
+        await updateProductAndSync(activeProduct.id, updates);
       }
 
       setSlots((prev) =>
@@ -920,34 +943,21 @@ export const ScanPublishView: React.FC = () => {
         )
       );
 
-      const res = await publishProductsToWeb([activeProduct.id], {
-        mode: 'merge',
-        productsOverride: nextProductsOverride
-      });
-
-      if (!res.cloudSynced) {
-        playSound('error');
-        const failMsg = isAr
-          ? `فشل النشر: ${res.error || 'تعذر تأكيد الحفظ في الموقع'}`
-          : `Publish failed: ${res.error || 'Firestore verification error'}`;
-        setPublishResultStatus({ ok: false, message: failMsg });
-        showToast(failMsg, false);
-        return;
+      if (resolvedPrimaryUrl && resolvedPrimaryUrl !== trimmedPending) {
+        setPendingPhoto(resolvedPrimaryUrl);
       }
 
       markPublishedLocally([activeProduct.id]);
       playSound('beep');
-      const okMsg = isAr
-        ? `تم النشر: "${activeProduct.name}" (${cleanPrice.toFixed(2)} ${currencySymbol})`
-        : `Published "${activeProduct.name}"`;
       setPublishResultStatus({
         ok: true,
-        message: okMsg,
-        imageUrl: resolvedImageUrl || undefined
+        message: 'Publication réussie',
+        imageUrl: resolvedPrimaryUrl || undefined
       });
-      showToast(okMsg, true);
-    } catch {
-      const failMsg = isAr ? 'فشل النشر: وقع خطأ غير متوقع' : 'Publish failed';
+      showToast('Publication réussie', true);
+    } catch (err) {
+      playSound('error');
+      const failMsg = err instanceof Error && err.message ? err.message : 'Erreur réseau';
       setPublishResultStatus({ ok: false, message: failMsg });
       showToast(failMsg, false);
     } finally {
@@ -1156,8 +1166,25 @@ export const ScanPublishView: React.FC = () => {
     setCloudflarePublishStatus(null);
     try {
       saveStoredPublishKey(publishKey);
-      const res = await publishProductsToCloudflareWorker(products, publishKey);
+      const activeProducts = products.filter((p) => !p.deleted);
+      const res = await publishProductsToCloudflareWorker(activeProducts, publishKey, {
+        categories,
+        cloudinaryConfig: {
+          cloudNameOverride: effectiveCloudinaryCloudName,
+          uploadPresetOverride:
+            cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
+          folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
+        }
+      });
       if (res.ok) {
+        if (res.localImageUpdates && Object.keys(res.localImageUpdates).length > 0) {
+          const bulkChanges = Object.entries(res.localImageUpdates).map(([id, changes]) => ({
+            id,
+            changes,
+            reason: 'حفظ روابط Cloudinary بعد النشر'
+          }));
+          bulkUpdateProducts(bulkChanges);
+        }
         playSound('beep');
         setCloudflarePublishStatus({ ok: true, message: 'Publication réussie' });
         showToast('Publication réussie', true);
@@ -1167,10 +1194,11 @@ export const ScanPublishView: React.FC = () => {
         setCloudflarePublishStatus({ ok: false, message: msg });
         showToast(msg, false);
       }
-    } catch {
+    } catch (err) {
       playSound('error');
-      setCloudflarePublishStatus({ ok: false, message: 'Erreur réseau' });
-      showToast('Erreur réseau', false);
+      const msg = err instanceof Error && err.message ? err.message : 'Erreur réseau';
+      setCloudflarePublishStatus({ ok: false, message: msg });
+      showToast(msg, false);
     } finally {
       setIsPublishingAll(false);
     }
