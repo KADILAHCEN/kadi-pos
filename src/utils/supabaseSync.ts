@@ -1506,6 +1506,8 @@ export function mergeLocalAndSupabaseProducts(params: {
         mergedCatFr;
 
       const preservedLocalImagePath = localProd.localImagePath || winner.localImagePath;
+      const preservedPublishSlot =
+        winner.publishSlot ?? localProd.publishSlot ?? remProd.publishSlot;
       const filledMissingLocalImage = !localProd.image && Boolean(mergedImg);
 
       if (remoteWon || filledMissingLocalImage) {
@@ -1515,6 +1517,7 @@ export function mergeLocalAndSupabaseProducts(params: {
       const mergedItem: Product = {
         ...winner,
         ...(preservedLocalImagePath ? { localImagePath: preservedLocalImagePath } : {}),
+        ...(preservedPublishSlot !== undefined ? { publishSlot: preservedPublishSlot } : {}),
         ...(mergedCatName ? { categoryName: mergedCatName } : {}),
         ...(mergedCatFr ? { categoryNameFr: mergedCatFr } : {}),
         ...(mergedCatEn ? { categoryNameEn: mergedCatEn } : {}),

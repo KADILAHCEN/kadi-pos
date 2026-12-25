@@ -7,6 +7,14 @@ import {
   publishProductsToCloudflareWorker,
   saveStoredPublishKey
 } from '../cloudflarePublish';
+import {
+  FREE_PUBLISH_SLOTS_STORAGE_KEY,
+  allocatePublishSlotsForBatch,
+  formatPublishSlotPublicId,
+  getFreePublishSlots,
+  releasePublishSlot,
+  saveFreePublishSlots
+} from '../publishSlots';
 import * as cloudinaryUpload from '../cloudinaryUpload';
 
 function makeProduct(id: string, name: string, overrides?: Partial<Product>): Product {
@@ -32,7 +40,7 @@ const SAMPLE_CATEGORIES: Category[] = [
   { id: 'cat-custom', name: 'عطور ومستحضرات خاصة', nameEn: 'Parfums', color: '#7C3AED' }
 ];
 
-describe('Cloudflare Worker publication (souk-publish)', () => {
+describe('Cloudflare Worker publication & Cloudinary publishSlot system', () => {
   const storageMap = new Map<string, string>();
   const mockLocalStorage = {
     getItem: (key: string) => storageMap.get(key) ?? null,
@@ -66,22 +74,97 @@ describe('Cloudflare Worker publication (souk-publish)', () => {
     expect(getStoredPublishKey()).toBe('ma-cle-secrete-test');
   });
 
-  it('uploads slot_1 -> slot_2 -> slot_3 sequentially to Cloudinary, sends images[], sets first imageUrl, strips all data:image base64, and sets exact category', async () => {
-    saveStoredPublishKey('secret-xyz');
+  it('formats fixed public_ids kadi_pos/slot_045/img_1..3 and supports unlimited slot numbers', () => {
+    expect(formatPublishSlotPublicId(1, 1)).toBe('kadi_pos/slot_001/img_1');
+    expect(formatPublishSlotPublicId(45, 1)).toBe('kadi_pos/slot_045/img_1');
+    expect(formatPublishSlotPublicId(45, 2)).toBe('kadi_pos/slot_045/img_2');
+    expect(formatPublishSlotPublicId(45, 3)).toBe('kadi_pos/slot_045/img_3');
+    expect(formatPublishSlotPublicId(1250, 2)).toBe('kadi_pos/slot_1250/img_2');
+  });
 
-    const callOrder: string[] = [];
+  it('allocates smallest freed slot first, falls back to maxUsed + 1, persists free slots, and reclaims own previous slot on republish if free', () => {
+    saveFreePublishSlots([45, 7, 19]);
+    expect(JSON.parse(storageMap.get(FREE_PUBLISH_SLOTS_STORAGE_KEY) || '[]')).toEqual([7, 19, 45]);
+
+    const publishedExisting = [
+      makeProduct('e1', 'E1', { publishSlot: 1, published: true, is_published: true }),
+      makeProduct('e2', 'E2', { publishSlot: 500, published: true, is_published: true })
+    ];
+
+    // New product takes smallest freed slot (7)
+    const firstNew = makeProduct('n1', 'New 1');
+    const alloc1 = allocatePublishSlotsForBatch({
+      targetProducts: [firstNew],
+      allProducts: [...publishedExisting, firstNew]
+    });
+    expect(alloc1.assignedSlotsByProductId['n1']).toBe(7);
+    expect(alloc1.nextFreeSlots).toEqual([19, 45]);
+
+    // When no freed slots remain, allocates maxUsedSlot + 1 (501, no upper cap)
+    saveFreePublishSlots([]);
+    const allocUnlimited = allocatePublishSlotsForBatch({
+      targetProducts: [firstNew],
+      allProducts: [...publishedExisting, firstNew]
+    });
+    expect(allocUnlimited.assignedSlotsByProductId['n1']).toBe(501);
+
+    // Unpublishing adds slot 45 to freed list and preserves it on disk
+    releasePublishSlot(45);
+    expect(getFreePublishSlots()).toEqual([45]);
+
+    // Republishing the same unpublished product whose previous slot was 45 reclaims 45
+    const republishSelf = makeProduct('r1', 'Republish Self', {
+      publishSlot: 45,
+      published: false,
+      is_published: false
+    });
+    const allocSelf = allocatePublishSlotsForBatch({
+      targetProducts: [republishSelf],
+      allProducts: [...publishedExisting, republishSelf]
+    });
+    expect(allocSelf.assignedSlotsByProductId['r1']).toBe(45);
+    expect(allocSelf.nextFreeSlots).toEqual([]);
+
+    // If another published product already took 45, republishing r1 must NOT collide and gets maxUsed + 1
+    const otherOwner45 = makeProduct('o45', 'Owner 45', {
+      publishSlot: 45,
+      published: true,
+      is_published: true
+    });
+    const allocConflict = allocatePublishSlotsForBatch({
+      targetProducts: [republishSelf],
+      allProducts: [...publishedExisting, otherOwner45, republishSelf]
+    });
+    expect(allocConflict.assignedSlotsByProductId['r1']).toBe(501);
+  });
+
+  it('uploads slot_1 -> slot_2 -> slot_3 sequentially with fixed kadi_pos/slot_XXX/img_N public_id, overwrite=true, invalidate=true, sends images[], first imageUrl, exact category, and strips all base64', async () => {
+    saveStoredPublishKey('secret-xyz');
+    saveFreePublishSlots([45, 99]);
+
+    const uploadCalls: Array<{
+      slotSuffix?: string;
+      exactPublicId?: string;
+      overwrite?: boolean;
+      invalidate?: boolean;
+    }> = [];
+
     const uploadSpy = vi
       .spyOn(cloudinaryUpload, 'uploadProductImageToCloudinary')
       .mockImplementation(async (params) => {
-        const slot = params.slotSuffix || 'slot_1';
-        callOrder.push(slot);
+        uploadCalls.push({
+          slotSuffix: params.slotSuffix,
+          exactPublicId: params.exactPublicId,
+          overwrite: params.overwrite,
+          invalidate: params.invalidate
+        });
         return {
           ok: true,
-          image_url: `https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/${params.productId}_${slot}.jpg`,
+          image_url: `https://res.cloudinary.com/demo/image/upload/v1/${params.exactPublicId}.jpg`,
           previewDataUrl: '',
-          public_id: `kadi-pos/${params.productId}_${slot}`,
-          fileName: `${params.productId}_${slot}.jpg`,
-          folder: 'kadi-pos',
+          public_id: params.exactPublicId || '',
+          fileName: `${params.exactPublicId}.jpg`,
+          folder: 'kadi_pos/slot_045',
           width: 800,
           height: 800,
           byteLength: 1024,
@@ -104,16 +187,40 @@ describe('Cloudflare Worker publication (souk-publish)', () => {
       .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
 
     const result = await publishProductsToCloudflareWorker([threePhotoProduct], undefined, {
-      categories: SAMPLE_CATEGORIES
+      categories: SAMPLE_CATEGORIES,
+      allProducts: [threePhotoProduct]
     });
 
     expect(result.ok).toBe(true);
     expect(result.status).toBe(200);
     expect(result.message).toBe('Publication réussie');
 
-    // Uploaded in exact sequential order: slot_1 -> slot_2 -> slot_3
+    // Uploaded sequentially slot_1 -> slot_2 -> slot_3 with fixed public_id & overwrite/invalidate
     expect(uploadSpy).toHaveBeenCalledTimes(3);
-    expect(callOrder).toEqual(['slot_1', 'slot_2', 'slot_3']);
+    expect(uploadCalls).toEqual([
+      {
+        slotSuffix: 'slot_1',
+        exactPublicId: 'kadi_pos/slot_045/img_1',
+        overwrite: true,
+        invalidate: true
+      },
+      {
+        slotSuffix: 'slot_2',
+        exactPublicId: 'kadi_pos/slot_045/img_2',
+        overwrite: true,
+        invalidate: true
+      },
+      {
+        slotSuffix: 'slot_3',
+        exactPublicId: 'kadi_pos/slot_045/img_3',
+        overwrite: true,
+        invalidate: true
+      }
+    ]);
+
+    // Slot 45 consumed from free slots, leaving [99] persisted
+    expect(getFreePublishSlots()).toEqual([99]);
+    expect(result.localImageUpdates?.['p3']?.publishSlot).toBe(45);
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [url, init] = fetchSpy.mock.calls[0];
@@ -129,65 +236,97 @@ describe('Cloudflare Worker publication (souk-publish)', () => {
 
     const sent = JSON.parse(rawBody);
     expect(sent).toHaveLength(1);
+    expect(sent[0].publishSlot).toBe(45);
     expect(sent[0].images).toEqual([
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/p3_slot_1.jpg',
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/p3_slot_2.jpg',
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/p3_slot_3.jpg'
+      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_045/img_1.jpg',
+      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_045/img_2.jpg',
+      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_045/img_3.jpg'
     ]);
     expect(sent[0].imageUrl).toBe(
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/p3_slot_1.jpg'
-    );
-    expect(sent[0].image_url).toBe(
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/p3_slot_1.jpg'
+      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_045/img_1.jpg'
     );
     expect(sent[0].image).toBe(
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/p3_slot_1.jpg'
+      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_045/img_1.jpg'
     );
     expect(sent[0].imageBase64).toBeUndefined();
     expect(sent[0].category).toBe('عطور ومستحضرات خاصة');
   });
 
-  it('strips base64 from image even when slot_1 already has imageUrl, and sends 1 link in images[] when 1 photo is chosen', async () => {
+  it('when product on reused slot_045 has only 1 image, uploads ONLY img_1, reuses matching URL cleanly, and sends no stale img_2/img_3 links', async () => {
     saveStoredPublishKey('secret-xyz');
+    saveFreePublishSlots([45]);
 
-    const onePhotoWithStaleBase64 = makeProduct('p1', 'شاي أخضر', {
+    const uploadSpy = vi
+      .spyOn(cloudinaryUpload, 'uploadProductImageToCloudinary')
+      .mockImplementation(async (params) => ({
+        ok: true,
+        image_url: `https://res.cloudinary.com/demo/image/upload/v2/${params.exactPublicId}.jpg`,
+        previewDataUrl: '',
+        public_id: params.exactPublicId || '',
+        fileName: 'img_1.jpg',
+        folder: 'kadi_pos/slot_045',
+        width: 800,
+        height: 800,
+        byteLength: 500,
+        mode: 'unsigned-preset'
+      }));
+
+    const onePhotoReplacement = makeProduct('p-new', 'شاي أخضر', {
       categoryId: 'cat-1',
-      imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/tea_slot1.jpg',
-      image_url: 'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/tea_slot1.jpg',
-      image: 'data:image/png;base64,STALE_LONG_BASE64_SHOULD_BE_REMOVED',
-      imageBase64: 'data:image/png;base64,ANOTHER_BASE64'
+      image: 'data:image/png;base64,NEW_SINGLE_IMAGE',
+      // Even if imageProduct/imageUsage were explicitly cleared while stale additionalImages existed:
+      imageProduct: '',
+      image_2: '',
+      imageUsage: '',
+      image_3: '',
+      additionalImages: [
+        'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_045/img_2.jpg',
+        'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_045/img_3.jpg'
+      ]
     });
 
-    const uploadSpy = vi.spyOn(cloudinaryUpload, 'uploadProductImageToCloudinary');
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
 
-    const result = await publishProductsToCloudflareWorker([onePhotoWithStaleBase64], undefined, {
+    const result = await publishProductsToCloudflareWorker([onePhotoReplacement], undefined, {
       categories: SAMPLE_CATEGORIES
     });
 
     expect(result.ok).toBe(true);
-    expect(uploadSpy).not.toHaveBeenCalled();
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(uploadSpy.mock.calls[0][0].exactPublicId).toBe('kadi_pos/slot_045/img_1');
 
-    const rawBody = String(fetchSpy.mock.calls[0][1]?.body || '');
-    expect(rawBody).not.toContain('data:image');
-
-    const sent = JSON.parse(rawBody);
+    const sent = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body || ''));
     expect(sent[0].images).toEqual([
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/tea_slot1.jpg'
+      'https://res.cloudinary.com/demo/image/upload/v2/kadi_pos/slot_045/img_1.jpg'
     ]);
-    expect(sent[0].imageUrl).toBe(
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/tea_slot1.jpg'
-    );
-    expect(sent[0].image).toBe(
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi-pos/tea_slot1.jpg'
-    );
-    expect(sent[0].category).toBe('مواد غذائية عامة');
+    expect(sent[0].imageProduct).toBeUndefined();
+    expect(sent[0].imageUsage).toBeUndefined();
+    expect(sent[0].additionalImages).toBeUndefined();
+
+    // Subsequent publish of same product whose URL already matches kadi_pos/slot_045/img_1 skips re-upload
+    uploadSpy.mockClear();
+    const alreadySlottedProduct = makeProduct('p-new', 'شاي أخضر', {
+      publishSlot: 45,
+      published: true,
+      is_published: true,
+      imageUrl: 'https://res.cloudinary.com/demo/image/upload/v2/kadi_pos/slot_045/img_1.jpg',
+      image_url: 'https://res.cloudinary.com/demo/image/upload/v2/kadi_pos/slot_045/img_1.jpg',
+      image: 'data:image/png;base64,CACHED_PREVIEW_STRIPPED'
+    });
+    const res2 = await publishProductsToCloudflareWorker([alreadySlottedProduct], undefined, {
+      categories: SAMPLE_CATEGORIES
+    });
+    expect(res2.ok).toBe(true);
+    expect(uploadSpy).not.toHaveBeenCalled();
+    const rawBody2 = String(fetchSpy.mock.calls[1][1]?.body || '');
+    expect(rawBody2).not.toContain('data:image');
   });
 
-  it('aborts and does NOT POST to Worker when any selected image upload fails', async () => {
+  it('aborts and preserves freePublishSlots without POSTing when any image upload fails', async () => {
     saveStoredPublishKey('secret-xyz');
+    saveFreePublishSlots([12]);
 
     vi.spyOn(cloudinaryUpload, 'uploadProductImageToCloudinary').mockImplementation(
       async (params) => {
@@ -196,11 +335,11 @@ describe('Cloudflare Worker publication (souk-publish)', () => {
         }
         return {
           ok: true,
-          image_url: `https://res.cloudinary.com/demo/image/upload/v1/${params.productId}_${params.slotSuffix}.jpg`,
+          image_url: `https://res.cloudinary.com/demo/image/upload/v1/${params.exactPublicId}.jpg`,
           previewDataUrl: '',
-          public_id: `${params.productId}_${params.slotSuffix}`,
+          public_id: params.exactPublicId || '',
           fileName: 'img.jpg',
-          folder: 'kadi-pos',
+          folder: 'kadi_pos/slot_012',
           width: 800,
           height: 800,
           byteLength: 500,
@@ -225,10 +364,12 @@ describe('Cloudflare Worker publication (souk-publish)', () => {
     expect(result.message).toContain('slot_2');
     expect(result.message).toContain('Cloudinary timeout');
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(getFreePublishSlots()).toEqual([12]);
   });
 
-  it('returns "Clé incorrecte" when Worker responds with HTTP 403', async () => {
+  it('returns "Clé incorrecte" and keeps freePublishSlots untouched when Worker responds with HTTP 403', async () => {
     saveStoredPublishKey('wrong-key');
+    saveFreePublishSlots([8]);
     const products = [makeProduct('1', 'Produit 1'), makeProduct('2', 'Produit 2')];
 
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('Forbidden', { status: 403 }));
@@ -242,5 +383,6 @@ describe('Cloudflare Worker publication (souk-publish)', () => {
       status: 403,
       message: 'Clé incorrecte'
     });
+    expect(getFreePublishSlots()).toEqual([8]);
   });
 });

@@ -87,6 +87,7 @@ export interface Product {
   needsPriceSetup?: boolean; // منتج أُضيف بسرعة أثناء البيع ويحتاج تحديد الثمن
   published?: boolean; // محفوظ في جدول kadi_products في Supabase (is_published)
   is_published?: boolean; // حالة النشر في الموقع (true = منشور، false = مخفي)
+  publishSlot?: number; // رقم بلاصة الصور الثابتة في Cloudinary (مثال: 45 -> kadi_pos/slot_045/img_1..3)
   soldCount?: number; // عدد المبيعات التراكمي للسلعة
   sold_count?: number; // عدد المبيعات في Supabase (`sold_count INT DEFAULT 0`)
   isBestseller?: boolean; // مضاف يدوياً للأكثر مبيعاً

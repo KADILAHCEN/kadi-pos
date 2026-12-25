@@ -48,6 +48,7 @@ import {
   OrderEditHistoryEntry
 } from '../types';
 import { resolveOrderPaymentStatus } from '../utils/invoiceArchive';
+import { isValidPublishSlot, releasePublishSlot } from '../utils/publishSlots';
 import {
   initialCategories,
   initialCustomers,
@@ -13669,6 +13670,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     skipNextSupabaseAutoPushRef.current = true;
     persistProductsNow(nextLocalProducts);
     setProducts(nextLocalProducts);
+    if (isValidPublishSlot(existingLocal.publishSlot)) {
+      releasePublishSlot(existingLocal.publishSlot);
+    }
 
     const pushRes = await pushSingleProductToSupabase(hiddenProd);
     if (!pushRes.cloudSynced) {

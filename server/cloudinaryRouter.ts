@@ -223,6 +223,7 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
         barcode?: unknown;
         productId?: unknown;
         slotSuffix?: unknown;
+        exactPublicId?: unknown;
         previousPublicId?: unknown;
         cloudNameOverride?: unknown;
         folderOverride?: unknown;
@@ -241,16 +242,21 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
       const env = readServerCloudinaryEnv(
         typeof body.cloudNameOverride === 'string' ? body.cloudNameOverride : undefined
       );
+      const cleanExactPublicId =
+        typeof body.exactPublicId === 'string' ? sanitizeFullPublicId(body.exactPublicId) : '';
+      const hasExactPublicId = cleanExactPublicId.length > 0;
       const folder =
         typeof body.folderOverride === 'string' && body.folderOverride.trim()
           ? sanitizeCloudinaryFolder(body.folderOverride)
           : env.folder;
-      const publicId = sanitizeCloudinaryPublicId(
-        typeof body.barcode === 'string' ? body.barcode : '',
-        typeof body.productId === 'string' ? body.productId : '',
-        typeof body.slotSuffix === 'string' ? body.slotSuffix : undefined
-      );
-      const fullPublicId = `${folder}/${publicId}`;
+      const publicId = hasExactPublicId
+        ? cleanExactPublicId
+        : sanitizeCloudinaryPublicId(
+            typeof body.barcode === 'string' ? body.barcode : '',
+            typeof body.productId === 'string' ? body.productId : '',
+            typeof body.slotSuffix === 'string' ? body.slotSuffix : undefined
+          );
+      const fullPublicId = hasExactPublicId ? cleanExactPublicId : `${folder}/${publicId}`;
 
       if (!env.hasSignedCredentials) {
         return res.status(503).json({
@@ -260,56 +266,59 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
             'بيانات Cloudinary السرية (CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET) غير مضبوطة على الخادم.',
           cloudName: env.cloudName,
           uploadPreset: env.uploadPreset,
-          folder,
+          folder: hasExactPublicId ? cleanExactPublicId.split('/').slice(0, -1).join('/') : folder,
           publicId,
-          fileName: `${publicId}.jpg`
+          fileName: `${publicId.split('/').pop() || publicId}.jpg`
         });
       }
 
-      const slotSuffixStr = typeof body.slotSuffix === 'string' ? body.slotSuffix.trim() : '';
-      const isSecondarySlot = /^(product|usage|slot_[2-9]|extra_\d+)$/i.test(slotSuffixStr);
-      // Delete existing image(s) only for primary slot replacement, never touching slot 1 when uploading slot 2/3/extra
-      const previousFullId = sanitizeFullPublicId(
-        typeof body.previousPublicId === 'string' ? body.previousPublicId : ''
-      );
-      if (!isSecondarySlot && previousFullId && previousFullId !== fullPublicId) {
+      if (!hasExactPublicId) {
+        const slotSuffixStr = typeof body.slotSuffix === 'string' ? body.slotSuffix.trim() : '';
+        const isSecondarySlot = /^(product|usage|slot_[2-9]|extra_\d+)$/i.test(slotSuffixStr);
+        // Delete existing image(s) only for legacy primary slot replacement, never touching slot 1 when uploading slot 2/3/extra
+        const previousFullId = sanitizeFullPublicId(
+          typeof body.previousPublicId === 'string' ? body.previousPublicId : ''
+        );
+        if (!isSecondarySlot && previousFullId && previousFullId !== fullPublicId) {
+          await destroyCloudinaryAsset({
+            fetchFn,
+            cloudName: env.cloudName,
+            apiKey: env.apiKey,
+            apiSecret: env.apiSecret,
+            fullPublicId: previousFullId
+          }).catch(() => undefined);
+        }
         await destroyCloudinaryAsset({
           fetchFn,
           cloudName: env.cloudName,
           apiKey: env.apiKey,
           apiSecret: env.apiSecret,
-          fullPublicId: previousFullId
+          fullPublicId
         }).catch(() => undefined);
       }
-      await destroyCloudinaryAsset({
-        fetchFn,
-        cloudName: env.cloudName,
-        apiKey: env.apiKey,
-        apiSecret: env.apiSecret,
-        fullPublicId
-      }).catch(() => undefined);
 
       const timestamp = Math.floor(Date.now() / 1000);
-      const signature = signCloudinaryParams(
-        {
-          folder,
-          format: 'jpg',
-          invalidate: 'true',
-          overwrite: 'true',
-          public_id: publicId,
-          timestamp
-        },
-        env.apiSecret
-      );
+      const signPayload: Record<string, string | number | boolean | undefined> = {
+        format: 'jpg',
+        invalidate: 'true',
+        overwrite: 'true',
+        public_id: publicId,
+        timestamp,
+        ...(hasExactPublicId ? {} : { folder })
+      };
+      const signature = signCloudinaryParams(signPayload, env.apiSecret);
 
       const form = new FormData();
+      const fileBase = publicId.split('/').pop() || publicId;
       const blob = new Blob([new Uint8Array(parsedImage.buffer)], {
         type: parsedImage.mimeType
       });
-      form.append('file', blob, `${publicId}.${parsedImage.extension}`);
+      form.append('file', blob, `${fileBase}.${parsedImage.extension}`);
       form.append('api_key', env.apiKey);
       form.append('timestamp', String(timestamp));
-      form.append('folder', folder);
+      if (!hasExactPublicId) {
+        form.append('folder', folder);
+      }
       form.append('public_id', publicId);
       form.append('format', 'jpg');
       form.append('overwrite', 'true');
@@ -347,8 +356,8 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
         ok: true,
         image_url: uploadJson.secure_url,
         public_id: uploadJson.public_id || fullPublicId,
-        fileName: `${publicId}.jpg`,
-        folder,
+        fileName: `${fileBase}.jpg`,
+        folder: hasExactPublicId ? cleanExactPublicId.split('/').slice(0, -1).join('/') : folder,
         bytes: uploadJson.bytes ?? parsedImage.buffer.length
       });
     } catch (error) {

@@ -38,6 +38,9 @@ export interface UploadProductToCloudinaryParams {
   barcode?: string;
   productId: string;
   slotSuffix?: string;
+  exactPublicId?: string;
+  overwrite?: boolean;
+  invalidate?: boolean;
   previousImageUrl?: string;
   cloudNameOverride?: string;
   uploadPresetOverride?: string;
@@ -329,13 +332,24 @@ async function uploadViaUnsignedPreset(params: {
   fileName: string;
   blob: Blob;
   includePublicId: boolean;
+  omitFolder?: boolean;
+  overwrite?: boolean;
+  invalidate?: boolean;
 }): Promise<{ secure_url: string; public_id: string }> {
   const form = new FormData();
   form.append('file', params.blob, params.fileName);
   form.append('upload_preset', params.uploadPreset);
-  form.append('folder', params.folder);
+  if (!params.omitFolder && params.folder) {
+    form.append('folder', params.folder);
+  }
   if (params.includePublicId) {
     form.append('public_id', params.publicId);
+  }
+  if (params.overwrite) {
+    form.append('overwrite', 'true');
+  }
+  if (params.invalidate) {
+    form.append('invalidate', 'true');
   }
   const res = await fetch(
     `https://api.cloudinary.com/v1_1/${encodeURIComponent(params.cloudName)}/image/upload`,
@@ -361,7 +375,9 @@ async function uploadViaUnsignedPreset(params: {
   }
   return {
     secure_url: json.secure_url,
-    public_id: json.public_id || `${params.folder}/${params.publicId}`
+    public_id:
+      json.public_id ||
+      (params.omitFolder || !params.folder ? params.publicId : `${params.folder}/${params.publicId}`)
   };
 }
 
@@ -402,14 +418,25 @@ export async function uploadProductImageToCloudinary(
   const folder = envStatus.folder;
   const uploadPreset = envStatus.uploadPreset;
   const effectiveCloudName = envStatus.cloudName;
-  const publicId = sanitizeCloudinaryPublicId(params.barcode, params.productId, params.slotSuffix);
-  const fileName = `${publicId}.jpg`;
+  const cleanExactPublicId = String(params.exactPublicId || '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/\.(png|jpe?g|webp|gif)$/i, '')
+    .replace(/[^a-zA-Z0-9_/-]/g, '');
+  const hasExactPublicId = cleanExactPublicId.length > 0;
+  const publicId = hasExactPublicId
+    ? cleanExactPublicId
+    : sanitizeCloudinaryPublicId(params.barcode, params.productId, params.slotSuffix);
+  const fileName = `${publicId.split('/').pop() || publicId}.jpg`;
   const cleanSlotForDelete = String(params.slotSuffix || '').trim();
   const isPrimaryOrCategorySlot =
-    !cleanSlotForDelete || /^(box|slot_1|category_thumb)$/i.test(cleanSlotForDelete);
+    !hasExactPublicId &&
+    (!cleanSlotForDelete || /^(box|slot_1|category_thumb)$/i.test(cleanSlotForDelete));
   const previousPublicId = isPrimaryOrCategorySlot
     ? extractCloudinaryPublicIdFromUrl(params.previousImageUrl)
     : '';
+  const shouldOverwrite = hasExactPublicId ? params.overwrite ?? true : Boolean(params.overwrite);
+  const shouldInvalidate = hasExactPublicId ? params.invalidate ?? true : Boolean(params.invalidate);
 
   // 1. If server API Key & Secret are configured, try signed `/api/cloudinary/upload` (fallback to unsigned preset on failure)
   if (typeof window !== 'undefined' && serverConfig.configured) {
@@ -423,6 +450,9 @@ export async function uploadProductImageToCloudinary(
           barcode: params.barcode,
           productId: params.productId,
           slotSuffix: params.slotSuffix,
+          ...(hasExactPublicId ? { exactPublicId: cleanExactPublicId } : {}),
+          overwrite: shouldOverwrite,
+          invalidate: shouldInvalidate,
           previousPublicId,
           cloudNameOverride: effectiveCloudName,
           folderOverride: folder
@@ -443,9 +473,9 @@ export async function uploadProductImageToCloudinary(
             ok: true,
             image_url: json.image_url,
             previewDataUrl: prepared.dataUrl,
-            public_id: json.public_id || `${folder}/${publicId}`,
+            public_id: json.public_id || (hasExactPublicId ? cleanExactPublicId : `${folder}/${publicId}`),
             fileName: json.fileName || fileName,
-            folder: json.folder || folder,
+            folder: json.folder || (hasExactPublicId ? cleanExactPublicId.split('/').slice(0, -1).join('/') : folder),
             width: prepared.width,
             height: prepared.height,
             byteLength: prepared.byteLength,
@@ -469,7 +499,10 @@ export async function uploadProductImageToCloudinary(
       publicId,
       fileName,
       blob: prepared.blob,
-      includePublicId: true
+      includePublicId: true,
+      omitFolder: hasExactPublicId,
+      overwrite: shouldOverwrite,
+      invalidate: shouldInvalidate
     });
     return {
       ok: true,
@@ -477,7 +510,7 @@ export async function uploadProductImageToCloudinary(
       previewDataUrl: prepared.dataUrl,
       public_id: unsignedRes.public_id,
       fileName,
-      folder,
+      folder: hasExactPublicId ? cleanExactPublicId.split('/').slice(0, -1).join('/') : folder,
       width: prepared.width,
       height: prepared.height,
       byteLength: prepared.byteLength,
@@ -487,7 +520,47 @@ export async function uploadProductImageToCloudinary(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
-    if (/public_id|overwrite|display_name|external/i.test(msg)) {
+    if (
+      hasExactPublicId &&
+      /(overwrite|invalidate|not allowed.*unsigned|unsigned.*(overwrite|invalidate))/i.test(msg)
+    ) {
+      try {
+        const retryExactRes = await uploadViaUnsignedPreset({
+          cloudName: effectiveCloudName,
+          uploadPreset,
+          folder,
+          publicId,
+          fileName,
+          blob: prepared.blob,
+          includePublicId: true,
+          omitFolder: true,
+          overwrite: false,
+          invalidate: false
+        });
+        return {
+          ok: true,
+          image_url: retryExactRes.secure_url,
+          previewDataUrl: prepared.dataUrl,
+          public_id: retryExactRes.public_id,
+          fileName,
+          folder: cleanExactPublicId.split('/').slice(0, -1).join('/'),
+          width: prepared.width,
+          height: prepared.height,
+          byteLength: prepared.byteLength,
+          mode: 'unsigned-preset',
+          detectedType: effectiveType,
+          convertedFromHeic: prepared.convertedFromHeic
+        };
+      } catch (retryErr) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : '';
+        throw new Error(
+          retryMsg.includes('نوع الصورة:')
+            ? retryMsg
+            : formatImageTypeLabelMessage(effectiveType, retryMsg || 'تعذر رفع الصورة إلى Cloudinary')
+        );
+      }
+    }
+    if (!hasExactPublicId && /public_id|overwrite|display_name|external/i.test(msg)) {
       try {
         const retryRes = await uploadViaUnsignedPreset({
           cloudName: effectiveCloudName,

@@ -902,6 +902,7 @@ export const ScanPublishView: React.FC = () => {
 
       const workerRes = await publishProductsToCloudflareWorker([candidateProduct], publishKey, {
         categories,
+        allProducts: products,
         cloudinaryConfig: {
           cloudNameOverride: effectiveCloudinaryCloudName,
           uploadPresetOverride:
@@ -1169,6 +1170,7 @@ export const ScanPublishView: React.FC = () => {
       const activeProducts = products.filter((p) => !p.deleted);
       const res = await publishProductsToCloudflareWorker(activeProducts, publishKey, {
         categories,
+        allProducts: products,
         cloudinaryConfig: {
           cloudNameOverride: effectiveCloudinaryCloudName,
           uploadPresetOverride:
@@ -1181,10 +1183,11 @@ export const ScanPublishView: React.FC = () => {
           const bulkChanges = Object.entries(res.localImageUpdates).map(([id, changes]) => ({
             id,
             changes,
-            reason: 'حفظ روابط Cloudinary بعد النشر'
+            reason: 'حفظ روابط Cloudinary ورقم البلاصة بعد النشر'
           }));
           bulkUpdateProducts(bulkChanges);
         }
+        markPublishedLocally(activeProducts.map((p) => p.id));
         playSound('beep');
         setCloudflarePublishStatus({ ok: true, message: 'Publication réussie' });
         showToast('Publication réussie', true);
