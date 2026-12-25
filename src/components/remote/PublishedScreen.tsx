@@ -8,10 +8,23 @@ import {
 } from '../../utils/imageUtils';
 import {
   CloudinaryPublicConfig,
+  DEFAULT_CLOUDINARY_FOLDER,
+  DEFAULT_CLOUDINARY_UPLOAD_PRESET,
   fetchCloudinaryConfig,
   getCloudinaryEnvStatus,
   uploadProductImageToCloudinary
 } from '../../utils/cloudinaryUpload';
+import {
+  getStoredPublishKey,
+  publishProductsToCloudflareWorker,
+  retrySingleProductImageUpload
+} from '../../utils/cloudflarePublish';
+import {
+  getImageRetryQueue,
+  removeImageRetryItem,
+  upsertImageRetryItem,
+  type ImageRetryQueueItem
+} from '../../utils/imageRetryQueue';
 import { playSound } from '../../utils/audio';
 import {
   OFFICIAL_WEBSITE_URL,
@@ -59,6 +72,7 @@ export function PublishedScreen({
 }: PublishedScreenProps) {
   const {
     products,
+    categories,
     settings,
     liveWebsiteProducts,
     liveWebsiteCatalogSynced,
@@ -67,6 +81,7 @@ export function PublishedScreen({
     currencySymbol,
     language,
     updateProductAndSync,
+    bulkUpdateProducts,
     publishProductsToWeb,
     unpublishProductFromWeb
   } = usePos();
@@ -74,6 +89,11 @@ export function PublishedScreen({
   const isAr = language === 'ar';
 
   const [compressingProductId, setCompressingProductId] = useState<string | null>(null);
+  const [retryingProductId, setRetryingProductId] = useState<string | null>(null);
+  const [isRepublishingAll, setIsRepublishingAll] = useState(false);
+  const [imageRetryQueue, setImageRetryQueue] = useState<ImageRetryQueueItem[]>(() =>
+    getImageRetryQueue()
+  );
   const [pendingUnpublishProduct, setPendingUnpublishProduct] = useState<Product | null>(null);
   const [isUnpublishingProduct, setIsUnpublishingProduct] = useState(false);
   const [togglingBestsellerId, setTogglingBestsellerId] = useState<string | null>(null);
@@ -99,8 +119,15 @@ export function PublishedScreen({
 
   const cloudinaryEnvStatus = getCloudinaryEnvStatus({
     cloudNameOverride: settings.cloudinaryCloudName,
+    uploadPresetOverride: settings.cloudinaryUploadPreset,
+    folderOverride: settings.cloudinaryFolder,
     serverConfig: cloudinaryConfig
   });
+  const effectiveCloudName = cloudinaryEnvStatus.cloudName;
+  const effectiveUploadPreset =
+    settings.cloudinaryUploadPreset || cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET;
+  const effectiveFolder =
+    settings.cloudinaryFolder || cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER;
 
   const notify = useCallback(
     (text: string, ok = true) => {
@@ -176,6 +203,13 @@ export function PublishedScreen({
       const existingProd =
         productsById.get(productId) ||
         publishedProductsList.find((p) => p.id === productId);
+      const prevPublicRaw = (
+        existingProd?.image_url ||
+        existingProd?.imageUrl ||
+        existingProd?.image ||
+        ''
+      ).trim();
+      const keptOldImageUrl = /^https?:\/\//i.test(prevPublicRaw) ? prevPublicRaw : '';
       let cloudinaryUrl = '';
       let uploadedFileName = '';
       let imageErrorDetail = '';
@@ -185,22 +219,48 @@ export function PublishedScreen({
           fileOrDataUrl: file,
           barcode: existingProd?.barcode,
           productId,
-          previousImageUrl:
-            existingProd?.image_url || existingProd?.imageUrl || existingProd?.image,
-          cloudNameOverride: settings.cloudinaryCloudName
+          previousImageUrl: keptOldImageUrl || undefined,
+          cloudNameOverride: effectiveCloudName,
+          uploadPresetOverride: effectiveUploadPreset,
+          folderOverride: effectiveFolder
         });
         cloudinaryUrl = uploaded.image_url;
         uploadedFileName = uploaded.fileName;
+        setImageRetryQueue(removeImageRetryItem(productId));
       } catch (imgErr) {
         const rawMsg = imgErr instanceof Error ? imgErr.message : '';
         imageErrorDetail = rawMsg.includes('نوع الصورة:')
           ? rawMsg
           : formatImageTypeLabelMessage(detectedType, rawMsg || 'تعذر معالجة الصورة');
+        const fileAsDataUrl = await new Promise<string | undefined>((resolve) => {
+          try {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+            reader.onerror = () => resolve(undefined);
+            reader.readAsDataURL(file);
+          } catch {
+            resolve(undefined);
+          }
+        });
+        setImageRetryQueue(
+          upsertImageRetryItem({
+            productId,
+            productName: existingProd?.name || productId,
+            barcode: existingProd?.barcode,
+            reason: imageErrorDetail,
+            cloudName: effectiveCloudName,
+            uploadPreset: effectiveUploadPreset,
+            previousImageUrl: keptOldImageUrl || undefined,
+            localImageSource: fileAsDataUrl,
+            slotSuffix: 'slot_1'
+          })
+        );
       }
 
+      const finalImageUrl = cloudinaryUrl || keptOldImageUrl;
       let cloudErr: string | undefined;
       let productSavedOk = true;
-      if (productsById.has(productId)) {
+      if (cloudinaryUrl && productsById.has(productId)) {
         const syncRes = await updateProductAndSync(productId, {
           image: cloudinaryUrl,
           imageUrl: cloudinaryUrl,
@@ -209,7 +269,9 @@ export function PublishedScreen({
         productSavedOk = syncRes.cloudSynced;
         cloudErr = syncRes.error;
       }
-      onProductPhotoUpdated?.(productId, cloudinaryUrl);
+      if (cloudinaryUrl) {
+        onProductPhotoUpdated?.(productId, cloudinaryUrl);
+      }
 
       const mergedById = new Map<string, Product>();
       for (const wp of liveWebsiteProducts) {
@@ -222,9 +284,9 @@ export function PublishedScreen({
         p.id === productId
           ? {
               ...p,
-              image: cloudinaryUrl,
-              imageUrl: cloudinaryUrl,
-              image_url: cloudinaryUrl,
+              image: finalImageUrl,
+              imageUrl: finalImageUrl,
+              image_url: finalImageUrl,
               updatedAt: Date.now()
             }
           : p
@@ -250,8 +312,8 @@ export function PublishedScreen({
         playSound('beep');
         notify(
           isAr
-            ? `تم نشر السلعة بدون صورة (${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}) — يمكنك تغيير الصورة لاحقاً`
-            : `Published without photo (${imageErrorDetail}) — change photo later`
+            ? `تحذير: تم نشر السلعة ${keptOldImageUrl ? 'بالصورة القديمة' : 'بدون صورة'} — ${imageErrorDetail}`
+            : `Published ${keptOldImageUrl ? 'with old photo' : 'without photo'} (${imageErrorDetail})`
         );
         return;
       }
@@ -274,6 +336,99 @@ export function PublishedScreen({
     } finally {
       setCompressingProductId((prev) => (prev === productId ? null : prev));
       if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleRetryImageOnly = async (prod: Product, queueItem?: ImageRetryQueueItem) => {
+    setRetryingProductId(prod.id);
+    try {
+      const res = await retrySingleProductImageUpload({
+        product: prod,
+        localImageSource: queueItem?.localImageSource,
+        previousImageUrl: queueItem?.previousImageUrl,
+        slotSuffix: queueItem?.slotSuffix || 'slot_1',
+        allProducts: products,
+        cloudinaryConfig: {
+          cloudNameOverride: effectiveCloudName,
+          uploadPresetOverride: effectiveUploadPreset,
+          folderOverride: effectiveFolder
+        }
+      });
+      setImageRetryQueue(getImageRetryQueue());
+      if (!res.ok || !res.imageUrl) {
+        playSound('error');
+        notify(res.error || 'تعذر إعادة رفع الصورة', false);
+        return;
+      }
+      if (productsById.has(prod.id)) {
+        await updateProductAndSync(prod.id, {
+          image: res.imageUrl,
+          imageUrl: res.imageUrl,
+          image_url: res.imageUrl,
+          ...(res.slot ? { publishSlot: res.slot } : {})
+        });
+      }
+      onProductPhotoUpdated?.(prod.id, res.imageUrl);
+      playSound('beep');
+      notify(isAr ? `تمت إعادة رفع صورة "${prod.name}" بنجاح!` : `Image uploaded for "${prod.name}"`, true);
+    } finally {
+      setRetryingProductId(null);
+    }
+  };
+
+  const handleRepublishAllToCloudflare = async () => {
+    if (isRepublishingAll || publishedProductsList.length === 0) return;
+    setIsRepublishingAll(true);
+    try {
+      const publishKey = getStoredPublishKey();
+      const res = await publishProductsToCloudflareWorker(publishedProductsList, publishKey, {
+        categories,
+        allProducts: products,
+        cloudinaryConfig: {
+          cloudNameOverride: effectiveCloudName,
+          uploadPresetOverride: effectiveUploadPreset,
+          folderOverride: effectiveFolder
+        }
+      });
+      setImageRetryQueue(getImageRetryQueue());
+      if (res.ok) {
+        if (res.localImageUpdates && Object.keys(res.localImageUpdates).length > 0) {
+          const bulkChanges = Object.entries(res.localImageUpdates)
+            .filter(([id]) => productsById.has(id))
+            .map(([id, changes]) => ({
+              id,
+              changes,
+              reason: 'حفظ روابط Cloudinary بعد إعادة النشر'
+            }));
+          if (bulkChanges.length > 0) {
+            bulkUpdateProducts(bulkChanges);
+          }
+        }
+        const succeeded = res.succeededCount ?? publishedProductsList.length;
+        const failed = res.failedCount ?? 0;
+        const warnCount = res.imageWarningCount ?? 0;
+        const firstReason =
+          res.imageWarnings?.[0]?.reason || res.failedReasons?.[0] || '';
+        playSound('beep');
+        notify(
+          isAr
+            ? `نجح: ${succeeded} · فشل: ${failed}${
+                warnCount > 0 ? ` · تحذير صور: ${warnCount}` : ''
+              }${firstReason ? ` · السبب: ${firstReason}` : ''}`
+            : res.message,
+          true
+        );
+      } else {
+        playSound('error');
+        notify(
+          res.status === 403
+            ? 'Clé incorrecte'
+            : res.message || `نجح: 0 · فشل: ${publishedProductsList.length}`,
+          false
+        );
+      }
+    } finally {
+      setIsRepublishingAll(false);
     }
   };
 
@@ -354,6 +509,20 @@ export function PublishedScreen({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            disabled={isRepublishingAll || publishedProductsList.length === 0}
+            onClick={() => void handleRepublishAllToCloudflare()}
+            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-extrabold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            {isRepublishingAll ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Upload className="w-3.5 h-3.5" />
+            )}
+            <span>{isAr ? `إعادة نشر الكل (${publishedProductsList.length})` : `Republish All (${publishedProductsList.length})`}</span>
+          </button>
+
           <button
             type="button"
             disabled={isSyncingPublishedFromWeb}
@@ -511,6 +680,28 @@ export function PublishedScreen({
                       />
                     </div>
                   </div>
+
+                  {(() => {
+                    const retryEntry = imageRetryQueue.find((q) => q.productId === prod.id);
+                    if (!retryEntry) return null;
+                    const isRetrying = retryingProductId === prod.id;
+                    return (
+                      <button
+                        type="button"
+                        disabled={isRetrying}
+                        onClick={() => void handleRetryImageOnly(prod, retryEntry)}
+                        className="w-full py-1.5 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        title={retryEntry.reason}
+                      >
+                        {isRetrying ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>{isAr ? 'إعادة رفع الصورة فقط' : 'Retry image only'}</span>
+                      </button>
+                    );
+                  })()}
 
                   {(() => {
                     const isBest = isProductManualBestseller(prod);

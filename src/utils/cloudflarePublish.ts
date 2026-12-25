@@ -8,6 +8,7 @@ import {
   formatPublishSlotPublicId,
   saveFreePublishSlots
 } from './publishSlots';
+import { removeImageRetryItem, upsertImageRetryItem } from './imageRetryQueue';
 
 export const CLOUDFLARE_PUBLISH_WORKER_URL = 'https://souk-publish.kadilahcen.workers.dev/';
 export const CLOUDFLARE_PUBLISH_KEY_STORAGE = 'cle_publication';
@@ -65,12 +66,25 @@ export interface CloudflarePreparedProduct extends Record<string, unknown> {
   image: string;
 }
 
+export interface CloudflareImageWarning {
+  productId: string;
+  productName: string;
+  slotSuffix: 'slot_1' | 'slot_2' | 'slot_3';
+  keptPreviousImage: boolean;
+  reason: string;
+}
+
 export interface CloudflarePublishResult {
   ok: boolean;
   status: number;
   message: string;
   publishedProducts?: CloudflarePreparedProduct[];
   localImageUpdates?: Record<string, Partial<Product>>;
+  succeededCount?: number;
+  failedCount?: number;
+  imageWarningCount?: number;
+  imageWarnings?: CloudflareImageWarning[];
+  failedReasons?: string[];
 }
 
 function isPublicHttpImageUrl(value?: string | null): boolean {
@@ -137,7 +151,12 @@ async function resolveSingleSlotToCloudinaryUrl(params: {
   forceUploadLocal?: boolean;
   tryDirectoryDataFallback?: boolean;
   cloudinaryConfig?: CloudflarePublishCloudinaryConfig;
-}): Promise<{ url: string; uploadedNow: boolean }> {
+}): Promise<{
+  url: string;
+  uploadedNow: boolean;
+  keptPrevious?: boolean;
+  warningReason?: string;
+}> {
   const existingPublic = pickFirstMatching(params.publicCandidates, isPublicHttpImageUrl);
   const localSource = pickFirstMatching(params.localCandidates, isLocalUploadImageSource);
   const expectedPublicId = formatPublishSlotPublicId(params.publishSlot, params.imageIndex);
@@ -232,6 +251,7 @@ export async function prepareProductForCloudflarePublish(
 ): Promise<{
   prepared: CloudflarePreparedProduct;
   localImagePatch?: Partial<Product>;
+  imageWarnings: CloudflareImageWarning[];
 }> {
   const assignedSlot =
     options?.assignedPublishSlot && Number.isInteger(options.assignedPublishSlot) && options.assignedPublishSlot >= 1
@@ -247,12 +267,19 @@ export async function prepareProductForCloudflarePublish(
     published: true,
     is_published: true
   };
+  const imageWarnings: CloudflareImageWarning[] = [];
+  let failedLocalSourceForRetry: string | undefined;
+  let failedSlotForRetry: 'slot_1' | 'slot_2' | 'slot_3' | undefined;
+  let firstPreviousPublic = '';
 
-  // 1. Upload / resolve slot_1 -> kadi_pos/slot_XXX/img_1 FIRST
+  // 1. Upload / resolve slot_1 -> kadi_pos/slot_XXX/img_1 FIRST (non-blocking on failure)
   let slot1Url = '';
+  const slot1PublicCandidates = [product.imageUrl, product.image_url, product.image];
+  const slot1LocalCandidates = [product.image, product.imageBase64];
+  const slot1ExistingPublic = pickFirstMatching(slot1PublicCandidates, isPublicHttpImageUrl);
+  const slot1LocalSource = pickFirstMatching(slot1LocalCandidates, isLocalUploadImageSource);
+  firstPreviousPublic = slot1ExistingPublic;
   try {
-    const slot1PublicCandidates = [product.imageUrl, product.image_url, product.image];
-    const slot1LocalCandidates = [product.image, product.imageBase64];
     const slot1Res = await resolveSingleSlotToCloudinaryUrl({
       slotSuffix: 'slot_1',
       imageIndex: 1,
@@ -260,7 +287,7 @@ export async function prepareProductForCloudflarePublish(
       product,
       publicCandidates: slot1PublicCandidates,
       localCandidates: slot1LocalCandidates,
-      previousImageUrl: pickFirstMatching(slot1PublicCandidates, isPublicHttpImageUrl),
+      previousImageUrl: slot1ExistingPublic || undefined,
       forceUploadLocal: options?.forceUploadSlot1,
       tryDirectoryDataFallback: true,
       cloudinaryConfig: options?.cloudinaryConfig
@@ -273,19 +300,30 @@ export async function prepareProductForCloudflarePublish(
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'تعذر رفع الصورة';
-    throw new Error(`فشل رفع الصورة الأولى (slot_1) للمنتج "${productLabel}": ${detail}`);
+    // Keep old public image URL if available; otherwise publish without image
+    slot1Url = slot1ExistingPublic || '';
+    failedLocalSourceForRetry = slot1LocalSource || undefined;
+    failedSlotForRetry = 'slot_1';
+    imageWarnings.push({
+      productId: product.id,
+      productName: productLabel,
+      slotSuffix: 'slot_1',
+      keptPreviousImage: Boolean(slot1ExistingPublic),
+      reason: detail
+    });
   }
 
-  // 2. Upload / resolve slot_2 -> kadi_pos/slot_XXX/img_2 SECOND (strict sequential order)
+  // 2. Upload / resolve slot_2 -> kadi_pos/slot_XXX/img_2 SECOND (non-blocking on failure)
   let slot2Url = '';
+  const hasExplicitSlot2Prop =
+    Object.prototype.hasOwnProperty.call(product, 'imageProduct') ||
+    Object.prototype.hasOwnProperty.call(product, 'image_2');
+  const slot2Candidates = hasExplicitSlot2Prop
+    ? [product.imageProduct, product.image_2]
+    : [product.additionalImages?.[0]];
+  const slot2ExistingPublic = pickFirstMatching(slot2Candidates, isPublicHttpImageUrl);
+  const slot2LocalSource = pickFirstMatching(slot2Candidates, isLocalUploadImageSource);
   try {
-    const hasExplicitSlot2Prop =
-      Object.prototype.hasOwnProperty.call(product, 'imageProduct') ||
-      Object.prototype.hasOwnProperty.call(product, 'image_2');
-    const slot2Candidates = hasExplicitSlot2Prop
-      ? [product.imageProduct, product.image_2]
-      : [product.additionalImages?.[0]];
-
     const slot2Res = await resolveSingleSlotToCloudinaryUrl({
       slotSuffix: 'slot_2',
       imageIndex: 2,
@@ -302,19 +340,31 @@ export async function prepareProductForCloudflarePublish(
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'تعذر رفع الصورة';
-    throw new Error(`فشل رفع الصورة الثانية (slot_2) للمنتج "${productLabel}": ${detail}`);
+    slot2Url = slot2ExistingPublic || '';
+    if (!failedSlotForRetry) {
+      failedSlotForRetry = 'slot_2';
+      failedLocalSourceForRetry = slot2LocalSource || undefined;
+    }
+    imageWarnings.push({
+      productId: product.id,
+      productName: productLabel,
+      slotSuffix: 'slot_2',
+      keptPreviousImage: Boolean(slot2ExistingPublic),
+      reason: detail
+    });
   }
 
-  // 3. Upload / resolve slot_3 -> kadi_pos/slot_XXX/img_3 THIRD (strict sequential order)
+  // 3. Upload / resolve slot_3 -> kadi_pos/slot_XXX/img_3 THIRD (non-blocking on failure)
   let slot3Url = '';
+  const hasExplicitSlot3Prop =
+    Object.prototype.hasOwnProperty.call(product, 'imageUsage') ||
+    Object.prototype.hasOwnProperty.call(product, 'image_3');
+  const slot3Candidates = hasExplicitSlot3Prop
+    ? [product.imageUsage, product.image_3]
+    : [product.additionalImages?.[1]];
+  const slot3ExistingPublic = pickFirstMatching(slot3Candidates, isPublicHttpImageUrl);
+  const slot3LocalSource = pickFirstMatching(slot3Candidates, isLocalUploadImageSource);
   try {
-    const hasExplicitSlot3Prop =
-      Object.prototype.hasOwnProperty.call(product, 'imageUsage') ||
-      Object.prototype.hasOwnProperty.call(product, 'image_3');
-    const slot3Candidates = hasExplicitSlot3Prop
-      ? [product.imageUsage, product.image_3]
-      : [product.additionalImages?.[1]];
-
     const slot3Res = await resolveSingleSlotToCloudinaryUrl({
       slotSuffix: 'slot_3',
       imageIndex: 3,
@@ -331,7 +381,35 @@ export async function prepareProductForCloudflarePublish(
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'تعذر رفع الصورة';
-    throw new Error(`فشل رفع الصورة الثالثة (slot_3) للمنتج "${productLabel}": ${detail}`);
+    slot3Url = slot3ExistingPublic || '';
+    if (!failedSlotForRetry) {
+      failedSlotForRetry = 'slot_3';
+      failedLocalSourceForRetry = slot3LocalSource || undefined;
+    }
+    imageWarnings.push({
+      productId: product.id,
+      productName: productLabel,
+      slotSuffix: 'slot_3',
+      keptPreviousImage: Boolean(slot3ExistingPublic),
+      reason: detail
+    });
+  }
+
+  // Sync retry queue entry for this product
+  if (imageWarnings.length > 0) {
+    upsertImageRetryItem({
+      productId: product.id,
+      productName: productLabel,
+      barcode: product.barcode,
+      reason: imageWarnings[0].reason,
+      cloudName: options?.cloudinaryConfig?.cloudNameOverride,
+      uploadPreset: options?.cloudinaryConfig?.uploadPresetOverride,
+      previousImageUrl: firstPreviousPublic || undefined,
+      localImageSource: failedLocalSourceForRetry,
+      slotSuffix: failedSlotForRetry || 'slot_1'
+    });
+  } else {
+    removeImageRetryItem(product.id);
   }
 
   const orderedImages: string[] = [];
@@ -392,8 +470,121 @@ export async function prepareProductForCloudflarePublish(
 
   return {
     prepared,
-    localImagePatch
+    localImagePatch,
+    imageWarnings
   };
+}
+
+/**
+ * Retries uploading ONLY the image(s) for a single product without republishing all products.
+ */
+export async function retrySingleProductImageUpload(params: {
+  product: Product;
+  localImageSource?: string;
+  previousImageUrl?: string;
+  slotSuffix?: 'slot_1' | 'slot_2' | 'slot_3';
+  cloudinaryConfig?: CloudflarePublishCloudinaryConfig;
+  allProducts?: Product[];
+}): Promise<{ ok: boolean; imageUrl?: string; error?: string; slot?: number }> {
+  const { product } = params;
+  const source =
+    (params.localImageSource || '').trim() ||
+    pickFirstMatching([product.image, product.imageBase64], isLocalUploadImageSource) ||
+    pickFirstMatching([params.previousImageUrl, product.imageUrl, product.image_url, product.image], isPublicHttpImageUrl);
+
+  const slot =
+    product.publishSlot && Number.isInteger(product.publishSlot) && product.publishSlot >= 1
+      ? product.publishSlot
+      : allocatePublishSlotsForBatch({
+          targetProducts: [product],
+          allProducts: params.allProducts
+        }).assignedSlotsByProductId[product.id];
+
+  const slotSuffix = params.slotSuffix || 'slot_1';
+  const imageIndex: 1 | 2 | 3 = slotSuffix === 'slot_2' ? 2 : slotSuffix === 'slot_3' ? 3 : 1;
+
+  if (!source) {
+    // Try Capacitor local FS fallback if present
+    const fromFs = product.localImagePath
+      ? await loadLocalImageDataUrlFromDirectoryData(product.localImagePath)
+      : null;
+    if (!fromFs) {
+      const msg = 'ما كايناش صورة محفوظة لإعادة رفعها. اختار صورة جديدة من الهاتف أو الكاميرا.';
+      upsertImageRetryItem({
+        productId: product.id,
+        productName: product.name || product.id,
+        barcode: product.barcode,
+        reason: msg,
+        cloudName: params.cloudinaryConfig?.cloudNameOverride,
+        uploadPreset: params.cloudinaryConfig?.uploadPresetOverride,
+        previousImageUrl: params.previousImageUrl,
+        slotSuffix
+      });
+      return { ok: false, error: msg };
+    }
+    try {
+      const uploaded = await uploadProductImageToCloudinary({
+        fileOrDataUrl: fromFs,
+        barcode: product.barcode,
+        productId: product.id,
+        slotSuffix,
+        exactPublicId: formatPublishSlotPublicId(slot, imageIndex),
+        overwrite: true,
+        invalidate: true,
+        previousImageUrl: params.previousImageUrl,
+        cloudNameOverride: params.cloudinaryConfig?.cloudNameOverride,
+        uploadPresetOverride: params.cloudinaryConfig?.uploadPresetOverride,
+        folderOverride: params.cloudinaryConfig?.folderOverride
+      });
+      removeImageRetryItem(product.id);
+      return { ok: true, imageUrl: uploaded.image_url, slot };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر رفع الصورة إلى Cloudinary';
+      upsertImageRetryItem({
+        productId: product.id,
+        productName: product.name || product.id,
+        barcode: product.barcode,
+        reason: msg,
+        cloudName: params.cloudinaryConfig?.cloudNameOverride,
+        uploadPreset: params.cloudinaryConfig?.uploadPresetOverride,
+        previousImageUrl: params.previousImageUrl,
+        slotSuffix
+      });
+      return { ok: false, error: msg };
+    }
+  }
+
+  try {
+    const uploaded = await uploadProductImageToCloudinary({
+      fileOrDataUrl: source,
+      barcode: product.barcode,
+      productId: product.id,
+      slotSuffix,
+      exactPublicId: formatPublishSlotPublicId(slot, imageIndex),
+      overwrite: true,
+      invalidate: true,
+      previousImageUrl: params.previousImageUrl,
+      cloudNameOverride: params.cloudinaryConfig?.cloudNameOverride,
+      uploadPresetOverride: params.cloudinaryConfig?.uploadPresetOverride,
+      folderOverride: params.cloudinaryConfig?.folderOverride
+    });
+    removeImageRetryItem(product.id);
+    return { ok: true, imageUrl: uploaded.image_url, slot };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'تعذر رفع الصورة إلى Cloudinary';
+    upsertImageRetryItem({
+      productId: product.id,
+      productName: product.name || product.id,
+      barcode: product.barcode,
+      reason: msg,
+      cloudName: params.cloudinaryConfig?.cloudNameOverride,
+      uploadPreset: params.cloudinaryConfig?.uploadPresetOverride,
+      previousImageUrl: params.previousImageUrl,
+      localImageSource: isLocalUploadImageSource(source) ? source : undefined,
+      slotSuffix
+    });
+    return { ok: false, error: msg };
+  }
 }
 
 export async function publishProductsToCloudflareWorker(
@@ -411,25 +602,42 @@ export async function publishProductsToCloudflareWorker(
 
   const preparedProducts: CloudflarePreparedProduct[] = [];
   const localImageUpdates: Record<string, Partial<Product>> = {};
+  const allImageWarnings: CloudflareImageWarning[] = [];
+  const failedReasons: string[] = [];
 
-  try {
-    for (const product of products) {
+  for (const product of products) {
+    try {
       const assignedPublishSlot = assignedSlotsByProductId[product.id];
-      const { prepared, localImagePatch } = await prepareProductForCloudflarePublish(product, {
-        ...options,
-        assignedPublishSlot
-      });
+      const { prepared, localImagePatch, imageWarnings } = await prepareProductForCloudflarePublish(
+        product,
+        {
+          ...options,
+          assignedPublishSlot
+        }
+      );
       preparedProducts.push(prepared);
       if (localImagePatch && Object.keys(localImagePatch).length > 0) {
         localImageUpdates[product.id] = localImagePatch;
       }
+      if (imageWarnings.length > 0) {
+        allImageWarnings.push(...imageWarnings);
+      }
+    } catch (prepErr) {
+      const detail = prepErr instanceof Error ? prepErr.message : 'خطأ في تجهيز المنتج';
+      failedReasons.push(`${product.name || product.id}: ${detail}`);
     }
-  } catch (uploadErr) {
-    const detail = uploadErr instanceof Error ? uploadErr.message : 'فشل رفع صور المنتج إلى Cloudinary';
+  }
+
+  if (preparedProducts.length === 0) {
     return {
       ok: false,
       status: 0,
-      message: `الصورة ما ترفعاتش، المنتج ما تنشرش. عاود المحاولة من بعد ما تصلح Cloudinary. (${detail})`
+      message: failedReasons.length > 0 ? failedReasons[0] : 'لا توجد منتجات جاهزة للنشر',
+      succeededCount: 0,
+      failedCount: products.length,
+      imageWarningCount: allImageWarnings.length,
+      imageWarnings: allImageWarnings,
+      failedReasons
     };
   }
 
@@ -447,31 +655,71 @@ export async function publishProductsToCloudflareWorker(
       return {
         ok: false,
         status: 403,
-        message: 'Clé incorrecte'
+        message: 'Clé incorrecte',
+        succeededCount: 0,
+        failedCount: products.length,
+        imageWarningCount: allImageWarnings.length,
+        imageWarnings: allImageWarnings,
+        failedReasons: ['Clé incorrecte']
       };
     }
 
     if (response.ok) {
       saveFreePublishSlots(nextFreeSlots);
+      const imgWarnCount = allImageWarnings.length;
+      const succeededCount = preparedProducts.length;
+      const failedCount = Math.max(0, products.length - succeededCount);
+      const summaryParts: string[] = [];
+      if (products.length > 1 || imgWarnCount > 0 || failedCount > 0) {
+        summaryParts.push(`نجح: ${succeededCount}`);
+        if (failedCount > 0) summaryParts.push(`فشل: ${failedCount}`);
+        if (imgWarnCount > 0) {
+          summaryParts.push(`تحذير صور: ${imgWarnCount} (تنشرو بالصورة القديمة أو بلا صورة)`);
+          summaryParts.push(`السبب: ${allImageWarnings[0].reason}`);
+        }
+        if (failedReasons.length > 0) {
+          summaryParts.push(`السبب: ${failedReasons[0]}`);
+        }
+      }
       return {
         ok: true,
         status: response.status,
-        message: 'Publication réussie',
+        message:
+          summaryParts.length > 0
+            ? `Publication réussie — ${summaryParts.join(' · ')}`
+            : 'Publication réussie',
         publishedProducts: preparedProducts,
-        localImageUpdates
+        localImageUpdates,
+        succeededCount,
+        failedCount,
+        imageWarningCount: imgWarnCount,
+        imageWarnings: allImageWarnings,
+        failedReasons
       };
     }
 
+    const errText = `Erreur (${response.status})`;
     return {
       ok: false,
       status: response.status,
-      message: `Erreur (${response.status})`
+      message: `${errText} — نجح: 0 · فشل: ${products.length}`,
+      succeededCount: 0,
+      failedCount: products.length,
+      imageWarningCount: allImageWarnings.length,
+      imageWarnings: allImageWarnings,
+      failedReasons: [errText, ...failedReasons]
     };
   } catch (err) {
+    const netMsg = err instanceof Error ? err.message : 'Erreur réseau';
     return {
       ok: false,
       status: 0,
-      message: err instanceof Error ? err.message : 'Erreur réseau'
+      message: `${netMsg} — نجح: 0 · فشل: ${products.length}`,
+      succeededCount: 0,
+      failedCount: products.length,
+      imageWarningCount: allImageWarnings.length,
+      imageWarnings: allImageWarnings,
+      failedReasons: [netMsg, ...failedReasons]
     };
   }
 }

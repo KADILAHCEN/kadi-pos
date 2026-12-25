@@ -33,6 +33,14 @@ import {
   useScrollRestore
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
+import { usePos } from '../../context/PosContext';
+import {
+  answerQuestionOfflineFromAppData,
+  computeLocalStoreTotals,
+  reconcileLocalAndSupabaseMetrics,
+  type AssistantReconciliationDiff,
+  type LocalStoreSnapshot
+} from '../../utils/offlineAssistantEngine';
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
 import { StoreIntelligenceHub } from './StoreIntelligenceHub';
 
@@ -47,19 +55,75 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   isModal = false,
   className = ''
 }) => {
-  // 1. Live Supabase Metrics State (100% Real Database Numbers)
+  const {
+    products,
+    categories,
+    orders,
+    customers,
+    creditTransactions,
+    expenses,
+    supplierInvoices,
+    suppliers,
+    currentShift,
+    currencySymbol
+  } = usePos();
+
+  const localSnapshot = useMemo<LocalStoreSnapshot>(
+    () => ({
+      products,
+      categories,
+      orders,
+      customers,
+      creditTransactions,
+      expenses,
+      supplierInvoices,
+      suppliers,
+      currentShift,
+      currencySymbol
+    }),
+    [
+      products,
+      categories,
+      orders,
+      customers,
+      creditTransactions,
+      expenses,
+      supplierInvoices,
+      suppliers,
+      currentShift,
+      currencySymbol
+    ]
+  );
+
+  const localSnapshotRef = useRef<LocalStoreSnapshot>(localSnapshot);
+  useEffect(() => {
+    localSnapshotRef.current = localSnapshot;
+  }, [localSnapshot]);
+
+  const localTotals = useMemo(
+    () => computeLocalStoreTotals(localSnapshot),
+    [localSnapshot]
+  );
+
+  // 1. Live Supabase Metrics State (100% Real Database Numbers) + Reconciliation
   const [metrics, setMetrics] = useState<SupabaseStoreMetrics | null>(null);
   const [isLoadingMetrics, setIsLoadingMetrics] = useState<boolean>(true);
   const [metricsError, setMetricsError] = useState<string | null>(null);
+  const [reconciliation, setReconciliation] = useState<AssistantReconciliationDiff | null>(null);
+  const [dismissReconciliation, setDismissReconciliation] = useState<boolean>(false);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
 
-  // 2. Interactive Gemini Chat State
+  // 2. Interactive Offline-first Chat State
   const [chatHistory, setChatHistory] = useState<
-    Array<{ role: 'user' | 'assistant'; text: string; timestamp?: string }>
+    Array<{ role: 'user' | 'assistant'; text: string; timestamp?: string; source?: 'offline' | 'online' }>
   >([
     {
       role: 'assistant',
-      text: 'مرحباً بك! أنا مساعدك الذكي الحقيقي لمتجر Kadi POS.\nأنا متصل مباشرة بقاعدة بيانات Supabase الخاصة بمتجرك (جداول: المنتجات products، المبيعات sales، الزبائن customers، والديون credits).\nاسألني أي سؤال حول أرباحك، مبيعاتك، مخزونك، أو ديون الزبائن وسأجيبك بأرقامك الحقيقية.',
-      timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' })
+      text: 'مرحباً بك! أنا مساعدك الذكي لمتجر Kadi POS.\nكنجاوب على أي سؤال مباشرة من المعطيات المسجلة فالتطبيق، حتى أوفلاين وبلا اتصال. إلا ما كانتش المعلومة مسجلة، كنقولك ما كايناش.\nوملي ترجع المزامنة مع Supabase، كنحدث المعطيات ونصلح أي اختلاف تلقائياً.',
+      timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' }),
+      source: 'offline'
     }
   ]);
   const [chatInput, setChatInput] = useState('');
@@ -96,21 +160,36 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   );
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Fetch real data from Supabase
+  // Fetch real data from Supabase and reconcile against local snapshot
   const loadSupabaseData = async () => {
     setIsLoadingMetrics(true);
     setMetricsError(null);
+    const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+    setIsOnline(!offlineNow);
+    if (offlineNow) {
+      setMetricsError('أوفلاين: المساعد يجاوب دابا من المعطيات المحلية المسجلة فالتطبيق.');
+      setIsLoadingMetrics(false);
+      return;
+    }
     try {
       const data = await fetchLiveSupabaseStoreMetrics();
       setMetrics(data);
       if (data.isOffline) {
-        setMetricsError('أنت الآن في وضع عدم الاتصال (أوفلاين). تعذر جلب البيانات الحديثة من Supabase.');
+        setIsOnline(false);
+        setMetricsError('أوفلاين: المساعد يجاوب دابا من المعطيات المحلية المسجلة فالتطبيق.');
       } else if (data.error) {
-        setMetricsError(data.error);
+        setMetricsError(`تعذر تحديث Supabase (${data.error}). المعطيات المحلية خدامة أوفلاين.`);
+      } else {
+        setIsOnline(true);
+        const diff = reconcileLocalAndSupabaseMetrics(localSnapshotRef.current, data);
+        setReconciliation(diff);
+        if (diff?.hasDifferences) {
+          setDismissReconciliation(false);
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'فشل الاتصال بقاعدة بيانات Supabase';
-      setMetricsError(msg);
+      setMetricsError(`${msg} — المعطيات المحلية خدامة أوفلاين.`);
     } finally {
       setIsLoadingMetrics(false);
     }
@@ -118,13 +197,29 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
   useEffect(() => {
     void loadSupabaseData();
-    const handleOnline = () => void loadSupabaseData();
+    const handleOnline = () => {
+      setIsOnline(true);
+      void loadSupabaseData();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setMetricsError('أوفلاين: المساعد يجاوب دابا من المعطيات المحلية المسجلة فالتطبيق.');
+    };
     window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     return () => {
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
       stopAiSpeech();
     };
   }, []);
+
+  // Re-run reconciliation automatically when local data changes while online metrics are loaded
+  useEffect(() => {
+    if (metrics && !metrics.isOffline && !metrics.error) {
+      setReconciliation(reconcileLocalAndSupabaseMetrics(localSnapshot, metrics));
+    }
+  }, [localSnapshot, metrics]);
 
   // Auto-scroll chat to bottom
   useEffect(() => {
@@ -133,7 +228,32 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     }
   }, [chatHistory, isSendingChat]);
 
-  // Handle Send Question to Gemini API
+  const appendAssistantReply = (
+    baseHistory: Array<{ role: 'user' | 'assistant'; text: string; timestamp?: string; source?: 'offline' | 'online' }>,
+    replyText: string,
+    source: 'offline' | 'online'
+  ) => {
+    const updatedHistory = [
+      ...baseHistory,
+      {
+        role: 'assistant' as const,
+        text: replyText,
+        timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' }),
+        source
+      }
+    ];
+    setChatHistory(updatedHistory);
+
+    if (autoSpeak) {
+      const lastIdx = updatedHistory.length - 1;
+      setSpeakingIdx(lastIdx);
+      void speakAiText(replyText, 'ar', {
+        onEnd: () => setSpeakingIdx(null)
+      });
+    }
+  };
+
+  // Handle Send Question — Offline-first from app data, with live AI fallback when online
   const handleSendQuestion = async (customPrompt?: string) => {
     const q = (customPrompt ?? chatInput).trim();
     if (!q || isSendingChat) return;
@@ -142,12 +262,30 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     const nowTime = new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' });
     const nextHistory = [...chatHistory, { role: 'user' as const, text: q, timestamp: nowTime }];
     setChatHistory(nextHistory);
-    setIsSendingChat(true);
     setChatError(null);
 
+    const offlineNow =
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      Boolean(metrics?.isOffline);
+
+    // 1. Offline-first instant answer strictly from recorded app data
+    if (offlineNow) {
+      const offlineAns = answerQuestionOfflineFromAppData(q, localSnapshot);
+      appendAssistantReply(nextHistory, offlineAns.reply, 'offline');
+      return;
+    }
+
+    setIsSendingChat(true);
     try {
-      // Build real context from Supabase metrics
-      const storeContext = metrics ? buildSupabaseGeminiContext(metrics) : { note: 'Supabase offline/loading' };
+      // Build real context from Supabase metrics or fallback to local snapshot totals
+      const storeContext =
+        metrics && !metrics.isOffline && !metrics.error
+          ? buildSupabaseGeminiContext(metrics)
+          : {
+              source: 'local_app_snapshot',
+              totals: localTotals,
+              currency: currencySymbol || 'د.م'
+            };
 
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
@@ -162,45 +300,19 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       });
 
       const parsed = await safeParseJsonResponse<{ reply?: string; error?: string }>(res);
+      const liveReply = (parsed.data?.reply || '').trim();
 
-      if (!res.ok || !parsed.data) {
-        const replyText = 'ما كايناش بيانات كافية حالياً للإجابة، يرجى المحاولة لاحقاً أو التأكد من إدخال المبيعات والزبائن.';
-        const updatedHistory = [
-          ...nextHistory,
-          {
-            role: 'assistant' as const,
-            text: replyText,
-            timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' })
-          }
-        ];
-        setChatHistory(updatedHistory);
+      if (!res.ok || !liveReply) {
+        const offlineAns = answerQuestionOfflineFromAppData(q, localSnapshot);
+        appendAssistantReply(nextHistory, offlineAns.reply, 'offline');
         return;
       }
 
-      const replyText =
-        (parsed.data.reply || '').trim() ||
-        'لم أتمكن من الحصول على إجابة مفصلة من Gemini حالياً، يرجى المحاولة مرة أخرى.';
-
-      const updatedHistory = [
-        ...nextHistory,
-        {
-          role: 'assistant' as const,
-          text: replyText,
-          timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' })
-        }
-      ];
-      setChatHistory(updatedHistory);
-
-      if (autoSpeak) {
-        const lastIdx = updatedHistory.length - 1;
-        setSpeakingIdx(lastIdx);
-        void speakAiText(replyText, 'ar', {
-          onEnd: () => setSpeakingIdx(null)
-        });
-      }
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'تعذر إرسال السؤال. تأكد من اتصال الإنترنت.';
-      setChatError(errMsg);
+      appendAssistantReply(nextHistory, liveReply, 'online');
+    } catch {
+      // Network/server failed -> seamlessly answer from local app data offline
+      const offlineAns = answerQuestionOfflineFromAppData(q, localSnapshot);
+      appendAssistantReply(nextHistory, offlineAns.reply, 'offline');
     } finally {
       setIsSendingChat(false);
     }
@@ -287,6 +399,33 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         </div>
       )}
 
+      {/* Supabase Sync Reconciliation Banner */}
+      {!metricsError && reconciliation?.hasDifferences && !dismissReconciliation && (
+        <div className="bg-sky-50 dark:bg-sky-950/50 border-b border-sky-200 dark:border-sky-800 px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-sky-900 dark:text-sky-200 shrink-0 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
+            <span className="break-words min-w-0">{reconciliation.summaryAr}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={loadSupabaseData}
+              className="px-2 py-1 rounded-lg bg-sky-200/80 dark:bg-sky-900/70 font-bold hover:bg-sky-300 transition-colors whitespace-nowrap"
+            >
+              تحديث
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissReconciliation(true)}
+              className="p-1 rounded-lg hover:bg-sky-200/60 dark:hover:bg-sky-900/60"
+              title="إخفاء"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Section Switcher: Store Intelligence vs Actionable Agent Suggestions vs Live Chat & Supabase Data */}
       <div className="px-2 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-1.5 sm:gap-2 shrink-0 w-full min-w-0 overflow-x-auto overscroll-x-contain">
         <button
@@ -354,11 +493,30 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
             <h2 className="text-[11px] sm:text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1.5 min-w-0">
               <Database className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <span className="truncate">الأرقام الحقيقية من Supabase</span>
+              <span className="truncate">
+                {metrics && !metrics.isOffline && !metrics.error
+                  ? 'الأرقام الحقيقية من Supabase'
+                  : 'المعطيات المحلية (أوفلاين)'}
+              </span>
             </h2>
-            <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md shrink-0">
-              <Wifi className="w-3 h-3 shrink-0" />
-              <span>مباشر بدون أرقام وهمية</span>
+            <div
+              className={`flex items-center gap-1 text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-md shrink-0 ${
+                isOnline && metrics && !metrics.isOffline && !metrics.error
+                  ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
+                  : 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40'
+              }`}
+            >
+              {isOnline && metrics && !metrics.isOffline && !metrics.error ? (
+                <>
+                  <Wifi className="w-3 h-3 shrink-0" />
+                  <span>مباشر · متزامن</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff className="w-3 h-3 shrink-0" />
+                  <span>أوفلاين من التطبيق</span>
+                </>
+              )}
             </div>
           </div>
 
@@ -378,12 +536,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 <Package className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               </div>
               <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
-                {isLoadingMetrics ? '...' : `${metrics?.products.count || 0}`}
+                {metrics && !metrics.isOffline && !metrics.error ? metrics.products.count : localTotals.productsCount}
               </div>
               <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
-                <div>قيمة السلعة: <span className="font-bold text-slate-700 dark:text-slate-200">{metrics?.products.totalCostValuation || 0} د.م</span></div>
+                <div>قيمة السلعة: <span className="font-bold text-slate-700 dark:text-slate-200">{(metrics && !metrics.isOffline && !metrics.error ? metrics.products.totalCostValuation : localTotals.totalCostValuation).toFixed(2).replace(/\.00$/, '')} {currencySymbol || 'د.م'}</span></div>
                 <div className="text-amber-600 dark:text-amber-400 font-semibold">
-                  {metrics?.products.outOfStockCount || 0} نافذ · {metrics?.products.lowStockCount || 0} قليل
+                  {metrics && !metrics.isOffline && !metrics.error ? metrics.products.outOfStockCount : localTotals.outOfStockCount} نافذ · {metrics && !metrics.isOffline && !metrics.error ? metrics.products.lowStockCount : localTotals.lowStockCount} قليل
                 </div>
               </div>
             </div>
@@ -402,11 +560,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               </div>
               <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
-                {isLoadingMetrics ? '...' : `${metrics?.sales.totalRevenue || 0} د.م`}
+                {(metrics && !metrics.isOffline && !metrics.error ? metrics.sales.totalRevenue : localTotals.totalRevenue).toFixed(2).replace(/\.00$/, '')} {currencySymbol || 'د.م'}
               </div>
               <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
-                <div>الربح الصافي: <span className="font-bold text-emerald-600 dark:text-emerald-400">+{metrics?.sales.totalProfit || 0} د.م</span></div>
-                <div>عدد الطلبيات: <span className="font-bold">{metrics?.sales.count || 0} بيعة</span></div>
+                <div>الربح الصافي: <span className="font-bold text-emerald-600 dark:text-emerald-400">+{(metrics && !metrics.isOffline && !metrics.error ? metrics.sales.totalProfit : localTotals.totalProfit).toFixed(2).replace(/\.00$/, '')} {currencySymbol || 'د.م'}</span></div>
+                <div>عدد الطلبيات: <span className="font-bold">{metrics && !metrics.isOffline && !metrics.error ? metrics.sales.count : localTotals.ordersCount} بيعة</span></div>
               </div>
             </div>
 
@@ -424,11 +582,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               </div>
               <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
-                {isLoadingMetrics ? '...' : `${metrics?.customers.count || 0}`}
+                {metrics && !metrics.isOffline && !metrics.error ? metrics.customers.count : localTotals.customersCount}
               </div>
               <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
-                <div>كريدي الزبائن: <span className="font-bold text-amber-600">{metrics?.customers.totalBalance || 0} د.م</span></div>
-                <div>تجاوز السقف: <span className="font-bold text-rose-500">{metrics?.customers.overLimitCount || 0}</span></div>
+                <div>كريدي الزبائن: <span className="font-bold text-amber-600">{(metrics && !metrics.isOffline && !metrics.error ? metrics.customers.totalBalance : localTotals.totalCredit).toFixed(2).replace(/\.00$/, '')} {currencySymbol || 'د.م'}</span></div>
+                <div>تجاوز السقف: <span className="font-bold text-rose-500">{metrics && !metrics.isOffline && !metrics.error ? metrics.customers.overLimitCount : customers.filter((c) => (c.creditLimit || 0) > 0 && (c.balance || 0) > (c.creditLimit || 0)).length}</span></div>
               </div>
             </div>
 
@@ -446,10 +604,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 <CreditCard className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               </div>
               <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
-                {isLoadingMetrics ? '...' : `${metrics?.credits.totalRemaining || 0} د.م`}
+                {(metrics && !metrics.isOffline && !metrics.error ? metrics.credits.totalRemaining : localTotals.totalCredit).toFixed(2).replace(/\.00$/, '')} {currencySymbol || 'د.م'}
               </div>
               <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
-                <div>المسترد: <span className="font-bold text-emerald-600">{metrics?.credits.totalPaid || 0} د.م</span></div>
+                <div>المسترد: <span className="font-bold text-emerald-600">{metrics?.credits.totalPaid || 0} {currencySymbol || 'د.م'}</span></div>
                 <div>متأخرات: <span className="font-bold text-rose-500">{metrics?.credits.overdueCount || 0}</span></div>
               </div>
             </div>
@@ -607,6 +765,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
                     <div className="flex items-center gap-2 px-1 text-[10px] text-slate-400">
                       {msg.timestamp && <span>{msg.timestamp}</span>}
+                      {!isUser && msg.source === 'offline' && (
+                        <span className="text-amber-600 dark:text-amber-400 font-semibold">أوفلاين</span>
+                      )}
                       {!isUser && (
                         <div className="flex items-center gap-1.5 ms-auto">
                           <button
@@ -644,7 +805,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 </div>
                 <div className="p-2.5 sm:p-3.5 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2 min-w-0">
                   <Loader2 className="w-4 h-4 animate-spin text-emerald-500 shrink-0" />
-                  <span>جاري تحليل أرقامك الحقيقية عبر Gemini API...</span>
+                  <span>جاري تحليل معطيات المتجر...</span>
                 </div>
               </div>
             )}

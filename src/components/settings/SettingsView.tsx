@@ -73,6 +73,7 @@ import { GoogleWorkspaceSyncSection } from './GoogleWorkspaceSyncSection';
 import { DailySalesEmailPdfCard } from './DailySalesEmailPdfCard';
 import { TabCustomizationSection } from './TabCustomizationSection';
 import { ConnectedDevicesSection } from './ConnectedDevicesSection';
+import { CloudinarySettingsCard } from './CloudinarySettingsCard';
 import { ClearAllInvoicesModal } from '../orders/ClearAllInvoicesModal';
 import { InvoicesTrashModal } from '../orders/InvoicesTrashModal';
 import { checkPinRateLimit } from '../../utils/pinSecurity';
@@ -1280,6 +1281,7 @@ export const SettingsView: React.FC = () => {
         </div>
       ) : settingsPage === 'devices' || settingsSubTab === 'devices' ? (
         <div className="max-w-4xl w-full mx-auto pt-1">
+          <CloudinarySettingsCard />
           <ConnectedDevicesSection />
         </div>
       ) : (

@@ -578,6 +578,8 @@ export interface StoreSettings {
   // Optional Cloud Backup / Sync Mode (OFF by default — Offline-First 100%)
   cloudSyncEnabled?: boolean;
   cloudinaryCloudName?: string;
+  cloudinaryUploadPreset?: string;
+  cloudinaryFolder?: string;
   updatedAt?: number;
 }
 

@@ -316,12 +316,15 @@ function formatUnsignedCloudinaryError(
 ): string {
   const clean = (rawMessage || '').trim();
   if (/upload preset.*not found|invalid upload_preset|preset must be whitelisted|unsigned/i.test(clean)) {
-    return `Upload preset غير موجود أو غير مفعّل: "${uploadPreset}" في cloud name "${cloudName}". يرجى التحقق من إعدادات Cloudinary أو إنشاء Unsigned Upload Preset بهذا الاسم.`;
+    return `السبب من Cloudinary: ${clean || 'Upload preset not found'} — الحساب: "${cloudName}"، الـ Preset: "${uploadPreset}". تحقق من إعدادات Cloudinary أو عدّل الاسم من إعدادات التطبيق.`;
   }
   if (/cloud_name|unknown cloud|not found/i.test(clean) && status === 401) {
-    return `Cloud Name غير صحيح: "${cloudName}" (Preset: "${uploadPreset}"). تأكد من صحة إعدادات Cloudinary.`;
+    return `السبب من Cloudinary: ${clean || 'Invalid cloud_name'} — الحساب: "${cloudName}"، الـ Preset: "${uploadPreset}". تأكد من Cloud Name في إعدادات التطبيق.`;
   }
-  return clean || `فشل رفع الصورة إلى Cloudinary (Cloud: "${cloudName}", Preset: "${uploadPreset}", Status: ${status})`;
+  if (clean) {
+    return `السبب من Cloudinary (${status || 'error'}): ${clean} [Cloud: ${cloudName}, Preset: ${uploadPreset}]`;
+  }
+  return `فشل رفع الصورة إلى Cloudinary (HTTP ${status}, Cloud: "${cloudName}", Preset: "${uploadPreset}")`;
 }
 
 async function uploadViaUnsignedPreset(params: {
@@ -641,6 +644,9 @@ export async function uploadAnyProductImageSafe(params: {
   productId?: string;
   slotSuffix?: string;
   previousImageUrl?: string;
+  cloudNameOverride?: string;
+  uploadPresetOverride?: string;
+  folderOverride?: string;
 }): Promise<SafeProductImageUploadResult> {
   const prepared = await convertAndCompressAnyProductImage(
     params.fileOrDataUrl,
@@ -653,7 +659,11 @@ export async function uploadAnyProductImageSafe(params: {
   const pid = (params.productId || `prod_${Date.now()}`).trim();
 
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-  const envStatus = getCloudinaryEnvStatus();
+  const envStatus = getCloudinaryEnvStatus({
+    cloudNameOverride: params.cloudNameOverride,
+    uploadPresetOverride: params.uploadPresetOverride,
+    folderOverride: params.folderOverride
+  });
 
   if (isOnline && envStatus.isReady && prepared.blob && prepared.blob.size > 0) {
     try {

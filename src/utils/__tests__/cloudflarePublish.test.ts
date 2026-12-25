@@ -324,14 +324,14 @@ describe('Cloudflare Worker publication & Cloudinary publishSlot system', () => 
     expect(rawBody2).not.toContain('data:image');
   });
 
-  it('aborts and preserves freePublishSlots without POSTing when any image upload fails', async () => {
+  it('publishes product with previous image (or without image) and records retry queue + warning when image upload fails', async () => {
     saveStoredPublishKey('secret-xyz');
     saveFreePublishSlots([12]);
 
     vi.spyOn(cloudinaryUpload, 'uploadProductImageToCloudinary').mockImplementation(
       async (params) => {
         if (params.slotSuffix === 'slot_2') {
-          throw new Error('Cloudinary timeout');
+          throw new Error('Upload preset not found');
         }
         return {
           ok: true,
@@ -348,7 +348,9 @@ describe('Cloudflare Worker publication & Cloudinary publishSlot system', () => 
       }
     );
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
 
     const failingProduct = makeProduct('p-fail', 'عسل حر', {
       image: 'data:image/jpeg;base64,VALID_SLOT1',
@@ -360,11 +362,74 @@ describe('Cloudflare Worker publication & Cloudinary publishSlot system', () => 
       categories: SAMPLE_CATEGORIES
     });
 
-    expect(result.ok).toBe(false);
-    expect(result.message).toContain('slot_2');
-    expect(result.message).toContain('Cloudinary timeout');
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(getFreePublishSlots()).toEqual([12]);
+    expect(result.ok).toBe(true);
+    expect(result.succeededCount).toBe(1);
+    expect(result.failedCount).toBe(0);
+    expect(result.imageWarningCount).toBe(1);
+    expect(result.imageWarnings?.[0]?.slotSuffix).toBe('slot_2');
+    expect(result.imageWarnings?.[0]?.reason).toContain('Upload preset not found');
+    expect(result.message).toContain('تحذير صور: 1');
+    expect(result.message).toContain('Upload preset not found');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const sent = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body || ''));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].id).toBe('p-fail');
+    // Still carries valid slot_1 and slot_3 images while omitting broken slot_2
+    expect(sent[0].images).toEqual([
+      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_012/img_1.jpg',
+      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_012/img_3.jpg'
+    ]);
+  });
+
+  it('publishes all products in batch even when one product image fails, preserving old public image URL', async () => {
+    saveStoredPublishKey('secret-xyz');
+    const oldUrl = 'https://res.cloudinary.com/demo/image/upload/v1/old_honey.jpg';
+
+    vi.spyOn(cloudinaryUpload, 'uploadProductImageToCloudinary').mockImplementation(
+      async (params) => {
+        if (params.productId === 'p-old') {
+          throw new Error('Preset locked');
+        }
+        return {
+          ok: true,
+          image_url: `https://res.cloudinary.com/demo/image/upload/v1/${params.exactPublicId}.jpg`,
+          previewDataUrl: '',
+          public_id: params.exactPublicId || '',
+          fileName: 'img.jpg',
+          folder: 'kadi_pos/slot_001',
+          width: 800,
+          height: 800,
+          byteLength: 500,
+          mode: 'unsigned-preset'
+        };
+      }
+    );
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+    const p1 = makeProduct('p-old', 'عسل', {
+      imageUrl: oldUrl,
+      image: 'data:image/jpeg;base64,NEW_LOCAL'
+    });
+    const p2 = makeProduct('p-ok', 'شاي', {
+      image: 'data:image/jpeg;base64,OK_LOCAL'
+    });
+
+    const result = await publishProductsToCloudflareWorker([p1, p2], undefined, {
+      categories: SAMPLE_CATEGORIES
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.succeededCount).toBe(2);
+    expect(result.failedCount).toBe(0);
+    expect(result.imageWarningCount).toBe(1);
+    const sent = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body || ''));
+    expect(sent).toHaveLength(2);
+    expect(sent[0].imageUrl).toBe(oldUrl);
+    expect(sent[1].imageUrl).toContain('res.cloudinary.com');
   });
 
   it('returns "Clé incorrecte" and keeps freePublishSlots untouched when Worker responds with HTTP 403', async () => {
@@ -378,11 +443,11 @@ describe('Cloudflare Worker publication & Cloudinary publishSlot system', () => 
       categories: SAMPLE_CATEGORIES
     });
 
-    expect(result).toEqual({
-      ok: false,
-      status: 403,
-      message: 'Clé incorrecte'
-    });
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe(403);
+    expect(result.message).toBe('Clé incorrecte');
+    expect(result.succeededCount).toBe(0);
+    expect(result.failedCount).toBe(2);
     expect(getFreePublishSlots()).toEqual([8]);
   });
 });

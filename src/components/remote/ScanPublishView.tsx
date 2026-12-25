@@ -70,8 +70,15 @@ import {
 import {
   getStoredPublishKey,
   publishProductsToCloudflareWorker,
+  retrySingleProductImageUpload,
   saveStoredPublishKey
 } from '../../utils/cloudflarePublish';
+import {
+  getImageRetryQueue,
+  removeImageRetryItem,
+  upsertImageRetryItem,
+  type ImageRetryQueueItem
+} from '../../utils/imageRetryQueue';
 import {
   getProductSoldCount,
   isProductManualBestseller
@@ -324,13 +331,27 @@ export const ScanPublishView: React.FC = () => {
     canRetryImage?: boolean;
   } | null>(null);
 
-  // Cloudinary Auto-Publish Config
+  // Cloudinary Auto-Publish Config (editable Cloud Name, Upload Preset, and Folder)
   const [cloudinaryConfig, setCloudinaryConfig] = useState<CloudinaryPublicConfig | null>(null);
   const [cloudinaryConfigLoaded, setCloudinaryConfigLoaded] = useState(false);
   const [cloudinaryCloudNameDraft, setCloudinaryCloudNameDraft] = useState<string>(
     () => settings.cloudinaryCloudName || getEnvCloudinaryConfig().cloudName || ''
   );
+  const [cloudinaryUploadPresetDraft, setCloudinaryUploadPresetDraft] = useState<string>(
+    () => settings.cloudinaryUploadPreset || getEnvCloudinaryConfig().uploadPreset || ''
+  );
+  const [cloudinaryFolderDraft, setCloudinaryFolderDraft] = useState<string>(
+    () => settings.cloudinaryFolder || getEnvCloudinaryConfig().folder || DEFAULT_CLOUDINARY_FOLDER
+  );
+  const [imageRetryQueue, setImageRetryQueue] = useState<ImageRetryQueueItem[]>(() =>
+    getImageRetryQueue()
+  );
+  const [retryingImageProductId, setRetryingImageProductId] = useState<string | null>(null);
   const [showCloudinaryPanel, setShowCloudinaryPanel] = useState(false);
+
+  const refreshImageRetryQueue = useCallback(() => {
+    setImageRetryQueue(getImageRetryQueue());
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -341,6 +362,12 @@ export const ScanPublishView: React.FC = () => {
         if (!settings.cloudinaryCloudName && cfg.cloudName) {
           setCloudinaryCloudNameDraft(cfg.cloudName);
         }
+        if (!settings.cloudinaryUploadPreset && cfg.uploadPreset) {
+          setCloudinaryUploadPresetDraft(cfg.uploadPreset);
+        }
+        if (!settings.cloudinaryFolder && cfg.folder) {
+          setCloudinaryFolderDraft(cfg.folder);
+        }
       })
       .finally(() => {
         if (active) setCloudinaryConfigLoaded(true);
@@ -348,7 +375,7 @@ export const ScanPublishView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [settings.cloudinaryCloudName]);
+  }, [settings.cloudinaryCloudName, settings.cloudinaryUploadPreset, settings.cloudinaryFolder]);
 
   useEffect(() => {
     if (settings.cloudinaryCloudName) {
@@ -356,11 +383,27 @@ export const ScanPublishView: React.FC = () => {
     }
   }, [settings.cloudinaryCloudName]);
 
+  useEffect(() => {
+    if (settings.cloudinaryUploadPreset) {
+      setCloudinaryUploadPresetDraft(settings.cloudinaryUploadPreset);
+    }
+  }, [settings.cloudinaryUploadPreset]);
+
+  useEffect(() => {
+    if (settings.cloudinaryFolder) {
+      setCloudinaryFolderDraft(settings.cloudinaryFolder);
+    }
+  }, [settings.cloudinaryFolder]);
+
   const cloudinaryEnvStatus = getCloudinaryEnvStatus({
     cloudNameOverride: settings.cloudinaryCloudName || cloudinaryCloudNameDraft,
+    uploadPresetOverride: settings.cloudinaryUploadPreset || cloudinaryUploadPresetDraft,
+    folderOverride: settings.cloudinaryFolder || cloudinaryFolderDraft,
     serverConfig: cloudinaryConfig
   });
   const effectiveCloudinaryCloudName = cloudinaryEnvStatus.cloudName;
+  const effectiveCloudinaryUploadPreset = cloudinaryEnvStatus.uploadPreset;
+  const effectiveCloudinaryFolder = cloudinaryEnvStatus.folder;
 
   // Batch Publishing Grid (30 slots default + "زيد بلاصة")
   const [slots, setSlots] = useState<BatchSlotItem[]>(() => loadInitialSlots());
@@ -682,29 +725,63 @@ export const ScanPublishView: React.FC = () => {
       let imageErrorDetail = '';
       let uploadedFileName = '';
 
+      const previousSavedPublicImage = (
+        activeProduct.image_url ||
+        activeProduct.imageUrl ||
+        activeProduct.image ||
+        ''
+      ).trim();
+      const keptOldImageUrl = /^https?:\/\//i.test(previousSavedPublicImage)
+        ? previousSavedPublicImage
+        : '';
+
       try {
         const uploaded = await uploadProductImageToCloudinary({
           fileOrDataUrl: file,
           barcode: activeProduct.barcode,
           productId: activeProduct.id,
-          previousImageUrl:
-            activeProduct.image_url || activeProduct.imageUrl || activeProduct.image,
+          previousImageUrl: keptOldImageUrl || undefined,
           cloudNameOverride: effectiveCloudinaryCloudName,
-          uploadPresetOverride:
-            cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
-          folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
+          uploadPresetOverride: effectiveCloudinaryUploadPreset,
+          folderOverride: effectiveCloudinaryFolder
         });
         cloudinaryUrl = uploaded.image_url;
         uploadedFileName = uploaded.fileName;
         setPendingPhoto(cloudinaryUrl);
+        removeImageRetryItem(activeProduct.id);
+        refreshImageRetryQueue();
       } catch (imgErr) {
         const rawMsg = imgErr instanceof Error ? imgErr.message : '';
         imageErrorDetail = rawMsg.includes('نوع الصورة:')
           ? rawMsg
           : formatImageTypeLabelMessage(detectedType, rawMsg || 'تعذر معالجة الصورة');
-        setPendingPhoto('');
+        setPendingPhoto(keptOldImageUrl);
+        // Save product to retry queue so user can retry image upload ONLY later
+        const fileAsDataUrl = await new Promise<string | undefined>((resolve) => {
+          try {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+            reader.onerror = () => resolve(undefined);
+            reader.readAsDataURL(file);
+          } catch {
+            resolve(undefined);
+          }
+        });
+        upsertImageRetryItem({
+          productId: activeProduct.id,
+          productName: activeProduct.name || activeProduct.id,
+          barcode: activeProduct.barcode,
+          reason: imageErrorDetail,
+          cloudName: effectiveCloudinaryCloudName,
+          uploadPreset: effectiveCloudinaryUploadPreset,
+          previousImageUrl: keptOldImageUrl || undefined,
+          localImageSource: fileAsDataUrl,
+          slotSuffix: 'slot_1'
+        });
+        refreshImageRetryQueue();
       }
 
+      const finalImageUrl = cloudinaryUrl || keptOldImageUrl;
       const cleanPrice = parsePriceNumber(draftPrice);
       const shouldUpdatePrice = cleanPrice > 0 && Number(cleanPrice) !== Number(activeProduct.price);
       const updates: Partial<Product> = cloudinaryUrl
@@ -715,13 +792,13 @@ export const ScanPublishView: React.FC = () => {
             ...(shouldUpdatePrice ? { price: cleanPrice } : {})
           }
         : {
-            image: '',
-            imageUrl: '',
-            image_url: '',
             ...(shouldUpdatePrice ? { price: cleanPrice } : {})
           };
 
-      const syncRes = await updateProductAndSync(activeProduct.id, updates);
+      const syncRes =
+        Object.keys(updates).length > 0
+          ? await updateProductAndSync(activeProduct.id, updates)
+          : { cloudSynced: true, error: undefined };
 
       if (shouldUpdatePrice) {
         setSlots((prev) =>
@@ -735,9 +812,9 @@ export const ScanPublishView: React.FC = () => {
         p.id === activeProduct.id
           ? {
               ...p,
-              image: cloudinaryUrl,
-              imageUrl: cloudinaryUrl,
-              image_url: cloudinaryUrl,
+              image: finalImageUrl,
+              imageUrl: finalImageUrl,
+              image_url: finalImageUrl,
               ...(shouldUpdatePrice ? { price: cleanPrice } : {}),
               updatedAt: Date.now()
             }
@@ -757,7 +834,8 @@ export const ScanPublishView: React.FC = () => {
         setPublishResultStatus({
           ok: false,
           message: errText,
-          ...(cloudinaryUrl ? { imageUrl: cloudinaryUrl } : {})
+          ...(finalImageUrl ? { imageUrl: finalImageUrl } : {}),
+          canRetryImage: Boolean(imageErrorDetail)
         });
         showToast(errText, false);
         return;
@@ -767,9 +845,16 @@ export const ScanPublishView: React.FC = () => {
       if (!cloudinaryUrl) {
         playSound('beep');
         const warnPublishedMsg = isAr
-          ? `تم نشر "${activeProduct.name}" بدون صورة (${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}) — يمكنك تغيير الصورة لاحقاً`
-          : `Published "${activeProduct.name}" without photo (${imageErrorDetail}) — change photo later`;
-        setPublishResultStatus({ ok: true, message: warnPublishedMsg });
+          ? keptOldImageUrl
+            ? `تحذير: تم نشر "${activeProduct.name}" بالصورة القديمة — فشل رفع الصورة الجديدة. ${imageErrorDetail}`
+            : `تحذير: تم نشر "${activeProduct.name}" بدون صورة — ${imageErrorDetail}`
+          : `Published "${activeProduct.name}" ${keptOldImageUrl ? 'with old photo' : 'without photo'} (${imageErrorDetail})`;
+        setPublishResultStatus({
+          ok: true,
+          message: warnPublishedMsg,
+          ...(keptOldImageUrl ? { imageUrl: keptOldImageUrl } : {}),
+          canRetryImage: true
+        });
         showToast(warnPublishedMsg, true);
         return;
       }
@@ -907,21 +992,20 @@ export const ScanPublishView: React.FC = () => {
         allProducts: products,
         cloudinaryConfig: {
           cloudNameOverride: effectiveCloudinaryCloudName,
-          uploadPresetOverride:
-            cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
-          folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
+          uploadPresetOverride: effectiveCloudinaryUploadPreset,
+          folderOverride: effectiveCloudinaryFolder
         },
         forceUploadSlot1: hasNewLocalPending && pendingDiffersFromSaved
       });
+      refreshImageRetryQueue();
 
       if (!workerRes.ok) {
         playSound('error');
-        const isImageErr = workerRes.status === 0;
         const failMsg = workerRes.status === 403 ? 'Clé incorrecte' : workerRes.message;
         setPublishResultStatus({
           ok: false,
           message: failMsg,
-          canRetryImage: isImageErr
+          canRetryImage: (workerRes.imageWarningCount || 0) > 0 || workerRes.status === 0
         });
         showToast(failMsg, false);
         return;
@@ -956,21 +1040,86 @@ export const ScanPublishView: React.FC = () => {
       }
 
       markPublishedLocally([activeProduct.id]);
+      const imgWarn = workerRes.imageWarnings?.[0];
       playSound('beep');
       setPublishResultStatus({
         ok: true,
-        message: 'Publication réussie',
-        imageUrl: resolvedPrimaryUrl || undefined
+        message: imgWarn
+          ? `تم نشر "${activeProduct.name}" ${imgWarn.keptPreviousImage ? 'بالصورة القديمة' : 'بدون صورة'} — ${imgWarn.reason}`
+          : workerRes.message || 'Publication réussie',
+        imageUrl: resolvedPrimaryUrl || undefined,
+        canRetryImage: Boolean(imgWarn)
       });
-      showToast('Publication réussie', true);
+      showToast(
+        imgWarn
+          ? `تحذير: تنشر "${activeProduct.name}" ${imgWarn.keptPreviousImage ? 'بالصورة القديمة' : 'بلا صورة'} (${imgWarn.reason})`
+          : 'Publication réussie',
+        true
+      );
     } catch (err) {
       playSound('error');
       const failMsg = err instanceof Error && err.message ? err.message : 'Erreur réseau';
-      const formattedMsg = `الصورة ما ترفعاتش، المنتج ما تنشرش. عاود المحاولة من بعد ما تصلح Cloudinary. (${failMsg})`;
-      setPublishResultStatus({ ok: false, message: formattedMsg, canRetryImage: true });
-      showToast(formattedMsg, false);
+      setPublishResultStatus({ ok: false, message: failMsg, canRetryImage: true });
+      showToast(failMsg, false);
     } finally {
       setIsPublishingSingle(false);
+    }
+  };
+
+  // Retry ONLY image upload for a single product without republishing all products
+  const handleRetrySingleImageOnly = async (productId: string, queueItem?: ImageRetryQueueItem) => {
+    const product = productsById.get(productId);
+    if (!product) {
+      showToast(isAr ? 'المنتج غير موجود في التطبيق' : 'Product not found', false);
+      return;
+    }
+    setRetryingImageProductId(productId);
+    try {
+      const res = await retrySingleProductImageUpload({
+        product,
+        localImageSource: queueItem?.localImageSource,
+        previousImageUrl: queueItem?.previousImageUrl,
+        slotSuffix: queueItem?.slotSuffix || 'slot_1',
+        allProducts: products,
+        cloudinaryConfig: {
+          cloudNameOverride: effectiveCloudinaryCloudName,
+          uploadPresetOverride: effectiveCloudinaryUploadPreset,
+          folderOverride: effectiveCloudinaryFolder
+        }
+      });
+      refreshImageRetryQueue();
+      if (!res.ok || !res.imageUrl) {
+        playSound('error');
+        const errMsg = res.error || 'تعذر إعادة رفع الصورة إلى Cloudinary';
+        showToast(errMsg, false);
+        if (selectedProductId === productId) {
+          setPublishResultStatus({
+            ok: false,
+            message: errMsg,
+            canRetryImage: true
+          });
+        }
+        return;
+      }
+      await updateProductAndSync(productId, {
+        image: res.imageUrl,
+        imageUrl: res.imageUrl,
+        image_url: res.imageUrl,
+        ...(res.slot ? { publishSlot: res.slot } : {})
+      });
+      if (selectedProductId === productId) {
+        setPendingPhoto(res.imageUrl);
+        setPublishResultStatus({
+          ok: true,
+          message: isAr ? 'تمت إعادة رفع الصورة بنجاح وحفظ الرابط!' : 'Image uploaded successfully!',
+          imageUrl: res.imageUrl,
+          canRetryImage: false
+        });
+      }
+      playSound('beep');
+      showToast(isAr ? `تْرفْعات صورة "${product.name}" بنجاح!` : `Retried image uploaded for ${product.name}`, true);
+    } finally {
+      setRetryingImageProductId(null);
     }
   };
 
@@ -992,50 +1141,90 @@ export const ScanPublishView: React.FC = () => {
       let uploadedFileName = '';
       let imageErrorDetail = '';
 
+      const prevPublicUrl = (
+        existingProd?.image_url ||
+        existingProd?.imageUrl ||
+        existingProd?.image ||
+        ''
+      ).trim();
+      const keptOldSlotUrl = /^https?:\/\//i.test(prevPublicUrl) ? prevPublicUrl : '';
+
       try {
         const uploaded = await uploadProductImageToCloudinary({
           fileOrDataUrl: file,
           barcode: existingProd?.barcode,
           productId,
-          previousImageUrl:
-            existingProd?.image_url || existingProd?.imageUrl || existingProd?.image,
+          previousImageUrl: keptOldSlotUrl || undefined,
           cloudNameOverride: effectiveCloudinaryCloudName,
-          uploadPresetOverride:
-            cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
-          folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
+          uploadPresetOverride: effectiveCloudinaryUploadPreset,
+          folderOverride: effectiveCloudinaryFolder
         });
         cloudinaryUrl = uploaded.image_url;
         uploadedFileName = uploaded.fileName;
+        removeImageRetryItem(productId);
+        refreshImageRetryQueue();
       } catch (imgErr) {
         const rawMsg = imgErr instanceof Error ? imgErr.message : '';
         imageErrorDetail = rawMsg.includes('نوع الصورة:')
           ? rawMsg
           : formatImageTypeLabelMessage(detectedType, rawMsg || 'تعذر معالجة الصورة');
+        const fileAsDataUrl = await new Promise<string | undefined>((resolve) => {
+          try {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+            reader.onerror = () => resolve(undefined);
+            reader.readAsDataURL(file);
+          } catch {
+            resolve(undefined);
+          }
+        });
+        upsertImageRetryItem({
+          productId,
+          productName: existingProd?.name || productId,
+          barcode: existingProd?.barcode,
+          reason: imageErrorDetail,
+          cloudName: effectiveCloudinaryCloudName,
+          uploadPreset: effectiveCloudinaryUploadPreset,
+          previousImageUrl: keptOldSlotUrl || undefined,
+          localImageSource: fileAsDataUrl,
+          slotSuffix: 'slot_1'
+        });
+        refreshImageRetryQueue();
       }
 
+      const finalSlotImageUrl = cloudinaryUrl || keptOldSlotUrl;
       const parsedDraft = slotEntry ? parsePriceNumber(slotEntry.priceDraft) : 0;
       const shouldUpdatePrice =
         Boolean(existingProd) &&
         parsedDraft > 0 &&
         Number(parsedDraft) !== Number(existingProd?.price);
 
-      const syncRes = await updateProductAndSync(productId, {
-        image: cloudinaryUrl,
-        imageUrl: cloudinaryUrl,
-        image_url: cloudinaryUrl,
-        ...(shouldUpdatePrice ? { price: parsedDraft } : {})
-      });
+      const patchToSync: Partial<Product> = cloudinaryUrl
+        ? {
+            image: cloudinaryUrl,
+            imageUrl: cloudinaryUrl,
+            image_url: cloudinaryUrl,
+            ...(shouldUpdatePrice ? { price: parsedDraft } : {})
+          }
+        : {
+            ...(shouldUpdatePrice ? { price: parsedDraft } : {})
+          };
+
+      const syncRes =
+        Object.keys(patchToSync).length > 0
+          ? await updateProductAndSync(productId, patchToSync)
+          : { cloudSynced: true, error: undefined };
       if (selectedProductId === productId) {
-        setPendingPhoto(cloudinaryUrl);
+        setPendingPhoto(finalSlotImageUrl);
       }
 
       const nextProductsOverride = products.map((p) =>
         p.id === productId
           ? {
               ...p,
-              image: cloudinaryUrl,
-              imageUrl: cloudinaryUrl,
-              image_url: cloudinaryUrl,
+              image: finalSlotImageUrl,
+              imageUrl: finalSlotImageUrl,
+              image_url: finalSlotImageUrl,
               ...(shouldUpdatePrice ? { price: parsedDraft } : {}),
               updatedAt: Date.now()
             }
@@ -1063,8 +1252,8 @@ export const ScanPublishView: React.FC = () => {
         playSound('beep');
         showToast(
           isAr
-            ? `تم نشر السلعة بدون صورة (البلاصة #${slotIndex + 1}) — ${imageErrorDetail || formatImageTypeLabelMessage(detectedType)}، يمكنك تغيير الصورة لاحقاً`
-            : `Published without photo (Slot #${slotIndex + 1}) — ${imageErrorDetail}`
+            ? `تحذير: تنشرات السلعة ${keptOldSlotUrl ? 'بالصورة القديمة' : 'بدون صورة'} (البلاصة #${slotIndex + 1}) — ${imageErrorDetail}`
+            : `Published ${keptOldSlotUrl ? 'with old photo' : 'without photo'} (Slot #${slotIndex + 1}) — ${imageErrorDetail}`
         );
         return;
       }
@@ -1175,17 +1364,27 @@ export const ScanPublishView: React.FC = () => {
     setCloudflarePublishStatus(null);
     try {
       saveStoredPublishKey(publishKey);
-      const activeProducts = products.filter((p) => !p.deleted);
-      const res = await publishProductsToCloudflareWorker(activeProducts, publishKey, {
+      // Republish ALL published products to Cloudflare Worker (never just one product).
+      // Fallback to all non-deleted products if none are marked published yet.
+      const publishedOnly = products.filter(
+        (p) => !p.deleted && (p.published === true || p.is_published === true || publishedWebProductIds.includes(p.id))
+      );
+      const targetProducts =
+        publishedOnly.length > 0 ? publishedOnly : products.filter((p) => !p.deleted);
+      if (targetProducts.length === 0) {
+        showToast(isAr ? 'ما كاين حتى منتج منشور لإعادة نشره' : 'No products to publish', false);
+        return;
+      }
+      const res = await publishProductsToCloudflareWorker(targetProducts, publishKey, {
         categories,
         allProducts: products,
         cloudinaryConfig: {
           cloudNameOverride: effectiveCloudinaryCloudName,
-          uploadPresetOverride:
-            cloudinaryConfig?.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET,
-          folderOverride: cloudinaryConfig?.folder || DEFAULT_CLOUDINARY_FOLDER
+          uploadPresetOverride: effectiveCloudinaryUploadPreset,
+          folderOverride: effectiveCloudinaryFolder
         }
       });
+      refreshImageRetryQueue();
       if (res.ok) {
         if (res.localImageUpdates && Object.keys(res.localImageUpdates).length > 0) {
           const bulkChanges = Object.entries(res.localImageUpdates).map(([id, changes]) => ({
@@ -1195,13 +1394,28 @@ export const ScanPublishView: React.FC = () => {
           }));
           bulkUpdateProducts(bulkChanges);
         }
-        markPublishedLocally(activeProducts.map((p) => p.id));
+        markPublishedLocally(targetProducts.map((p) => p.id));
+        const succeeded = res.succeededCount ?? targetProducts.length;
+        const failed = res.failedCount ?? 0;
+        const imgWarnCount = res.imageWarningCount ?? 0;
+        const firstReason =
+          res.imageWarnings?.[0]?.reason || res.failedReasons?.[0] || '';
+        const summaryMsg = isAr
+          ? `نجح: ${succeeded} · فشل: ${failed}${
+              imgWarnCount > 0
+                ? ` · تحذير صور: ${imgWarnCount} (تنشرو بالصورة القديمة أو بلا صورة)`
+                : ''
+            }${firstReason ? ` · السبب: ${firstReason}` : ''}`
+          : res.message;
         playSound('beep');
-        setCloudflarePublishStatus({ ok: true, message: 'Publication réussie' });
-        showToast('Publication réussie', true);
+        setCloudflarePublishStatus({ ok: true, message: summaryMsg });
+        showToast(summaryMsg, true);
       } else {
         playSound('error');
-        const msg = res.status === 403 ? 'Clé incorrecte' : res.message;
+        const msg =
+          res.status === 403
+            ? 'Clé incorrecte'
+            : res.message || `نجح: 0 · فشل: ${targetProducts.length}`;
         setCloudflarePublishStatus({ ok: false, message: msg });
         showToast(msg, false);
       }
@@ -1622,7 +1836,55 @@ export const ScanPublishView: React.FC = () => {
                   ) : (
                     <AlertTriangle className="w-4 h-4 shrink-0" />
                   )}
-                  <span>{cloudflarePublishStatus.message}</span>
+                  <span className="break-words">{cloudflarePublishStatus.message}</span>
+                </div>
+              )}
+
+              {imageRetryQueue.length > 0 && (
+                <div className="mt-2 p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs font-black text-amber-900 dark:text-amber-200">
+                    <span className="flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        {isAr
+                          ? `قائمة إعادة رفع الصور فقط (${imageRetryQueue.length})`
+                          : `Image Retry Queue (${imageRetryQueue.length})`}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {imageRetryQueue.map((item) => {
+                      const isRetrying = retryingImageProductId === item.productId;
+                      return (
+                        <div
+                          key={item.productId}
+                          className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="font-black text-slate-900 dark:text-white truncate">
+                              {item.productName}
+                            </div>
+                            <div className="text-rose-700 dark:text-rose-300 break-words">
+                              {item.reason}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isRetrying}
+                            onClick={() => void handleRetrySingleImageOnly(item.productId, item)}
+                            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-black text-[11px] flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            {isRetrying ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isAr ? 'عاود رفع الصورة بوحدها' : 'Retry image only'}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -2070,67 +2332,101 @@ export const ScanPublishView: React.FC = () => {
             </div>
           )}
 
-          <div className="px-4 pb-4 pt-3 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-5 space-y-1">
+          <div className="px-4 pb-4 pt-3 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="space-y-1">
                 <label
                   htmlFor="cloudinary-cloud-name-input"
                   className="text-[11px] font-extrabold text-slate-700 dark:text-slate-300"
                 >
                   Cloudinary Cloud Name
                 </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    id="cloudinary-cloud-name-input"
-                    type="text"
-                    dir="ltr"
-                    placeholder="e.g. jrrehjj6"
-                    value={cloudinaryCloudNameDraft}
-                    onChange={(e) => setCloudinaryCloudNameDraft(e.target.value)}
-                    className="flex-1 px-3 py-2 rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-hidden focus:border-sky-600"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const clean = cloudinaryCloudNameDraft.trim();
-                      updateSettings({ cloudinaryCloudName: clean });
-                      showToast(
-                        isAr
-                          ? clean
-                            ? `تم حفظ Cloud Name: ${clean}`
-                            : 'تم مسح Cloud Name'
-                          : 'Saved Cloud Name'
-                      );
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold shrink-0 cursor-pointer"
-                  >
-                    {isAr ? 'حفظ' : 'Save'}
-                  </button>
-                </div>
+                <input
+                  id="cloudinary-cloud-name-input"
+                  type="text"
+                  dir="ltr"
+                  placeholder="e.g. jrrehjj6"
+                  value={cloudinaryCloudNameDraft}
+                  onChange={(e) => setCloudinaryCloudNameDraft(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-hidden focus:border-sky-600"
+                />
               </div>
 
-              <div className="md:col-span-4 text-[11px] text-stone-600 dark:text-slate-400 space-y-0.5 font-mono" dir="ltr">
-                <div>
-                  Upload Preset: {cloudinaryEnvStatus.uploadPreset || DEFAULT_CLOUDINARY_UPLOAD_PRESET} (Unsigned)
-                </div>
-                <div>
-                  Folder: {cloudinaryEnvStatus.folder || DEFAULT_CLOUDINARY_FOLDER} · Max: 2MB (800×800)
-                </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="cloudinary-upload-preset-input"
+                  className="text-[11px] font-extrabold text-slate-700 dark:text-slate-300"
+                >
+                  Unsigned Upload Preset
+                </label>
+                <input
+                  id="cloudinary-upload-preset-input"
+                  type="text"
+                  dir="ltr"
+                  placeholder="e.g. kadi-pos-upload"
+                  value={cloudinaryUploadPresetDraft}
+                  onChange={(e) => setCloudinaryUploadPresetDraft(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-hidden focus:border-sky-600"
+                />
               </div>
 
-              <div className="md:col-span-3 text-[11px] text-stone-600 dark:text-slate-300">
-                {!cloudinaryEnvStatus.isReady
-                  ? isAr
-                    ? 'أضف المتغيرات في .env أو أدخل Cloud Name أعلاه'
-                    : 'Add env variables in .env or enter Cloud Name'
-                  : cloudinaryConfig?.configured
-                  ? isAr
-                    ? 'مفاتيح API السرية مفعّلة في الخادم (حذف القديم + رفع تلقائي)'
-                    : 'Server API Key & Secret active'
-                  : isAr
-                  ? `وضع Unsigned Preset جاهز (${cloudinaryEnvStatus.uploadPreset})`
-                  : `Unsigned Upload Preset ready (${cloudinaryEnvStatus.uploadPreset})`}
+              <div className="space-y-1">
+                <label
+                  htmlFor="cloudinary-folder-input"
+                  className="text-[11px] font-extrabold text-slate-700 dark:text-slate-300"
+                >
+                  Folder (اختياري)
+                </label>
+                <input
+                  id="cloudinary-folder-input"
+                  type="text"
+                  dir="ltr"
+                  placeholder="e.g. kadi-pos"
+                  value={cloudinaryFolderDraft}
+                  onChange={(e) => setCloudinaryFolderDraft(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-stone-50 dark:bg-slate-800 border border-stone-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-hidden focus:border-sky-600"
+                />
               </div>
             </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] text-stone-600 dark:text-slate-300">
+                {!cloudinaryEnvStatus.isReady
+                  ? isAr
+                    ? 'أدخل Cloud Name و Upload Preset أعلاه واضغط حفظ'
+                    : 'Enter Cloud Name and Upload Preset above and click Save'
+                  : cloudinaryConfig?.configured
+                  ? isAr
+                    ? 'مفاتيح API السرية مفعّلة في الخادم (مع احتياطي Unsigned Preset)'
+                    : 'Server API Key & Secret active (with Unsigned fallback)'
+                  : isAr
+                  ? `وضع Unsigned Preset جاهز: ${effectiveCloudinaryCloudName} / ${effectiveCloudinaryUploadPreset}`
+                  : `Unsigned Preset ready: ${effectiveCloudinaryCloudName} / ${effectiveCloudinaryUploadPreset}`}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const cleanCloud = cloudinaryCloudNameDraft.trim();
+                  const cleanPreset = cloudinaryUploadPresetDraft.trim();
+                  const cleanFolder = cloudinaryFolderDraft.trim() || DEFAULT_CLOUDINARY_FOLDER;
+                  updateSettings({
+                    cloudinaryCloudName: cleanCloud,
+                    cloudinaryUploadPreset: cleanPreset,
+                    cloudinaryFolder: cleanFolder
+                  });
+                  showToast(
+                    isAr
+                      ? `تم حفظ إعدادات Cloudinary: ${cleanCloud} · ${cleanPreset}`
+                      : `Saved Cloudinary: ${cleanCloud} · ${cleanPreset}`
+                  );
+                }}
+                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold shrink-0 cursor-pointer"
+              >
+                {isAr ? 'حفظ إعدادات Cloudinary' : 'Save Cloudinary Settings'}
+              </button>
+            </div>
+          </div>
         </section>
 
         {/* Sub-page 3: Quick Scan & Spotlight Publishing */}
@@ -2589,19 +2885,24 @@ export const ScanPublishView: React.FC = () => {
                           image_url: {publishResultStatus.imageUrl}
                         </span>
                       )}
-                      {publishResultStatus.canRetryImage && (
+                      {publishResultStatus.canRetryImage && activeProduct && (
                         <button
                           type="button"
-                          onClick={handlePublishSpotlightNow}
-                          disabled={isPublishingSingle}
+                          onClick={() =>
+                            void handleRetrySingleImageOnly(
+                              activeProduct.id,
+                              imageRetryQueue.find((q) => q.productId === activeProduct.id)
+                            )
+                          }
+                          disabled={retryingImageProductId === activeProduct.id}
                           className="mt-1 py-2 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm disabled:opacity-60"
                         >
-                          {isPublishingSingle ? (
+                          {retryingImageProductId === activeProduct.id ? (
                             <Loader2 className="w-4 h-4 animate-spin" />
                           ) : (
                             <Upload className="w-4 h-4" />
                           )}
-                          <span>{isAr ? 'عاود رفع الصورة' : 'Retry Image Upload'}</span>
+                          <span>{isAr ? 'عاود رفع الصورة فقط' : 'Retry Image Only'}</span>
                         </button>
                       )}
                     </div>
