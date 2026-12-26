@@ -2,6 +2,7 @@ import type {
   ActivityLogItem,
   AppUser,
   Branch,
+  BranchTransfer,
   Category,
   CpuQuarterRecord,
   CreditTransaction,
@@ -25,6 +26,11 @@ import type { DueItem } from './duesLedger';
 import type { CpuPaymentAlert } from './cpuTax';
 import type { ZakatSummary } from './zakat';
 import type { ImageRetryQueueItem } from './imageRetryQueue';
+import {
+  DEFAULT_FACEBOOK_PAGE_NAME,
+  getEffectiveFacebookPageUrl,
+  type FacebookPublishRecord
+} from './facebookPublishUtils';
 import { getEarliestExpiryFromBatches } from './fefoBatches';
 
 export interface AssistantSuggestedAction {
@@ -42,10 +48,13 @@ export interface LocalStoreSnapshot {
   supplierInvoices: SupplierInvoice[];
   suppliers?: Supplier[];
   currentShift?: Shift | null;
+  shiftsHistory?: Shift[];
   currencySymbol?: string;
   branches?: Branch[];
+  branchTransfers?: BranchTransfer[];
   remoteOrders?: RemoteOrder[];
   publishedWebProductIds?: string[];
+  facebookPublishHistory?: FacebookPublishRecord[];
   shopEarRequests?: ShopEarRequest[];
   cpuRecords?: CpuQuarterRecord[];
   cpuAlerts?: CpuPaymentAlert[];
@@ -244,19 +253,38 @@ export function buildFullAppContextForAi(snapshot: LocalStoreSnapshot): Record<s
     (p) => p.published === true || p.is_published === true || publishedSet.has(p.id)
   ).length;
 
+  const fbHistory = snapshot.facebookPublishHistory || [];
+  const fbProductIds = new Set(fbHistory.map((r) => r.productId));
+  const deletedProductsCount = (snapshot.products || []).filter((p) => p.deleted).length;
+  const refundedOrders = (snapshot.orders || []).filter((o) => o.status === 'refunded');
+  const partiallyRefundedOrders = (snapshot.orders || []).filter((o) => o.status === 'partially_refunded');
+  const shiftsHistory = snapshot.shiftsHistory || [];
+  const branchTransfers = snapshot.branchTransfers || [];
+  const creditTx = snapshot.creditTransactions || [];
+
   return {
     source: 'full_kadi_pos_app',
+    permissions: 'read_only_data_collection_no_execution',
     currency: snapshot.currencySymbol || 'د.م',
     store: {
       name: snapshot.settings?.storeName || '',
       taxRate: snapshot.settings?.taxRate ?? null,
+      whatsappBusinessPhone: snapshot.settings?.whatsappBusinessPhone || null,
+      facebookPageName: DEFAULT_FACEBOOK_PAGE_NAME,
+      facebookPageUrl: getEffectiveFacebookPageUrl(snapshot.settings?.facebookPageUrl),
       cloudinaryCloudName: snapshot.settings?.cloudinaryCloudName || null,
       cloudinaryUploadPreset: snapshot.settings?.cloudinaryUploadPreset || null
     },
     inventory: {
       productsCount: totals.productsCount,
+      deletedProductsCount,
       outOfStockCount: totals.outOfStockCount,
       lowStockCount: totals.lowStockCount,
+      outOfStockSamples: activeProducts.filter((p) => (p.stock || 0) <= 0).slice(0, 8).map((p) => p.name),
+      lowStockSamples: activeProducts
+        .filter((p) => (p.stock || 0) > 0 && (p.stock || 0) <= (p.lowStockThreshold || 5))
+        .slice(0, 8)
+        .map((p) => ({ name: p.name, stock: p.stock })),
       totalCostValuation: Number(totals.totalCostValuation.toFixed(2)),
       expiredCount: expiry.expired.length,
       expiringWithin30dCount: expiry.soon.length,
@@ -268,6 +296,8 @@ export function buildFullAppContextForAi(snapshot: LocalStoreSnapshot): Record<s
     },
     sales: {
       ordersCount: totals.ordersCount,
+      refundedOrdersCount: refundedOrders.length,
+      partiallyRefundedOrdersCount: partiallyRefundedOrders.length,
       totalRevenue: Number(totals.totalRevenue.toFixed(2)),
       totalProfit: Number(totals.totalProfit.toFixed(2)),
       todayOrdersCount: totals.todayOrdersCount,
@@ -277,6 +307,13 @@ export function buildFullAppContextForAi(snapshot: LocalStoreSnapshot): Record<s
     customersAndCredit: {
       customersCount: totals.customersCount,
       totalCredit: Number(totals.totalCredit.toFixed(2)),
+      creditTransactionsCount: creditTx.length,
+      recentCreditTransactions: creditTx.slice(0, 5).map((t) => ({
+        customerId: t.customerId,
+        type: t.type,
+        amount: t.amount,
+        date: t.date
+      })),
       topDebtors: [...(snapshot.customers || [])]
         .filter((c) => (c.balance || 0) > 0)
         .sort((a, b) => (b.balance || 0) - (a.balance || 0))
@@ -294,6 +331,14 @@ export function buildFullAppContextForAi(snapshot: LocalStoreSnapshot): Record<s
     },
     onlineAndPublishing: {
       publishedProductsCount: publishedCount,
+      facebookPublishedProductsCount: fbProductIds.size,
+      facebookPublishedRecordsCount: fbHistory.length,
+      facebookPageName: DEFAULT_FACEBOOK_PAGE_NAME,
+      recentFacebookPublished: fbHistory.slice(0, 5).map((r) => ({
+        productName: r.productName,
+        postType: r.postTypeLabel,
+        publishedAt: r.publishedAt
+      })),
       imageRetryQueueCount: retryQueue.length,
       imageRetrySamples: retryQueue.slice(0, 5).map((r) => ({ name: r.productName, reason: r.reason })),
       remoteOrdersCount: remoteOrders.length,
@@ -314,6 +359,7 @@ export function buildFullAppContextForAi(snapshot: LocalStoreSnapshot): Record<s
       hasReachedNisab: snapshot.zakatSummary?.hasReachedNisab ?? false
     },
     branches: (snapshot.branches || []).map((b) => ({ name: b.name, status: b.status, isMain: b.isMain })),
+    branchTransfersCount: branchTransfers.length,
     shift: snapshot.currentShift
       ? {
           shiftNumber: snapshot.currentShift.shiftNumber,
@@ -323,10 +369,56 @@ export function buildFullAppContextForAi(snapshot: LocalStoreSnapshot): Record<s
           totalCashSales: snapshot.currentShift.totalCashSales || 0
         }
       : null,
+    shiftsHistoryCount: shiftsHistory.length,
     staff: (snapshot.users || []).map((u) => ({ name: u.name, role: u.role, active: u.active })),
     emergencySessionsOpen: (snapshot.emergencySessions || []).filter((s) => s.status === 'open').length,
     recentActivityTitles: (snapshot.activityLogs || []).slice(0, 6).map((a) => a.title)
   };
+}
+
+function detectExecutionCommand(q: string): AssistantSuggestedAction | null {
+  // Never treat pure data/read questions or navigation commands as mutation requests
+  if (/^(شنو|واش|شحال|شكون|علاش|فين|كيف|متي|امتي|عطيني|اعطيني|وريني|خبرني|قولي|قارن|حسب|ملخص|تقرير|هل|كم|افتح|ديني|دخلني|سير ل|روح ل|مشيني)/.test(q)) {
+    return null;
+  }
+
+  const execPatterns: Array<{ pattern: RegExp; action: AssistantSuggestedAction }> = [
+    {
+      pattern: /(?:^|\s)(احذف|امسح|حيد|فسخ|مسح|supprime|efface|delete)\s+.*(منتج|سلعه|زبون|فاتوره|قسم|صنف|مصروف|موظف|فرع|حساب|كلشي|كل شيء|بيانات|معطيات)/,
+      action: { label: 'افتح المخزون للتعديل يدوياً', tab: 'inventory' }
+    },
+    {
+      pattern: /(?:^|\s)(بدل|عدل|غير|غيرلي|modifie|change)\s+.*(ثمن|سعر|ستوك|مخزون|اسم|كريدي|اعدادات|باركود|كميه|نسبه)/,
+      action: { label: 'افتح المخزون للتعديل يدوياً', tab: 'inventory' }
+    },
+    {
+      pattern: /(?:^|\s)(زيد|ضيف|دخل|سجل|اضف|ajoute|cree)\s+(منتج|منتوج|سلعه|بيع|بيعه|مصروف|زبون|كريدي|فاتوره|فرع|موظف|قسم|صنف|كميه)/,
+      action: { label: 'افتح المخزون لإضافة يدوياً', tab: 'inventory' }
+    },
+    {
+      pattern: /(?:^|\s)(انشر|خبي|اخفي|publie|unpublish)\s+.*(منتج|منتوج|سلعه|موقع|صفحه|فيسبوك)/,
+      action: { label: 'افتح المخزون / النشر يدوياً', tab: 'inventory' }
+    },
+    {
+      pattern: /(?:^|\s)(ادمج|دمج|fusionne)\s+.*(اقسام|الاقسام|اصناف|الاصناف|فئات)/,
+      action: { label: 'افتح إدارة الأصناف للدمج يدوياً', tab: 'inventory' }
+    },
+    {
+      pattern: /(?:^|\s)(خلص|ادفع|حول|transfere|paye)\s+.*(كريدي|الضريبه|المستحقات|الفاتوره|فلوس|الستوك|مخزون|بين الفروع)/,
+      action: { label: 'افتح الزبائن والكريدي يدوياً', tab: 'customers' }
+    },
+    {
+      pattern: /(?:^|\s)(احذف|امسح|بدل|عدل|غير|انشر|ادمج|خلص|ادفع|سجل بيعة|سجل بيعه|delete|remove|update|publish|merge)(?:\s|$)/,
+      action: { label: 'افتح الملخص الرئيسي', tab: 'home_summary' }
+    }
+  ];
+
+  for (const rule of execPatterns) {
+    if (rule.pattern.test(q)) {
+      return rule.action;
+    }
+  }
+  return null;
 }
 
 /**
@@ -367,9 +459,16 @@ export function answerQuestionOfflineFromAppData(
   const emergencySessions = snapshot.emergencySessions || [];
   const users = snapshot.users || [];
   const imageRetryQueue = snapshot.imageRetryQueue || [];
+  const facebookPublishHistory = snapshot.facebookPublishHistory || [];
+  const shiftsHistory = snapshot.shiftsHistory || [];
+  const branchTransfers = snapshot.branchTransfers || [];
+  const creditTransactions = snapshot.creditTransactions || [];
+  const deletedProducts = (snapshot.products || []).filter((p) => p.deleted);
+  const refundedOrders = (snapshot.orders || []).filter((o) => o.status === 'refunded');
+  const partiallyRefundedOrders = (snapshot.orders || []).filter((o) => o.status === 'partially_refunded');
   const totals = computeLocalStoreTotals(snapshot);
 
-  // 0. Direct navigation / "open screen" commands
+  // 0. Direct navigation / "open screen" commands (read-only navigation only)
   if (/(افتح|ديني|وريني|دخلني|سير ل|روح ل|مشيني|navigate|ouvrir)/.test(q)) {
     const navRoutes: Array<{ pattern: RegExp; tab: string; label: string }> = [
       { pattern: /(المخزون|السلعه|المنتجات|ستوك|inventory)/, tab: 'inventory', label: 'المخزون والمنتجات' },
@@ -382,7 +481,7 @@ export function answerQuestionOfflineFromAppData(
       { pattern: /(الضريبه|cpu|cnss|تريمستر|tax)/, tab: 'cpu_tax', label: 'الضريبة والتأمين (CPU)' },
       { pattern: /(الفروع|مخزون الفروع|branch)/, tab: 'branch_stock', label: 'الفروع وتحويل المخزون' },
       { pattern: /(الشيفت|الكيس|الصندوق|shifts)/, tab: 'shifts', label: 'الشيفت والصندوق' },
-      { pattern: /(الاعدادات|بارامتر|settings)/, tab: 'settings', label: 'الإعدادات' },
+      { pattern: /(الاعدادات|بارامتر|settings|فيسبوك)/, tab: 'settings', label: 'الإعدادات' },
       { pattern: /(الفواتير|سكان|ocr|invoice)/, tab: 'invoice_ocr', label: 'فواتير الموردين (OCR)' },
       { pattern: /(التحليلات|الاحصائيات|التقارير|analytics)/, tab: 'analytics', label: 'التحليلات والتقارير' },
       { pattern: /(الطلبيات|المبيعات|سجل البيع|orders)/, tab: 'orders', label: 'سجل الطلبيات' },
@@ -392,13 +491,35 @@ export function answerQuestionOfflineFromAppData(
     for (const route of navRoutes) {
       if (route.pattern.test(q)) {
         return {
-          reply: `تفضل! تقدر تدخل مباشرة لصفحة «${route.label}» من الزر لتحت.`,
+          reply: `تفضل! تقدر تدخل مباشرة لصفحة «${route.label}» من الزر لتحت (دوري قراءة وجمع المعطيات فقط).`,
           found: true,
           topic: 'navigate',
           suggestedAction: { label: `افتح ${route.label}`, tab: route.tab }
         };
       }
     }
+  }
+
+  // 0b. Assistant permissions question
+  if (/(صلاحيات|صلاحيه|تقدر تعدل|تقدر تمسح|تقدر تحذف|تقدر تنشر|شنو كتقدر تدير|permissions)/.test(q)) {
+    return {
+      reply:
+        'عندي جميع صلاحيات القراءة وجمع المعطيات من كل أقسام التطبيق (المخزون، المبيعات، المرتجعات، الكريدي ومعاملاتو، المصاريف، المستحقات، الموردين، طلبات الموقع، النشر وCloudinary، منشورات صفحة فيسبوك، ودن الحانوت، الضريبة CPU، الزكاة، الفروع والتحويلات، الشيفتات الحالية والقديمة، سجل النشاط، الموظفين بدون PIN، والإعدادات).\nما عنديش الصلاحيات التنفيذية: ما كنحذف، ما كنعدل، ما كنزيد، وما كننشر حتى حاجة بوحدي — كنجيب ليك المعطى الصحيح وانت اللي كتقرر وتنفذ.',
+      found: true,
+      topic: 'permissions_info'
+    };
+  }
+
+  // 0c. Strict READ-ONLY guardrail: refuse ANY execution/mutation request cleanly
+  const execTarget = detectExecutionCommand(q);
+  if (execTarget) {
+    return {
+      reply:
+        'عندي صلاحيات جمع المعطيات والقراءة فقط، وما عنديش الصلاحيات التنفيذية.\nما كنقدرش نعدل أو نحذف أو نزيد أو ننشر أو ندمج أو نخلص حتى حاجة بوحدي فالتطبيق. نقدر غير نعطيك المعطيات الحالية المسجلة، وتقدر تنفذ التعديل بنفسك من الصفحة المناسبة لتحت.',
+      found: false,
+      topic: 'read_only_refusal',
+      suggestedAction: execTarget
+    };
   }
 
   // Check if user asks about specific entity not recorded (barcode or named lookup)
@@ -697,7 +818,32 @@ export function answerQuestionOfflineFromAppData(
     };
   }
 
-  // 12. Publishing & failed image uploads / Cloudinary retry queue
+  // 12. Facebook Page publishing status (بقالة صفرو-Kadi pos — checked BEFORE web publishing so "منشور" never shadows it)
+  if (/(فيسبوك|الفيسبوك|صفحه فيسبوك|منشوره في الصفحه|منشورات الصفحه|بقاله صفرو|facebook)/.test(q)) {
+    const uniqueIds = new Set(facebookPublishHistory.map((r) => r.productId));
+    const fbUrl = getEffectiveFacebookPageUrl(snapshot.settings?.facebookPageUrl);
+    if (facebookPublishHistory.length === 0) {
+      return {
+        reply: `حالة النشر في صفحة فيسبوك (${DEFAULT_FACEBOOK_PAGE_NAME}):\n• ما كايناش منتجات مسجلة كـ «منشورة في الصفحة» حالياً.\n• رابط الصفحة: ${fbUrl}`,
+        found: true,
+        topic: 'facebook_page_empty',
+        suggestedAction: { label: 'افتح المخزون', tab: 'inventory' }
+      };
+    }
+    const latest = [...facebookPublishHistory]
+      .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime())
+      .slice(0, 6)
+      .map((r) => `• ${r.productName} (${r.postTypeLabel}) — ${r.publishedAt.slice(0, 10)}`)
+      .join('\n');
+    return {
+      reply: `منشورات صفحة فيسبوك (${DEFAULT_FACEBOOK_PAGE_NAME}):\n• عدد المنتجات المنشورة حالياً: ${uniqueIds.size}\n• مجموع السجلات: ${facebookPublishHistory.length}\n• رابط الصفحة: ${fbUrl}\nآخر المنشورات:\n${latest}`,
+      found: true,
+      topic: 'facebook_page',
+      suggestedAction: { label: 'افتح المخزون', tab: 'inventory' }
+    };
+  }
+
+  // 12b. Publishing & failed image uploads / Cloudinary retry queue
   if (/(صور فشل|فشل رفع|cloudinary|نشر المنتجات|المنتجات المنشوره|منشور|قائمه اعاده المحاوله|cloudflare|upload preset)/.test(q)) {
     const pubSet = new Set(snapshot.publishedWebProductIds || []);
     const pubCount = activeProducts.filter((p) => p.published || p.is_published || pubSet.has(p.id)).length;
@@ -711,6 +857,91 @@ export function answerQuestionOfflineFromAppData(
       found: true,
       topic: 'publishing_and_images',
       suggestedAction: { label: 'افتح نشر المنتجات وإعادة رفع الصور', tab: 'scan_publish' }
+    };
+  }
+
+  // 12c. Branch transfers (تحويلات بين الفروع)
+  if (/(تحويلات الفروع|تحويلات بين الفروع|تحويل المخزون|تحويلات الستوك|branch transfer|transfert)/.test(q)) {
+    if (branchTransfers.length === 0) {
+      return {
+        reply: 'ما كايناش تحويلات مخزون بين الفروع مسجلة فالتطبيق حالياً.',
+        found: false,
+        topic: 'branch_transfers_empty',
+        suggestedAction: { label: 'افتح الفروع والمخزون', tab: 'branch_stock' }
+      };
+    }
+    const latest = branchTransfers
+      .slice(0, 5)
+      .map((t) => `• #${t.transferNumber}: ${t.fromBranchName} ← ${t.toBranchName} (${t.productName} × ${t.quantity} — ${t.status})`)
+      .join('\n');
+    return {
+      reply: `تحويلات المخزون بين الفروع (${branchTransfers.length} تحويل):\n${latest}`,
+      found: true,
+      topic: 'branch_transfers',
+      suggestedAction: { label: 'افتح الفروع والمخزون', tab: 'branch_stock' }
+    };
+  }
+
+  // 12d. Closed / historical shifts (الشيفتات القديمة / تاريخ الصناديق)
+  if (/(الشيفتات القديمه|سجل الشيفتات|تاريخ الكيس|الشيفتات المغلقه|shifts history)/.test(q)) {
+    if (shiftsHistory.length === 0) {
+      return {
+        reply: 'ما كايناش شيفتات سابقة مسجلة فالسجل حالياً.',
+        found: false,
+        topic: 'shifts_history_empty',
+        suggestedAction: { label: 'افتح الشيفت والصندوق', tab: 'shifts' }
+      };
+    }
+    const latest = shiftsHistory
+      .slice(0, 5)
+      .map((s) => `• شيفت #${s.shiftNumber} (${s.cashierName}): المتوقع ${fmt(s.expectedCash || 0, sym)}`)
+      .join('\n');
+    return {
+      reply: `سجل الشيفتات السابقة (${shiftsHistory.length} شيفت):\n${latest}`,
+      found: true,
+      topic: 'shifts_history',
+      suggestedAction: { label: 'افتح الشيفت والصندوق', tab: 'shifts' }
+    };
+  }
+
+  // 12e. Credit transactions history (سجل معاملات الكريدي)
+  if (/(معاملات الكريدي|سجل الكريدي|دفعات الكريدي|تاريخ الكريدي|خلصو الكريدي|credit transaction)/.test(q)) {
+    if (creditTransactions.length === 0) {
+      return {
+        reply: 'ما كايناش معاملات كريدي مسجلة فالسجل حالياً.',
+        found: false,
+        topic: 'credit_transactions_empty',
+        suggestedAction: { label: 'افتح الزبائن والكريدي', tab: 'customers' }
+      };
+    }
+    const latest = [...creditTransactions]
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, 6)
+      .map((t) => `• ${t.type === 'payment' ? 'أداء' : 'دين'}: ${fmt(t.amount || 0, sym)} (${(t.date || '').slice(0, 10)})`)
+      .join('\n');
+    return {
+      reply: `آخر معاملات الكريدي المسجلة (${creditTransactions.length}):\n${latest}`,
+      found: true,
+      topic: 'credit_transactions',
+      suggestedAction: { label: 'افتح الزبائن والكريدي', tab: 'customers' }
+    };
+  }
+
+  // 12f. Refunded / partially refunded orders & deleted products
+  if (/(مرتجع|مرتجعات|مسترجع|ملغيه|ملغاه|refund|annule)/.test(q)) {
+    return {
+      reply: `سجل الطلبيات المسترجعة:\n• المسترجعة بالكامل: ${refundedOrders.length}\n• المسترجعة جزئياً: ${partiallyRefundedOrders.length}`,
+      found: true,
+      topic: 'refunded_orders',
+      suggestedAction: { label: 'افتح سجل الطلبيات', tab: 'orders' }
+    };
+  }
+  if (/(محذوفه|المحذوفه|ممسوحه|سله المهملات|deleted product)/.test(q)) {
+    return {
+      reply: `المنتجات المحذوفة (في سلة المهملات): ${deletedProducts.length} منتج${deletedProducts.length > 0 ? `\n${deletedProducts.slice(0, 6).map((p) => `• ${p.name}`).join('\n')}` : ''}.`,
+      found: true,
+      topic: 'deleted_products',
+      suggestedAction: { label: 'افتح المخزون', tab: 'inventory' }
     };
   }
 

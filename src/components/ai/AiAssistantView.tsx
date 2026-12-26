@@ -46,6 +46,7 @@ import {
 import { loadSavedDues } from '../../utils/duesLedger';
 import { getImageRetryQueue } from '../../utils/imageRetryQueue';
 import { findDuplicateCategoryGroups } from '../../utils/categoryDuplicateUtils';
+import { loadFacebookPublishHistory } from '../../utils/facebookPublishUtils';
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
 import { StoreIntelligenceHub } from './StoreIntelligenceHub';
 
@@ -70,8 +71,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     supplierInvoices,
     suppliers,
     currentShift,
+    shiftsHistory,
     currencySymbol,
     branches,
+    branchTransfers,
     remoteOrders,
     publishedWebProductIds,
     shopEarRequests,
@@ -88,6 +91,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
   const savedDues = useMemo(() => loadSavedDues(), [expenses, orders]);
   const imageRetryQueue = useMemo(() => getImageRetryQueue(), [products, publishedWebProductIds]);
+  const facebookPublishHistory = useMemo(
+    () => loadFacebookPublishHistory(),
+    [products, settings.facebookPageUrl]
+  );
   const duplicateCategoryGroups = useMemo(
     () => findDuplicateCategoryGroups(categories, products),
     [categories, products]
@@ -104,10 +111,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       supplierInvoices,
       suppliers,
       currentShift,
+      shiftsHistory,
       currencySymbol,
       branches,
+      branchTransfers,
       remoteOrders,
       publishedWebProductIds,
+      facebookPublishHistory,
       shopEarRequests,
       cpuRecords,
       cpuAlerts,
@@ -130,10 +140,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       supplierInvoices,
       suppliers,
       currentShift,
+      shiftsHistory,
       currencySymbol,
       branches,
+      branchTransfers,
       remoteOrders,
       publishedWebProductIds,
+      facebookPublishHistory,
       shopEarRequests,
       cpuRecords,
       cpuAlerts,
@@ -180,7 +193,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   >([
     {
       role: 'assistant',
-      text: 'مرحباً بك! أنا المساعد الذكي المسؤول على التطبيق كامل (Kadi POS).\nكنراقب ونجاوب على أي شي فالتطبيق أوفلاين وأونلاين: المبيعات والأرباح، المخزون والصلاحية، الأقسام المتكررة، الزبناء والكريدي، المصاريف والمستحقات، طلبات الموقع، النشر وصور Cloudinary، ودن الحانوت، الضريبة CPU، الزكاة، الفروع، الكيس، الموظفين، والإعدادات.\nإلا ما كانتش المعلومة مسجلة كنقولك ما كايناش، وتقدر تطلب مني نفتح ليك أي صفحة مباشرة.',
+      text: 'مرحباً بك! أنا المساعد الذكي الشامل (Kadi POS).\nعندي جميع صلاحيات القراءة وجمع المعطيات من كل أقسام التطبيق (أوفلاين وأونلاين)، وما عنديش الصلاحيات التنفيذية: ما كنحذف، ما كنعدل، ما كنزيد، وما كننشر حتى حاجة بوحدي.\nسولني على أي معطى: المبيعات والمرتجعات، المخزون والصلاحية والمحذوفات، الأقسام المتكررة، الزبناء والكريدي ومعاملاتو، المصاريف والمستحقات، طلبات الموقع، منشورات صفحة فيسبوك، Cloudinary، ودن الحانوت، الضريبة CPU، الزكاة، الفروع والتحويلات، الشيفتات الحالية والقديمة، الموظفين (بدون PIN)، والإعدادات.',
       timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' }),
       source: 'offline',
       suggestedAction: { label: 'افتح الملخص الرئيسي', tab: 'home_summary' }
@@ -339,8 +352,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
     const offlineAns = answerQuestionOfflineFromAppData(q, localSnapshot);
 
-    // Always answer direct navigation commands immediately locally!
-    if (offlineAns.topic === 'navigate' && offlineAns.suggestedAction) {
+    // Always handle navigation, permission info, and strict read-only refusals locally immediately!
+    if (
+      (offlineAns.topic === 'navigate' && offlineAns.suggestedAction) ||
+      offlineAns.topic === 'read_only_refusal' ||
+      offlineAns.topic === 'permissions_info'
+    ) {
       appendAssistantReply(nextHistory, offlineAns.reply, 'offline', offlineAns.suggestedAction);
       return;
     }
@@ -418,6 +435,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
   const quickPrompts = [
     'عطيني تقرير شامل على التطبيق كامل',
+    'شنو هي منشورات صفحة فيسبوك؟',
     'شنو هي طلبات الموقع والمنشورات؟',
     'واش كاينين صور فشل رفعها؟',
     'شنو هما الأقسام المتكررة؟',
@@ -427,7 +445,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     'فين مشات الفلوس؟ حسب ليا دورة الفلوس',
     'فين يدور الربح؟ شنو نشري دابا؟',
     'شنو هي السلعة الحابسة؟',
-    'شكون هما الزبائن اللي عندهم أكبر كريدي؟'
+    'شكون هما الزبائن اللي عندهم أكبر كريدي؟',
+    'شنو هي صلاحياتك؟'
   ];
 
   const controlShortcuts: Array<{ label: string; count?: number; tone: string; tab: AppTabId; prompt?: string }> = [
@@ -489,8 +508,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         title="المساعد الذكي الشامل"
         subtitle={
           metrics?.lastSyncedAt
-            ? `مسؤول على كل أقسام التطبيق · آخر مزامنة: ${new Date(metrics.lastSyncedAt).toLocaleTimeString('ar-MA')}`
-            : 'مسؤول على كل أقسام التطبيق (أوفلاين وأونلاين)'
+            ? `جمع المعطيات والقراءة فقط (بدون تنفيذ) · آخر مزامنة: ${new Date(metrics.lastSyncedAt).toLocaleTimeString('ar-MA')}`
+            : 'جمع المعطيات والقراءة فقط (بدون صلاحيات تنفيذية)'
         }
         subtitleTone={metricsError ? 'amber' : 'green'}
         isAr={true}

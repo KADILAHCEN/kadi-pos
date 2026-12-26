@@ -343,8 +343,93 @@ describe('offlineAssistantEngine', () => {
     expect(nav.suggestedAction?.tab).toBe('settings');
 
     const aiCtx = JSON.stringify(buildFullAppContextForAi(snap));
-    expect(aiCtx).toContain('WEB-101'.length ? 'remoteOrdersCount' : '');
+    expect(aiCtx).toContain('remoteOrdersCount');
+    expect(aiCtx).toContain('read_only_data_collection_no_execution');
     expect(aiCtx).not.toContain('9876');
     expect(aiCtx).not.toContain('secret_hash_value');
+  });
+
+  it('has full read-only data visibility (Facebook, transfers, shifts, creditTx) and strictly refuses execution commands', () => {
+    const snap = buildFixtureSnapshot();
+    snap.facebookPublishHistory = [
+      {
+        id: 'fb-1',
+        productId: 'p-1',
+        productName: 'حليب سنطرال 1L',
+        postType: 'new_arrival',
+        postTypeLabel: 'وصل جديد',
+        publishedAt: '2026-12-25T18:00:00.000Z'
+      }
+    ];
+    snap.branchTransfers = [
+      {
+        id: 'tr-1',
+        transferNumber: 'TR-101',
+        date: '2026-12-25T12:00:00.000Z',
+        fromBranchId: 'b-1',
+        fromBranchName: 'الرئيسي',
+        toBranchId: 'b-2',
+        toBranchName: 'الملحق',
+        productId: 'p-1',
+        productName: 'حليب سنطرال 1L',
+        quantity: 12,
+        unit: 'piece',
+        status: 'completed',
+        createdBy: 'أمين'
+      }
+    ];
+    snap.shiftsHistory = [
+      {
+        id: 'sh-old',
+        shiftNumber: 7,
+        openedAt: '2026-12-24T08:00:00.000Z',
+        cashierName: 'سعيد',
+        startingCash: 200,
+        expectedCash: 950,
+        totalCashSales: 750,
+        totalCardSales: 0,
+        totalCreditSales: 0,
+        cashTransactions: [],
+        status: 'closed'
+      }
+    ];
+    snap.creditTransactions = [
+      {
+        id: 'ct-1',
+        customerId: 'c-1',
+        customerName: 'محمد بنعلي',
+        type: 'payment',
+        amount: 50,
+        previousBalance: 200,
+        newBalance: 150,
+        date: '2026-12-25T10:00:00.000Z',
+        notes: 'أداء جزئي'
+      }
+    ];
+
+    // Full read-only data visibility
+    expect(answerQuestionOfflineFromAppData('شنو هي منشورات صفحة فيسبوك؟', snap).reply).toContain(
+      'حليب سنطرال 1L'
+    );
+    expect(answerQuestionOfflineFromAppData('شنو تحويلات الفروع؟', snap).reply).toContain('TR-101');
+    expect(answerQuestionOfflineFromAppData('شنو الشيفتات القديمة؟', snap).reply).toContain('سعيد');
+    expect(answerQuestionOfflineFromAppData('شنو معاملات الكريدي؟', snap).reply).toContain('50 د.م');
+
+    // Permissions summary
+    const perm = answerQuestionOfflineFromAppData('شنو هي صلاحياتك؟', snap);
+    expect(perm.topic).toBe('permissions_info');
+    expect(perm.reply).toContain('القراءة');
+    expect(perm.reply).toContain('التنفيذية');
+
+    // Strict refusal of execution / mutation commands
+    const del = answerQuestionOfflineFromAppData('احذف منتج حليب', snap);
+    expect(del.topic).toBe('read_only_refusal');
+    expect(del.reply).toContain('ما عنديش');
+
+    expect(answerQuestionOfflineFromAppData('بدل الثمن ديال حليب', snap).topic).toBe('read_only_refusal');
+    expect(answerQuestionOfflineFromAppData('انشر منتج في فيسبوك', snap).topic).toBe('read_only_refusal');
+    expect(answerQuestionOfflineFromAppData('ادمج الأقسام المتكررة', snap).topic).toBe('read_only_refusal');
+    expect(answerQuestionOfflineFromAppData('امسح الكل', snap).topic).toBe('read_only_refusal');
+    expect(answerQuestionOfflineFromAppData('خلص الكريدي', snap).topic).toBe('read_only_refusal');
   });
 });
