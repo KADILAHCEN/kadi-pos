@@ -9,6 +9,11 @@
  *   (e.g., sales, customers, expenses, suppliers) or when Supabase is unreachable.
  */
 
+import {
+  searchProductsLocal,
+  type LocalSearchProductsArgs
+} from '../src/utils/localSearchTools.ts';
+
 export interface AssistantLocalRecordsPayload {
   products?: Array<Record<string, unknown>>;
   categories?: Array<Record<string, unknown>>;
@@ -537,8 +542,28 @@ export async function executeReadOnlyDatabaseTool(
   const limitRaw = Number(args.limit);
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(200, Math.floor(limitRaw)) : 50;
 
-  // 1. SEARCH PRODUCTS
+  // 1. SEARCH PRODUCTS — ALWAYS runs the shared local `searchProductsLocal` tool first
+  // whenever the app sends its local database snapshot (so online & offline share 100% identical search logic).
   if (toolName === 'search_products') {
+    if (Array.isArray(localRecords.products)) {
+      const localRes = searchProductsLocal(
+        localRecords.products as Array<Record<string, unknown>>,
+        (localRecords.categories || []) as Array<Record<string, unknown>>,
+        args as LocalSearchProductsArgs,
+        { source: 'LocalAppDB:kadi_db.products', defaultLimit: limit }
+      );
+      return {
+        output: localRes as unknown as Record<string, unknown>,
+        summary: {
+          tool: toolName,
+          args: localRes.criteria_used,
+          source: localRes.source,
+          total_scanned: localRes.total_scanned,
+          total_matched: localRes.total_matched
+        }
+      };
+    }
+
     const { products, source } = await loadAllNormalizedProducts(localRecords);
     const totalScanned = products.length;
     const criteria = buildCriteriaDescription(args);

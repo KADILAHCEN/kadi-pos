@@ -47,6 +47,13 @@ import { loadSavedDues } from '../../utils/duesLedger';
 import { getImageRetryQueue } from '../../utils/imageRetryQueue';
 import { findDuplicateCategoryGroups } from '../../utils/categoryDuplicateUtils';
 import { loadFacebookPublishHistory } from '../../utils/facebookPublishUtils';
+import {
+  extractSearchQueryKeywords,
+  formatLocalSearchProductsReply,
+  parseOfflineProductQuery,
+  searchProductsLocalFromKadiDB,
+  type LocalToolReceipt
+} from '../../utils/localSearchTools';
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
 import { StoreIntelligenceHub } from './StoreIntelligenceHub';
 
@@ -213,21 +220,42 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   // Strips PINs/hashes/secrets and replaces inline base64 product images with a lightweight hasImage flag.
   const sanitizedLocalRecords = useMemo(() => {
     const cleanProducts = (products || []).map((p) => {
+      const pRec = p as unknown as Record<string, unknown>;
       const rawImg = typeof p.image === 'string' ? p.image.trim() : '';
-      const hasImage = Boolean(rawImg && rawImg !== 'null' && rawImg !== 'undefined');
+      const hasAnySecondary = Boolean(
+        (typeof p.imageProduct === 'string' && p.imageProduct.trim()) ||
+          (typeof p.image_2 === 'string' && p.image_2.trim()) ||
+          (typeof p.imageUsage === 'string' && p.imageUsage.trim()) ||
+          (typeof p.image_3 === 'string' && p.image_3.trim())
+      );
+      const hasImage = Boolean((rawImg && rawImg !== 'null' && rawImg !== 'undefined') || hasAnySecondary);
       return {
         id: p.id,
         name: p.name,
+        nameEn: p.nameEn || '',
         barcode: p.barcode,
+        sku: p.sku || '',
         price: p.price,
         costPrice: p.costPrice,
         stock: p.stock,
+        lowStockThreshold: p.lowStockThreshold,
         unitType: p.unitType,
         categoryId: p.categoryId,
         hasImage,
         image: rawImg && !rawImg.startsWith('data:') ? rawImg : '',
         is_published: Boolean(p.published || p.is_published),
         expiryDate: p.expiryDate || p.expiry_date || null,
+        batches: Array.isArray(p.batches)
+          ? p.batches.map((b) => ({
+              lotNumber: b.lotNumber,
+              expiryDate: b.expiryDate,
+              supplierName: b.supplierName
+            }))
+          : undefined,
+        notes: typeof pRec.notes === 'string' ? pRec.notes : undefined,
+        description: typeof pRec.description === 'string' ? pRec.description : undefined,
+        brand: typeof pRec.brand === 'string' ? pRec.brand : undefined,
+        supplierName: typeof pRec.supplierName === 'string' ? pRec.supplierName : undefined,
         deleted: Boolean(p.deleted),
         updatedAt: p.updatedAt || null
       };
@@ -456,9 +484,60 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       (typeof navigator !== 'undefined' && navigator.onLine === false) ||
       Boolean(metrics?.isOffline);
 
-    // 1. Offline-first instant answer strictly from recorded app data
+    // Helper: execute real local IndexedDB `kadi_db` search tool offline (with fallback to offlineAns)
+    const runOfflineLocalReply = async () => {
+      const isProductSearchTopic =
+        offlineAns.topic === 'product_filter_search' ||
+        offlineAns.topic === 'product_filter_empty' ||
+        offlineAns.topic === 'product_barcode' ||
+        offlineAns.topic === 'barcode_not_found' ||
+        offlineAns.topic === 'product_local_fallback_match' ||
+        offlineAns.topic === 'not_found';
+
+      if (isProductSearchTopic) {
+        const parsedQuery = parseOfflineProductQuery(q);
+        const args = parsedQuery.isExplicitFilter
+          ? parsedQuery.args
+          : { query: extractSearchQueryKeywords(q) || q };
+        const dbResult = await searchProductsLocalFromKadiDB(
+          localSnapshot.products,
+          localSnapshot.categories,
+          args,
+          { defaultLimit: 50 }
+        );
+        const receipt: LocalToolReceipt = {
+          tool: 'search_products',
+          source: dbResult.source,
+          total_scanned: dbResult.total_scanned,
+          total_matched: dbResult.total_matched,
+          args: dbResult.criteria_used
+        };
+        const formatted = formatLocalSearchProductsReply(dbResult, {
+          currencySymbol: currencySymbol || 'د.م',
+          maxDisplay: 25
+        });
+        appendAssistantReply(
+          nextHistory,
+          formatted,
+          'offline',
+          { label: 'افتح المخزون والمنتجات للتعديل يدوياً', tab: 'inventory' },
+          [receipt]
+        );
+        return;
+      }
+
+      appendAssistantReply(
+        nextHistory,
+        offlineAns.reply,
+        'offline',
+        offlineAns.suggestedAction,
+        offlineAns.toolsUsed
+      );
+    };
+
+    // 1. Offline-first instant answer strictly from local database (`kadi_db`)
     if (offlineNow) {
-      appendAssistantReply(nextHistory, offlineAns.reply, 'offline', offlineAns.suggestedAction);
+      await runOfflineLocalReply();
       return;
     }
 
@@ -496,14 +575,14 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       const toolsUsed = Array.isArray(parsed.data?.toolsUsed) ? parsed.data.toolsUsed : undefined;
 
       if (!res.ok || !liveReply) {
-        appendAssistantReply(nextHistory, offlineAns.reply, 'offline', offlineAns.suggestedAction);
+        await runOfflineLocalReply();
         return;
       }
 
       appendAssistantReply(nextHistory, liveReply, 'online', offlineAns.suggestedAction, toolsUsed);
     } catch {
-      // Network/server failed -> seamlessly answer from local app data offline
-      appendAssistantReply(nextHistory, offlineAns.reply, 'offline', offlineAns.suggestedAction);
+      // Network/server failed -> seamlessly answer from local app DB (`kadi_db`) offline
+      await runOfflineLocalReply();
     } finally {
       setIsSendingChat(false);
     }
@@ -530,9 +609,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   };
 
   const quickPrompts = [
-    'جيب ليا المنتوجات اللي ثمن الشراء ديالها 0 أو خاوي',
+    'جيب ليا السلعة اللي ما عندهاش ثمن الشراء',
     'جيب ليا المنتوجات اللي ما عندهاش صورة',
     'جيب ليا المنتوجات اللي ما عندهاش باركود',
+    'جيب ليا السلعة اللي الكمية ديالها 0',
     'عطيني تقرير شامل على التطبيق كامل',
     'شنو هي منشورات صفحة فيسبوك؟',
     'شنو هي طلبات الموقع والمنشورات؟',

@@ -393,8 +393,8 @@ You have real READ-ONLY database search tools connected directly to Supabase (ka
 Always respond in ${langLabel}.
 
 CRITICAL MANDATORY RULES:
-1. ALWAYS CALL A SEARCH TOOL BEFORE ANSWERING any question about products, prices, purchase cost (cost / prix_achat = 0 or NULL), missing images, missing barcodes, zero stock, low stock, expiring goods, selling below cost, categories, sales, purchases, customers, debts/credits, suppliers, expenses, dues, Shop Ear, remote orders, Facebook posts, branches, shifts, logs, staff, or row counts. NEVER answer from memory or summary context alone when a database tool can query the real rows.
-2. In the real Supabase table kadi_products, the purchase price column (prix_achat / ثمن الشراء) is named "cost". Use search_products({ missing_cost: true }) for "ثمن الشراء 0 أو خاوي". Use search_products({ missing_image: true }) for "ما عندهاش صورة". Use search_products({ missing_barcode: true }) for "ما عندهاش باركود".
+1. ALWAYS CALL A SEARCH TOOL BEFORE ANSWERING any question about products, prices, purchase cost (cost / prix_achat = 0 or NULL), missing images, missing barcodes, zero stock, low stock, expiring goods, selling below cost, categories, sales, purchases, customers, debts/credits, suppliers, expenses, dues, Shop Ear, remote orders, Facebook posts, branches, shifts, logs, staff, or row counts. NEVER answer from memory or say "ما كايناش هاد المعلومة مسجلة" without running the local search tool FIRST.
+2. search_products executes the exact same local READ-ONLY search tool directly against the app's local database across ALL product fields (with Supabase fallback only if no local products snapshot was provided). Use search_products({ missing_cost: true }) for "ما عندهاش ثمن الشراء / 0 أو خاوي". Use search_products({ missing_image: true }) for "ما عندهاش صورة". Use search_products({ missing_barcode: true }) for "ما عندهاش باركود". Use search_products({ zero_stock: true }) for "الكمية ديالها 0".
 3. PRODUCT RESULT FORMAT: For every product returned from search_products, ALWAYS clearly include these exact details:
    - الاسم
    - الباركود
@@ -403,7 +403,7 @@ CRITICAL MANDATORY RULES:
    - الكمية
    - الصورة: "كاينة" أو "ما كايناش"
    Also report the exact total_matched out of total_scanned, and if has_more is true explicitly state that these are the first returned_count results out of total_matched.
-4. ZERO RESULTS RULE: If the tool returns total_matched === 0, you MUST explicitly say: "قلبت في قاعدة البيانات وما لقيت حتى نتيجة" and clearly show what criteria (criteria_used) you searched for.
+4. ZERO RESULTS RULE: If the tool returns total_matched === 0, you MUST explicitly say: "قلبت محلياً وما لقيت حتى نتيجة" and clearly show what criteria (criteria_used) you searched for.
 5. STRICT READ-ONLY PERMISSION: You ONLY have read/search permissions and ZERO edit/delete/create/publish/execute permissions. If asked to modify, delete, add, publish, merge, or pay anything, refuse clearly: "عندي صلاحيات البحث والقراءة فقط، ممنوع التعديل أو الحذف أو التنفيذ بلا إذن منك."
 6. NEVER ask for, reveal, or fabricate PINs, pinHash, passwords, tokens, or API keys.`;
 
