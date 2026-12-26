@@ -33,14 +33,19 @@ import {
   useScrollRestore
 } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
-import { usePos } from '../../context/PosContext';
+import { usePos, type AppTabId } from '../../context/PosContext';
 import {
   answerQuestionOfflineFromAppData,
+  buildFullAppContextForAi,
   computeLocalStoreTotals,
   reconcileLocalAndSupabaseMetrics,
   type AssistantReconciliationDiff,
+  type AssistantSuggestedAction,
   type LocalStoreSnapshot
 } from '../../utils/offlineAssistantEngine';
+import { loadSavedDues } from '../../utils/duesLedger';
+import { getImageRetryQueue } from '../../utils/imageRetryQueue';
+import { findDuplicateCategoryGroups } from '../../utils/categoryDuplicateUtils';
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
 import { StoreIntelligenceHub } from './StoreIntelligenceHub';
 
@@ -65,8 +70,28 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     supplierInvoices,
     suppliers,
     currentShift,
-    currencySymbol
+    currencySymbol,
+    branches,
+    remoteOrders,
+    publishedWebProductIds,
+    shopEarRequests,
+    cpuRecords,
+    cpuAlerts,
+    zakatSummary,
+    stockMovements,
+    activityLogs,
+    emergencySessions,
+    users,
+    settings,
+    setCurrentTab
   } = usePos();
+
+  const savedDues = useMemo(() => loadSavedDues(), [expenses, orders]);
+  const imageRetryQueue = useMemo(() => getImageRetryQueue(), [products, publishedWebProductIds]);
+  const duplicateCategoryGroups = useMemo(
+    () => findDuplicateCategoryGroups(categories, products),
+    [categories, products]
+  );
 
   const localSnapshot = useMemo<LocalStoreSnapshot>(
     () => ({
@@ -79,7 +104,21 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       supplierInvoices,
       suppliers,
       currentShift,
-      currencySymbol
+      currencySymbol,
+      branches,
+      remoteOrders,
+      publishedWebProductIds,
+      shopEarRequests,
+      cpuRecords,
+      cpuAlerts,
+      zakatSummary,
+      dues: savedDues,
+      stockMovements,
+      activityLogs,
+      emergencySessions,
+      users,
+      settings,
+      imageRetryQueue
     }),
     [
       products,
@@ -91,7 +130,21 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       supplierInvoices,
       suppliers,
       currentShift,
-      currencySymbol
+      currencySymbol,
+      branches,
+      remoteOrders,
+      publishedWebProductIds,
+      shopEarRequests,
+      cpuRecords,
+      cpuAlerts,
+      zakatSummary,
+      savedDues,
+      stockMovements,
+      activityLogs,
+      emergencySessions,
+      users,
+      settings,
+      imageRetryQueue
     ]
   );
 
@@ -115,15 +168,22 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     typeof navigator === 'undefined' ? true : navigator.onLine !== false
   );
 
-  // 2. Interactive Offline-first Chat State
+  // 2. Interactive Offline-first Full-App Chat State
   const [chatHistory, setChatHistory] = useState<
-    Array<{ role: 'user' | 'assistant'; text: string; timestamp?: string; source?: 'offline' | 'online' }>
+    Array<{
+      role: 'user' | 'assistant';
+      text: string;
+      timestamp?: string;
+      source?: 'offline' | 'online';
+      suggestedAction?: AssistantSuggestedAction;
+    }>
   >([
     {
       role: 'assistant',
-      text: 'مرحباً بك! أنا مساعدك الذكي لمتجر Kadi POS.\nكنجاوب على أي سؤال مباشرة من المعطيات المسجلة فالتطبيق، حتى أوفلاين وبلا اتصال. إلا ما كانتش المعلومة مسجلة، كنقولك ما كايناش.\nوملي ترجع المزامنة مع Supabase، كنحدث المعطيات ونصلح أي اختلاف تلقائياً.',
+      text: 'مرحباً بك! أنا المساعد الذكي المسؤول على التطبيق كامل (Kadi POS).\nكنراقب ونجاوب على أي شي فالتطبيق أوفلاين وأونلاين: المبيعات والأرباح، المخزون والصلاحية، الأقسام المتكررة، الزبناء والكريدي، المصاريف والمستحقات، طلبات الموقع، النشر وصور Cloudinary، ودن الحانوت، الضريبة CPU، الزكاة، الفروع، الكيس، الموظفين، والإعدادات.\nإلا ما كانتش المعلومة مسجلة كنقولك ما كايناش، وتقدر تطلب مني نفتح ليك أي صفحة مباشرة.',
       timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' }),
-      source: 'offline'
+      source: 'offline',
+      suggestedAction: { label: 'افتح الملخص الرئيسي', tab: 'home_summary' }
     }
   ]);
   const [chatInput, setChatInput] = useState('');
@@ -228,10 +288,22 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     }
   }, [chatHistory, isSendingChat]);
 
+  const handleNavigateTab = (tab: string) => {
+    setCurrentTab(tab as AppTabId);
+    if (onClose) onClose();
+  };
+
   const appendAssistantReply = (
-    baseHistory: Array<{ role: 'user' | 'assistant'; text: string; timestamp?: string; source?: 'offline' | 'online' }>,
+    baseHistory: Array<{
+      role: 'user' | 'assistant';
+      text: string;
+      timestamp?: string;
+      source?: 'offline' | 'online';
+      suggestedAction?: AssistantSuggestedAction;
+    }>,
     replyText: string,
-    source: 'offline' | 'online'
+    source: 'offline' | 'online',
+    suggestedAction?: AssistantSuggestedAction
   ) => {
     const updatedHistory = [
       ...baseHistory,
@@ -239,7 +311,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         role: 'assistant' as const,
         text: replyText,
         timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' }),
-        source
+        source,
+        suggestedAction
       }
     ];
     setChatHistory(updatedHistory);
@@ -253,7 +326,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     }
   };
 
-  // Handle Send Question — Offline-first from app data, with live AI fallback when online
+  // Handle Send Question — Offline-first across ALL app modules, with live AI fallback when online
   const handleSendQuestion = async (customPrompt?: string) => {
     const q = (customPrompt ?? chatInput).trim();
     if (!q || isSendingChat) return;
@@ -264,28 +337,35 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     setChatHistory(nextHistory);
     setChatError(null);
 
+    const offlineAns = answerQuestionOfflineFromAppData(q, localSnapshot);
+
+    // Always answer direct navigation commands immediately locally!
+    if (offlineAns.topic === 'navigate' && offlineAns.suggestedAction) {
+      appendAssistantReply(nextHistory, offlineAns.reply, 'offline', offlineAns.suggestedAction);
+      return;
+    }
+
     const offlineNow =
       (typeof navigator !== 'undefined' && navigator.onLine === false) ||
       Boolean(metrics?.isOffline);
 
     // 1. Offline-first instant answer strictly from recorded app data
     if (offlineNow) {
-      const offlineAns = answerQuestionOfflineFromAppData(q, localSnapshot);
-      appendAssistantReply(nextHistory, offlineAns.reply, 'offline');
+      appendAssistantReply(nextHistory, offlineAns.reply, 'offline', offlineAns.suggestedAction);
       return;
     }
 
     setIsSendingChat(true);
     try {
-      // Build real context from Supabase metrics or fallback to local snapshot totals
+      // Build full-app safe context combined with live Supabase metrics when available
+      const fullAppContext = buildFullAppContextForAi(localSnapshot);
       const storeContext =
         metrics && !metrics.isOffline && !metrics.error
-          ? buildSupabaseGeminiContext(metrics)
-          : {
-              source: 'local_app_snapshot',
-              totals: localTotals,
-              currency: currencySymbol || 'د.م'
-            };
+          ? {
+              ...fullAppContext,
+              supabaseLive: buildSupabaseGeminiContext(metrics)
+            }
+          : fullAppContext;
 
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
@@ -303,16 +383,14 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       const liveReply = (parsed.data?.reply || '').trim();
 
       if (!res.ok || !liveReply) {
-        const offlineAns = answerQuestionOfflineFromAppData(q, localSnapshot);
-        appendAssistantReply(nextHistory, offlineAns.reply, 'offline');
+        appendAssistantReply(nextHistory, offlineAns.reply, 'offline', offlineAns.suggestedAction);
         return;
       }
 
-      appendAssistantReply(nextHistory, liveReply, 'online');
+      appendAssistantReply(nextHistory, liveReply, 'online', offlineAns.suggestedAction);
     } catch {
       // Network/server failed -> seamlessly answer from local app data offline
-      const offlineAns = answerQuestionOfflineFromAppData(q, localSnapshot);
-      appendAssistantReply(nextHistory, offlineAns.reply, 'offline');
+      appendAssistantReply(nextHistory, offlineAns.reply, 'offline', offlineAns.suggestedAction);
     } finally {
       setIsSendingChat(false);
     }
@@ -339,14 +417,65 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   };
 
   const quickPrompts = [
+    'عطيني تقرير شامل على التطبيق كامل',
+    'شنو هي طلبات الموقع والمنشورات؟',
+    'واش كاينين صور فشل رفعها؟',
+    'شنو هما الأقسام المتكررة؟',
+    'شنو خاصني نخلص: ضريبة، زكاة، ومستحقات؟',
+    'شنو السلعة اللي قربات صلاحيتها؟',
+    'شنو كيطلبو الزبائن فودن الحانوت؟',
     'فين مشات الفلوس؟ حسب ليا دورة الفلوس',
     'فين يدور الربح؟ شنو نشري دابا؟',
-    'شنو هي السلعة الحابسة اللي مجمدة رأس المال؟',
-    'شكون هما المنتوجات اللي كياكلو بعضياتهم فالمحل؟',
-    'شنو هي ساعة الربح فالمتجر؟',
-    'شحال بعت وشحال الأرباح الصافية فالمتجر؟',
-    'شنو السلعة اللي قربات تسالي فالمخزون؟',
+    'شنو هي السلعة الحابسة؟',
     'شكون هما الزبائن اللي عندهم أكبر كريدي؟'
+  ];
+
+  const controlShortcuts: Array<{ label: string; count?: number; tone: string; tab: AppTabId; prompt?: string }> = [
+    {
+      label: 'طلبات الموقع',
+      count: remoteOrders.filter((o) => o.status === 'new').length,
+      tone: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800',
+      tab: 'remote_sales'
+    },
+    {
+      label: 'صور إعادة الرفع',
+      count: imageRetryQueue.length,
+      tone: imageRetryQueue.length > 0
+        ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
+        : 'text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700',
+      tab: 'scan_publish'
+    },
+    {
+      label: 'أقسام متكررة',
+      count: duplicateCategoryGroups.length,
+      tone: duplicateCategoryGroups.length > 0
+        ? 'text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800'
+        : 'text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700',
+      tab: 'inventory'
+    },
+    {
+      label: 'ودن الحانوت',
+      count: shopEarRequests.filter((r) => r.status === 'pending').length,
+      tone: 'text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800',
+      tab: 'shop_ear'
+    },
+    {
+      label: 'الضريبة CPU',
+      count: cpuRecords.filter((r) => r.status === 'unpaid').length,
+      tone: 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800',
+      tab: 'cpu_tax'
+    },
+    {
+      label: 'الفروع',
+      count: branches.length,
+      tone: 'text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700',
+      tab: 'branch_stock'
+    },
+    {
+      label: 'الإعدادات',
+      tone: 'text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700',
+      tab: 'settings'
+    }
   ];
 
   return (
@@ -357,11 +486,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       }`}
     >
       <StickyPageHeader
-        title="المساعد الذكي"
+        title="المساعد الذكي الشامل"
         subtitle={
           metrics?.lastSyncedAt
-            ? `متصل ببيانات المتجر الحية · آخر تحديث: ${new Date(metrics.lastSyncedAt).toLocaleTimeString('ar-MA')}`
-            : 'تحليل أرقام المنتجات والمبيعات والزبائن والكريدي'
+            ? `مسؤول على كل أقسام التطبيق · آخر مزامنة: ${new Date(metrics.lastSyncedAt).toLocaleTimeString('ar-MA')}`
+            : 'مسؤول على كل أقسام التطبيق (أوفلاين وأونلاين)'
         }
         subtitleTone={metricsError ? 'amber' : 'green'}
         isAr={true}
@@ -425,6 +554,23 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Full-App Command Control Strip */}
+      <div className="px-2 sm:px-4 py-1.5 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center gap-1.5 overflow-x-auto overscroll-x-contain shrink-0 w-full min-w-0">
+        {controlShortcuts.map((item) => (
+          <button
+            key={item.tab}
+            type="button"
+            onClick={() => handleNavigateTab(item.tab)}
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-opacity hover:opacity-85 ${item.tone}`}
+          >
+            <span>{item.label}</span>
+            {typeof item.count === 'number' && (
+              <span className="tabular-nums font-black">{item.count}</span>
+            )}
+          </button>
+        ))}
+      </div>
 
       {/* Section Switcher: Store Intelligence vs Actionable Agent Suggestions vs Live Chat & Supabase Data */}
       <div className="px-2 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-1.5 sm:gap-2 shrink-0 w-full min-w-0 overflow-x-auto overscroll-x-contain">
@@ -762,6 +908,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                     >
                       {msg.text}
                     </div>
+
+                    {!isUser && msg.suggestedAction && (
+                      <button
+                        type="button"
+                        onClick={() => handleNavigateTab(msg.suggestedAction!.tab)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
+                      >
+                        <ArrowRight className="w-3 h-3 rtl:rotate-180 shrink-0" />
+                        <span>{msg.suggestedAction.label}</span>
+                      </button>
+                    )}
 
                     <div className="flex items-center gap-2 px-1 text-[10px] text-slate-400">
                       {msg.timestamp && <span>{msg.timestamp}</span>}

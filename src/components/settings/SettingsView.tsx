@@ -74,6 +74,7 @@ import { DailySalesEmailPdfCard } from './DailySalesEmailPdfCard';
 import { TabCustomizationSection } from './TabCustomizationSection';
 import { ConnectedDevicesSection } from './ConnectedDevicesSection';
 import { CloudinarySettingsCard } from './CloudinarySettingsCard';
+import { FacebookPageSettingsCard } from './FacebookPageSettingsCard';
 import { ClearAllInvoicesModal } from '../orders/ClearAllInvoicesModal';
 import { InvoicesTrashModal } from '../orders/InvoicesTrashModal';
 import { checkPinRateLimit } from '../../utils/pinSecurity';
@@ -3941,6 +3942,11 @@ export const SettingsView: React.FC = () => {
           {isAr ? 'حفظ كافة التعديلات' : 'Save Changes'}
         </button>
       </form>
+
+      {/* Manual Facebook Page URL (Stage 1: saved once locally, no token/auto-post) */}
+      <div className={`${settingsPage === 'store' ? '' : 'hidden'} max-w-4xl w-full mx-auto pt-4`}>
+        <FacebookPageSettingsCard />
+      </div>
 
       {/* Multi-Branch Management Section (إدارة الفروع المتعددة والمزامنة السحابية) */}
       <div className={`${settingsPage === 'branches_logs' ? '' : 'hidden'} space-y-6 max-w-4xl w-full mx-auto pt-1`}>

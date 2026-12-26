@@ -1,16 +1,36 @@
 import type {
+  ActivityLogItem,
+  AppUser,
+  Branch,
   Category,
+  CpuQuarterRecord,
   CreditTransaction,
   Customer,
+  EmergencyOpeningSession,
   Expense,
   Order,
   Product,
+  RemoteOrder,
   Shift,
+  ShopEarRequest,
+  StockMovement,
+  StoreSettings,
   Supplier,
   SupplierInvoice
 } from '../types';
 import { computeStoreIntelligenceReport } from './storeIntelligenceEngine';
 import type { SupabaseStoreMetrics } from './supabaseAssistantData';
+import { findDuplicateCategoryGroups } from './categoryDuplicateUtils';
+import type { DueItem } from './duesLedger';
+import type { CpuPaymentAlert } from './cpuTax';
+import type { ZakatSummary } from './zakat';
+import type { ImageRetryQueueItem } from './imageRetryQueue';
+import { getEarliestExpiryFromBatches } from './fefoBatches';
+
+export interface AssistantSuggestedAction {
+  label: string;
+  tab: string;
+}
 
 export interface LocalStoreSnapshot {
   products: Product[];
@@ -23,6 +43,20 @@ export interface LocalStoreSnapshot {
   suppliers?: Supplier[];
   currentShift?: Shift | null;
   currencySymbol?: string;
+  branches?: Branch[];
+  remoteOrders?: RemoteOrder[];
+  publishedWebProductIds?: string[];
+  shopEarRequests?: ShopEarRequest[];
+  cpuRecords?: CpuQuarterRecord[];
+  cpuAlerts?: CpuPaymentAlert[];
+  zakatSummary?: ZakatSummary | null;
+  dues?: DueItem[];
+  stockMovements?: StockMovement[];
+  activityLogs?: ActivityLogItem[];
+  emergencySessions?: EmergencyOpeningSession[];
+  users?: AppUser[];
+  settings?: Partial<StoreSettings> | null;
+  imageRetryQueue?: ImageRetryQueueItem[];
 }
 
 export interface AssistantReconciliationDiff {
@@ -167,14 +201,142 @@ export function reconcileLocalAndSupabaseMetrics(
   };
 }
 
+function getExpiryBuckets(products: Product[]) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const expired: Array<{ product: Product; date: string; days: number }> = [];
+  const soon: Array<{ product: Product; date: string; days: number }> = [];
+
+  for (const p of products) {
+    if (!p || p.deleted) continue;
+    const raw = getEarliestExpiryFromBatches(p.batches) || p.expiryDate || p.expiry_date;
+    if (!raw) continue;
+    const dt = new Date(raw.slice(0, 10) + 'T00:00:00');
+    if (Number.isNaN(dt.getTime())) continue;
+    const days = Math.ceil((dt.getTime() - today.getTime()) / 86400000);
+    if (days < 0) expired.push({ product: p, date: raw.slice(0, 10), days });
+    else if (days <= 30) soon.push({ product: p, date: raw.slice(0, 10), days });
+  }
+  expired.sort((a, b) => a.days - b.days);
+  soon.sort((a, b) => a.days - b.days);
+  return { expired, soon };
+}
+
 /**
- * Answers any store question offline directly from the app's recorded data.
+ * Safe, compact full-app snapshot sent to online Gemini chat.
+ * NEVER includes PINs, pinHash, passwords, or private API keys.
+ */
+export function buildFullAppContextForAi(snapshot: LocalStoreSnapshot): Record<string, unknown> {
+  const activeProducts = (snapshot.products || []).filter((p) => !p.deleted);
+  const totals = computeLocalStoreTotals(snapshot);
+  const dupCategories = findDuplicateCategoryGroups(snapshot.categories || [], activeProducts);
+  const expiry = getExpiryBuckets(activeProducts);
+  const remoteOrders = snapshot.remoteOrders || [];
+  const dues = snapshot.dues || [];
+  const unpaidDues = dues.filter((d) => !d.paid);
+  const cpuRecords = snapshot.cpuRecords || [];
+  const unpaidCpu = cpuRecords.filter((r) => r.status === 'unpaid');
+  const shopEar = snapshot.shopEarRequests || [];
+  const pendingShopEar = shopEar.filter((r) => r.status === 'pending');
+  const retryQueue = snapshot.imageRetryQueue || [];
+  const publishedSet = new Set(snapshot.publishedWebProductIds || []);
+  const publishedCount = activeProducts.filter(
+    (p) => p.published === true || p.is_published === true || publishedSet.has(p.id)
+  ).length;
+
+  return {
+    source: 'full_kadi_pos_app',
+    currency: snapshot.currencySymbol || 'د.م',
+    store: {
+      name: snapshot.settings?.storeName || '',
+      taxRate: snapshot.settings?.taxRate ?? null,
+      cloudinaryCloudName: snapshot.settings?.cloudinaryCloudName || null,
+      cloudinaryUploadPreset: snapshot.settings?.cloudinaryUploadPreset || null
+    },
+    inventory: {
+      productsCount: totals.productsCount,
+      outOfStockCount: totals.outOfStockCount,
+      lowStockCount: totals.lowStockCount,
+      totalCostValuation: Number(totals.totalCostValuation.toFixed(2)),
+      expiredCount: expiry.expired.length,
+      expiringWithin30dCount: expiry.soon.length,
+      categoriesCount: (snapshot.categories || []).filter((c) => c.id !== 'cat-all').length,
+      duplicateCategoryGroups: dupCategories.map((g) => ({
+        reason: g.reasonLabelAr,
+        members: g.members.map((m) => ({ name: m.category.name, count: m.productCount }))
+      }))
+    },
+    sales: {
+      ordersCount: totals.ordersCount,
+      totalRevenue: Number(totals.totalRevenue.toFixed(2)),
+      totalProfit: Number(totals.totalProfit.toFixed(2)),
+      todayOrdersCount: totals.todayOrdersCount,
+      todayRevenue: Number(totals.todayRevenue.toFixed(2)),
+      todayProfit: Number(totals.todayProfit.toFixed(2))
+    },
+    customersAndCredit: {
+      customersCount: totals.customersCount,
+      totalCredit: Number(totals.totalCredit.toFixed(2)),
+      topDebtors: [...(snapshot.customers || [])]
+        .filter((c) => (c.balance || 0) > 0)
+        .sort((a, b) => (b.balance || 0) - (a.balance || 0))
+        .slice(0, 5)
+        .map((c) => ({ name: c.name, balance: c.balance }))
+    },
+    expensesAndSuppliers: {
+      expensesCount: (snapshot.expenses || []).length,
+      totalExpenses: Number(totals.totalExpenses.toFixed(2)),
+      suppliersCount: (snapshot.suppliers || []).length,
+      supplierInvoicesCount: (snapshot.supplierInvoices || []).length,
+      totalSupplierInvoices: Number(totals.totalSupplierInvoices.toFixed(2)),
+      unpaidDuesCount: unpaidDues.length,
+      unpaidDuesTotal: Number(unpaidDues.reduce((s, d) => s + (d.amount || 0), 0).toFixed(2))
+    },
+    onlineAndPublishing: {
+      publishedProductsCount: publishedCount,
+      imageRetryQueueCount: retryQueue.length,
+      imageRetrySamples: retryQueue.slice(0, 5).map((r) => ({ name: r.productName, reason: r.reason })),
+      remoteOrdersCount: remoteOrders.length,
+      newRemoteOrdersCount: remoteOrders.filter((o) => o.status === 'new').length,
+      onTheWayRemoteOrdersCount: remoteOrders.filter((o) => o.status === 'on_the_way').length
+    },
+    shopEar: {
+      totalRequests: shopEar.length,
+      pendingCount: pendingShopEar.length,
+      topPendingItems: pendingShopEar.slice(0, 6).map((r) => r.itemName)
+    },
+    taxesAndZakat: {
+      unpaidCpuCount: unpaidCpu.length,
+      unpaidCpuTotal: Number(unpaidCpu.reduce((s, r) => s + (r.totalDue || 0), 0).toFixed(2)),
+      cpuAlertsCount: (snapshot.cpuAlerts || []).length,
+      zakatDueNow: snapshot.zakatSummary?.isZakatDueNow ?? false,
+      zakatDueAmount: Number((snapshot.zakatSummary?.zakatDue || 0).toFixed(2)),
+      hasReachedNisab: snapshot.zakatSummary?.hasReachedNisab ?? false
+    },
+    branches: (snapshot.branches || []).map((b) => ({ name: b.name, status: b.status, isMain: b.isMain })),
+    shift: snapshot.currentShift
+      ? {
+          shiftNumber: snapshot.currentShift.shiftNumber,
+          status: snapshot.currentShift.status,
+          cashierName: snapshot.currentShift.cashierName,
+          expectedCash: snapshot.currentShift.expectedCash || 0,
+          totalCashSales: snapshot.currentShift.totalCashSales || 0
+        }
+      : null,
+    staff: (snapshot.users || []).map((u) => ({ name: u.name, role: u.role, active: u.active })),
+    emergencySessionsOpen: (snapshot.emergencySessions || []).filter((s) => s.status === 'open').length,
+    recentActivityTitles: (snapshot.activityLogs || []).slice(0, 6).map((a) => a.title)
+  };
+}
+
+/**
+ * Answers any store question offline directly from the app's recorded data across EVERY module.
  * Never fabricates missing information — explicitly responds "ما كايناش" if not recorded.
  */
 export function answerQuestionOfflineFromAppData(
   question: string,
   snapshot: LocalStoreSnapshot
-): { reply: string; found: boolean; topic: string } {
+): { reply: string; found: boolean; topic: string; suggestedAction?: AssistantSuggestedAction } {
   const sym = snapshot.currencySymbol || 'د.م';
   const rawQ = String(question || '').trim();
   const q = normalizeQuery(rawQ);
@@ -194,7 +356,50 @@ export function answerQuestionOfflineFromAppData(
   const expenses = snapshot.expenses || [];
   const supplierInvoices = snapshot.supplierInvoices || [];
   const suppliers = snapshot.suppliers || [];
+  const branches = snapshot.branches || [];
+  const remoteOrders = snapshot.remoteOrders || [];
+  const shopEarRequests = snapshot.shopEarRequests || [];
+  const cpuRecords = snapshot.cpuRecords || [];
+  const cpuAlerts = snapshot.cpuAlerts || [];
+  const dues = snapshot.dues || [];
+  const stockMovements = snapshot.stockMovements || [];
+  const activityLogs = snapshot.activityLogs || [];
+  const emergencySessions = snapshot.emergencySessions || [];
+  const users = snapshot.users || [];
+  const imageRetryQueue = snapshot.imageRetryQueue || [];
   const totals = computeLocalStoreTotals(snapshot);
+
+  // 0. Direct navigation / "open screen" commands
+  if (/(افتح|ديني|وريني|دخلني|سير ل|روح ل|مشيني|navigate|ouvrir)/.test(q)) {
+    const navRoutes: Array<{ pattern: RegExp; tab: string; label: string }> = [
+      { pattern: /(المخزون|السلعه|المنتجات|ستوك|inventory)/, tab: 'inventory', label: 'المخزون والمنتجات' },
+      { pattern: /(الكاشير|نقطه البيع|البيع|pos|caisse)/, tab: 'pos', label: 'شاشة البيع (الكاشير)' },
+      { pattern: /(الطلبات|مبيعات الموقع|اونلاين|عن بعد|remote)/, tab: 'remote_sales', label: 'الطلبات عن بُعد' },
+      { pattern: /(النشر|نشر|cloudinary|الموقع|publish)/, tab: 'scan_publish', label: 'نشر المنتجات' },
+      { pattern: /(ودن الحانوت|طلبات الزبائن|shop ear)/, tab: 'shop_ear', label: 'ودن الحانوت' },
+      { pattern: /(الزبائن|الزبناء|كريدي|الديون|customers)/, tab: 'customers', label: 'الزبائن والكريدي' },
+      { pattern: /(المصاريف|المستحقات|expenses)/, tab: 'expenses', label: 'المصاريف والمستحقات' },
+      { pattern: /(الضريبه|cpu|cnss|تريمستر|tax)/, tab: 'cpu_tax', label: 'الضريبة والتأمين (CPU)' },
+      { pattern: /(الفروع|مخزون الفروع|branch)/, tab: 'branch_stock', label: 'الفروع وتحويل المخزون' },
+      { pattern: /(الشيفت|الكيس|الصندوق|shifts)/, tab: 'shifts', label: 'الشيفت والصندوق' },
+      { pattern: /(الاعدادات|بارامتر|settings)/, tab: 'settings', label: 'الإعدادات' },
+      { pattern: /(الفواتير|سكان|ocr|invoice)/, tab: 'invoice_ocr', label: 'فواتير الموردين (OCR)' },
+      { pattern: /(التحليلات|الاحصائيات|التقارير|analytics)/, tab: 'analytics', label: 'التحليلات والتقارير' },
+      { pattern: /(الطلبيات|المبيعات|سجل البيع|orders)/, tab: 'orders', label: 'سجل الطلبيات' },
+      { pattern: /(التنبيهات|alerts)/, tab: 'alerts', label: 'مركز التنبيهات' },
+      { pattern: /(الرئيسيه|الملخص|home)/, tab: 'home_summary', label: 'الملخص الرئيسي' }
+    ];
+    for (const route of navRoutes) {
+      if (route.pattern.test(q)) {
+        return {
+          reply: `تفضل! تقدر تدخل مباشرة لصفحة «${route.label}» من الزر لتحت.`,
+          found: true,
+          topic: 'navigate',
+          suggestedAction: { label: `افتح ${route.label}`, tab: route.tab }
+        };
+      }
+    }
+  }
 
   // Check if user asks about specific entity not recorded (barcode or named lookup)
   const barcodeMatch = rawQ.match(/\b\d{6,14}\b/);
@@ -212,7 +417,8 @@ export function answerQuestionOfflineFromAppData(
     return {
       reply: `السلعة المسجلة بالكود بار ${code}:\n• الاسم: ${prod.name}\n• ثمن البيع: ${fmt(prod.price, sym)}\n• ثمن الشراء: ${fmt(prod.costPrice, sym)}\n• الهامش: ${fmt(margin, sym)}\n• المخزون الحالي: ${prod.stock} ${prod.unitType || ''}`,
       found: true,
-      topic: 'product_barcode'
+      topic: 'product_barcode',
+      suggestedAction: { label: 'افتح المخزون والمنتجات', tab: 'inventory' }
     };
   }
 
@@ -408,7 +614,327 @@ export function answerQuestionOfflineFromAppData(
     };
   }
 
-  // 9. Low stock / Out of stock (قربات تسالي / سالات / المخزون)
+  // 9. Duplicate categories advice (الأقسام المتكررة / دمج الأصناف)
+  if (/(اقسام متكرر|الاقسام المتكرر|اقسام مكرر|اصناف متكرر|الاصناف المكرر|دمج الاقسام|دمج الاصناف|categorie.*doubl|duplicate categor)/.test(q)) {
+    const groups = findDuplicateCategoryGroups(snapshot.categories || [], activeProducts);
+    if (groups.length === 0) {
+      return {
+        reply: 'ما لقيناش أقسام متكررة أو متشابهة بزاف فالتطبيق حالياً. الأقسام ديالك منظمة مزيان، وتقدر تدمج أي جوج يدوياً من نافذة «إدارة الأصناف».',
+        found: true,
+        topic: 'duplicate_categories_none',
+        suggestedAction: { label: 'افتح المخزون والأصناف', tab: 'inventory' }
+      };
+    }
+    const lines = groups.slice(0, 6).map((g, idx) => {
+      const names = g.members.map((m) => `${m.category.name} (${m.productCount})`).join(' ↔ ');
+      const keep = g.members.find((m) => m.category.id === g.recommendedKeepId)?.category.name || '';
+      return `${idx + 1}. ${names} — ${g.reasonLabelAr}\n   النصيحة: احتافظ بـ «${keep}» وادمج الباقي فيه.`;
+    });
+    return {
+      reply: `لقيت ${groups.length} ${groups.length === 1 ? 'مجموعة أقسام متكررة' : 'مجموعات أقسام متكررة/متشابهة'}:\n${lines.join('\n')}\nتقدر تدمجهم بأمان من «إدارة الأصناف» أو من تبويب «اقتراحات الوكيل السريعة».`,
+      found: true,
+      topic: 'duplicate_categories',
+      suggestedAction: { label: 'افتح المخزون لدمج الأقسام', tab: 'inventory' }
+    };
+  }
+
+  // 10. Full executive report across EVERY module in the app
+  if (/(تقرير شامل|ملخص كلشي|كلشي فالتطبيق|حاله التطبيق|شنو واقع فالمحل|تقرير كامل|full report|bilan complet)/.test(q)) {
+    const expiry = getExpiryBuckets(activeProducts);
+    const dupGroups = findDuplicateCategoryGroups(snapshot.categories || [], activeProducts);
+    const pubSet = new Set(snapshot.publishedWebProductIds || []);
+    const pubCount = activeProducts.filter((p) => p.published || p.is_published || pubSet.has(p.id)).length;
+    const newRemote = remoteOrders.filter((o) => o.status === 'new').length;
+    const pendingEar = shopEarRequests.filter((r) => r.status === 'pending').length;
+    const unpaidDues = dues.filter((d) => !d.paid);
+    const unpaidCpu = cpuRecords.filter((r) => r.status === 'unpaid');
+    const unpaidCpuTotal = unpaidCpu.reduce((s, r) => s + (r.totalDue || 0), 0);
+
+    const lines = [
+      '📊 التقرير الشامل للتطبيق (من كل الأقسام):',
+      `• المبيعات: ${fmt(totals.totalRevenue, sym)} (${totals.ordersCount} بيعة) | الربح: ${fmt(totals.totalProfit, sym)}`,
+      `• المخزون: ${totals.productsCount} منتج (نافذ: ${totals.outOfStockCount} · قليل: ${totals.lowStockCount} · منتهي/قريب الصلاحية: ${expiry.expired.length + expiry.soon.length})`,
+      `• الأقسام المتكررة: ${dupGroups.length} مجموعة`,
+      `• الزبناء والكريدي: ${totals.customersCount} زبون | الكريدي: ${fmt(totals.totalCredit, sym)}`,
+      `• المصاريف والمستحقات: ${fmt(totals.totalExpenses, sym)} مصاريف | ${unpaidDues.length} مستحقات غير مؤداة`,
+      `• الموقع والنشر: ${pubCount} منتج منشور | ${imageRetryQueue.length} صور تنتظر إعادة الرفع | ${newRemote} طلبات جديدة عن بُعد`,
+      `• ودن الحانوت: ${pendingEar} طلب زبون قيد الانتظار`,
+      `• الضريبة (CPU): ${unpaidCpu.length} غير مؤداة (${fmt(unpaidCpuTotal, sym)}) | الزكاة: ${snapshot.zakatSummary ? fmt(snapshot.zakatSummary.zakatDue, sym) : 'غير محسوبة'}`,
+      `• الفروع: ${branches.length} | الموظفين: ${users.length} | الكيس: ${snapshot.currentShift ? `${snapshot.currentShift.status === 'open' ? 'مفتوح' : 'مغلق'} (${fmt(snapshot.currentShift.expectedCash || 0, sym)})` : 'ما كاينش شيفت مفتوح'}`
+    ];
+    return {
+      reply: lines.join('\n'),
+      found: true,
+      topic: 'full_report',
+      suggestedAction: { label: 'افتح الملخص الرئيسي', tab: 'home_summary' }
+    };
+  }
+
+  // 11. Remote / Online orders (طلبات الموقع / البيع عن بعد)
+  if (/(طلبات الموقع|البيع عن بعد|طلبات اونلاين|طلبيات عن بعد|كوموند الموقع|remote order|commande.*ligne|livraison)/.test(q)) {
+    if (remoteOrders.length === 0) {
+      return {
+        reply: 'ما كايناش طلبات عن بُعد (أونلاين/واتساب) مسجلة فالتطبيق حالياً.',
+        found: false,
+        topic: 'remote_orders_empty',
+        suggestedAction: { label: 'افتح الطلبات عن بُعد', tab: 'remote_sales' }
+      };
+    }
+    const newOrders = remoteOrders.filter((o) => o.status === 'new');
+    const onWay = remoteOrders.filter((o) => o.status === 'on_the_way');
+    const delivered = remoteOrders.filter((o) => o.status === 'delivered');
+    const totalVal = remoteOrders.reduce((s, o) => s + (o.grandTotal || 0), 0);
+    const latest = [...remoteOrders]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 4)
+      .map((o) => `• #${o.orderNumber} (${o.customerName}): ${fmt(o.grandTotal || 0, sym)} — ${o.status === 'new' ? 'جديد' : o.status === 'on_the_way' ? 'فالطريق' : o.status === 'delivered' ? 'تسلّم' : 'مرفوض'}`)
+      .join('\n');
+    return {
+      reply: `طلبات الموقع والبيع عن بُعد (${remoteOrders.length}):\n• جديدة: ${newOrders.length} | فالطريق: ${onWay.length} | مسلّمة: ${delivered.length}\n• مجموع القيمة: ${fmt(totalVal, sym)}\nآخر الطلبات:\n${latest}`,
+      found: true,
+      topic: 'remote_orders',
+      suggestedAction: { label: 'افتح الطلبات عن بُعد', tab: 'remote_sales' }
+    };
+  }
+
+  // 12. Publishing & failed image uploads / Cloudinary retry queue
+  if (/(صور فشل|فشل رفع|cloudinary|نشر المنتجات|المنتجات المنشوره|منشور|قائمه اعاده المحاوله|cloudflare|upload preset)/.test(q)) {
+    const pubSet = new Set(snapshot.publishedWebProductIds || []);
+    const pubCount = activeProducts.filter((p) => p.published || p.is_published || pubSet.has(p.id)).length;
+    const cloudName = snapshot.settings?.cloudinaryCloudName || 'غير محدد (الافتراضي)';
+    const preset = snapshot.settings?.cloudinaryUploadPreset || 'غير محدد (الافتراضي)';
+    const retryLines = imageRetryQueue.length > 0
+      ? `\n• صور تنتظر إعادة الرفع (${imageRetryQueue.length}):\n${imageRetryQueue.slice(0, 5).map((r) => `  - ${r.productName}: ${r.reason}`).join('\n')}`
+      : '\n• ما كايناش صور فاشلة فـ قائمة إعادة المحاولة حالياً.';
+    return {
+      reply: `حالة النشر والصور فالموقع:\n• المنتجات المنشورة: ${pubCount} من أصل ${activeProducts.length}\n• إعدادات Cloudinary: ${cloudName} / ${preset}${retryLines}`,
+      found: true,
+      topic: 'publishing_and_images',
+      suggestedAction: { label: 'افتح نشر المنتجات وإعادة رفع الصور', tab: 'scan_publish' }
+    };
+  }
+
+  // 13. Expiry dates & batches (الصلاحية القريبة والمنتهية)
+  if (/(صلاحيه|الصلاحيه|منتهي|اكسباير|قرب يخسر|date.*expir|peremption|lot)/.test(q)) {
+    const { expired, soon } = getExpiryBuckets(activeProducts);
+    if (expired.length === 0 && soon.length === 0) {
+      return {
+        reply: 'ما كايناش سلعة منتهية أو قربات صلاحيتها (خلال 30 يوم) مسجلة فالتطبيق حالياً.',
+        found: true,
+        topic: 'expiry_clean',
+        suggestedAction: { label: 'افتح المخزون', tab: 'inventory' }
+      };
+    }
+    const parts = ['تنبيهات الصلاحية المسجلة فالتطبيق:'];
+    if (expired.length > 0) {
+      parts.push(`• منتهية الصلاحية (${expired.length}): ${expired.slice(0, 5).map((x) => `${x.product.name} (${x.date})`).join('، ')}`);
+    }
+    if (soon.length > 0) {
+      parts.push(`• قربات تنتهي خلال 30 يوم (${soon.length}): ${soon.slice(0, 5).map((x) => `${x.product.name} (باقي ${x.days} يوم)`).join('، ')}`);
+    }
+    return {
+      reply: parts.join('\n'),
+      found: true,
+      topic: 'expiry',
+      suggestedAction: { label: 'افتح المخزون لمراجعة الدفعات', tab: 'inventory' }
+    };
+  }
+
+  // 14. Shop Ear (ودن الحانوت — checked BEFORE credit/customers so "الزبائن" never shadows it)
+  if (/(ودن الحانوت|طلبات الزبائن|كيطلبو الزبناء|سلعه مطلوبه|shop ear)/.test(q)) {
+    if (shopEarRequests.length === 0) {
+      return {
+        reply: 'ما كايناش طلبات مسجلة فـ «ودن الحانوت» حالياً.',
+        found: false,
+        topic: 'shop_ear_empty',
+        suggestedAction: { label: 'افتح ودن الحانوت', tab: 'shop_ear' }
+      };
+    }
+    const pending = shopEarRequests.filter((r) => r.status === 'pending');
+    const list = (pending.length > 0 ? pending : shopEarRequests)
+      .slice(0, 6)
+      .map((r) => `• ${r.itemName}${r.customerName ? ` (${r.customerName})` : ''} — ${r.status === 'pending' ? 'مطلوبة' : r.status === 'arrived' ? 'وصلت' : 'تخبر الزبون'}`)
+      .join('\n');
+    return {
+      reply: `طلبات «ودن الحانوت» (${shopEarRequests.length} المجموع · ${pending.length} قيد الانتظار):\n${list}`,
+      found: true,
+      topic: 'shop_ear',
+      suggestedAction: { label: 'افتح ودن الحانوت', tab: 'shop_ear' }
+    };
+  }
+
+  // 15. CPU Tax & CNSS (الضريبة والتأمين الصحي)
+  if (/(الضريبه|ضريبه|cpu|cnss|تريمستر|amo|باتنتا|التقاعد|impot|taxe)/.test(q)) {
+    if (cpuRecords.length === 0 && cpuAlerts.length === 0) {
+      return {
+        reply: 'ما كايناش سجلات ضريبة CPU مسجلة فالتطبيق حالياً.',
+        found: false,
+        topic: 'cpu_empty',
+        suggestedAction: { label: 'افتح صفحة الضريبة (CPU)', tab: 'cpu_tax' }
+      };
+    }
+    const unpaid = cpuRecords.filter((r) => r.status === 'unpaid');
+    const unpaidTotal = unpaid.reduce((s, r) => s + (r.totalDue || 0), 0);
+    const alertLine = cpuAlerts.slice(0, 4).map((a) => `• ${a.year}-${a.quarter}: ${fmt(a.totalDue, sym)} (${a.isOverdue ? `متأخرة بـ ${Math.abs(a.daysLeft)} يوم` : `باقي ${a.daysLeft} يوم`})`).join('\n');
+    return {
+      reply: `وضعية الضريبة والتأمين (CPU):\n• غير مؤداة: ${unpaid.length} تريمستر (${fmt(unpaidTotal, sym)})\n• مدفوعة: ${cpuRecords.length - unpaid.length}${alertLine ? `\nالتنبيهات:\n${alertLine}` : ''}`,
+      found: true,
+      topic: 'cpu_tax',
+      suggestedAction: { label: 'افتح الضريبة والتأمين (CPU)', tab: 'cpu_tax' }
+    };
+  }
+
+  // 16. Zakat (الزكاة والنصاب)
+  if (/(زكاه|الزكاه|نصاب|النصاب|حول|الحول|zakat)/.test(q)) {
+    const z = snapshot.zakatSummary;
+    if (!z) {
+      return {
+        reply: 'ما كايناش حسبة الزكاة متوفرة فالتطبيق حالياً.',
+        found: false,
+        topic: 'zakat_empty',
+        suggestedAction: { label: 'افتح صفحة المصاريف والزكاة', tab: 'expenses' }
+      };
+    }
+    return {
+      reply: `ملخص زكاة التجارة المسجل:\n• قيمة النصاب: ${fmt(z.nisabValue, sym)} (${z.hasReachedNisab ? 'بلغ النصاب' : 'ما زال ما بلغش النصاب'})\n• الوعاء الزكوي: ${fmt(z.zakatableBase, sym)}\n• الزكاة الواجبة (2.5%): ${fmt(z.zakatDue, sym)}\n• الاحتياطي الشهري المقترح: ${fmt(z.monthlyReserve, sym)}\n• حالة الاستحقاق دابا: ${z.isZakatDueNow ? 'واجبة الآن' : 'ما زال ما حالش الحول'}`,
+      found: true,
+      topic: 'zakat',
+      suggestedAction: { label: 'افتح صفحة المصاريف والزكاة', tab: 'expenses' }
+    };
+  }
+
+  // 17. Monthly Dues (المستحقات الشهرية)
+  if (/(مستحقات|المستحقات|التزامات|الالتزامات|فواتير ثابته|انترنت|تليفون|dues|echeance)/.test(q)) {
+    if (dues.length === 0) {
+      return {
+        reply: 'ما كايناش مستحقات شهرية مسجلة فالتطبيق حالياً.',
+        found: false,
+        topic: 'dues_empty',
+        suggestedAction: { label: 'افتح المصاريف والمستحقات', tab: 'expenses' }
+      };
+    }
+    const unpaid = dues.filter((d) => !d.paid);
+    const unpaidTotal = unpaid.reduce((s, d) => s + (d.amount || 0), 0);
+    const lines = (unpaid.length > 0 ? unpaid : dues)
+      .slice(0, 6)
+      .map((d) => `• ${d.name}: ${fmt(d.amount, sym)} (${d.date}) — ${d.paid ? 'مؤدى' : 'ما زال'}`)
+      .join('\n');
+    return {
+      reply: `المستحقات الشهرية (${unpaid.length} غير مؤداة بمجموع ${fmt(unpaidTotal, sym)}):\n${lines}`,
+      found: true,
+      topic: 'dues',
+      suggestedAction: { label: 'افتح المصاريف والمستحقات', tab: 'expenses' }
+    };
+  }
+
+  // 18. Branches (الفروع)
+  if (/(فروع|الفروع|فرع|تحويل بين الفروع|succursale|branch)/.test(q)) {
+    if (branches.length === 0) {
+      return {
+        reply: 'ما كايناش فروع مسجلة فالتطبيق حالياً.',
+        found: false,
+        topic: 'branches_empty',
+        suggestedAction: { label: 'افتح إدارة الفروع', tab: 'branch_stock' }
+      };
+    }
+    const lines = branches
+      .slice(0, 8)
+      .map((b) => `• ${b.name} (${b.city || b.code})${b.isMain ? ' [الرئيسي]' : ''} — ${b.status === 'active' ? 'نشط' : 'موقوف'}`)
+      .join('\n');
+    return {
+      reply: `الفروع المسجلة فالتطبيق (${branches.length}):\n${lines}`,
+      found: true,
+      topic: 'branches',
+      suggestedAction: { label: 'افتح الفروع والمخزون', tab: 'branch_stock' }
+    };
+  }
+
+  // 19. Stock movements (حركة المخزون — checked BEFORE broad stock handler so "المخزون" never shadows it)
+  if (/(حركه المخزون|حركات المخزون|حركات الستوك|تعديلات المخزون|دخول وخروج السلعه|stock movement)/.test(q)) {
+    if (stockMovements.length === 0) {
+      return {
+        reply: 'ما كايناش حركات مخزون مسجلة فالتطبيق حالياً.',
+        found: false,
+        topic: 'stock_movements_empty',
+        suggestedAction: { label: 'افتح المخزون', tab: 'inventory' }
+      };
+    }
+    const latest = [...stockMovements]
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, 6)
+      .map((m) => `• ${m.productName}: ${m.quantityChange > 0 ? '+' : ''}${m.quantityChange} (${m.type}) ← ${m.newStock}`)
+      .join('\n');
+    return {
+      reply: `آخر حركات المخزون (${stockMovements.length} عملية مسجلة):\n${latest}`,
+      found: true,
+      topic: 'stock_movements',
+      suggestedAction: { label: 'افتح المخزون', tab: 'inventory' }
+    };
+  }
+
+  // 20. Activity logs & Emergency sessions (سجل النشاط والفتح الطارئ)
+  if (/(سجل النشاط|سجل العمليات|اخر العمليات|شنو تدار|فتح طارئ|activity|journal)/.test(q)) {
+    const openEmergency = emergencySessions.filter((s) => s.status === 'open');
+    if (activityLogs.length === 0 && emergencySessions.length === 0) {
+      return {
+        reply: 'ما كايناش عمليات مسجلة فسجل النشاط حالياً.',
+        found: false,
+        topic: 'activity_empty'
+      };
+    }
+    const logLines = activityLogs
+      .slice(0, 6)
+      .map((a) => `• ${a.title} (${a.actor})`)
+      .join('\n');
+    return {
+      reply: `سجل النشاط والعمليات (${activityLogs.length} سجل · ${openEmergency.length} جلسة فتح طارئ مفتوحة):\n${logLines || 'لا توجد سجلات حديثة.'}`,
+      found: true,
+      topic: 'activity_logs',
+      suggestedAction: { label: 'افتح مركز التنبيهات والسجل', tab: 'alerts' }
+    };
+  }
+
+  // 21. Staff & Users (الموظفين والكاشيرية — NEVER exposes PINs or hashes)
+  if (/(موظفين|الموظفين|كاشير|المستخدمين|العمال|خدامين|staff|employe|utilisateur)/.test(q)) {
+    if (users.length === 0) {
+      return {
+        reply: 'ما كاينينش موظفين مسجلين فالتطبيق حالياً.',
+        found: false,
+        topic: 'staff_empty',
+        suggestedAction: { label: 'افتح الإعدادات', tab: 'settings' }
+      };
+    }
+    const lines = users
+      .map((u) => `• ${u.name} — ${u.role === 'manager' ? 'مدير' : u.role === 'courier' ? 'موزع' : 'كاشير'} (${u.active ? 'نشط' : 'موقوف'})`)
+      .join('\n');
+    return {
+      reply: `فريق العمل المسجل فالتطبيق (${users.length}):\n${lines}\n(رموز الدخول PIN محمية وما كتتعرضش هنا).`,
+      found: true,
+      topic: 'staff',
+      suggestedAction: { label: 'افتح الإعدادات والمستخدمين', tab: 'settings' }
+    };
+  }
+
+  // 22. Store settings (إعدادات المتجر — public info only, zero secrets)
+  if (/(اعدادات|الاعدادات|اسم المتجر|العمله|نسبه الضريبه|settings|parametres)/.test(q)) {
+    const st = snapshot.settings;
+    if (!st) {
+      return {
+        reply: 'ما كايناش إعدادات متجر محمّلة حالياً.',
+        found: false,
+        topic: 'settings_empty',
+        suggestedAction: { label: 'افتح الإعدادات', tab: 'settings' }
+      };
+    }
+    return {
+      reply: `إعدادات المتجر الحالية:\n• الاسم: ${st.storeName || '—'}\n• العملة: ${st.currencySymbol || sym}\n• نسبة الضريبة (TVA): ${st.taxRate ?? 0}%\n• Cloudinary: ${st.cloudinaryCloudName || 'الافتراضي'} / ${st.cloudinaryUploadPreset || 'الافتراضي'}`,
+      found: true,
+      topic: 'settings',
+      suggestedAction: { label: 'افتح الإعدادات', tab: 'settings' }
+    };
+  }
+
+  // 23. Low stock / Out of stock (قربات تسالي / سالات / المخزون)
   if (/(قربات تسالي|قريب يسالي|سالات|نافذ|ناقص|المخزون|الستوك|rupture|stock|low stock)/.test(q)) {
     if (activeProducts.length === 0) {
       return {
@@ -448,7 +974,7 @@ export function answerQuestionOfflineFromAppData(
     };
   }
 
-  // 10. Suppliers & Invoices (الموردين / فواتير الشراء) — checked BEFORE credit so "الموردين" never matches "دين"
+  // 24. Suppliers & Invoices (الموردين / فواتير الشراء) — checked BEFORE credit so "الموردين" never matches "دين"
   if (/(مورد|موردين|فواتير|فاتوره|شريت|سلعه جديده|fournisseur|facture)/.test(q)) {
     if (supplierInvoices.length === 0 && suppliers.length === 0) {
       return {
@@ -468,7 +994,7 @@ export function answerQuestionOfflineFromAppData(
     };
   }
 
-  // 11. Credit & Customers (كريدي / ديون / زبائن)
+  // 25. Credit & Customers (كريدي / ديون / زبائن)
   if (/(كريدي|كيسالني|كيسالونا|الزبائن|الزبناء|credit|client|dette)/.test(q) || /(?:^|\s)(?:ال)?(?:دين|ديون)(?:\s|$)/.test(q)) {
     if (customers.length === 0) {
       return {
@@ -498,7 +1024,7 @@ export function answerQuestionOfflineFromAppData(
     };
   }
 
-  // 12. Expenses (المصاريف)
+  // 26. Expenses (المصاريف)
   if (/(مصاريف|مصروف|خلصت|كراء|ضو|ماء|expense|depense)/.test(q)) {
     if (expenses.length === 0) {
       return {
@@ -519,7 +1045,7 @@ export function answerQuestionOfflineFromAppData(
     };
   }
 
-  // 13. Shift / Drawer Cash (الكيس / الصندوق / الشيفت)
+  // 27. Shift / Drawer Cash (الكيس / الصندوق / الشيفت)
   if (/(الكيس|الصندوق|الشيفت|عنده|درج|caisse|shift)/.test(q)) {
     if (!snapshot.currentShift) {
       return {
@@ -536,7 +1062,7 @@ export function answerQuestionOfflineFromAppData(
     };
   }
 
-  // 14. Sales & Profit (بعت / مداخيل / أرباح / اليوم)
+  // 28. Sales & Profit (بعت / مداخيل / أرباح / اليوم)
   if (/(بعت|مبيعات|مداخيل|ربح|الارباح|ارباح|اليوم|شحال دخل|chiffre|vente|profit|recette)/.test(q)) {
     if (completedOrders.length === 0) {
       return {
@@ -568,18 +1094,19 @@ export function answerQuestionOfflineFromAppData(
     };
   }
 
-  // 15. General store overview / count of products
+  // 29. General store overview / count of products
   if (/(شحال من منتج|عدد المنتجات|ملخص|الحاله|overview|resume)/.test(q)) {
     return {
       reply: `ملخص المتجر (من المعطيات المحلية فالتطبيق):\n• المنتجات: ${totals.productsCount} (نافذ: ${totals.outOfStockCount} · قليل: ${totals.lowStockCount})\n• المبيعات: ${fmt(totals.totalRevenue, sym)} (${totals.ordersCount} بيعة)\n• الأرباح: ${fmt(totals.totalProfit, sym)}\n• الزبناء: ${totals.customersCount} | الكريدي: ${fmt(totals.totalCredit, sym)}\n• المصاريف: ${fmt(totals.totalExpenses, sym)}`,
       found: true,
-      topic: 'overview'
+      topic: 'overview',
+      suggestedAction: { label: 'افتح الملخص الرئيسي', tab: 'home_summary' }
     };
   }
 
-  // 16. Fallback when asked about something not recorded in the app!
+  // 30. Fallback when asked about something not recorded in the app!
   return {
-    reply: 'ما كايناش هاد المعلومة مسجلة فالتطبيق حالياً.\nتقدر تسولني أوفلاين على: المبيعات والأرباح، دورة الفلوس، فين يدور الربح، السلعة الحابسة، المخزون، اسم أو كود بار أي منتج، الزبناء والكريدي، المصاريف، الموردين، أو الكيس.',
+    reply: 'ما كايناش هاد المعلومة مسجلة فالتطبيق حالياً.\nأنا مسؤول على كلشي مسجل فالتطبيق أوفلاين: التقرير الشامل، المبيعات والأرباح، دورة الفلوس، فين يدور الربح، السلعة الحابسة، المخزون والصلاحية وحركاتو، الأقسام المتكررة، الكود بار، الزبناء والكريدي، المصاريف والمستحقات، الموردين، طلبات الموقع، النشر وصور Cloudinary، ودن الحانوت، الضريبة CPU، الزكاة، الفروع، الكيس، الموظفين، الإعدادات، أو فتح أي صفحة.',
     found: false,
     topic: 'not_found'
   };

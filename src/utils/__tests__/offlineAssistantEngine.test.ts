@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   answerQuestionOfflineFromAppData,
+  buildFullAppContextForAi,
   computeLocalStoreTotals,
   reconcileLocalAndSupabaseMetrics,
   type LocalStoreSnapshot
@@ -206,5 +207,144 @@ describe('offlineAssistantEngine', () => {
     expect(diff?.diffs.length).toBe(2);
     expect(diff?.summaryAr).toContain('عدد المنتجات');
     expect(diff?.summaryAr).toContain('إجمالي المبيعات');
+  });
+
+  it('handles full-app modules (remote orders, image retry queue, shop ear, dues, branches, CPU, Zakat, staff)', () => {
+    const snap: LocalStoreSnapshot = {
+      ...buildFixtureSnapshot(),
+      remoteOrders: [
+        {
+          id: 'ro-1',
+          orderNumber: 'WEB-101',
+          createdAt: new Date().toISOString(),
+          customerName: 'سعاد',
+          customerPhone: '0600000000',
+          deliveryZoneId: 'z1',
+          deliveryZoneName: 'وسط المدينة',
+          deliveryFee: 10,
+          items: [],
+          itemsSubtotal: 90,
+          grandTotal: 100,
+          status: 'new',
+          source: 'storefront'
+        }
+      ],
+      imageRetryQueue: [
+        {
+          productId: 'p1',
+          productName: 'حليب سنطرال 1L',
+          reason: 'Upload preset not found',
+          failedAt: Date.now(),
+          attempts: 1
+        }
+      ],
+      shopEarRequests: [
+        {
+          id: 'se-1',
+          itemName: 'فرماج كيري',
+          normalizedName: 'فرماج كيري',
+          requestedAt: new Date().toISOString(),
+          dateKey: '2026-12-25',
+          inputSource: 'manual',
+          status: 'pending'
+        }
+      ],
+      dues: [{ id: 'd1', name: 'الكراء', amount: 1500, date: '2026-12-30', paid: false }],
+      branches: [
+        {
+          id: 'b1',
+          name: 'الفرع الرئيسي',
+          nameEn: 'Main',
+          code: 'MAIN-01',
+          city: 'صفرو',
+          address: '',
+          phone: '',
+          managerName: 'لحسن',
+          isMain: true,
+          status: 'active',
+          createdAt: new Date().toISOString()
+        }
+      ],
+      users: [
+        {
+          id: 'u1',
+          name: 'أمين',
+          role: 'cashier',
+          pin: '9876',
+          pinHash: 'secret_hash_value',
+          active: true,
+          createdAt: new Date().toISOString()
+        }
+      ],
+      cpuRecords: [
+        {
+          id: '2026-Q4',
+          year: 2026,
+          quarter: 'Q4',
+          turnover: 10000,
+          calculatedTax: 60,
+          monthlyAmo: 130,
+          quarterlyAmo: 390,
+          retirementEnabled: false,
+          monthlyRetirement: 0,
+          quarterlyRetirement: 0,
+          totalDue: 450,
+          status: 'unpaid',
+          dueDate: '2027-01-31',
+          retirementDaysCredited: 0
+        }
+      ],
+      zakatSummary: {
+        goldPricePerGram: 800,
+        nisabGrams: 85,
+        nisabValue: 68000,
+        valuationBasis: 'cost',
+        includeReceivables: true,
+        inventoryCostValue: 80000,
+        inventoryRetailValue: 100000,
+        selectedInventoryValue: 80000,
+        totalUnits: 100,
+        receivablesTotal: 150,
+        cashOnHand: 500,
+        payableDebts: 0,
+        grossZakatableAssets: 80650,
+        zakatableBase: 80650,
+        hasReachedNisab: true,
+        excessOverNisab: 12650,
+        remainingToNisab: 0,
+        nisabProgressPct: 100,
+        zakatRate: 0.025,
+        zakatDue: 2016.25,
+        monthlyReserve: 168,
+        isZakatDueNow: false
+      }
+    };
+
+    expect(answerQuestionOfflineFromAppData('شنو هي طلبات الموقع؟', snap).reply).toContain('WEB-101');
+    expect(answerQuestionOfflineFromAppData('واش كاينين صور فشل رفعها؟', snap).reply).toContain('Upload preset not found');
+    expect(answerQuestionOfflineFromAppData('شنو كيطلبو الزبائن فودن الحانوت؟', snap).reply).toContain('فرماج كيري');
+    expect(answerQuestionOfflineFromAppData('شحال المستحقات الشهرية؟', snap).reply).toContain('1500 د.م');
+    expect(answerQuestionOfflineFromAppData('شنو الفروع اللي عندي؟', snap).reply).toContain('الفرع الرئيسي');
+    expect(answerQuestionOfflineFromAppData('شنو وضعية الضريبة CPU؟', snap).reply).toContain('450 د.م');
+    expect(answerQuestionOfflineFromAppData('شحال الزكاة؟', snap).reply).toContain('2016.25 د.م');
+
+    const staffRes = answerQuestionOfflineFromAppData('شكون الموظفين؟', snap);
+    expect(staffRes.reply).toContain('أمين');
+    expect(staffRes.reply).not.toContain('9876');
+    expect(staffRes.reply).not.toContain('secret_hash_value');
+
+    const report = answerQuestionOfflineFromAppData('عطيني تقرير شامل على التطبيق كامل', snap);
+    expect(report.found).toBe(true);
+    expect(report.topic).toBe('full_report');
+    expect(report.reply).toContain('طلبات جديدة');
+
+    const nav = answerQuestionOfflineFromAppData('افتح ليا الإعدادات', snap);
+    expect(nav.topic).toBe('navigate');
+    expect(nav.suggestedAction?.tab).toBe('settings');
+
+    const aiCtx = JSON.stringify(buildFullAppContextForAi(snap));
+    expect(aiCtx).toContain('WEB-101'.length ? 'remoteOrdersCount' : '');
+    expect(aiCtx).not.toContain('9876');
+    expect(aiCtx).not.toContain('secret_hash_value');
   });
 });

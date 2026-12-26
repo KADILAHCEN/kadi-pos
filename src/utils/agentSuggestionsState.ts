@@ -167,6 +167,7 @@ export interface DismissedSuggestionEntry {
 
 export type AgentUndoActionKind =
   | 'merge_products'
+  | 'merge_categories'
   | 'update_product'
   | 'adjust_stock'
   | 'transfer_branch_stock'
@@ -331,6 +332,7 @@ export function getRolloutTypeForAction(
 ): AgentRolloutType {
   switch (actionType) {
     case 'merge_duplicate_products':
+    case 'merge_duplicate_categories':
       return 'merge';
     case 'adjust_product_price':
     case 'fix_overhead_loss_price':
@@ -366,7 +368,14 @@ export function getRolloutTypeForAction(
 export function inferRolloutTypeFromUndo(record: AgentUndoRecord): AgentRolloutType {
   if (record.rolloutType) return record.rolloutType;
   const sid = record.suggestionId || '';
-  if (sid.startsWith('dup-merge:') || record.kind === 'merge_products') return 'merge';
+  if (
+    sid.startsWith('dup-merge:') ||
+    sid.startsWith('cat-dup-merge:') ||
+    record.kind === 'merge_products' ||
+    record.kind === 'merge_categories'
+  ) {
+    return 'merge';
+  }
   if (
     sid.startsWith('price-') ||
     sid.startsWith('overhead-loss:') ||

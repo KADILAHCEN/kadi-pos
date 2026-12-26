@@ -38,7 +38,8 @@ import {
   RefreshCw,
   Globe,
   EyeOff,
-  Loader2
+  Loader2,
+  Facebook
 } from 'lucide-react';
 import { AddCategoryModal } from './AddCategoryModal';
 import { BulkUpdateModal } from './BulkUpdateModal';
@@ -72,6 +73,12 @@ import {
 import { calculateInventoryReport } from '../../utils/posLedgerMath';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
 import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
+import { FacebookPublishModal } from './FacebookPublishModal';
+import {
+  FacebookPublishRecord,
+  buildLatestFacebookPublishMap,
+  formatFacebookPublishDate
+} from '../../utils/facebookPublishUtils';
 
 const resolveProductSupplier = (
   product: Product,
@@ -277,6 +284,10 @@ export const InventoryView: React.FC = () => {
   const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
   const [showMobileTools, setShowMobileTools] = useState(false);
   const [togglingPublishId, setTogglingPublishId] = useState<string | null>(null);
+  const [facebookPublishProduct, setFacebookPublishProduct] = useState<Product | null>(null);
+  const [fbHistoryMap, setFbHistoryMap] = useState<Record<string, FacebookPublishRecord>>(() =>
+    buildLatestFacebookPublishMap()
+  );
 
   const publishedIdSet = React.useMemo(
     () => new Set(publishedWebProductIds),
@@ -1925,6 +1936,35 @@ export const InventoryView: React.FC = () => {
                               </button>
                             );
                           })()}
+                          {(() => {
+                            const fbRec = fbHistoryMap[p.id];
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setFacebookPublishProduct(p)}
+                                className={`px-2 py-1 text-[11px] font-black rounded-lg inline-flex items-center gap-1 transition-colors border ${
+                                  fbRec
+                                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 border-blue-200 dark:border-blue-800'
+                                    : 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
+                                }`}
+                                title={
+                                  fbRec
+                                    ? isAr
+                                      ? `تم نشره في فيسبوك: ${formatFacebookPublishDate(fbRec.publishedAt, true)}`
+                                      : `Published on Facebook: ${formatFacebookPublishDate(fbRec.publishedAt, false)}`
+                                    : isAr
+                                    ? 'نشر في فيسبوك (يدوي)'
+                                    : 'Publish to Facebook (manual)'
+                                }
+                              >
+                                <Facebook className="w-3 h-3 shrink-0" />
+                                <span>{isAr ? 'نشر في فيسبوك' : 'Facebook'}</span>
+                                {fbRec && (
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() => {
@@ -2298,6 +2338,35 @@ export const InventoryView: React.FC = () => {
                                       ? 'نشر في الموقع'
                                       : 'Publish'}
                                   </span>
+                                </button>
+                              );
+                            })()}
+                            {(() => {
+                              const fbRec = fbHistoryMap[p.id];
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setFacebookPublishProduct(p)}
+                                  className={`px-2 py-1 text-[11px] font-extrabold rounded-lg inline-flex items-center gap-1 transition-colors whitespace-nowrap border ${
+                                    fbRec
+                                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 border-blue-200 dark:border-blue-800 hover:bg-blue-100'
+                                      : 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
+                                  }`}
+                                  title={
+                                    fbRec
+                                      ? isAr
+                                        ? `تم نشره في فيسبوك: ${formatFacebookPublishDate(fbRec.publishedAt, true)}`
+                                        : `Published on Facebook: ${formatFacebookPublishDate(fbRec.publishedAt, false)}`
+                                      : isAr
+                                      ? 'نشر يدوي في صفحة فيسبوك'
+                                      : 'Manual publish to Facebook'
+                                  }
+                                >
+                                  <Facebook className="w-3 h-3 shrink-0" />
+                                  <span>{isAr ? 'نشر في فيسبوك' : 'Facebook'}</span>
+                                  {fbRec && (
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                  )}
                                 </button>
                               );
                             })()}
@@ -3858,6 +3927,24 @@ export const InventoryView: React.FC = () => {
         storeName={settings.storeName}
         isAr={isAr}
         initialPreset={supplyOrderPreset}
+      />
+
+      <FacebookPublishModal
+        product={facebookPublishProduct}
+        lastPublishRecord={
+          facebookPublishProduct ? fbHistoryMap[facebookPublishProduct.id] || null : null
+        }
+        onClose={() => setFacebookPublishProduct(null)}
+        onPublished={(rec) => {
+          setFbHistoryMap((prev) => ({ ...prev, [rec.productId]: rec }));
+          setProductToast(
+            isAr
+              ? `تم تسجيل نشر "${rec.productName}" في فيسبوك (${rec.postTypeLabel}).`
+              : `Recorded Facebook post for "${rec.productName}".`
+          );
+          setTimeout(() => setProductToast(null), 3500);
+        }}
+        onOpenSettings={() => setCurrentTab('settings')}
       />
     </div>
   );

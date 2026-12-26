@@ -21,6 +21,7 @@ import { getEarliestExpiryFromBatches } from './fefoBatches';
 import { calculateOrderSalesMetrics } from './posLedgerMath';
 import { LearnedAgentRule, getRolloutTypeForAction } from './agentSuggestionsState';
 import { ZakatSummary } from './zakat';
+import { findDuplicateCategoryGroups } from './categoryDuplicateUtils';
 
 export type AgentSuggestionDomain =
   | 'inventory'
@@ -42,6 +43,7 @@ export type AgentSafetyCategory =
 
 export type AgentSuggestionActionType =
   | 'merge_duplicate_products'
+  | 'merge_duplicate_categories'
   | 'fix_missing_product_data'
   | 'create_supplier_reorder'
   | 'apply_clearance_discount'
@@ -446,6 +448,53 @@ export function generateAgentSuggestions(input: AgentEngineInput): AgentSuggesti
 
   byBarcode.forEach((grp) => addDuplicateGroup(grp, 'barcode'));
   byName.forEach((grp) => addDuplicateGroup(grp, 'name'));
+
+  // Duplicate or similar categories advice (with safe one-confirm merge)
+  const dupCategoryGroups = findDuplicateCategoryGroups(input.categories, activeProducts);
+  dupCategoryGroups.forEach((group) => {
+    const keepMember =
+      group.members.find((m) => m.category.id === group.recommendedKeepId) || group.members[0];
+    const sourceMembers = group.members.filter((m) => m.category.id !== keepMember.category.id);
+    if (!keepMember || sourceMembers.length === 0) return;
+
+    const movedCount = sourceMembers.reduce((sum, m) => sum + m.productCount, 0);
+    const sourceNames = sourceMembers.map((m) => m.category.name).join('، ');
+
+    suggestions.push({
+      id: `cat-dup-merge:${group.id}`,
+      domain: 'inventory',
+      ruleNumber: 1,
+      priorityScore: group.reason === 'exact' ? 86 : 77,
+      safetyCategory: 'merge',
+      requiresExplicitConfirm: true,
+      reversible: true,
+      actionType: 'merge_duplicate_categories',
+      whatTitle: `دمج أقسام متكررة داخل: ${keepMember.category.name}`,
+      whatDetail: `لقينا ${group.members.length} أقسام متشابهة (${sourceNames} ← ${keepMember.category.name}). الدمج كينقل ${movedCount} منتج للقسم الرئيسي بلا ما تضيع حتى سلعة ولا صورة.`,
+      whySummary: `${group.reasonLabelAr} (${group.confidence}%) · مجموع المنتجات بعد الدمج: ${group.totalProducts}`,
+      whyMetrics: [
+        { label: 'سبب التنبيه', value: group.reasonLabelAr },
+        { label: 'القسم الرئيسي المقترح', value: `${keepMember.category.name} (${keepMember.productCount} منتج)` },
+        { label: 'الأقسام اللي غادي تندمج', value: sourceMembers.map((m) => `${m.category.name} (${m.productCount})`).join(' · ') },
+        { label: 'المنتجات المنقولة', value: `${movedCount} منتج` }
+      ],
+      whyFormula: 'نقل جميع منتجات الأقسام المكررة للقسم الرئيسي مع الحفاظ على الصور والأسماء الفرنسية الناقصة',
+      expectedGainText: `تنظيم الكاتالوج وتجميع ${group.totalProducts} منتج تحت قسم موحد واحد`,
+      expectedGainAmount: movedCount,
+      expectedGainUnit: 'units',
+      confidence: buildConfidence(group.confidence, group.reasonLabelAr),
+      executeLabel: 'مراجعة ودمج الأقسام',
+      payload: {
+        keepId: keepMember.category.id,
+        keepName: keepMember.category.name,
+        sourceIds: sourceMembers.map((m) => m.category.id),
+        sourceNames,
+        movedCount,
+        totalProducts: group.totalProducts,
+        reasonLabelAr: group.reasonLabelAr
+      }
+    });
+  });
 
   // Missing product data (barcode / image / weak short name)
   const missingDataCandidates = activeProducts

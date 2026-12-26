@@ -525,6 +525,8 @@ export interface StoreSettings {
   // Remote Sales & WhatsApp Catalog Settings
   whatsappBusinessPhone?: string;
   publicAppUrl?: string;
+  /** Manual Facebook Page URL (Stage 1: no token, no auto-post) */
+  facebookPageUrl?: string;
   // Backup & Snapshot Tracking
   lastBackupAt?: string;
   autoBackupEnabled?: boolean;

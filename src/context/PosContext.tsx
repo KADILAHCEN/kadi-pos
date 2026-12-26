@@ -492,6 +492,17 @@ interface PosContextType {
   addCategory: (category: Omit<Category, 'id'>) => Category;
   deleteCategory: (id: string) => boolean;
   updateCategory: (id: string, updated: Partial<Category>) => void;
+  mergeCategories: (
+    keepId: string,
+    sourceIds: string[]
+  ) => {
+    success: boolean;
+    movedProductsCount: number;
+    removedCategoriesCount: number;
+    targetName: string;
+    movedProductIds: string[];
+    removedCategories: Category[];
+  };
   addProduct: (
     product: Omit<Product, 'id'>,
     options?: { skipAutoCloudPush?: boolean }
@@ -1143,6 +1154,7 @@ export type PosCatalogContextType = Pick<
   | 'addCategory'
   | 'deleteCategory'
   | 'updateCategory'
+  | 'mergeCategories'
   | 'addProduct'
   | 'addProductAndSync'
   | 'updateProduct'
@@ -2734,6 +2746,137 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     });
     playSound('beep');
+  };
+
+  const mergeCategories = (
+    keepId: string,
+    sourceIds: string[]
+  ): {
+    success: boolean;
+    movedProductsCount: number;
+    removedCategoriesCount: number;
+    targetName: string;
+    movedProductIds: string[];
+    removedCategories: Category[];
+  } => {
+    const emptyRes = {
+      success: false,
+      movedProductsCount: 0,
+      removedCategoriesCount: 0,
+      targetName: '',
+      movedProductIds: [] as string[],
+      removedCategories: [] as Category[]
+    };
+    if (!keepId || keepId === 'cat-all') return emptyRes;
+
+    const currentCats = latestCategoriesRef.current;
+    const targetCat = currentCats.find((c) => c.id === keepId);
+    if (!targetCat) return emptyRes;
+
+    const uniqueSourceIds = Array.from(
+      new Set(sourceIds.filter((id) => id && id !== keepId && id !== 'cat-all'))
+    );
+    const removedCategories = uniqueSourceIds
+      .map((id) => currentCats.find((c) => c.id === id))
+      .filter((c): c is Category => Boolean(c));
+
+    if (removedCategories.length === 0) return emptyRes;
+
+    const removeSet = new Set(removedCategories.map((c) => c.id));
+
+    // Preserve missing image, localImagePath, or French/English labels from merged categories
+    const inheritedImage = !targetCat.image
+      ? removedCategories.find((c) => c.image)?.image
+      : undefined;
+    const inheritedLocalImagePath = !targetCat.localImagePath
+      ? removedCategories.find((c) => c.localImagePath)?.localImagePath
+      : undefined;
+    const inheritedNameFr = !targetCat.nameFr
+      ? removedCategories.find((c) => c.nameFr)?.nameFr
+      : undefined;
+    const inheritedNameEn =
+      !targetCat.nameEn || targetCat.nameEn === targetCat.name
+        ? removedCategories.find((c) => c.nameEn && c.nameEn !== c.name)?.nameEn
+        : undefined;
+
+    const updatedTarget: Category = {
+      ...targetCat,
+      ...(inheritedImage ? { image: inheritedImage } : {}),
+      ...(inheritedLocalImagePath ? { localImagePath: inheritedLocalImagePath } : {}),
+      ...(inheritedNameFr ? { nameFr: inheritedNameFr } : {}),
+      ...(inheritedNameEn ? { nameEn: inheritedNameEn } : {})
+    };
+
+    const nextCategories = currentCats
+      .filter((c) => !removeSet.has(c.id))
+      .map((c) => (c.id === keepId ? updatedTarget : c));
+
+    const resolvedCat = resolveCategoryNames({
+      categoryId: keepId,
+      categories: nextCategories,
+      explicitName: updatedTarget.name,
+      explicitNameEn: updatedTarget.nameEn
+    });
+
+    const nowTs = Date.now();
+    const movedProductIds: string[] = [];
+    const nextProducts = latestProductsRef.current.map((p) => {
+      if (removeSet.has(p.categoryId)) {
+        movedProductIds.push(p.id);
+        return {
+          ...p,
+          categoryId: keepId,
+          categoryName: resolvedCat.categoryName,
+          categoryNameFr: resolvedCat.categoryNameFr,
+          categoryNameEn: resolvedCat.categoryNameEn,
+          updatedAt: nowTs
+        };
+      }
+      return p;
+    });
+
+    if (movedProductIds.length > 0) {
+      latestProductsRef.current = nextProducts;
+      persistProductsNow(nextProducts);
+      setProducts(nextProducts);
+
+      const nextLive = liveWebsiteProductsRef.current.map((p) =>
+        removeSet.has(p.categoryId)
+          ? {
+              ...p,
+              categoryId: keepId,
+              categoryName: resolvedCat.categoryName,
+              categoryNameFr: resolvedCat.categoryNameFr,
+              categoryNameEn: resolvedCat.categoryNameEn,
+              updatedAt: nowTs
+            }
+          : p
+      );
+      liveWebsiteProductsRef.current = nextLive;
+      setLiveWebsiteProducts(nextLive);
+    }
+
+    latestCategoriesRef.current = nextCategories;
+    setCategories(nextCategories);
+
+    // Sync target updates & remove merged duplicate category rows from Supabase
+    void pushCategoryToSupabase({
+      ...updatedTarget,
+      nameEn: updatedTarget.nameEn || updatedTarget.name
+    });
+    removedCategories.forEach((removed) => {
+      void deleteCategoryFromSupabase(removed.id);
+    });
+
+    playSound('success');
+    return {
+      success: true,
+      movedProductsCount: movedProductIds.length,
+      removedCategoriesCount: removedCategories.length,
+      targetName: updatedTarget.name,
+      movedProductIds,
+      removedCategories
+    };
   };
 
   const addProduct = (
@@ -13757,6 +13900,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addCategory,
     deleteCategory,
     updateCategory,
+    mergeCategories,
     addProduct,
     addProductAndSync,
     updateProduct,
@@ -13924,6 +14068,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addCategory,
     deleteCategory,
     updateCategory,
+    mergeCategories,
     addProduct,
     addProductAndSync,
     updateProduct,
@@ -14092,6 +14237,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addCategory: (...args: Parameters<PosContextType['addCategory']>) => liveActionsRef.current.addCategory(...args),
       deleteCategory: (...args: Parameters<PosContextType['deleteCategory']>) => liveActionsRef.current.deleteCategory(...args),
       updateCategory: (...args: Parameters<PosContextType['updateCategory']>) => liveActionsRef.current.updateCategory(...args),
+      mergeCategories: (...args: Parameters<PosContextType['mergeCategories']>) => liveActionsRef.current.mergeCategories(...args),
       addProduct: (...args: Parameters<PosContextType['addProduct']>) => liveActionsRef.current.addProduct(...args),
       addProductAndSync: (...args: Parameters<PosContextType['addProductAndSync']>) => liveActionsRef.current.addProductAndSync(...args),
       updateProduct: (...args: Parameters<PosContextType['updateProduct']>) => liveActionsRef.current.updateProduct(...args),
@@ -14299,6 +14445,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addCategory: stableActions.addCategory,
       deleteCategory: stableActions.deleteCategory,
       updateCategory: stableActions.updateCategory,
+      mergeCategories: stableActions.mergeCategories,
       addProduct: stableActions.addProduct,
       addProductAndSync: stableActions.addProductAndSync,
       updateProduct: stableActions.updateProduct,

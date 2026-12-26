@@ -16,7 +16,8 @@ import {
   Pencil,
   RotateCcw,
   Smartphone,
-  Eye
+  Eye,
+  GitMerge
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
 import {
@@ -27,6 +28,11 @@ import {
 import { uploadAnyProductImageSafe } from '../../utils/cloudinaryUpload';
 import { resolveProductImageUrl } from '../../utils/productImages';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
+import {
+  computeCategoryMergePreview,
+  findDuplicateCategoryGroups,
+  findSimilarCategoriesForInput
+} from '../../utils/categoryDuplicateUtils';
 
 interface AddCategoryModalProps {
   isOpen: boolean;
@@ -43,7 +49,7 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
   initialTab = 'create',
   initialCategoryId = null
 }) => {
-  const { categories, products, addCategory, updateCategory, deleteCategory, language, settings } = usePos();
+  const { categories, products, addCategory, updateCategory, deleteCategory, mergeCategories, language, settings } = usePos();
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
@@ -61,7 +67,29 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [imageToast, setImageToast] = useState<string | null>(null);
   const [pendingDeleteCategory, setPendingDeleteCategory] = useState<Category | null>(null);
+
+  // Duplicate advice & merge state
+  const [selectedKeepByGroup, setSelectedKeepByGroup] = useState<Record<string, string>>({});
+  const [confirmMergeGroupId, setConfirmMergeGroupId] = useState<string | null>(null);
+  const [manualMergeSourceId, setManualMergeSourceId] = useState<string | null>(null);
+  const [manualMergeTargetId, setManualMergeTargetId] = useState<string>('');
   const lastInitKeyRef = useRef<string | null>(null);
+
+  const duplicateGroups = React.useMemo(
+    () => findDuplicateCategoryGroups(categories, products),
+    [categories, products]
+  );
+
+  const similarInputMatches = React.useMemo(
+    () =>
+      findSimilarCategoriesForInput(
+        { name, nameEn, nameFr },
+        categories,
+        products,
+        editingCategoryId
+      ),
+    [name, nameEn, nameFr, categories, products, editingCategoryId]
+  );
 
   useEffect(() => {
     if (!isOpen) {
@@ -255,6 +283,25 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
     }
   };
 
+  const executeMerge = (keepId: string, sourceIds: string[]) => {
+    const res = mergeCategories(keepId, sourceIds);
+    if (!res.success) return;
+    setConfirmMergeGroupId(null);
+    setManualMergeSourceId(null);
+    setManualMergeTargetId('');
+    setPendingDeleteCategory(null);
+    if (editingCategoryId && sourceIds.includes(editingCategoryId)) {
+      cancelEditMode();
+    }
+    if (settings.enableSoundEffects) playSound('success');
+    setImageToast(
+      isAr
+        ? `تم دمج ${res.removedCategoriesCount} ${res.removedCategoriesCount === 1 ? 'قسم' : 'أقسام'} داخل "${res.targetName}" ونقل ${res.movedProductsCount} منتج بأمان!`
+        : `Merged ${res.removedCategoriesCount} categor${res.removedCategoriesCount === 1 ? 'y' : 'ies'} into "${res.targetName}" (${res.movedProductsCount} items moved).`
+    );
+    setTimeout(() => setImageToast(null), 3800);
+  };
+
   const customCategories = categories.filter((c) => c.id !== 'cat-all');
 
   return (
@@ -326,6 +373,14 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
             <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
               {customCategories.length}
             </span>
+            {duplicateGroups.length > 0 && (
+              <span
+                className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-amber-500 text-white"
+                title={isAr ? `${duplicateGroups.length} مجموعات أقسام متكررة` : `${duplicateGroups.length} duplicate groups`}
+              >
+                {duplicateGroups.length}
+              </span>
+            )}
           </button>
         </div>
 
@@ -451,6 +506,62 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
                   className="w-full px-3.5 py-2.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-emerald-500 font-sans text-slate-900 dark:text-white"
                 />
               </div>
+
+              {/* Live Duplicate Category Advice while typing */}
+              {similarInputMatches.length > 0 && (
+                <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 space-y-2">
+                  <div className="flex items-start gap-2 text-xs font-extrabold text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      {isAr
+                        ? 'نصيحة: كاين قسم بحال هاد الاسم ديجا! باش ما يتكرروش الأقسام، راجع قبل ما تحفظ:'
+                        : 'Advice: Similar category already exists. Review before saving:'}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {similarInputMatches.slice(0, 3).map((m) => (
+                      <div
+                        key={m.category.id}
+                        className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/70 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-black text-slate-900 dark:text-white truncate">
+                            {m.category.name}
+                            {m.category.nameFr ? ` (${m.category.nameFr})` : ''}
+                          </div>
+                          <div className="text-amber-700 dark:text-amber-300 font-semibold">
+                            {m.reasonLabelAr} · {m.productCount} {isAr ? 'منتج' : 'items'}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {editingCategoryId ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveTab('manage');
+                                setManualMergeSourceId(editingCategoryId);
+                                setManualMergeTargetId(m.category.id);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold flex items-center gap-1"
+                            >
+                              <GitMerge className="w-3 h-3" />
+                              <span>{isAr ? 'دمج معاه' : 'Merge'}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => startEditCategory(m.category)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                            >
+                              {isAr ? 'افتح القسم القديم' : 'Edit Existing'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Camera / Phone Image Capture Controls ("إضافة الصور من الكاميرة والهاتف") */}
@@ -594,14 +705,193 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
               </button>
             </div>
 
-            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span>
-                {isAr
-                  ? 'يمكنك تعديل أي صنف لتغيير اسمه أو التقاط صورة جديدة له من كاميرا الهاتف، أو حذفه مع نقل منتجاته بأمان.'
-                  : 'You can edit any category to update its name or snap a new photo with your phone camera, or delete it safely.'}
-              </span>
-            </div>
+            {/* Duplicate Categories Advice & Merge Section */}
+            {duplicateGroups.length > 0 ? (
+              <div className="p-3.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 space-y-3">
+                <div className="flex items-start gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                    <GitMerge className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <h5 className="text-xs font-black text-amber-950 dark:text-amber-100">
+                      {isAr
+                        ? `نصيحة ذكية: لقينا ${duplicateGroups.length} ${duplicateGroups.length === 1 ? 'مجموعة أقسام متكررة' : 'مجموعات أقسام متكررة/متشابهة'}`
+                        : `Found ${duplicateGroups.length} duplicate/similar category group(s)`}
+                    </h5>
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300 mt-0.5 leading-relaxed">
+                      {isAr
+                        ? 'اختار القسم اللي بغيتي تحتافظ بيه، والدمج كينقل جميع المنتجات ديال الأقسام الأخرى إليه بلا ما يضيع حتى منتج ولا صورة.'
+                        : 'Choose which category to keep; merging safely moves all products without losing photos.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  {duplicateGroups.map((group) => {
+                    const keepId =
+                      selectedKeepByGroup[group.id] &&
+                      group.members.some((m) => m.category.id === selectedKeepByGroup[group.id])
+                        ? selectedKeepByGroup[group.id]
+                        : group.recommendedKeepId;
+                    const sourceIds = group.members
+                      .map((m) => m.category.id)
+                      .filter((id) => id !== keepId);
+                    const preview = computeCategoryMergePreview(
+                      categories,
+                      products,
+                      keepId,
+                      sourceIds
+                    );
+                    const isConfirming = confirmMergeGroupId === group.id;
+
+                    return (
+                      <div
+                        key={group.id}
+                        className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/70 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                          <span className="font-black text-amber-700 dark:text-amber-300">
+                            {group.reasonLabelAr} ({group.confidence}%)
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                            {group.members.length} {isAr ? 'أقسام' : 'categories'} · {group.totalProducts} {isAr ? 'منتج' : 'items'}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          {group.members.map((m) => {
+                            const isSelectedKeep = m.category.id === keepId;
+                            return (
+                              <button
+                                key={m.category.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedKeepByGroup((prev) => ({
+                                    ...prev,
+                                    [group.id]: m.category.id
+                                  }));
+                                  if (isConfirming) setConfirmMergeGroupId(null);
+                                }}
+                                className={`w-full p-2 rounded-xl border text-start flex items-center justify-between gap-2 transition-colors ${
+                                  isSelectedKeep
+                                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
+                                    : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                      isSelectedKeep
+                                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                                        : 'border-slate-300 dark:border-slate-600'
+                                    }`}
+                                  >
+                                    {isSelectedKeep && <Check className="w-2.5 h-2.5" />}
+                                  </span>
+                                  <div className="w-7 h-7 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0">
+                                    <ProductImageThumb
+                                      src={m.category.image}
+                                      alt={m.category.name}
+                                      color={m.category.color || '#059669'}
+                                      fallbackIcon={<Layers className="w-3.5 h-3.5" />}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                      {m.category.name}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 truncate">
+                                      {m.category.nameFr || m.category.nameEn || m.category.name} · {m.productCount} {isAr ? 'منتج' : 'items'}
+                                    </div>
+                                  </div>
+                                </div>
+                                <span
+                                  className={`text-[10px] font-black px-2 py-0.5 rounded-md shrink-0 ${
+                                    isSelectedKeep
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                                  }`}
+                                >
+                                  {isSelectedKeep
+                                    ? (isAr ? 'يتحافظ عليه' : 'Keep')
+                                    : (isAr ? 'غادي يتدمج' : 'Merge')}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {preview && (
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-2 rounded-lg leading-relaxed">
+                            {isAr ? (
+                              <>
+                                غادي يتنقلو <span className="font-black text-emerald-700 dark:text-emerald-400">{preview.movedProductsCount}</span> منتج لقسم{' '}
+                                <span className="font-black text-slate-900 dark:text-white">«{preview.keepCategory.name}»</span>{' '}
+                                (المجموع: {preview.finalProductsCount} منتج) ويتمسحو {preview.sourceCategories.length}{' '}
+                                {preview.sourceCategories.length === 1 ? 'قسم مكرر' : 'أقسام مكررة'}.
+                                {preview.inheritedImage && ' غادي يحتافظ تلقائياً بصورة القسم المدموج.'}
+                              </>
+                            ) : (
+                              <>
+                                {preview.movedProductsCount} items will move into "{preview.keepCategory.name}" (total {preview.finalProductsCount}) and {preview.sourceCategories.length} duplicate(s) removed.
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        {isConfirming ? (
+                          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmMergeGroupId(null)}
+                              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300"
+                            >
+                              {isAr ? 'إلغاء' : 'Cancel'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => executeMerge(keepId, sourceIds)}
+                              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 shadow-2xs"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{isAr ? 'تأكيد الدمج دابا' : 'Confirm Merge'}</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmMergeGroupId(group.id)}
+                            className="w-full py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black flex items-center justify-center gap-1.5 transition-colors shadow-2xs"
+                          >
+                            <GitMerge className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'ادمج هاد الأقسام' : 'Merge these categories'}</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : customCategories.length >= 2 ? (
+              <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  {isAr
+                    ? 'الأقسام ديالك منظمة مزيان وما لقيناش دابا أقسام متكررة. تقدر تدمج أي جوج أقسام يدوياً من زر «دمج».'
+                    : 'No duplicate categories detected. You can still merge any two categories manually.'}
+                </span>
+              </div>
+            ) : (
+              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  {isAr
+                    ? 'يمكنك تعديل أي صنف لتغيير اسمه أو التقاط صورة جديدة له من كاميرا الهاتف، أو حذفه مع نقل منتجاته بأمان.'
+                    : 'You can edit any category to update its name or snap a new photo with your phone camera, or delete it safely.'}
+                </span>
+              </div>
+            )}
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
               {customCategories.length === 0 ? (
@@ -611,54 +901,129 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
               ) : (
                 customCategories.map((cat) => {
                   const prodCount = products.filter((p) => p.categoryId === cat.id).length;
+                  const isManualMergingThis = manualMergeSourceId === cat.id;
+                  const mergeTargets = customCategories.filter((c) => c.id !== cat.id);
+                  const chosenTargetId =
+                    manualMergeTargetId && mergeTargets.some((t) => t.id === manualMergeTargetId)
+                      ? manualMergeTargetId
+                      : mergeTargets[0]?.id || '';
+                  const chosenTarget = mergeTargets.find((t) => t.id === chosenTargetId);
+
                   return (
                     <div
                       key={cat.id}
-                      className="p-3.5 flex items-center justify-between gap-3 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                      className="p-3.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors space-y-2.5"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-11 h-11 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0">
-                          <ProductImageThumb
-                            src={cat.image}
-                            alt={cat.name}
-                            color={cat.color || '#059669'}
-                            fallbackIcon={<Layers className="w-5 h-5" />}
-                            className="w-full h-full object-cover"
-                          />
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div className="w-11 h-11 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0">
+                            <ProductImageThumb
+                              src={cat.image}
+                              alt={cat.name}
+                              color={cat.color || '#059669'}
+                              fallbackIcon={<Layers className="w-5 h-5" />}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-xs text-slate-900 dark:text-white truncate">
+                              {cat.name}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              {cat.nameEn || cat.name} · <span className="font-bold text-emerald-600 dark:text-emerald-400">{prodCount}</span> {isAr ? 'منتج مسجل' : 'items'}
+                            </div>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <div className="font-bold text-xs text-slate-900 dark:text-white truncate">
-                            {cat.name}
-                          </div>
-                          <div className="text-[11px] text-slate-400 truncate">
-                            {cat.nameEn || cat.name} · <span className="font-bold text-emerald-600 dark:text-emerald-400">{prodCount}</span> {isAr ? 'منتج مسجل' : 'items'}
-                          </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {mergeTargets.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isManualMergingThis) {
+                                  setManualMergeSourceId(null);
+                                  setManualMergeTargetId('');
+                                } else {
+                                  setManualMergeSourceId(cat.id);
+                                  setManualMergeTargetId(mergeTargets[0]?.id || '');
+                                }
+                              }}
+                              className={`px-2 py-1.5 rounded-xl border text-xs font-bold transition-colors flex items-center gap-1 ${
+                                isManualMergingThis
+                                  ? 'border-amber-500 bg-amber-500 text-white'
+                                  : 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100'
+                              }`}
+                              title={isAr ? `دمج صنف ${cat.name} داخل صنف آخر` : `Merge ${cat.name} into another category`}
+                            >
+                              <GitMerge className="w-3.5 h-3.5" />
+                              <span>{isAr ? 'دمج' : 'Merge'}</span>
+                            </button>
+                          )}
+
+                          {/* Edit Category (with camera & phone photo upload) */}
+                          <button
+                            type="button"
+                            onClick={() => startEditCategory(cat)}
+                            className="px-2.5 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-xs font-bold transition-colors flex items-center gap-1"
+                            title={isAr ? `تعديل صنف ${cat.name} وصورته` : `Edit category ${cat.name}`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'تعديل' : 'Edit'}</span>
+                          </button>
+
+                          {/* Delete Category */}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCategory(cat)}
+                            className="px-2.5 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 text-xs font-bold transition-colors flex items-center gap-1"
+                            title={isAr ? `إلغاء وحذف صنف ${cat.name}` : `Delete category ${cat.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'حذف' : 'Delete'}</span>
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {/* Edit Category (with camera & phone photo upload) */}
-                        <button
-                          type="button"
-                          onClick={() => startEditCategory(cat)}
-                          className="px-2.5 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-xs font-bold transition-colors flex items-center gap-1"
-                          title={isAr ? `تعديل صنف ${cat.name} وصورته` : `Edit category ${cat.name}`}
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                          <span>{isAr ? 'تعديل' : 'Edit'}</span>
-                        </button>
-
-                        {/* Delete Category */}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteCategory(cat)}
-                          className="px-2.5 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 text-xs font-bold transition-colors flex items-center gap-1"
-                          title={isAr ? `إلغاء وحذف صنف ${cat.name}` : `Delete category ${cat.name}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>{isAr ? 'حذف' : 'Delete'}</span>
-                        </button>
-                      </div>
+                      {isManualMergingThis && chosenTarget && (
+                        <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-2 text-[11px]">
+                          <div className="font-bold text-amber-900 dark:text-amber-200">
+                            {isAr
+                              ? `دمج «${cat.name}» (${prodCount} منتج) داخل:`
+                              : `Merge "${cat.name}" (${prodCount} items) into:`}
+                          </div>
+                          <select
+                            value={chosenTargetId}
+                            onChange={(e) => setManualMergeTargetId(e.target.value)}
+                            className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-bold text-slate-900 dark:text-white"
+                          >
+                            {mergeTargets.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name} ({products.filter((p) => p.categoryId === t.id).length} {isAr ? 'منتج' : 'items'})
+                              </option>
+                            ))}
+                          </select>
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setManualMergeSourceId(null);
+                                setManualMergeTargetId('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-slate-700 dark:text-slate-300"
+                            >
+                              {isAr ? 'إلغاء' : 'Cancel'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => executeMerge(chosenTargetId, [cat.id])}
+                              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black flex items-center gap-1"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>{isAr ? `تأكيد الدمج في ${chosenTarget.name}` : 'Confirm Merge'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })

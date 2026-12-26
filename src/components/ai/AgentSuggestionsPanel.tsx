@@ -1104,6 +1104,34 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
                 </div>
               )}
 
+              {confirmSuggestion.actionType === 'merge_duplicate_categories' && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-2.5 sm:p-3 space-y-2 min-w-0">
+                  <div className="font-black text-slate-800 dark:text-slate-200">
+                    معاينة دمج الأقسام:
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[11px] min-w-0">
+                    <div className="p-2 sm:p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 min-w-0">
+                      <div className="font-bold text-emerald-700 dark:text-emerald-400">القسم الرئيسي (يبقى):</div>
+                      <div className="font-black text-slate-900 dark:text-white mt-0.5 break-words">
+                        {String(confirmSuggestion.payload.keepName)}
+                      </div>
+                    </div>
+                    <div className="p-2 sm:p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 min-w-0">
+                      <div className="font-bold text-amber-700 dark:text-amber-400">
+                        تُدمج وتُزال (قابل للتراجع):
+                      </div>
+                      <div className="font-black text-slate-900 dark:text-white mt-0.5 break-words">
+                        {String(confirmSuggestion.payload.sourceNames)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums break-words">
+                    المنتجات المنقولة: {String(confirmSuggestion.payload.movedCount)} ·
+                    المجموع النهائي: {String(confirmSuggestion.payload.totalProducts)} منتج
+                  </div>
+                </div>
+              )}
+
               {confirmSuggestion.actionType === 'fix_missing_product_data' && (
                 <div className="space-y-3">
                   <div>

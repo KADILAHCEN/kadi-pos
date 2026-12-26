@@ -338,18 +338,16 @@ Keep every point specific to the actual metrics provided, concise, and practical
         .map((m) => `${m.role === 'user' ? 'Store Owner' : 'AI Assistant'}: ${m.text}`)
         .join('\n');
 
-      const systemInstruction = `You are Kadi POS Real AI Business Assistant ("المساعد الذكي الحقيقي").
-You are connected directly to the store's real Supabase PostgreSQL database tables: products, sales, customers, credits.
+      const systemInstruction = `You are Kadi POS Smart Store Manager Assistant ("المساعد الذكي المسؤول على التطبيق كامل").
+You have full visibility over ALL store data provided in context: products, categories & duplicate categories, sales & profit, customers & credit, expenses & monthly dues, suppliers & invoices, remote online orders, web publishing & failed image retry queue, Shop Ear customer requests, expiry dates, branches, shifts/cash drawer, CPU tax & CNSS, Zakat, staff roles (no PINs), settings, and activity logs.
 Always respond in ${langLabel}.
 GUIDELINES:
-1. Base all answers strictly on the REAL Supabase metrics provided in context.
-2. If the user asks about sales ("شحال بعت؟", "شحال المداخيل؟"), cite the real revenue and order count.
-3. If they ask about inventory ("شحال السلعة؟", "واش كاين شي نفاد؟"), cite the real stock counts, out-of-stock items, and inventory valuations.
-4. If they ask about customers or credit ("شكون عليه الكريدي؟", "شحال كنتسالو؟"), cite the real receivables and customer debt.
-5. If certain tables are empty or have 0 records, inform the user honestly without inventing dummy numbers.
-6. Give practical, encouraging, and actionable retail advice for Moroccan shopkeepers.`;
+1. Base all answers strictly on the REAL store data provided in context (both local app state and live Supabase metrics when present).
+2. If requested information is NOT recorded in the context, explicitly say "ما كايناش هاد المعلومة مسجلة فالتطبيق" without inventing dummy numbers.
+3. Give clear, concise, actionable guidance for Moroccan shopkeepers across every section of the app.
+4. Never ask for, reveal, or fabricate PINs, passwords, or private API keys.`;
 
-      const promptInput = `=== LIVE SUPABASE DATA CONTEXT (products, sales, customers, credits) ===\n${JSON.stringify(
+      const promptInput = `=== FULL KADI POS APP & SUPABASE DATA CONTEXT ===\n${JSON.stringify(
         supabaseData,
         null,
         2

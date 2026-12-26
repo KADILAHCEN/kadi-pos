@@ -178,6 +178,8 @@ export function useAgentSuggestions(domainFilter?: AgentSuggestionDomain | 'all'
     currentShift,
     settings,
     currencySymbol,
+    addCategory,
+    mergeCategories,
     addProduct,
     updateProduct,
     deleteProduct,
@@ -442,6 +444,25 @@ export function useAgentSuggestions(domainFilter?: AgentSuggestionDomain | 'all'
             }
             break;
           }
+          case 'merge_categories': {
+            const removedCategories = (p.removedCategories || []) as Array<{
+              category: { id: string; name: string; nameEn: string; nameFr?: string; image?: string; color?: string; iconName?: string };
+              productIds: string[];
+            }>;
+            for (const entry of removedCategories) {
+              const { id: _ignoredCatId, ...restCat } = entry.category;
+              const restored = addCategory(restCat);
+              for (const pid of entry.productIds) {
+                updateProduct(pid, {
+                  categoryId: restored.id,
+                  categoryName: restored.name,
+                  categoryNameFr: restored.nameFr || restored.nameEn || restored.name,
+                  categoryNameEn: restored.nameEn || restored.name
+                });
+              }
+            }
+            break;
+          }
           case 'update_product': {
             const productId = String(p.productId || '');
             const before = p.before as Partial<Product>;
@@ -533,6 +554,7 @@ export function useAgentSuggestions(domainFilter?: AgentSuggestionDomain | 'all'
       }
     },
     [
+      addCategory,
       addProduct,
       adjustStock,
       deleteExpense,
@@ -640,6 +662,37 @@ export function useAgentSuggestions(domainFilter?: AgentSuggestionDomain | 'all'
             'merge_products',
             `تم دمج "${dropProd.name}" داخل "${keepProd.name}" — المخزون الموحد: ${combinedStock}`,
             { keepId: keepProd.id, keepBefore, dropSnapshot }
+          );
+        }
+
+        case 'merge_duplicate_categories': {
+          const keepId = String(p.keepId || '');
+          const sourceIds = Array.isArray(p.sourceIds)
+            ? p.sourceIds.map((id) => String(id))
+            : [];
+          if (!keepId || sourceIds.length === 0) {
+            return { success: false, message: 'بيانات دمج الأقسام غير مكتملة.' };
+          }
+          const productIdsBySource = new Map<string, string[]>();
+          products.forEach((prod) => {
+            if (sourceIds.includes(prod.categoryId)) {
+              const list = productIdsBySource.get(prod.categoryId) || [];
+              list.push(prod.id);
+              productIdsBySource.set(prod.categoryId, list);
+            }
+          });
+          const res = mergeCategories(keepId, sourceIds);
+          if (!res.success) {
+            return { success: false, message: 'الأقسام المختارة لم تعد متوفرة للدمج.' };
+          }
+          const removedCategoriesUndo = res.removedCategories.map((cat) => ({
+            category: cat,
+            productIds: productIdsBySource.get(cat.id) || []
+          }));
+          return finalizeWithUndo(
+            'merge_categories',
+            `تم دمج ${res.removedCategoriesCount} أقسام داخل "${res.targetName}" ونقل ${res.movedProductsCount} منتج بأمان.`,
+            { keepId, removedCategories: removedCategoriesUndo }
           );
         }
 
@@ -974,6 +1027,7 @@ export function useAgentSuggestions(domainFilter?: AgentSuggestionDomain | 'all'
       deleteProduct,
       markCpuQuarterPaid,
       markShopEarItemArrived,
+      mergeCategories,
       products,
       publishProductsToWeb,
       setCurrentTab,
