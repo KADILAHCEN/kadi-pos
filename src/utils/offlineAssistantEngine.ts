@@ -522,6 +522,69 @@ export function answerQuestionOfflineFromAppData(
     };
   }
 
+  // 0d. Real offline product-quality search filters (missing cost, missing image, missing barcode, missing price, zero stock, selling below cost)
+  const formatOfflineProductDetails = (p: Product) => {
+    const hasImg = Boolean(typeof p.image === 'string' && p.image.trim() && p.image.trim() !== 'null' && p.image.trim() !== 'undefined');
+    const costVal = p.costPrice == null ? 'خاوي (NULL)' : `${Number(p.costPrice)}`;
+    const priceVal = p.price == null ? 'خاوي (NULL)' : `${Number(p.price)}`;
+    return `• ${p.name} | الباركود: ${p.barcode?.trim() || 'بدون باركود'} | ثمن الشراء: ${costVal} | ثمن البيع: ${priceVal} | الكمية: ${p.stock ?? 0} | الصورة: ${hasImg ? 'كاينة' : 'ما كايناش'}`;
+  };
+
+  const asksMissingCost =
+    /(ثمن الشراء.*(?:0|صفر|خاوي|فارغ|null|ما كاينش|ناقص|بدون)|(?:prix_achat|prix d'achat|cost).*(?:0|null|vide|missing)|ما عندهاش ثمن الشراء|بلا ثمن الشراء|بدون ثمن الشراء)/.test(q);
+  const asksMissingImage =
+    /(ما عندهاش صور|ما عندوش صور|بلا صور|بدون صور|بدون تصوي|بلا تصوي|missing image|sans photo|sans image|ما فيهاش صور)/.test(q);
+  const asksMissingBarcode =
+    /(ما عندهاش باركود|ما عندوش باركود|بلا باركود|بدون باركود|باركود خاوي|missing barcode|sans code)/.test(q);
+  const asksMissingPrice =
+    /(ما عندهاش ثمن البيع|بلا ثمن البيع|بدون ثمن البيع|ثمن البيع.*(?:0|صفر|خاوي|فارغ|null)|missing price|sans prix)/.test(q);
+  const asksZeroStock =
+    /(الكميه.*(?:0|صفر)|كميه ديالها\s*0|ستوك\s*0|مخزون\s*0|zero stock|rupture totale)/.test(q);
+  const asksBelowCost =
+    /(اقل من ثمن الشراء|تحت التكلفه|اقل من الشراء|selling below cost|vente a perte)/.test(q);
+
+  if (asksMissingCost || asksMissingImage || asksMissingBarcode || asksMissingPrice || asksZeroStock || asksBelowCost) {
+    const criteriaLabels: string[] = [];
+    const matched = activeProducts.filter((p) => {
+      if (asksMissingCost && !(p.costPrice == null || Number(p.costPrice) <= 0)) return false;
+      if (asksMissingImage) {
+        const hasImg = Boolean(typeof p.image === 'string' && p.image.trim() && p.image.trim() !== 'null' && p.image.trim() !== 'undefined');
+        if (hasImg) return false;
+      }
+      if (asksMissingBarcode && Boolean(p.barcode && p.barcode.trim().length > 0)) return false;
+      if (asksMissingPrice && !(p.price == null || Number(p.price) <= 0)) return false;
+      if (asksZeroStock && !((p.stock ?? 0) <= 0)) return false;
+      if (asksBelowCost && !(Number(p.costPrice || 0) > 0 && Number(p.price || 0) > 0 && Number(p.price) < Number(p.costPrice))) {
+        return false;
+      }
+      return true;
+    });
+    if (asksMissingCost) criteriaLabels.push('ثمن الشراء = 0 أو NULL');
+    if (asksMissingImage) criteriaLabels.push('بدون صورة');
+    if (asksMissingBarcode) criteriaLabels.push('بدون باركود');
+    if (asksMissingPrice) criteriaLabels.push('ثمن البيع = 0 أو NULL');
+    if (asksZeroStock) criteriaLabels.push('الكمية <= 0');
+    if (asksBelowCost) criteriaLabels.push('ثمن البيع أقل من ثمن الشراء');
+
+    if (matched.length === 0) {
+      return {
+        reply: `قلبت في قاعدة البيانات (${activeProducts.length} منتج محلي) وما لقيت حتى نتيجة.\nالمعايير اللي قلبت عليها: ${criteriaLabels.join(' + ')}.`,
+        found: false,
+        topic: 'product_filter_empty',
+        suggestedAction: { label: 'افتح المخزون', tab: 'inventory' }
+      };
+    }
+    const maxShow = 25;
+    const lines = matched.slice(0, maxShow).map(formatOfflineProductDetails);
+    const moreLine = matched.length > maxShow ? `\n… معروضة أول ${maxShow} نتيجة من أصل ${matched.length}.` : '';
+    return {
+      reply: `نتيجة البحث في قاعدة البيانات المحلية (${matched.length} من أصل ${activeProducts.length} منتج — ${criteriaLabels.join(' + ')}):\n${lines.join('\n')}${moreLine}`,
+      found: true,
+      topic: 'product_filter_search',
+      suggestedAction: { label: 'افتح المخزون والمنتجات', tab: 'inventory' }
+    };
+  }
+
   // Check if user asks about specific entity not recorded (barcode or named lookup)
   const barcodeMatch = rawQ.match(/\b\d{6,14}\b/);
   if (barcodeMatch) {
@@ -529,14 +592,15 @@ export function answerQuestionOfflineFromAppData(
     const prod = activeProducts.find((p) => (p.barcode || '').trim() === code);
     if (!prod) {
       return {
-        reply: `ما كايناش سلعة مسجلة بهاد الكود بار (${code}) فالتطبيق.`,
+        reply: `قلبت في قاعدة البيانات وما لقيت حتى نتيجة (ما كايناش سلعة مسجلة بهاد الكود بار).\nالمعيار اللي قلبت عليه: باركود = ${code}.`,
         found: false,
         topic: 'barcode_not_found'
       };
     }
     const margin = Number(prod.price || 0) - Number(prod.costPrice || 0);
+    const hasImg = Boolean(typeof prod.image === 'string' && prod.image.trim() && prod.image.trim() !== 'null' && prod.image.trim() !== 'undefined');
     return {
-      reply: `السلعة المسجلة بالكود بار ${code}:\n• الاسم: ${prod.name}\n• ثمن البيع: ${fmt(prod.price, sym)}\n• ثمن الشراء: ${fmt(prod.costPrice, sym)}\n• الهامش: ${fmt(margin, sym)}\n• المخزون الحالي: ${prod.stock} ${prod.unitType || ''}`,
+      reply: `السلعة المسجلة بالكود بار ${code}:\n• الاسم: ${prod.name}\n• الباركود: ${prod.barcode}\n• ثمن الشراء: ${fmt(prod.costPrice, sym)}\n• ثمن البيع: ${fmt(prod.price, sym)}\n• الهامش: ${fmt(margin, sym)}\n• الكمية: ${prod.stock} ${prod.unitType || ''}\n• الصورة: ${hasImg ? 'كاينة' : 'ما كايناش'}`,
       found: true,
       topic: 'product_barcode',
       suggestedAction: { label: 'افتح المخزون والمنتجات', tab: 'inventory' }

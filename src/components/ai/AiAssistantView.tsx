@@ -182,22 +182,116 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   );
 
   // 2. Interactive Offline-first Full-App Chat State
-  const [chatHistory, setChatHistory] = useState<
-    Array<{
-      role: 'user' | 'assistant';
-      text: string;
-      timestamp?: string;
-      source?: 'offline' | 'online';
-      suggestedAction?: AssistantSuggestedAction;
-    }>
-  >([
+  type ChatToolReceipt = {
+    tool: string;
+    source: string;
+    total_scanned: number;
+    total_matched: number;
+    args?: Record<string, unknown>;
+  };
+
+  type ChatMessageItem = {
+    role: 'user' | 'assistant';
+    text: string;
+    timestamp?: string;
+    source?: 'offline' | 'online';
+    suggestedAction?: AssistantSuggestedAction;
+    toolsUsed?: ChatToolReceipt[];
+  };
+
+  const [chatHistory, setChatHistory] = useState<ChatMessageItem[]>([
     {
       role: 'assistant',
-      text: 'مرحباً بك! أنا المساعد الذكي الشامل (Kadi POS).\nعندي جميع صلاحيات القراءة وجمع المعطيات من كل أقسام التطبيق (أوفلاين وأونلاين)، وما عنديش الصلاحيات التنفيذية: ما كنحذف، ما كنعدل، ما كنزيد، وما كننشر حتى حاجة بوحدي.\nسولني على أي معطى: المبيعات والمرتجعات، المخزون والصلاحية والمحذوفات، الأقسام المتكررة، الزبناء والكريدي ومعاملاتو، المصاريف والمستحقات، طلبات الموقع، منشورات صفحة فيسبوك، Cloudinary، ودن الحانوت، الضريبة CPU، الزكاة، الفروع والتحويلات، الشيفتات الحالية والقديمة، الموظفين (بدون PIN)، والإعدادات.',
+      text: 'مرحباً بك! أنا المساعد الذكي الشامل (Kadi POS).\nعندي جميع صلاحيات البحث والقراءة في قاعدة البيانات كاملة (Supabase + التطبيق المحلي)، وما عنديش الصلاحيات التنفيذية: ما كنحذف، ما كنعدل، ما كنزيد، وما كننشر حتى حاجة بوحدي.\nسولني على أي معطى: المنتوجات اللي ثمن الشراء ديالها 0 أو خاوي، اللي ما عندهاش صورة أو باركود، المبيعات والمرتجعات، المخزون والصلاحية، الأقسام، الزبناء والكريدي، المصاريف والمستحقات، الموردين، طلبات الموقع، منشورات صفحة فيسبوك، ودن الحانوت، الضريبة CPU، الفروع، الشيفتات، أو الموظفين (بدون PIN).',
       timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' }),
       source: 'offline',
       suggestedAction: { label: 'افتح الملخص الرئيسي', tab: 'home_summary' }
     }
+  ]);
+
+  // Compact, strictly sanitized local DB snapshot sent for server-side read-only tool searches.
+  // Strips PINs/hashes/secrets and replaces inline base64 product images with a lightweight hasImage flag.
+  const sanitizedLocalRecords = useMemo(() => {
+    const cleanProducts = (products || []).map((p) => {
+      const rawImg = typeof p.image === 'string' ? p.image.trim() : '';
+      const hasImage = Boolean(rawImg && rawImg !== 'null' && rawImg !== 'undefined');
+      return {
+        id: p.id,
+        name: p.name,
+        barcode: p.barcode,
+        price: p.price,
+        costPrice: p.costPrice,
+        stock: p.stock,
+        unitType: p.unitType,
+        categoryId: p.categoryId,
+        hasImage,
+        image: rawImg && !rawImg.startsWith('data:') ? rawImg : '',
+        is_published: Boolean(p.published || p.is_published),
+        expiryDate: p.expiryDate || p.expiry_date || null,
+        deleted: Boolean(p.deleted),
+        updatedAt: p.updatedAt || null
+      };
+    });
+    const cleanUsers = (users || []).map((u) => ({
+      id: u.id,
+      name: u.name,
+      role: u.role,
+      active: u.active
+    }));
+    const cleanShift = currentShift
+      ? {
+          shiftNumber: currentShift.shiftNumber,
+          status: currentShift.status,
+          cashierName: currentShift.cashierName,
+          startingCash: currentShift.startingCash,
+          expectedCash: currentShift.expectedCash,
+          totalCashSales: currentShift.totalCashSales,
+          openedAt: currentShift.openedAt
+        }
+      : null;
+    return {
+      products: cleanProducts,
+      categories,
+      orders: (orders || []).slice(0, 500),
+      customers,
+      creditTransactions: (creditTransactions || []).slice(0, 500),
+      suppliers,
+      supplierInvoices: (supplierInvoices || []).slice(0, 500),
+      expenses: (expenses || []).slice(0, 500),
+      dues: savedDues,
+      branches,
+      branchTransfers: (branchTransfers || []).slice(0, 300),
+      shiftsHistory: (shiftsHistory || []).slice(0, 100),
+      currentShift: cleanShift,
+      remoteOrders: (remoteOrders || []).slice(0, 300),
+      facebookPublishHistory,
+      stockMovements: (stockMovements || []).slice(0, 300),
+      activityLogs: (activityLogs || []).slice(0, 200),
+      cpuRecords,
+      shopEarRequests,
+      users: cleanUsers
+    };
+  }, [
+    products,
+    categories,
+    orders,
+    customers,
+    creditTransactions,
+    suppliers,
+    supplierInvoices,
+    expenses,
+    savedDues,
+    branches,
+    branchTransfers,
+    shiftsHistory,
+    currentShift,
+    remoteOrders,
+    facebookPublishHistory,
+    stockMovements,
+    activityLogs,
+    cpuRecords,
+    shopEarRequests,
+    users
   ]);
   const [chatInput, setChatInput] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
@@ -307,25 +401,21 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   };
 
   const appendAssistantReply = (
-    baseHistory: Array<{
-      role: 'user' | 'assistant';
-      text: string;
-      timestamp?: string;
-      source?: 'offline' | 'online';
-      suggestedAction?: AssistantSuggestedAction;
-    }>,
+    baseHistory: ChatMessageItem[],
     replyText: string,
     source: 'offline' | 'online',
-    suggestedAction?: AssistantSuggestedAction
+    suggestedAction?: AssistantSuggestedAction,
+    toolsUsed?: ChatToolReceipt[]
   ) => {
-    const updatedHistory = [
+    const updatedHistory: ChatMessageItem[] = [
       ...baseHistory,
       {
-        role: 'assistant' as const,
+        role: 'assistant',
         text: replyText,
         timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' }),
         source,
-        suggestedAction
+        suggestedAction,
+        ...(toolsUsed && toolsUsed.length > 0 ? { toolsUsed } : {})
       }
     ];
     setChatHistory(updatedHistory);
@@ -391,20 +481,26 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           question: q,
           history: chatHistory.slice(-8).map((m) => ({ role: m.role, text: m.text })),
           storeSummary: storeContext,
+          localRecords: sanitizedLocalRecords,
           language: 'ar',
           mode: 'advisor'
         })
       });
 
-      const parsed = await safeParseJsonResponse<{ reply?: string; error?: string }>(res);
+      const parsed = await safeParseJsonResponse<{
+        reply?: string;
+        toolsUsed?: ChatToolReceipt[];
+        error?: string;
+      }>(res);
       const liveReply = (parsed.data?.reply || '').trim();
+      const toolsUsed = Array.isArray(parsed.data?.toolsUsed) ? parsed.data.toolsUsed : undefined;
 
       if (!res.ok || !liveReply) {
         appendAssistantReply(nextHistory, offlineAns.reply, 'offline', offlineAns.suggestedAction);
         return;
       }
 
-      appendAssistantReply(nextHistory, liveReply, 'online', offlineAns.suggestedAction);
+      appendAssistantReply(nextHistory, liveReply, 'online', offlineAns.suggestedAction, toolsUsed);
     } catch {
       // Network/server failed -> seamlessly answer from local app data offline
       appendAssistantReply(nextHistory, offlineAns.reply, 'offline', offlineAns.suggestedAction);
@@ -434,6 +530,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   };
 
   const quickPrompts = [
+    'جيب ليا المنتوجات اللي ثمن الشراء ديالها 0 أو خاوي',
+    'جيب ليا المنتوجات اللي ما عندهاش صورة',
+    'جيب ليا المنتوجات اللي ما عندهاش باركود',
     'عطيني تقرير شامل على التطبيق كامل',
     'شنو هي منشورات صفحة فيسبوك؟',
     'شنو هي طلبات الموقع والمنشورات؟',
@@ -927,6 +1026,27 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                     >
                       {msg.text}
                     </div>
+
+                    {!isUser && msg.toolsUsed && msg.toolsUsed.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 px-1 pt-0.5">
+                        {msg.toolsUsed.map((tu, tidx) => (
+                          <span
+                            key={tidx}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 text-[10px] font-bold text-sky-800 dark:text-sky-200 tabular-nums"
+                            title={tu.args && Object.keys(tu.args).length > 0 ? JSON.stringify(tu.args) : undefined}
+                          >
+                            <Database className="w-2.5 h-2.5 shrink-0" />
+                            <span>{tu.tool}</span>
+                            <span className="opacity-60">·</span>
+                            <span>{tu.source}</span>
+                            <span className="opacity-60">·</span>
+                            <span>
+                              {tu.total_matched}/{tu.total_scanned}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
 
                     {!isUser && msg.suggestedAction && (
                       <button

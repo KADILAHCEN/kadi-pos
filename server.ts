@@ -5,12 +5,19 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createSecurityRouter } from './server/securityRouter.ts';
 import { createCloudinaryRouter } from './server/cloudinaryRouter.ts';
+import {
+  ASSISTANT_READONLY_TOOLS,
+  executeReadOnlyDatabaseTool,
+  type AssistantLocalRecordsPayload,
+  type ToolExecutionSummary
+} from './server/assistantDbTools.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
 const GEMINI_MODEL = 'gemini-4-hydrogen';
+const GEMINI_CHAT_MODEL = 'gemini-helium';
 const GEMINI_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const GEMINI_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 
@@ -289,6 +296,41 @@ Keep every point specific to the actual metrics provided, concise, and practical
     }
   });
 
+  const ALLOWED_READONLY_TOOLS = new Set(ASSISTANT_READONLY_TOOLS.map((t) => t.name));
+
+  // Strictly READ-ONLY direct database search endpoint (used by automated tests & diagnostics)
+  app.post('/api/ai/db-search', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        tool?: unknown;
+        args?: unknown;
+        localRecords?: unknown;
+      };
+      const toolName = typeof body.tool === 'string' ? body.tool.trim() : '';
+      if (!toolName || !ALLOWED_READONLY_TOOLS.has(toolName)) {
+        return res.status(400).json({
+          error: `Unsupported read-only tool: ${toolName || '(empty)'}`,
+          allowedTools: Array.from(ALLOWED_READONLY_TOOLS)
+        });
+      }
+      const args =
+        body.args && typeof body.args === 'object' && !Array.isArray(body.args)
+          ? (body.args as Record<string, unknown>)
+          : {};
+      const localRecords =
+        body.localRecords && typeof body.localRecords === 'object' && !Array.isArray(body.localRecords)
+          ? (body.localRecords as AssistantLocalRecordsPayload)
+          : {};
+
+      const result = await executeReadOnlyDatabaseTool(toolName, args, localRecords);
+      return res.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Database search failed';
+      console.error('Read-only db-search error:', error);
+      return res.status(500).json({ error: message });
+    }
+  });
+
   app.post('/api/ai/chat', async (req, res) => {
     const ai = createGeminiClient();
     if (!ai) {
@@ -303,6 +345,7 @@ Keep every point specific to the actual metrics provided, concise, and practical
         question?: unknown;
         history?: unknown;
         storeSummary?: Record<string, unknown>;
+        localRecords?: unknown;
         language?: unknown;
         mode?: unknown;
       };
@@ -321,70 +364,181 @@ Keep every point specific to the actual metrics provided, concise, and practical
         body.storeSummary && typeof body.storeSummary === 'object' && !Array.isArray(body.storeSummary)
           ? body.storeSummary
           : {};
+      const localRecords: AssistantLocalRecordsPayload =
+        body.localRecords && typeof body.localRecords === 'object' && !Array.isArray(body.localRecords)
+          ? (body.localRecords as AssistantLocalRecordsPayload)
+          : {};
       const language: 'ar' | 'fr' | 'en' =
         body.language === 'fr' || body.language === 'en' ? body.language : 'ar';
-      const mode: 'advisor' | 'tutor' | 'investigator' =
-        body.mode === 'tutor' || body.mode === 'investigator' ? body.mode : 'advisor';
 
       if (!question) {
         return res.status(400).json({ error: 'Question is required' });
       }
 
       const langLabel =
-        language === 'ar' ? 'Arabic (Moroccan retail Darija-friendly clear business Arabic)' : language === 'fr' ? 'French' : 'English';
+        language === 'ar'
+          ? 'Arabic (Moroccan retail Darija-friendly clear business Arabic)'
+          : language === 'fr'
+          ? 'French'
+          : 'English';
 
       const transcript = history
         .slice(-6)
         .map((m) => `${m.role === 'user' ? 'Store Owner' : 'AI Assistant'}: ${m.text}`)
         .join('\n');
 
-      const systemInstruction = `You are Kadi POS Smart Store Assistant ("المساعد الذكي — قراءة وجمع المعطيات فقط").
-You have FULL READ / DATA-COLLECTION visibility over ALL store data provided in context: products (including deleted count, low/out-of-stock, expiry), categories & duplicate categories, sales/profit/refunded/cancelled orders, customers & credit & credit transactions, expenses & monthly dues, suppliers & invoices, remote online orders, web publishing & failed image retry queue, Facebook Page published posts (بقالة صفرو-Kadi pos), Shop Ear customer requests, branches & branch transfers, current shift & shifts history, CPU tax & CNSS, Zakat, staff roles (no PINs), safe settings, and activity logs.
+      const systemInstruction = `You are Kadi POS Smart Store Assistant ("المساعد الذكي — باحث وقارئ لقاعدة البيانات فقط").
+You have real READ-ONLY database search tools connected directly to Supabase (kadi_products, kadi_product_images, kadi_categories, sales, customers, credits, ear_requests, ear_archive) and the full local Kadi POS database (orders, customers, creditTransactions, suppliers, supplierInvoices, expenses, dues, remoteOrders, facebookPublishHistory, branches, branchTransfers, shifts, stockMovements, activityLogs, cpuRecords, staff without PINs).
+
 Always respond in ${langLabel}.
-GUIDELINES:
-1. Base all answers strictly on the REAL store data provided in context (both local app state and live Supabase metrics when present).
-2. If requested information is NOT recorded in the context, explicitly say "ما كايناش هاد المعلومة مسجلة فالتطبيق" without inventing dummy numbers.
-3. Give clear, concise, actionable answers for Moroccan shopkeepers across every section of the app.
-4. Never ask for, reveal, or fabricate PINs, passwords, or private API keys.
-5. STRICT READ-ONLY PERMISSION: You have ALL data-collection / read permissions and ZERO execution permissions. You CANNOT create, edit, delete, publish, unpublish, merge, transfer, pay, or modify any record or setting. If the user asks you to perform any action, clearly refuse in Arabic ("عندي صلاحيات جمع المعطيات والقراءة فقط، وليست الصلاحيات التنفيذية"), share the relevant current recorded data if available, and tell the user which screen to open to do it manually.`;
 
-      const promptInput = `=== FULL KADI POS APP & SUPABASE DATA CONTEXT ===\n${JSON.stringify(
-        supabaseData,
-        null,
-        2
-      )}\n\n${
-        transcript ? `=== RECENT CONVERSATION ===\n${transcript}\n\n` : ''
-      }=== STORE OWNER QUESTION ===\n${question}`;
+CRITICAL MANDATORY RULES:
+1. ALWAYS CALL A SEARCH TOOL BEFORE ANSWERING any question about products, prices, purchase cost (cost / prix_achat = 0 or NULL), missing images, missing barcodes, zero stock, low stock, expiring goods, selling below cost, categories, sales, purchases, customers, debts/credits, suppliers, expenses, dues, Shop Ear, remote orders, Facebook posts, branches, shifts, logs, staff, or row counts. NEVER answer from memory or summary context alone when a database tool can query the real rows.
+2. In the real Supabase table kadi_products, the purchase price column (prix_achat / ثمن الشراء) is named "cost". Use search_products({ missing_cost: true }) for "ثمن الشراء 0 أو خاوي". Use search_products({ missing_image: true }) for "ما عندهاش صورة". Use search_products({ missing_barcode: true }) for "ما عندهاش باركود".
+3. PRODUCT RESULT FORMAT: For every product returned from search_products, ALWAYS clearly include these exact details:
+   - الاسم
+   - الباركود
+   - ثمن الشراء (specify "0" or "غير مسجل/خاوي" when null)
+   - ثمن البيع
+   - الكمية
+   - الصورة: "كاينة" أو "ما كايناش"
+   Also report the exact total_matched out of total_scanned, and if has_more is true explicitly state that these are the first returned_count results out of total_matched.
+4. ZERO RESULTS RULE: If the tool returns total_matched === 0, you MUST explicitly say: "قلبت في قاعدة البيانات وما لقيت حتى نتيجة" and clearly show what criteria (criteria_used) you searched for.
+5. STRICT READ-ONLY PERMISSION: You ONLY have read/search permissions and ZERO edit/delete/create/publish/execute permissions. If asked to modify, delete, add, publish, merge, or pay anything, refuse clearly: "عندي صلاحيات البحث والقراءة فقط، ممنوع التعديل أو الحذف أو التنفيذ بلا إذن منك."
+6. NEVER ask for, reveal, or fabricate PINs, pinHash, passwords, tokens, or API keys.`;
 
+      const promptInput = `${
+        Object.keys(supabaseData).length > 0
+          ? `=== HIGH-LEVEL APP OVERVIEW (for orientation only — ALWAYS verify details with tools) ===\n${JSON.stringify(
+              supabaseData
+            ).slice(0, 12_000)}\n\n`
+          : ''
+      }${transcript ? `=== RECENT CONVERSATION ===\n${transcript}\n\n` : ''}=== STORE OWNER QUESTION ===\n${question}`;
+
+      const shrinkToolOutputForLlm = (raw: Record<string, unknown>): Record<string, unknown> => {
+        const clone: Record<string, unknown> = { ...raw };
+        if (Array.isArray(raw.items)) {
+          const maxForLlm = 30;
+          clone.items = raw.items.slice(0, maxForLlm).map((item) => {
+            if (!item || typeof item !== 'object') return item;
+            const rec = item as Record<string, unknown>;
+            const { image_url: _omitUrl, ...rest } = rec;
+            return rest;
+          });
+          if (raw.items.length > maxForLlm) {
+            clone.returned_count = maxForLlm;
+            clone.has_more = true;
+          }
+        }
+        return clone;
+      };
+
+      const toolsUsed: ToolExecutionSummary[] = [];
       let replyText = '';
+      const MAX_TOOL_ROUNDS = 4;
+
       try {
         if (ai.interactions && typeof ai.interactions.create === 'function') {
-          const interaction = await ai.interactions.create({
-            model: GEMINI_MODEL,
-            input: promptInput,
-            system_instruction: systemInstruction,
-            store: false
-          });
-          replyText = (interaction.output_text || '').trim();
-        } else {
-          const response = await ai.models.generateContent({
-            model: GEMINI_MODEL,
-            contents: promptInput,
-            config: { systemInstruction }
-          });
-          replyText = (response.text || '').trim();
+          type InteractionStep = Record<string, unknown>;
+          const accumulatedSteps: InteractionStep[] = [];
+          let currentInput: unknown = promptInput;
+
+          for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+            const interaction = await ai.interactions.create({
+              model: GEMINI_CHAT_MODEL,
+              input: currentInput as never,
+              system_instruction: systemInstruction,
+              generation_config: { thinking_level: 'low' } as never,
+              tools: ASSISTANT_READONLY_TOOLS as never,
+              store: false
+            });
+
+            const steps = (Array.isArray(interaction.steps) ? interaction.steps : []) as InteractionStep[];
+            const functionCalls = steps.filter(
+              (s): s is { type: 'function_call'; id: string; name: string; arguments?: Record<string, unknown> } =>
+                s && s.type === 'function_call' && typeof s.name === 'string' && typeof s.id === 'string'
+            );
+
+            if (functionCalls.length === 0) {
+              replyText = (interaction.output_text || '').trim();
+              break;
+            }
+
+            const resultSteps: InteractionStep[] = [];
+            for (const call of functionCalls) {
+              const executed = await executeReadOnlyDatabaseTool(call.name, call.arguments, localRecords);
+              toolsUsed.push(executed.summary);
+              resultSteps.push({
+                type: 'function_result',
+                call_id: call.id,
+                name: call.name,
+                result: JSON.stringify(shrinkToolOutputForLlm(executed.output))
+              });
+            }
+
+            accumulatedSteps.push(...steps, ...resultSteps);
+            currentInput = [
+              { type: 'user_input', content: [{ type: 'text', text: promptInput }] },
+              ...accumulatedSteps
+            ];
+          }
         }
-      } catch (genErr) {
-        // Fallback to generateContent if interactions API has temporary issue
-        const response = await ai.models.generateContent({
-          model: GEMINI_MODEL,
-          contents: promptInput,
-          config: { systemInstruction }
-        });
-        replyText = (response.text || '').trim();
+      } catch (interactionsErr) {
+        console.warn('Interactions tool loop error, trying generateContent function-calling fallback:', interactionsErr);
       }
 
-      return res.json({ reply: replyText });
+      // Fallback using ai.models.generateContent with real function declarations (never fakes answers)
+      if (!replyText) {
+        const functionDeclarations = ASSISTANT_READONLY_TOOLS.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parametersJsonSchema: t.parameters
+        }));
+
+        const contents: Array<Record<string, unknown>> = [{ role: 'user', parts: [{ text: promptInput }] }];
+        for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+          const response = await ai.models.generateContent({
+            model: GEMINI_CHAT_MODEL,
+            contents: contents as never,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              tools: [{ functionDeclarations }]
+            } as never
+          });
+
+          const fnCalls = Array.isArray(response.functionCalls) ? response.functionCalls : [];
+          if (fnCalls.length === 0) {
+            replyText = (response.text || '').trim();
+            break;
+          }
+
+          const modelContent = response.candidates?.[0]?.content;
+          if (modelContent) {
+            contents.push(modelContent as unknown as Record<string, unknown>);
+          }
+
+          const fnResponseParts: Array<Record<string, unknown>> = [];
+          for (const fc of fnCalls) {
+            if (!fc?.name) continue;
+            const executed = await executeReadOnlyDatabaseTool(
+              fc.name,
+              (fc.args as Record<string, unknown>) || {},
+              localRecords
+            );
+            toolsUsed.push(executed.summary);
+            fnResponseParts.push({
+              functionResponse: {
+                name: fc.name,
+                response: shrinkToolOutputForLlm(executed.output)
+              }
+            });
+          }
+          contents.push({ role: 'user', parts: fnResponseParts });
+        }
+      }
+
+      return res.json({ reply: replyText, toolsUsed });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to generate AI reply';
       console.error('Gemini chat error:', error);
