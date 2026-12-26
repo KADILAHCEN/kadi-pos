@@ -19,15 +19,17 @@ import { ProductImageThumb } from '../pos/ProductImageThumb';
 import { resolveProductImageUrl } from '../../utils/productImages';
 import { getMemoryCachedProductImage, loadCachedProductImageFromIDB } from '../../utils/storage';
 import {
+  DEFAULT_FACEBOOK_PAGE_NAME,
   FACEBOOK_POST_TYPE_OPTIONS,
   FacebookPostType,
   FacebookPublishRecord,
   buildFacebookPostText,
   formatFacebookPublishDate,
+  getEffectiveFacebookPageUrl,
   hasValidFacebookPublishPrice,
   isProductZeroStock,
   recordFacebookPublish,
-  validateFacebookPageUrl
+  removeFacebookPublishForProduct
 } from '../../utils/facebookPublishUtils';
 
 interface FacebookPublishModalProps {
@@ -35,6 +37,7 @@ interface FacebookPublishModalProps {
   lastPublishRecord: FacebookPublishRecord | null;
   onClose: () => void;
   onPublished: (record: FacebookPublishRecord) => void;
+  onUnpublished?: (productId: string, productName: string) => void;
   onOpenSettings?: () => void;
 }
 
@@ -43,6 +46,7 @@ export const FacebookPublishModal: React.FC<FacebookPublishModalProps> = ({
   lastPublishRecord,
   onClose,
   onPublished,
+  onUnpublished,
   onOpenSettings
 }) => {
   const { settings, language } = usePos();
@@ -103,9 +107,8 @@ export const FacebookPublishModal: React.FC<FacebookPublishModalProps> = ({
   const zeroStock = isProductZeroStock(product);
   const isBlocked = !priceValid || (zeroStock && !zeroStockConfirmed);
 
-  const rawFbUrl = (settings.facebookPageUrl || '').trim();
-  const fbUrlCheck = validateFacebookPageUrl(rawFbUrl);
-  const hasValidFbUrl = Boolean(rawFbUrl) && fbUrlCheck.valid;
+  const effectiveFbUrl = getEffectiveFacebookPageUrl(settings.facebookPageUrl);
+  const hasValidFbUrl = Boolean(effectiveFbUrl);
 
   const handleSelectPostType = (nextType: FacebookPostType) => {
     setPostType(nextType);
@@ -202,7 +205,7 @@ export const FacebookPublishModal: React.FC<FacebookPublishModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate">
-                {isAr ? 'معاينة النشر في فيسبوك' : 'Facebook Post Preview'}
+                {isAr ? `نشر في الصفحة: ${DEFAULT_FACEBOOK_PAGE_NAME}` : `Publish to ${DEFAULT_FACEBOOK_PAGE_NAME}`}
               </h3>
               <p className="text-xs font-bold text-slate-500 dark:text-slate-400 truncate">
                 {product.name}
@@ -440,9 +443,10 @@ export const FacebookPublishModal: React.FC<FacebookPublishModalProps> = ({
 
           {hasValidFbUrl && !isBlocked ? (
             <a
-              href={fbUrlCheck.normalized}
+              href={effectiveFbUrl}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => void handleCopyText()}
               className="flex-1 min-w-[115px] px-3.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5"
             >
               <ExternalLink className="w-4 h-4" />
@@ -460,6 +464,23 @@ export const FacebookPublishModal: React.FC<FacebookPublishModalProps> = ({
             </button>
           )}
 
+          {lastPublishRecord && (
+            <a
+              href={effectiveFbUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                removeFacebookPublishForProduct(product.id);
+                if (onUnpublished) onUnpublished(product.id, product.name);
+                onClose();
+              }}
+              className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-800 text-xs font-black inline-flex items-center justify-center gap-1.5"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{isAr ? 'إلغاء من الصفحة' : 'Remove from Page'}</span>
+            </a>
+          )}
+
           <button
             type="button"
             disabled={isBlocked}
@@ -473,8 +494,8 @@ export const FacebookPublishModal: React.FC<FacebookPublishModalProps> = ({
 
         <p className="text-[11px] text-center text-slate-400">
           {isAr
-            ? 'المستخدم يؤكد النشر بنفسه في فيسبوك، ثم يرجع ويضغط «تم النشر» لتسجيل التاريخ.'
-            : 'Confirm the post manually on Facebook, then return and press "Mark Published".'}
+            ? `اضغط «فتح فيسبوك» باش يتنسخ النص وتتفتح صفحة «${DEFAULT_FACEBOOK_PAGE_NAME}»، أرفق الصورة ثم اضغط نشر، ورجع ضغط «تم النشر».`
+            : `Tap "Open Facebook" to copy text & open ${DEFAULT_FACEBOOK_PAGE_NAME}, attach the image and post, then tap "Mark Published".`}
         </p>
       </div>
     </div>

@@ -28,8 +28,19 @@ export interface FacebookPublishRecord {
   publishedAt: string; // ISO string
 }
 
+export const DEFAULT_FACEBOOK_PAGE_URL = 'https://www.facebook.com/share/1SQ6hnXfzT/';
+export const DEFAULT_FACEBOOK_PAGE_NAME = 'بقالة صفرو-Kadi pos';
+
 export const FACEBOOK_PUBLISH_HISTORY_KEY = 'kadi_pos_facebook_publish_history_v1';
 const MAX_HISTORY_RECORDS = 500;
+
+export function getEffectiveFacebookPageUrl(savedUrl?: string): string {
+  const check = validateFacebookPageUrl(savedUrl || '');
+  if (check.valid && check.normalized) {
+    return check.normalized;
+  }
+  return DEFAULT_FACEBOOK_PAGE_URL;
+}
 
 export function getFacebookPostTypeLabel(postType: FacebookPostType): string {
   const found = FACEBOOK_POST_TYPE_OPTIONS.find((opt) => opt.id === postType);
@@ -162,6 +173,21 @@ export function recordFacebookPublish(
   }
 
   return record;
+}
+
+/**
+ * Removes all local Facebook publish marks for a given product so the user can unpublish it in the app
+ * before deleting the post manually on the Facebook page.
+ */
+export function removeFacebookPublishForProduct(productId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const existing = loadFacebookPublishHistory();
+    const next = existing.filter((item) => item.productId !== productId);
+    localStorage.setItem(FACEBOOK_PUBLISH_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors cleanly
+  }
 }
 
 export function buildLatestFacebookPublishMap(

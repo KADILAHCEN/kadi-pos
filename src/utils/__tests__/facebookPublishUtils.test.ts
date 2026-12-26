@@ -1,14 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_FACEBOOK_PAGE_NAME,
+  DEFAULT_FACEBOOK_PAGE_URL,
   FACEBOOK_POST_TYPE_OPTIONS,
   FACEBOOK_PUBLISH_HISTORY_KEY,
   buildFacebookPostText,
   buildLatestFacebookPublishMap,
+  getEffectiveFacebookPageUrl,
   getLatestFacebookPublishForProduct,
   hasValidFacebookPublishPrice,
   isProductZeroStock,
   loadFacebookPublishHistory,
   recordFacebookPublish,
+  removeFacebookPublishForProduct,
   validateFacebookPageUrl
 } from '../facebookPublishUtils';
 
@@ -128,5 +132,23 @@ describe('facebookPublishUtils (Stage 1 manual Facebook publishing)', () => {
     const map = buildLatestFacebookPublishMap();
     expect(Object.keys(map).sort()).toEqual(['p-1', 'p-2']);
     expect(getLatestFacebookPublishForProduct('missing')).toBeNull();
+  });
+
+  it('uses the requested default Facebook page URL and removes published marks cleanly', () => {
+    expect(DEFAULT_FACEBOOK_PAGE_URL).toBe('https://www.facebook.com/share/1SQ6hnXfzT/');
+    expect(DEFAULT_FACEBOOK_PAGE_NAME).toBe('بقالة صفرو-Kadi pos');
+    expect(getEffectiveFacebookPageUrl('')).toBe('https://www.facebook.com/share/1SQ6hnXfzT/');
+    expect(getEffectiveFacebookPageUrl('invalid')).toBe('https://www.facebook.com/share/1SQ6hnXfzT/');
+    expect(getEffectiveFacebookPageUrl('https://www.facebook.com/other')).toBe(
+      'https://www.facebook.com/other'
+    );
+
+    recordFacebookPublish({ id: 'p-10', name: 'أتاي سلطان' }, 'new_arrival');
+    recordFacebookPublish({ id: 'p-11', name: 'زيت زيتون' }, 'special_offer');
+    expect(getLatestFacebookPublishForProduct('p-10')).not.toBeNull();
+
+    removeFacebookPublishForProduct('p-10');
+    expect(getLatestFacebookPublishForProduct('p-10')).toBeNull();
+    expect(getLatestFacebookPublishForProduct('p-11')).not.toBeNull();
   });
 });

@@ -77,7 +77,9 @@ import { FacebookPublishModal } from './FacebookPublishModal';
 import {
   FacebookPublishRecord,
   buildLatestFacebookPublishMap,
-  formatFacebookPublishDate
+  formatFacebookPublishDate,
+  getEffectiveFacebookPageUrl,
+  removeFacebookPublishForProduct
 } from '../../utils/facebookPublishUtils';
 
 const resolveProductSupplier = (
@@ -288,6 +290,27 @@ export const InventoryView: React.FC = () => {
   const [fbHistoryMap, setFbHistoryMap] = useState<Record<string, FacebookPublishRecord>>(() =>
     buildLatestFacebookPublishMap()
   );
+
+  const effectiveFacebookPageUrl = React.useMemo(
+    () => getEffectiveFacebookPageUrl(settings.facebookPageUrl),
+    [settings.facebookPageUrl]
+  );
+
+  const handleUnpublishFromFacebookPage = (productId: string, productName: string) => {
+    removeFacebookPublishForProduct(productId);
+    setFbHistoryMap((prev) => {
+      if (!prev[productId]) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+    setProductToast(
+      isAr
+        ? `تمت إزالة علامة «منشورة في الصفحة» عن "${productName}". افتح الصفحة لمسح المنشور يدوياً.`
+        : `Removed Facebook page mark for "${productName}".`
+    );
+    setTimeout(() => setProductToast(null), 4000);
+  };
 
   const publishedIdSet = React.useMemo(
     () => new Set(publishedWebProductIds),
@@ -1938,30 +1961,49 @@ export const InventoryView: React.FC = () => {
                           })()}
                           {(() => {
                             const fbRec = fbHistoryMap[p.id];
+                            if (fbRec) {
+                              return (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setFacebookPublishProduct(p)}
+                                    className="px-2 py-1 text-[11px] font-black rounded-lg inline-flex items-center gap-1 transition-colors border bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800"
+                                    title={
+                                      isAr
+                                        ? `تم نشره في الصفحة: ${formatFacebookPublishDate(fbRec.publishedAt, true)}`
+                                        : `Published on Page: ${formatFacebookPublishDate(fbRec.publishedAt, false)}`
+                                    }
+                                  >
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                    <span>{isAr ? 'منشورة في الصفحة' : 'Published on Page'}</span>
+                                  </button>
+                                  <a
+                                    href={effectiveFacebookPageUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={() => handleUnpublishFromFacebookPage(p.id, p.name)}
+                                    className="px-2 py-1 text-[11px] font-black rounded-lg inline-flex items-center gap-1 transition-colors border bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-800 hover:bg-rose-100"
+                                    title={
+                                      isAr
+                                        ? 'يحيد علامة منشورة في الصفحة ويفتح الصفحة باش تمسح المنشور بيدك'
+                                        : 'Remove mark and open Facebook Page to delete the post'
+                                    }
+                                  >
+                                    <Facebook className="w-3 h-3 shrink-0" />
+                                    <span>{isAr ? 'إلغاء من الصفحة' : 'Remove from Page'}</span>
+                                  </a>
+                                </>
+                              );
+                            }
                             return (
                               <button
                                 type="button"
                                 onClick={() => setFacebookPublishProduct(p)}
-                                className={`px-2 py-1 text-[11px] font-black rounded-lg inline-flex items-center gap-1 transition-colors border ${
-                                  fbRec
-                                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 border-blue-200 dark:border-blue-800'
-                                    : 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
-                                }`}
-                                title={
-                                  fbRec
-                                    ? isAr
-                                      ? `تم نشره في فيسبوك: ${formatFacebookPublishDate(fbRec.publishedAt, true)}`
-                                      : `Published on Facebook: ${formatFacebookPublishDate(fbRec.publishedAt, false)}`
-                                    : isAr
-                                    ? 'نشر في فيسبوك (يدوي)'
-                                    : 'Publish to Facebook (manual)'
-                                }
+                                className="px-2 py-1 text-[11px] font-black rounded-lg inline-flex items-center gap-1 transition-colors border bg-blue-600 text-white border-blue-600 hover:bg-blue-700"
+                                title={isAr ? 'نشر في الصفحة (فيسبوك)' : 'Publish to Facebook Page'}
                               >
                                 <Facebook className="w-3 h-3 shrink-0" />
-                                <span>{isAr ? 'نشر في فيسبوك' : 'Facebook'}</span>
-                                {fbRec && (
-                                  <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                                )}
+                                <span>{isAr ? 'نشر في الصفحة' : 'Publish to Page'}</span>
                               </button>
                             );
                           })()}
@@ -2343,30 +2385,49 @@ export const InventoryView: React.FC = () => {
                             })()}
                             {(() => {
                               const fbRec = fbHistoryMap[p.id];
+                              if (fbRec) {
+                                return (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => setFacebookPublishProduct(p)}
+                                      className="px-2 py-1 text-[11px] font-extrabold rounded-lg inline-flex items-center gap-1 transition-colors whitespace-nowrap border bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100"
+                                      title={
+                                        isAr
+                                          ? `تم نشره في الصفحة: ${formatFacebookPublishDate(fbRec.publishedAt, true)}`
+                                          : `Published on Page: ${formatFacebookPublishDate(fbRec.publishedAt, false)}`
+                                      }
+                                    >
+                                      <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                      <span>{isAr ? 'منشورة في الصفحة' : 'Published on Page'}</span>
+                                    </button>
+                                    <a
+                                      href={effectiveFacebookPageUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={() => handleUnpublishFromFacebookPage(p.id, p.name)}
+                                      className="px-2 py-1 text-[11px] font-extrabold rounded-lg inline-flex items-center gap-1 transition-colors whitespace-nowrap border bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-800 hover:bg-rose-100"
+                                      title={
+                                        isAr
+                                          ? 'يحيد علامة منشورة في الصفحة ويفتح الصفحة باش تمسح المنشور بيدك'
+                                          : 'Remove mark and open Facebook Page to delete the post'
+                                      }
+                                    >
+                                      <Facebook className="w-3 h-3 shrink-0" />
+                                      <span>{isAr ? 'إلغاء من الصفحة' : 'Remove from Page'}</span>
+                                    </a>
+                                  </>
+                                );
+                              }
                               return (
                                 <button
                                   type="button"
                                   onClick={() => setFacebookPublishProduct(p)}
-                                  className={`px-2 py-1 text-[11px] font-extrabold rounded-lg inline-flex items-center gap-1 transition-colors whitespace-nowrap border ${
-                                    fbRec
-                                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 border-blue-200 dark:border-blue-800 hover:bg-blue-100'
-                                      : 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
-                                  }`}
-                                  title={
-                                    fbRec
-                                      ? isAr
-                                        ? `تم نشره في فيسبوك: ${formatFacebookPublishDate(fbRec.publishedAt, true)}`
-                                        : `Published on Facebook: ${formatFacebookPublishDate(fbRec.publishedAt, false)}`
-                                      : isAr
-                                      ? 'نشر يدوي في صفحة فيسبوك'
-                                      : 'Manual publish to Facebook'
-                                  }
+                                  className="px-2 py-1 text-[11px] font-extrabold rounded-lg inline-flex items-center gap-1 transition-colors whitespace-nowrap border bg-blue-600 text-white border-blue-600 hover:bg-blue-700"
+                                  title={isAr ? 'نشر في الصفحة (فيسبوك)' : 'Publish to Facebook Page'}
                                 >
                                   <Facebook className="w-3 h-3 shrink-0" />
-                                  <span>{isAr ? 'نشر في فيسبوك' : 'Facebook'}</span>
-                                  {fbRec && (
-                                    <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                                  )}
+                                  <span>{isAr ? 'نشر في الصفحة' : 'Publish to Page'}</span>
                                 </button>
                               );
                             })()}
@@ -3939,11 +4000,12 @@ export const InventoryView: React.FC = () => {
           setFbHistoryMap((prev) => ({ ...prev, [rec.productId]: rec }));
           setProductToast(
             isAr
-              ? `تم تسجيل نشر "${rec.productName}" في فيسبوك (${rec.postTypeLabel}).`
+              ? `تم تسجيل «منشورة في الصفحة» للمنتج "${rec.productName}".`
               : `Recorded Facebook post for "${rec.productName}".`
           );
           setTimeout(() => setProductToast(null), 3500);
         }}
+        onUnpublished={handleUnpublishFromFacebookPage}
         onOpenSettings={() => setCurrentTab('settings')}
       />
     </div>

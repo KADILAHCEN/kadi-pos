@@ -1,18 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import { Facebook, Save, CheckCircle2, AlertTriangle, ExternalLink } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
-import { validateFacebookPageUrl } from '../../utils/facebookPublishUtils';
+import {
+  DEFAULT_FACEBOOK_PAGE_NAME,
+  DEFAULT_FACEBOOK_PAGE_URL,
+  getEffectiveFacebookPageUrl,
+  validateFacebookPageUrl
+} from '../../utils/facebookPublishUtils';
 
 export const FacebookPageSettingsCard: React.FC = () => {
   const { settings, updateSettings, language } = usePos();
   const isAr = language === 'ar';
 
-  const [urlDraft, setUrlDraft] = useState(settings.facebookPageUrl || '');
+  const [urlDraft, setUrlDraft] = useState(
+    settings.facebookPageUrl || DEFAULT_FACEBOOK_PAGE_URL
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    setUrlDraft(settings.facebookPageUrl || '');
+    setUrlDraft(settings.facebookPageUrl || DEFAULT_FACEBOOK_PAGE_URL);
   }, [settings.facebookPageUrl]);
 
   const handleSave = () => {
@@ -23,24 +30,18 @@ export const FacebookPageSettingsCard: React.FC = () => {
       return;
     }
     setErrorMsg(null);
-    updateSettings({ facebookPageUrl: check.normalized });
-    setUrlDraft(check.normalized);
+    const finalUrl = check.normalized || DEFAULT_FACEBOOK_PAGE_URL;
+    updateSettings({ facebookPageUrl: finalUrl });
+    setUrlDraft(finalUrl);
     setSavedNotice(
-      check.normalized
-        ? isAr
-          ? 'تم حفظ رابط صفحة فيسبوك بنجاح.'
-          : 'Facebook Page URL saved.'
-        : isAr
-        ? 'تم مسح رابط صفحة فيسبوك.'
-        : 'Facebook Page URL cleared.'
+      isAr
+        ? 'تم حفظ رابط صفحة فيسبوك بنجاح.'
+        : 'Facebook Page URL saved.'
     );
     window.setTimeout(() => setSavedNotice(null), 3500);
   };
 
-  const savedValidUrl =
-    settings.facebookPageUrl && validateFacebookPageUrl(settings.facebookPageUrl).valid
-      ? settings.facebookPageUrl
-      : '';
+  const savedValidUrl = getEffectiveFacebookPageUrl(settings.facebookPageUrl);
 
   return (
     <div
@@ -54,12 +55,12 @@ export const FacebookPageSettingsCard: React.FC = () => {
           </div>
           <div className="min-w-0">
             <h3 className="text-sm font-black text-slate-900 dark:text-white">
-              {isAr ? 'رابط صفحة فيسبوك (النشر اليدوي)' : 'Facebook Page URL (Manual Publishing)'}
+              {isAr ? 'رابط صفحة فيسبوك' : 'Facebook Page URL'}
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
               {isAr
-                ? 'المرحلة الأولى: يُحفظ الرابط مرة واحدة فقط، بدون Token وبدون نشر أوتوماتيكي.'
-                : 'Stage 1: Saved once locally, no token and no auto-posting.'}
+                ? `الصفحة المرتبطة: ${DEFAULT_FACEBOOK_PAGE_NAME} (بدون Token وبدون لمس نشر الموقع أو الكريدي).`
+                : `Linked page: ${DEFAULT_FACEBOOK_PAGE_NAME}`}
             </p>
           </div>
         </div>
@@ -91,7 +92,7 @@ export const FacebookPageSettingsCard: React.FC = () => {
             setUrlDraft(e.target.value);
             if (errorMsg) setErrorMsg(null);
           }}
-          placeholder="https://www.facebook.com/yourstorepage"
+          placeholder={DEFAULT_FACEBOOK_PAGE_URL}
           className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-hidden focus:border-blue-600"
         />
       </div>
@@ -105,7 +106,7 @@ export const FacebookPageSettingsCard: React.FC = () => {
             className="px-3.5 py-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-blue-300 text-xs font-extrabold inline-flex items-center gap-1.5"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            <span>{isAr ? 'تجربة فتح الصفحة' : 'Open Page'}</span>
+            <span>{isAr ? 'فتح الصفحة' : 'Open Page'}</span>
           </a>
         )}
         <button
