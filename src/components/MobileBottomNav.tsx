@@ -30,6 +30,7 @@ import {
   resolveTabVisual
 } from '../utils/tabCustomization';
 import { PWAInstallButton } from './pwa/PWAInstallButton';
+import { MosqueIcon } from './icons/MosqueIcon';
 
 interface MobileBottomNavProps {
   onSelectProtectedTab: (tab: AppTabId) => void;
@@ -222,13 +223,51 @@ export const MobileBottomNav = React.memo<MobileBottomNavProps>(({ onSelectProte
 
             {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-8">
+              {/* Dedicated Clear Entry: الأذان وأوقات الصلاة */}
+              <button
+                type="button"
+                onClick={() => navigateTab('prayer_times')}
+                className={`w-full min-h-[54px] px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-3 transition-colors active:scale-[0.99] ${
+                  currentTab === 'prayer_times'
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-emerald-50/80 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/80 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      currentTab === 'prayer_times'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-emerald-600 text-white'
+                    }`}
+                  >
+                    <MosqueIcon className="w-5 h-5" />
+                  </span>
+                  <div className="text-start min-w-0">
+                    <div className="text-sm font-black truncate">
+                      {isAr ? 'الأذان وأوقات الصلاة' : isFr ? 'Adhan & Prières' : 'Adhan & Prayer Times'}
+                    </div>
+                    <div
+                      className={`text-[11px] font-bold truncate ${
+                        currentTab === 'prayer_times'
+                          ? 'text-emerald-100'
+                          : 'text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {isAr ? 'توقيت صفرو · وزارة الأوقاف (أوفلاين)' : 'Sefrou, Morocco · Offline'}
+                    </div>
+                  </div>
+                </div>
+              </button>
+
               {/* All Customized Tabs Grid */}
               <div className="grid grid-cols-3 gap-2.5">
                 {POS_TAB_CATALOG.filter(
                   (tab) =>
-                    !settings.simpleCashierMode ||
-                    FOCUSED_CASHIER_TAB_IDS.has(tab.id) ||
-                    tab.id === currentTab
+                    tab.id !== 'prayer_times' &&
+                    (!settings.simpleCashierMode ||
+                      FOCUSED_CASHIER_TAB_IDS.has(tab.id) ||
+                      tab.id === currentTab)
                 ).map((tab) => {
                   const tabId = tab.id as AppTabId;
                   const { IconComponent, colorPreset } = resolveTabVisual(tabId, customizations);

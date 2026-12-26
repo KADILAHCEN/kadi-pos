@@ -7,6 +7,7 @@ import { PeriodProfitTargetPanel } from './PeriodProfitTargetPanel';
 import { SmartDreamGoalBanner } from './SmartDreamGoalBanner';
 import { WeeklyTrendAnalysisSection } from './WeeklyTrendAnalysisSection';
 import { SalesComparisonChartSection } from './SalesComparisonChartSection';
+import { CategorySeasonProfitTab } from './CategorySeasonProfitTab';
 import { generateAndDownloadDailySalesPdf } from '../../utils/pdfReport';
 import { exportShopEarWholesalePdf, ShopEarWholesalePdfItem } from '../../utils/exportReports';
 import {
@@ -80,6 +81,7 @@ export const AnalyticsView: React.FC = () => {
     orders,
     expenses,
     products,
+    categories,
     settings,
     updateSettings,
     activeBranch,
@@ -98,6 +100,9 @@ export const AnalyticsView: React.FC = () => {
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
+  const [profitMainTab, setProfitMainTabState] = useState<'general' | 'categories_season'>(() =>
+    getSavedViewState<'general' | 'categories_season'>('analytics.profitMainTab', 'general')
+  );
   const [activePage, setActivePageState] = useState<AnalyticsPage>(() =>
     getSavedViewState<AnalyticsPage>('analytics.activePage', 'hub')
   );
@@ -126,6 +131,10 @@ export const AnalyticsView: React.FC = () => {
     getSavedViewState<'profit' | 'qty' | 'sales'>('analytics.topProdSortBy', 'profit')
   );
 
+  const setProfitMainTab = (tab: 'general' | 'categories_season') => {
+    setProfitMainTabState(tab);
+    setSavedViewState('analytics.profitMainTab', tab);
+  };
   const setActivePage = (page: AnalyticsPage) => {
     setActivePageState(page);
     setSavedViewState('analytics.activePage', page);
@@ -799,7 +808,13 @@ export const AnalyticsView: React.FC = () => {
       className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-3 sm:p-5 space-y-4 sm:space-y-5"
     >
       <StickyPageHeader
-        title={analyticsPageTitles[activePage]}
+        title={
+          profitMainTab === 'categories_season'
+            ? isAr
+              ? 'الأرباح حسب الصنف والموسم'
+              : 'Category & Seasonal Profit'
+            : analyticsPageTitles[activePage]
+        }
         subtitle={
           isAr
             ? `اليوم: ${hourlySparklineSummary.todayTotal.toFixed(0)} ${currencySymbol} (${hourlySparklineSummary.todayOrdersCount} طلب) · صافي الجيب: ${netPocketProfitAfterCpu >= 0 ? '+' : ''}${netPocketProfitAfterCpu.toFixed(0)} ${currencySymbol}`
@@ -807,7 +822,7 @@ export const AnalyticsView: React.FC = () => {
         }
         subtitleTone={netPocketProfitAfterCpu >= 0 ? 'green' : 'red'}
         isAr={isAr}
-        onBack={activePage !== 'hub' ? () => setActivePage('hub') : undefined}
+        onBack={profitMainTab === 'general' && activePage !== 'hub' ? () => setActivePage('hub') : undefined}
         backLabel={isAr ? 'التقارير' : 'Reports'}
         rightSlot={
           <button
@@ -821,6 +836,42 @@ export const AnalyticsView: React.FC = () => {
         }
       />
 
+      {/* Top Profit Tabs: 1. الأرباح العامة  2. الأصناف والموسم */}
+      <div
+        role="tablist"
+        aria-label={isAr ? 'تبويبات الأرباح' : 'Profit tabs'}
+        className="w-full max-w-4xl mx-auto p-1 rounded-2xl bg-slate-200/80 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 grid grid-cols-2 gap-1 shrink-0"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={profitMainTab === 'general'}
+          onClick={() => setProfitMainTab('general')}
+          className={`min-h-[44px] px-3 py-2 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-1.5 ${
+            profitMainTab === 'general'
+              ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-sm'
+              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <TrendingUp className="w-4 h-4 shrink-0" />
+          <span className="truncate">{isAr ? 'الأرباح العامة' : 'General Profit'}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={profitMainTab === 'categories_season'}
+          onClick={() => setProfitMainTab('categories_season')}
+          className={`min-h-[44px] px-3 py-2 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-1.5 ${
+            profitMainTab === 'categories_season'
+              ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-sm'
+              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4 shrink-0" />
+          <span className="truncate">{isAr ? 'الأصناف والموسم' : 'Categories & Season'}</span>
+        </button>
+      </div>
+
       {pdfToast && (
         <div className="px-4 py-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center gap-2 shrink-0">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -828,6 +879,18 @@ export const AnalyticsView: React.FC = () => {
         </div>
       )}
 
+      {profitMainTab === 'categories_season' ? (
+        <CategorySeasonProfitTab
+          orders={orders}
+          products={products}
+          categories={categories}
+          currencySymbol={currencySymbol}
+          isAr={isAr}
+          isDark={isDark}
+          onOpenInventory={() => setCurrentTab('inventory')}
+        />
+      ) : (
+      <>
       {activePage === 'hub' && (
         <div className="space-y-5 max-w-4xl w-full mx-auto">
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -2522,6 +2585,8 @@ export const AnalyticsView: React.FC = () => {
       {/* Trade Zakat & 85g Gold Nisab Calculator */}
       <ZakatCalculatorSection />
         </div>
+      )}
+      </>
       )}
 
       {/* Printable Daily Sales Summary Report Modal */}

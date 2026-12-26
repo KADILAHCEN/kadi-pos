@@ -145,7 +145,7 @@ export default defineConfig(() => {
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /^\/\.well-known\//],
           ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^_v$/],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2,jpg}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2,jpg,mp3}'],
           globIgnores: ['**/app-version.json'],
           runtimeCaching: [
             {

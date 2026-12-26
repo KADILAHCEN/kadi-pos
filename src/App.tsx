@@ -126,6 +126,9 @@ const AiAssistantView = lazy(() =>
 const AlertsView = lazy(() =>
   import('./components/alerts/AlertsView').then((m) => ({ default: m.AlertsView }))
 );
+const PrayerTimesView = lazy(() =>
+  import('./components/prayer/PrayerTimesView').then((m) => ({ default: m.PrayerTimesView }))
+);
 const SettingsView = lazy(() =>
   import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
@@ -160,6 +163,7 @@ import {
 } from 'lucide-react';
 
 import { PwaUpdateBanner } from './components/pwa/PwaUpdateBanner';
+import { AdhanGlobalScheduler } from './components/prayer/AdhanGlobalScheduler';
 import { PinGateModal } from './components/auth/PinGateModal';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 
@@ -825,6 +829,7 @@ const PosMainContent: React.FC = () => {
             {currentTab === 'market_radar' && <MarketRadarView />}
             {currentTab === 'ai_assistant' && <AiAssistantView />}
             {currentTab === 'alerts' && <AlertsView />}
+            {currentTab === 'prayer_times' && <PrayerTimesView />}
             {currentTab === 'settings' && <SettingsView />}
           </Suspense>
         )}
@@ -967,6 +972,9 @@ const PosMainContent: React.FC = () => {
 
       {/* Global PWA Auto-Update Activation Toast (hidden on home POS) */}
       {currentTab !== 'pos' && <PwaUpdateBanner />}
+
+      {/* Global Background Adhan Scheduler (invisible unless Adhan/reminder fires) */}
+      <AdhanGlobalScheduler />
     </div>
   );
 };

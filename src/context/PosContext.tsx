@@ -451,6 +451,7 @@ export type AppTabId =
   | 'dream'
   | 'ai_assistant'
   | 'alerts'
+  | 'prayer_times'
   | 'settings';
 
 interface PosContextType {

@@ -32,6 +32,7 @@ import {
   X
 } from 'lucide-react';
 import { getLocalTodayYMD } from '../../utils/expenses';
+import { MosqueIcon } from '../icons/MosqueIcon';
 import { normalizeSearchText } from '../../utils/searchUtils';
 import {
   EmptyStateCard,
@@ -444,6 +445,19 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
         pillar: 'numbers',
         icon: Bell,
         metric: liveMetrics.alertsCount > 0 ? `${liveMetrics.alertsCount}` : undefined
+      },
+      {
+        id: 'sec-prayer-times',
+        tab: 'prayer_times',
+        titleAr: 'الأذان وأوقات الصلاة',
+        titleFr: 'Adhan & Heures de Prière',
+        titleEn: 'Adhan & Prayer Times',
+        subtitleAr: 'صفرو المغرب · وزارة الأوقاف وأصوات أوفلاين',
+        subtitleFr: 'Sefrou Maroc · calcul hors-ligne',
+        subtitleEn: 'Sefrou Morocco · offline calculation',
+        keywords: 'الأذان أوقات الصلاة صلاة الفجر الظهر العصر المغرب العشاء مسجد صفرو adhan prayer mosque',
+        pillar: 'numbers',
+        icon: MosqueIcon
       },
       {
         id: 'sec-settings',

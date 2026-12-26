@@ -39,6 +39,7 @@ import {
   ScanLine,
   Globe
 } from 'lucide-react';
+import { MosqueIcon } from '../components/icons/MosqueIcon';
 
 export type TabIconKey =
   | 'store'
@@ -78,7 +79,8 @@ export type TabIconKey =
   | 'home'
   | 'layout_grid'
   | 'scan_line'
-  | 'globe';
+  | 'globe'
+  | 'mosque';
 
 export type TabColorKey =
   | 'emerald'
@@ -137,6 +139,7 @@ export const TAB_ICON_OPTIONS: TabIconOption[] = [
   { key: 'printer', labelAr: 'طابعة', labelEn: 'Printer', icon: Printer },
   { key: 'scan_line', labelAr: 'سكان ونشر', labelEn: 'Scan & Publish', icon: ScanLine },
   { key: 'globe', labelAr: 'موقع إلكتروني', labelEn: 'Website', icon: Globe },
+  { key: 'mosque', labelAr: 'مسجد / الأذان', labelEn: 'Mosque / Adhan', icon: MosqueIcon },
   { key: 'settings', labelAr: 'إعدادات', labelEn: 'Settings', icon: Settings }
 ];
 
@@ -335,6 +338,7 @@ export interface PosTabDefinition {
     | 'dream'
     | 'ai_assistant'
     | 'alerts'
+    | 'prayer_times'
     | 'settings';
   labelAr: string;
   labelFr: string;
@@ -357,6 +361,7 @@ export const FOCUSED_CASHIER_TAB_IDS: ReadonlySet<PosTabDefinition['id']> = new 
   'shifts',
   'inventory',
   'alerts',
+  'prayer_times',
   'settings'
 ]);
 
@@ -623,6 +628,18 @@ export const POS_TAB_CATALOG: PosTabDefinition[] = [
     shortLabelEn: 'Alerts',
     defaultIcon: 'bell',
     defaultColor: 'amber',
+    showInTopNav: false
+  },
+  {
+    id: 'prayer_times',
+    labelAr: 'الأذان وأوقات الصلاة',
+    labelFr: 'Adhan & Prières',
+    labelEn: 'Adhan & Prayer Times',
+    shortLabelAr: 'الأذان والصلاة',
+    shortLabelFr: 'Prières',
+    shortLabelEn: 'Prayer',
+    defaultIcon: 'mosque',
+    defaultColor: 'emerald',
     showInTopNav: false
   },
   {
