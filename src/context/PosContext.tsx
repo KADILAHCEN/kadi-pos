@@ -14100,12 +14100,62 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const resolvedById = new Map(dualRes.products.map((p) => [p.id, p]));
       const syncedLocalList = nextLocalProducts.map((p) => {
         const resolved = resolvedById.get(p.id);
-        return resolved ? { ...p, ...resolved } : p;
+        if (!resolved) return p;
+        const localInline = isInlineDataImageUrl(p.image) ? p.image : undefined;
+        const resolvedImg = resolved.image || resolved.image_url || resolved.imageUrl || '';
+        const resolvedImg2 = resolved.imageProduct || resolved.image_2 || '';
+        const resolvedImg3 = resolved.imageUsage || resolved.image_3 || '';
+        const resolvedExtras = Array.isArray(resolved.additionalImages) && resolved.additionalImages.length > 0
+          ? resolved.additionalImages
+          : undefined;
+
+        return {
+          ...p,
+          ...resolved,
+          image: localInline || resolvedImg || p.image || '',
+          ...(resolvedImg && /^https?:\/\//i.test(resolvedImg)
+            ? { imageUrl: resolvedImg, image_url: resolvedImg }
+            : p.image_url || p.imageUrl
+            ? { imageUrl: p.imageUrl || p.image_url, image_url: p.image_url || p.imageUrl }
+            : {}),
+          imageProduct: resolvedImg2 || p.imageProduct || p.image_2 || '',
+          image_2: resolvedImg2 || p.image_2 || p.imageProduct || '',
+          imageUsage: resolvedImg3 || p.imageUsage || p.image_3 || '',
+          image_3: resolvedImg3 || p.image_3 || p.imageUsage || '',
+          ...(resolvedExtras || (p.additionalImages && p.additionalImages.length > 0)
+            ? { additionalImages: resolvedExtras || p.additionalImages }
+            : {})
+        };
       });
       for (let i = 0; i < productsToPublish.length; i += 1) {
         const resolved = resolvedById.get(productsToPublish[i].id);
+        const orig = productsToPublish[i];
         if (resolved) {
-          productsToPublish[i] = resolved;
+          const localInline = isInlineDataImageUrl(orig.image) ? orig.image : undefined;
+          const resolvedImg = resolved.image || resolved.image_url || resolved.imageUrl || '';
+          const resolvedImg2 = resolved.imageProduct || resolved.image_2 || '';
+          const resolvedImg3 = resolved.imageUsage || resolved.image_3 || '';
+          const resolvedExtras = Array.isArray(resolved.additionalImages) && resolved.additionalImages.length > 0
+            ? resolved.additionalImages
+            : undefined;
+
+          productsToPublish[i] = {
+            ...orig,
+            ...resolved,
+            image: localInline || resolvedImg || orig.image || '',
+            ...(resolvedImg && /^https?:\/\//i.test(resolvedImg)
+              ? { imageUrl: resolvedImg, image_url: resolvedImg }
+              : orig.image_url || orig.imageUrl
+              ? { imageUrl: orig.imageUrl || orig.image_url, image_url: orig.image_url || orig.imageUrl }
+              : {}),
+            imageProduct: resolvedImg2 || orig.imageProduct || orig.image_2 || '',
+            image_2: resolvedImg2 || orig.image_2 || orig.imageProduct || '',
+            imageUsage: resolvedImg3 || orig.imageUsage || orig.image_3 || '',
+            image_3: resolvedImg3 || orig.image_3 || orig.imageUsage || '',
+            ...(resolvedExtras || (orig.additionalImages && orig.additionalImages.length > 0)
+              ? { additionalImages: resolvedExtras || orig.additionalImages }
+              : {})
+          };
         }
       }
       skipNextSupabaseAutoPushRef.current = true;

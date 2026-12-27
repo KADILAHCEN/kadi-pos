@@ -430,23 +430,40 @@ export async function prepareProductForCloudflarePublish(
     }
   }
   const firstImageUrl = orderedImages[0] || '';
+  const preservedLocalImage =
+    (product.image && isLocalUploadImageSource(product.image) ? product.image : undefined) ||
+    product.image_url ||
+    product.imageUrl ||
+    product.image ||
+    '';
+  const effectiveImageUrl = firstImageUrl || preservedLocalImage;
+
+  const preservedSlot2 = slot2Url || product.imageProduct || product.image_2 || '';
+  const preservedSlot3 = slot3Url || product.imageUsage || product.image_3 || '';
+  const preservedExtras =
+    orderedImages.length > 1
+      ? orderedImages.slice(1)
+      : Array.isArray(product.additionalImages) && product.additionalImages.length > 0
+      ? product.additionalImages
+      : [];
+
   const exactCategory = resolveExactProductCategoryName(product, options?.categories);
 
   const clean: Record<string, unknown> = { ...product };
 
-  // Strip ALL data:image / blob base64 values anywhere on the payload
+  // Strip ALL data:image / blob base64 values anywhere on the payload except main if local
   delete clean.imageBase64;
   delete clean.additionalImages;
   for (const key of Object.keys(clean)) {
     const val = clean[key];
-    if (typeof val === 'string' && isLocalUploadImageSource(val)) {
+    if (typeof val === 'string' && isLocalUploadImageSource(val) && key !== 'image') {
       delete clean[key];
     }
   }
 
-  if (slot2Url) {
-    clean.imageProduct = slot2Url;
-    clean.image_2 = slot2Url;
+  if (preservedSlot2) {
+    clean.imageProduct = preservedSlot2;
+    clean.image_2 = preservedSlot2;
   } else {
     delete clean.imageProduct;
     delete clean.image_2;
@@ -454,9 +471,9 @@ export async function prepareProductForCloudflarePublish(
     delete localImagePatch.image_2;
   }
 
-  if (slot3Url) {
-    clean.imageUsage = slot3Url;
-    clean.image_3 = slot3Url;
+  if (preservedSlot3) {
+    clean.imageUsage = preservedSlot3;
+    clean.image_3 = preservedSlot3;
   } else {
     delete clean.imageUsage;
     delete clean.image_3;
@@ -481,9 +498,11 @@ export async function prepareProductForCloudflarePublish(
     published: true,
     is_published: true,
     images: orderedImages,
-    imageUrl: firstImageUrl,
-    image_url: firstImageUrl,
-    image: firstImageUrl,
+    imageUrl: effectiveImageUrl,
+    image_url: effectiveImageUrl,
+    image: effectiveImageUrl,
+    ...(preservedSlot2 ? { imageProduct: preservedSlot2, image_2: preservedSlot2 } : {}),
+    ...(preservedSlot3 ? { imageUsage: preservedSlot3, image_3: preservedSlot3 } : {}),
     updatedAt: updatedAtMs,
     updated_at: updatedAtIso,
     syncVersion,
