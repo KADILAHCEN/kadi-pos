@@ -97,6 +97,10 @@ export interface Product {
   deleted?: boolean; // حذف ناعم محلي قبل المزامنة
   deletedAt?: number; // وقت الحذف الناعم
   updatedAt?: number; // Timestamp ms for conflict merge
+  canonicalId?: string; // رقم موحد للمنتج بين التطبيق و Supabase و Cloudflare
+  canonical_id?: string;
+  syncVersion?: number; // رقم نسخة التعديل لمنع التعارض والتكرار
+  sync_version?: number;
   internalFacts?: {
     ingredients?: string;
     allergens?: string;

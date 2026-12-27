@@ -9,6 +9,16 @@ import {
   saveFreePublishSlots
 } from './publishSlots';
 import { removeImageRetryItem, upsertImageRetryItem } from './imageRetryQueue';
+import {
+  resolveCanonicalProductId,
+  resolveProductSyncVersion
+} from './productSyncMetadata';
+import {
+  buildCloudflarePendingChangeFromProduct,
+  enqueueCloudflarePendingChange,
+  isCloudflareEnabled,
+  recordCloudflareOperation
+} from './cloudflareSyncControl';
 
 export const CLOUDFLARE_PUBLISH_WORKER_URL = 'https://souk-publish.kadilahcen.workers.dev/';
 export const CLOUDFLARE_PUBLISH_KEY_STORAGE = 'cle_publication';
@@ -78,6 +88,7 @@ export interface CloudflarePublishResult {
   ok: boolean;
   status: number;
   message: string;
+  queuedOffline?: boolean;
   publishedProducts?: CloudflarePreparedProduct[];
   localImageUpdates?: Record<string, Partial<Product>>;
   succeededCount?: number;
@@ -453,9 +464,16 @@ export async function prepareProductForCloudflarePublish(
     delete localImagePatch.image_3;
   }
 
+  const canonicalId = resolveCanonicalProductId(product);
+  const syncVersion = resolveProductSyncVersion(product);
+  const updatedAtMs = Number(product.updatedAt) || Date.now();
+  const updatedAtIso = new Date(updatedAtMs).toISOString();
+
   const prepared: CloudflarePreparedProduct = {
     ...(clean as CloudflarePreparedProduct),
     id: product.id,
+    canonicalId,
+    canonical_id: canonicalId,
     name: product.name,
     category: exactCategory,
     categoryName: exactCategory,
@@ -465,7 +483,11 @@ export async function prepareProductForCloudflarePublish(
     images: orderedImages,
     imageUrl: firstImageUrl,
     image_url: firstImageUrl,
-    image: firstImageUrl
+    image: firstImageUrl,
+    updatedAt: updatedAtMs,
+    updated_at: updatedAtIso,
+    syncVersion,
+    sync_version: syncVersion
   };
 
   return {
@@ -641,6 +663,41 @@ export async function publishProductsToCloudflareWorker(
     };
   }
 
+  if (!isCloudflareEnabled()) {
+    for (const prepared of preparedProducts) {
+      const asProduct = {
+        ...(prepared as unknown as Product),
+        published: true,
+        is_published: true
+      };
+      enqueueCloudflarePendingChange(
+        buildCloudflarePendingChangeFromProduct({
+          product: asProduct,
+          action: 'publish',
+          categories: options?.categories
+        })
+      );
+    }
+    saveFreePublishSlots(nextFreeSlots);
+    return {
+      ok: false,
+      status: 0,
+      queuedOffline: true,
+      message: 'Cloudflare متوقف (OFF) — تم حفظ النشر في طابور الانتظار',
+      publishedProducts: preparedProducts,
+      localImageUpdates,
+      succeededCount: 0,
+      failedCount: products.length,
+      imageWarningCount: allImageWarnings.length,
+      imageWarnings: allImageWarnings,
+      failedReasons: ['Cloudflare OFF']
+    };
+  }
+
+  const bodyStr = JSON.stringify(preparedProducts);
+  const bytesSent =
+    typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(bodyStr).length : bodyStr.length;
+
   try {
     const response = await fetch(CLOUDFLARE_PUBLISH_WORKER_URL, {
       method: 'POST',
@@ -648,10 +705,16 @@ export async function publishProductsToCloudflareWorker(
         'Content-Type': 'application/json',
         'x-cle': secretKey
       },
-      body: JSON.stringify(preparedProducts)
+      body: bodyStr
     });
 
     if (response.status === 403) {
+      recordCloudflareOperation({
+        type: 'publish',
+        bytes: bytesSent,
+        writeCount: 0,
+        error: 'Clé incorrecte'
+      });
       return {
         ok: false,
         status: 403,
@@ -665,6 +728,12 @@ export async function publishProductsToCloudflareWorker(
     }
 
     if (response.ok) {
+      recordCloudflareOperation({
+        type: 'publish',
+        bytes: bytesSent,
+        writeCount: preparedProducts.length,
+        error: null
+      });
       saveFreePublishSlots(nextFreeSlots);
       const imgWarnCount = allImageWarnings.length;
       const succeededCount = preparedProducts.length;
@@ -699,6 +768,12 @@ export async function publishProductsToCloudflareWorker(
     }
 
     const errText = `Erreur (${response.status})`;
+    recordCloudflareOperation({
+      type: 'publish',
+      bytes: bytesSent,
+      writeCount: 0,
+      error: errText
+    });
     return {
       ok: false,
       status: response.status,
@@ -711,6 +786,12 @@ export async function publishProductsToCloudflareWorker(
     };
   } catch (err) {
     const netMsg = err instanceof Error ? err.message : 'Erreur réseau';
+    recordCloudflareOperation({
+      type: 'publish',
+      bytes: bytesSent,
+      writeCount: 0,
+      error: netMsg
+    });
     return {
       ok: false,
       status: 0,

@@ -97,6 +97,16 @@ import {
   type SupabaseProductCountsAudit
 } from '../../utils/supabaseSync';
 import {
+  isCloudflareEnabled,
+  setCloudflareEnabled,
+  getCloudflarePendingStats,
+  getCloudflareUsageSummary,
+  flushCloudflarePendingQueue,
+  CLOUDFLARE_ENABLED_CHANGED_EVENT,
+  CLOUDFLARE_STATE_CHANGED_EVENT
+} from '../../utils/cloudflareSyncControl';
+import { testSingleProductDualSync } from '../../utils/dualCloudSync';
+import {
   getAppImageFilesystemStats,
   downloadAllImagesOffline,
   type AppImageFilesystemStats,
@@ -323,6 +333,14 @@ export const SettingsView: React.FC = () => {
 
   const [supabaseEnabled, setSupabaseEnabledState] = useState<boolean>(() => isSupabaseEnabled());
   const [pendingSyncStats, setPendingSyncStats] = useState(() => getPendingSyncStats());
+  const [cloudflareEnabled, setCloudflareEnabledState] = useState<boolean>(() => isCloudflareEnabled());
+  const [cfPendingStats, setCfPendingStats] = useState(() => getCloudflarePendingStats());
+  const [cfUsageSummary, setCfUsageSummary] = useState(() => getCloudflareUsageSummary());
+  const [isTestingSingleDual, setIsTestingSingleDual] = useState(false);
+  const [singleDualTestResult, setSingleDualTestResult] = useState<{
+    ok: boolean;
+    summary: string;
+  } | null>(null);
   const [apkImageStats, setApkImageStats] = useState<AppImageFilesystemStats | null>(null);
   const [isDownloadingAllImages, setIsDownloadingAllImages] = useState(false);
   const [imageDownloadProgress, setImageDownloadProgress] = useState<OfflineImageDownloadProgress | null>(null);
@@ -393,6 +411,8 @@ export const SettingsView: React.FC = () => {
     });
     void refreshLocalCatalogAudit();
     setPendingSyncStats(getPendingSyncStats());
+    setCfPendingStats(getCloudflarePendingStats());
+    setCfUsageSummary(getCloudflareUsageSummary());
     const onEnabledChange = (e: Event) => {
       const custom = e as CustomEvent<{ enabled: boolean }>;
       if (typeof custom.detail?.enabled === 'boolean') {
@@ -400,16 +420,27 @@ export const SettingsView: React.FC = () => {
       }
       setPendingSyncStats(getPendingSyncStats());
     };
+    const onCloudflareChanged = () => {
+      setCloudflareEnabledState(isCloudflareEnabled());
+      setCfPendingStats(getCloudflarePendingStats());
+      setCfUsageSummary(getCloudflareUsageSummary());
+    };
     const onCatalogUpdated = () => {
       void getOfflineCatalogStorageStats(products, categories).then(setOfflineCatalogStats);
     };
     window.addEventListener('kadi:supabase-enabled-changed', onEnabledChange);
+    window.addEventListener(CLOUDFLARE_ENABLED_CHANGED_EVENT, onCloudflareChanged);
+    window.addEventListener(CLOUDFLARE_STATE_CHANGED_EVENT, onCloudflareChanged);
     window.addEventListener('kadi:offline-catalog-updated', onCatalogUpdated);
     const interval = window.setInterval(() => {
       setPendingSyncStats(getPendingSyncStats());
+      setCfPendingStats(getCloudflarePendingStats());
+      setCfUsageSummary(getCloudflareUsageSummary());
     }, 4000);
     return () => {
       window.removeEventListener('kadi:supabase-enabled-changed', onEnabledChange);
+      window.removeEventListener(CLOUDFLARE_ENABLED_CHANGED_EVENT, onCloudflareChanged);
+      window.removeEventListener(CLOUDFLARE_STATE_CHANGED_EVENT, onCloudflareChanged);
       window.removeEventListener('kadi:offline-catalog-updated', onCatalogUpdated);
       window.clearInterval(interval);
     };
@@ -4867,6 +4898,199 @@ export const SettingsView: React.FC = () => {
                       ? `Supabase موقف، ${pendingSyncStats.count} تغيير ما ترفعش لأكثر من يومين!`
                       : `Supabase paused, ${pendingSyncStats.count} changes unsynced for >2 days!`}
                   </span>
+                </div>
+              )}
+            </div>
+
+            {/* سطر: مزامنة Cloudflare Worker [ON/OFF] + طابور الانتظار + تجربة على منتج واحد */}
+            <div className="pt-2.5 pb-1 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black text-slate-900 dark:text-white">
+                    {isAr ? 'مزامنة Cloudflare Worker للموقع' : 'Cloudflare Worker Storefront Sync'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                      cloudflareEnabled
+                        ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {cloudflareEnabled ? 'ON' : 'OFF'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isTestingSingleDual}
+                    onClick={async () => {
+                      if (isTestingSingleDual) return;
+                      const candidate =
+                        products.find((p) => !p.deleted && (p.published || p.is_published)) ||
+                        products.find((p) => !p.deleted);
+                      if (!candidate) {
+                        setSingleDualTestResult({
+                          ok: false,
+                          summary: isAr ? 'لا يوجد منتج محلي للاختبار حالياً' : 'No local product available'
+                        });
+                        return;
+                      }
+                      setIsTestingSingleDual(true);
+                      setSingleDualTestResult(null);
+                      try {
+                        const res = await testSingleProductDualSync({
+                          product: candidate,
+                          categories,
+                          allProducts: products
+                        });
+                        setPendingSyncStats(getPendingSyncStats());
+                        setCfPendingStats(getCloudflarePendingStats());
+                        setCfUsageSummary(getCloudflareUsageSummary());
+                        const cfTxt = res.result.cloudflare.ok
+                          ? 'Cloudflare ✓'
+                          : res.result.cloudflare.queued
+                          ? 'Cloudflare (انتظار)'
+                          : 'Cloudflare ✗';
+                        const supaTxt = res.result.supabase.ok
+                          ? 'Supabase ✓'
+                          : res.result.supabase.queued
+                          ? 'Supabase (انتظار)'
+                          : 'Supabase ✗';
+                        setSingleDualTestResult({
+                          ok: res.ok,
+                          summary: isAr
+                            ? `اختبار "${candidate.name}" (v${res.syncVersion}) · ${cfTxt} · ${supaTxt} · قائمة الانتظار قبل/بعد: ${res.supabasePendingBefore} ← ${res.supabasePendingAfter} (${res.preservedExistingPending ? 'تم الحفاظ على كل التغييرات المعلقة' : 'تنبيه'})`
+                            : `Tested "${candidate.name}" (v${res.syncVersion}) · ${cfTxt} · ${supaTxt} · Pending: ${res.supabasePendingBefore} -> ${res.supabasePendingAfter}`
+                        });
+                      } finally {
+                        setIsTestingSingleDual(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-black bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-900/50 border border-orange-200 dark:border-orange-800 text-orange-700 dark:text-orange-300 transition-colors disabled:opacity-50"
+                  >
+                    {isTestingSingleDual
+                      ? isAr
+                        ? 'جاري الاختبار...'
+                        : 'Testing...'
+                      : isAr
+                      ? 'تجربة على منتج واحد الآن'
+                      : 'Test 1 Product Now'}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={cloudflareEnabled}
+                    onClick={async () => {
+                      const next = !cloudflareEnabled;
+                      setCloudflareEnabled(next);
+                      setCloudflareEnabledState(next);
+                      if (next) {
+                        setImportError(null);
+                        setImportSuccess(
+                          isAr
+                            ? 'تم تفعيل Cloudflare Worker — جاري إرسال التغييرات المعلقة...'
+                            : 'Cloudflare sync turned ON — flushing pending changes...'
+                        );
+                        const res = await flushCloudflarePendingQueue({
+                          allProducts: products,
+                          categories
+                        });
+                        setCfPendingStats(getCloudflarePendingStats());
+                        setCfUsageSummary(getCloudflareUsageSummary());
+                        if (res.error && res.remainingCount > 0) {
+                          setImportError(res.error);
+                        } else {
+                          setImportSuccess(
+                            isAr
+                              ? `Cloudflare ON — تمت مزامنة ${res.syncedCount} تغيير (في الانتظار: ${res.remainingCount})`
+                              : `Cloudflare ON — synced ${res.syncedCount} changes (${res.remainingCount} remaining)`
+                          );
+                          setTimeout(() => setImportSuccess(null), 5000);
+                        }
+                      } else {
+                        setCfPendingStats(getCloudflarePendingStats());
+                        setImportSuccess(
+                          isAr
+                            ? 'تم إيقاف Cloudflare Worker يدوياً (OFF) — ستُحفظ التعديلات في طابوره المستقل'
+                            : 'Cloudflare turned OFF — updates will queue independently'
+                        );
+                        setTimeout(() => setImportSuccess(null), 4000);
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors border shadow-2xs ${
+                      cloudflareEnabled
+                        ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-500 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {cloudflareEnabled
+                      ? isAr
+                        ? 'مفعل (ON) — اضغط للإيقاف'
+                        : 'Enabled (ON) — Turn OFF'
+                      : isAr
+                      ? 'متوقف (OFF) — اضغط للتفعيل'
+                      : 'Disabled (OFF) — Turn ON'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      !cloudflareEnabled
+                        ? 'bg-slate-400'
+                        : !isOnline || Boolean(cfUsageSummary.lastError)
+                        ? 'bg-rose-500'
+                        : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span className="font-bold">
+                    {!cloudflareEnabled
+                      ? isAr
+                        ? 'الحالة: Cloudflare متوقف يدوياً (الموقع يقرأ من Supabase)'
+                        : 'Status: Cloudflare paused (Storefront falls back to Supabase)'
+                      : !isOnline
+                      ? isAr
+                        ? 'الحالة: غير متصل بالإنترنت'
+                        : 'Status: Offline'
+                      : cfUsageSummary.lastError
+                      ? `${isAr ? 'الحالة:' : 'Status:'} ${cfUsageSummary.lastError}`
+                      : isAr
+                      ? `الحالة: نشط ومتصل (souk-publish + D1) · كتابة D1 اليوم: ${cfUsageSummary.writesToday}/${cfUsageSummary.dailyWriteLimit.toLocaleString('en-US')}`
+                      : `Status: Active (souk-publish + D1) · D1 writes today: ${cfUsageSummary.writesToday}/${cfUsageSummary.dailyWriteLimit.toLocaleString('en-US')}`}
+                  </span>
+                </div>
+
+                <span className="font-mono font-bold">
+                  {isAr
+                    ? `في انتظار Cloudflare: ${cfPendingStats.count}`
+                    : `Cloudflare pending: ${cfPendingStats.count}`}
+                </span>
+              </div>
+
+              {!cloudflareEnabled && cfPendingStats.hasOlderThanTwoDays && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-bold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>
+                    {isAr
+                      ? `Cloudflare موقف، ${cfPendingStats.count} تغيير للموقع ما ترفعش لأكثر من يومين!`
+                      : `Cloudflare paused, ${cfPendingStats.count} changes unsynced for >2 days!`}
+                  </span>
+                </div>
+              )}
+
+              {singleDualTestResult && (
+                <div
+                  className={`p-2.5 rounded-xl border text-xs font-bold ${
+                    singleDualTestResult.ok
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {singleDualTestResult.summary}
                 </div>
               )}
             </div>

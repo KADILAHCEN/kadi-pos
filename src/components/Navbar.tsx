@@ -62,6 +62,13 @@ import {
   isSupabaseEnabled,
   getPendingSyncStats
 } from '../utils/supabaseSync';
+import {
+  isCloudflareEnabled,
+  getCloudflarePendingStats,
+  getCloudflareUsageSummary,
+  CLOUDFLARE_ENABLED_CHANGED_EVENT,
+  CLOUDFLARE_STATE_CHANGED_EVENT
+} from '../utils/cloudflareSyncControl';
 
 export const Navbar = React.memo(() => {
   const {
@@ -107,6 +114,9 @@ export const Navbar = React.memo(() => {
 
   const [isSupabaseOn, setIsSupabaseOn] = useState(() => isSupabaseEnabled());
   const [pendingSyncStats, setPendingSyncStats] = useState(() => getPendingSyncStats());
+  const [isCloudflareOn, setIsCloudflareOn] = useState(() => isCloudflareEnabled());
+  const [cfPendingCount, setCfPendingCount] = useState(() => getCloudflarePendingStats().count);
+  const [cfLastError, setCfLastError] = useState<string | null>(() => getCloudflareUsageSummary().lastError);
 
   useEffect(() => {
     const handleSync = () => {
@@ -120,14 +130,25 @@ export const Navbar = React.memo(() => {
           ? prev
           : nextStats
       );
+
+      const nextCf = isCloudflareEnabled();
+      setIsCloudflareOn((prev) => (prev === nextCf ? prev : nextCf));
+      const nextCfPending = getCloudflarePendingStats().count;
+      setCfPendingCount((prev) => (prev === nextCfPending ? prev : nextCfPending));
+      const nextCfErr = getCloudflareUsageSummary().lastError;
+      setCfLastError((prev) => (prev === nextCfErr ? prev : nextCfErr));
     };
     window.addEventListener('kadi:supabase-enabled-changed', handleSync);
+    window.addEventListener(CLOUDFLARE_ENABLED_CHANGED_EVENT, handleSync);
+    window.addEventListener(CLOUDFLARE_STATE_CHANGED_EVENT, handleSync);
     const interval = window.setInterval(() => {
       if (document.hidden) return;
       handleSync();
     }, 5000);
     return () => {
       window.removeEventListener('kadi:supabase-enabled-changed', handleSync);
+      window.removeEventListener(CLOUDFLARE_ENABLED_CHANGED_EVENT, handleSync);
+      window.removeEventListener(CLOUDFLARE_STATE_CHANGED_EVENT, handleSync);
       window.clearInterval(interval);
     };
   }, []);
@@ -349,6 +370,39 @@ export const Navbar = React.memo(() => {
                     : !isOnline || Boolean(supabaseSyncState.lastError)
                     ? 'bg-rose-500'
                     : 'bg-emerald-500'
+                }`}
+              />
+            </button>
+
+            {/* Cloudflare Status Dot (POS Bar) */}
+            <button
+              type="button"
+              onClick={() => handleTabClick('settings')}
+              aria-label="Cloudflare Status"
+              title={
+                !isCloudflareOn
+                  ? isAr
+                    ? `Cloudflare: متوقف يدوياً (${cfPendingCount} في الانتظار)`
+                    : `Cloudflare: Paused (${cfPendingCount} pending)`
+                  : !isOnline
+                  ? isAr
+                    ? `Cloudflare: لا يوجد إنترنت (${cfPendingCount} في الانتظار)`
+                    : `Cloudflare: Offline (${cfPendingCount} pending)`
+                  : cfLastError
+                  ? `Cloudflare: ${cfLastError}`
+                  : isAr
+                  ? 'Cloudflare: نشط ومتصل'
+                  : 'Cloudflare: Active & Connected'
+              }
+              className="relative w-5 h-6 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+            >
+              <span
+                className={`w-2 h-2 rounded-full ring-1 ring-orange-400/40 ${
+                  !isCloudflareOn
+                    ? 'bg-slate-400'
+                    : !isOnline || Boolean(cfLastError)
+                    ? 'bg-rose-500'
+                    : 'bg-orange-500'
                 }`}
               />
             </button>

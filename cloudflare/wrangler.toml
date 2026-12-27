@@ -1,0 +1,18 @@
+# Wrangler configuration for the EXISTING Cloudflare Worker `souk-publish`
+# Do NOT create a new Worker; update `souk-publish` at https://souk-publish.kadilahcen.workers.dev/
+#
+# Quick setup with Wrangler:
+#   1. npx wrangler d1 create kadi_pos_products
+#   2. Copy the printed database_id into [[d1_databases]].database_id below
+#   3. npx wrangler d1 execute kadi_pos_products --remote --file=cloudflare/d1_schema.sql
+#   4. npx wrangler secret put CLE_PUBLICATION   # same secret stored in localStorage['cle_publication']
+#   5. npx wrangler deploy --config cloudflare/wrangler.toml
+
+name = "souk-publish"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "kadi_pos_products"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

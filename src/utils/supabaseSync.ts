@@ -41,6 +41,11 @@ import {
 } from './cloudinaryUpload';
 import { recordSupabaseOperationBytes } from './supabaseUsageGuard';
 import { loadLocalImageDataUrlFromDirectoryData } from './capacitorProductImageFilesystem';
+import {
+  resolveCanonicalProductId,
+  resolveProductConflictWinner,
+  resolveProductSyncVersion
+} from './productSyncMetadata';
 
 export const SUPABASE_PRODUCTS_TABLE = 'kadi_products';
 export const SUPABASE_DIRECT_PRODUCTS_TABLE = 'kadi_products';
@@ -805,6 +810,9 @@ export function clearSupabasePendingSyncIds(productIds: string[]): string[] {
 
 export interface PendingProductSyncItem {
   id: string;
+  canonicalId?: string;
+  syncVersion?: number;
+  changedFields?: string[];
   name: string;
   barcode: string;
   price: number;
@@ -821,12 +829,62 @@ export interface PendingProductSyncItem {
   additional_images?: string[];
   sold_count?: number;
   is_bestseller?: boolean;
+  is_published?: boolean;
+  published?: boolean;
   imageChanged: boolean;
   previousImageUrl?: string;
   expiry_date: string | null;
   updated_at: string;
   queuedAt: number;
   patch?: Partial<Product>;
+}
+
+export function mergePendingSupabaseItems(
+  prev: PendingProductSyncItem,
+  incoming: PendingProductSyncItem
+): PendingProductSyncItem {
+  const prevMs = parseTimestampMs(prev.updated_at) || prev.queuedAt || 0;
+  const incMs = parseTimestampMs(incoming.updated_at) || incoming.queuedAt || 0;
+  const winnerSide = resolveProductConflictWinner(
+    { updatedAt: incMs, syncVersion: incoming.syncVersion },
+    { updatedAt: prevMs, syncVersion: prev.syncVersion }
+  );
+  const newer = winnerSide === 'b' ? prev : incoming;
+  const older = winnerSide === 'b' ? incoming : prev;
+
+  const prevChanged = Array.isArray(prev.changedFields) ? prev.changedFields : [];
+  const incChanged = Array.isArray(incoming.changedFields) ? incoming.changedFields : [];
+  const hasFull =
+    (prevChanged.length === 0 && !prev.patch) || (incChanged.length === 0 && !incoming.patch);
+  const mergedChangedFields = hasFull
+    ? []
+    : Array.from(new Set([...prevChanged, ...incChanged].filter(Boolean)));
+
+  const mergedSyncVersion = Math.max(
+    resolveProductSyncVersion({ syncVersion: prev.syncVersion }),
+    resolveProductSyncVersion({ syncVersion: incoming.syncVersion })
+  );
+
+  const mergedPatch: Partial<Product> | undefined =
+    older.patch || newer.patch
+      ? {
+          ...(older.patch || {}),
+          ...(newer.patch || {})
+        }
+      : undefined;
+
+  return {
+    ...older,
+    ...newer,
+    id: newer.id,
+    canonicalId: newer.canonicalId || older.canonicalId || newer.id,
+    syncVersion: mergedSyncVersion,
+    changedFields: mergedChangedFields,
+    imageChanged: Boolean(prev.imageChanged || incoming.imageChanged),
+    previousImageUrl: incoming.previousImageUrl ?? prev.previousImageUrl,
+    queuedAt: Math.min(Number(prev.queuedAt) || Date.now(), Number(incoming.queuedAt) || Date.now()),
+    ...(mergedPatch ? { patch: mergedPatch } : {})
+  };
 }
 
 export function loadPendingSyncQueue(): PendingProductSyncItem[] {
@@ -849,7 +907,13 @@ export function savePendingSyncQueue(items: PendingProductSyncItem[]): PendingPr
   const dedupedMap = new Map<string, PendingProductSyncItem>();
   for (const item of items) {
     if (!item || typeof item.id !== 'string' || !item.id.trim()) continue;
-    dedupedMap.set(item.id.trim(), { ...item, id: item.id.trim() });
+    const cleanId = item.id.trim();
+    const existing = dedupedMap.get(cleanId);
+    if (!existing) {
+      dedupedMap.set(cleanId, { ...item, id: cleanId });
+    } else {
+      dedupedMap.set(cleanId, mergePendingSupabaseItems(existing, { ...item, id: cleanId }));
+    }
   }
   const clean = Array.from(dedupedMap.values());
   try {
@@ -869,8 +933,17 @@ export function savePendingSyncQueue(items: PendingProductSyncItem[]): PendingPr
 export function enqueuePendingSyncItem(item: PendingProductSyncItem): PendingProductSyncItem[] {
   const cleanId = String(item?.id || '').trim();
   if (!cleanId) return loadPendingSyncQueue();
-  const prev = loadPendingSyncQueue().filter((entry) => entry.id !== cleanId);
-  const next = savePendingSyncQueue([...prev, { ...item, id: cleanId }]);
+  const prev = loadPendingSyncQueue();
+  const existingIdx = prev.findIndex((entry) => entry.id === cleanId);
+  const incoming = { ...item, id: cleanId };
+  let nextList: PendingProductSyncItem[];
+  if (existingIdx >= 0) {
+    nextList = [...prev];
+    nextList[existingIdx] = mergePendingSupabaseItems(prev[existingIdx], incoming);
+  } else {
+    nextList = [...prev, incoming];
+  }
+  const next = savePendingSyncQueue(nextList);
   enqueueSupabasePendingSyncId(cleanId);
   return next;
 }
@@ -1048,8 +1121,18 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
     ) as string | undefined
   );
 
+  const rawCanonical = rawRow.canonical_id ?? rawRow.canonicalId;
+  const canonicalId = typeof rawCanonical === 'string' && rawCanonical.trim() ? rawCanonical.trim() : undefined;
+  const rawSyncVer = rawRow.sync_version ?? rawRow.syncVersion;
+  const parsedSyncVer =
+    rawSyncVer !== undefined && rawSyncVer !== null && Number.isFinite(Number(rawSyncVer))
+      ? Math.max(1, Math.floor(Number(rawSyncVer)))
+      : undefined;
+
   const product: Product = {
     id,
+    ...(canonicalId ? { canonicalId, canonical_id: canonicalId } : {}),
+    ...(parsedSyncVer !== undefined ? { syncVersion: parsedSyncVer, sync_version: parsedSyncVer } : {}),
     name,
     nameEn: name,
     sku: '',
@@ -1250,6 +1333,15 @@ export function mapProductToSupabaseRow(
     row.store_address = String(storeAddr).trim();
   }
 
+  const canonicalId = (product.canonicalId || product.canonical_id || '').trim();
+  if (canonicalId && !disallowed.has('canonical_id')) {
+    row.canonical_id = canonicalId;
+  }
+  const hasExplicitSyncVer = product.syncVersion !== undefined || product.sync_version !== undefined;
+  if (hasExplicitSyncVer && !disallowed.has('sync_version')) {
+    row.sync_version = resolveProductSyncVersion(product);
+  }
+
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(row)) {
     if (disallowed.has(k)) continue;
@@ -1446,8 +1538,9 @@ export function mergeLocalAndSupabaseProducts(params: {
     }
 
     if (localProd && remProd) {
-      const remoteWon = remProdTs > localProdTs;
-      const winner = localProdTs >= remProdTs ? localProd : remProd;
+      const conflictWinner = resolveProductConflictWinner(localProd, remProd);
+      const remoteWon = conflictWinner === 'b';
+      const winner = conflictWinner === 'b' ? remProd : localProd;
       const winnerIsPublished = Boolean(winner.is_published ?? winner.published ?? false);
       const remIsPublished = Boolean(remProd.is_published ?? remProd.published ?? false);
       const mergedSoldCount = Math.max(
@@ -2672,8 +2765,15 @@ export async function saveProductEditDirectToSupabase(params: {
     ((typeof prod.categoryName === 'string' && !isCategoryIdPlaceholder(prod.categoryName, prod.categoryId)) ||
       resolvedCatNames.categoryName !== 'أخرى');
 
+  const explicitPatchKeys = params.patch
+    ? Array.from(new Set(Object.keys(params.patch).filter((k) => k !== 'updatedAt' && k !== 'updated_at')))
+    : [];
+
   const buildPendingEntry = (imgUrl: string | null): PendingProductSyncItem => ({
     id: prod.id,
+    canonicalId: resolveCanonicalProductId(prod),
+    syncVersion: resolveProductSyncVersion(prod),
+    changedFields: explicitPatchKeys,
     name: String(prod.name || '').trim(),
     barcode: String(prod.barcode || '').trim(),
     price: cleanPrice,
@@ -2694,6 +2794,8 @@ export async function saveProductEditDirectToSupabase(params: {
     ...(resolvedLocalExtras ? { additional_images: resolvedLocalExtras } : {}),
     sold_count: getProductSoldCount(prod),
     is_bestseller: isProductManualBestseller(prod),
+    is_published: Boolean(prod.is_published ?? prod.published ?? false),
+    published: Boolean(prod.is_published ?? prod.published ?? false),
     imageChanged,
     previousImageUrl: previousImageUrl || undefined,
     expiry_date: cleanExpiry || null,
@@ -2884,7 +2986,7 @@ export async function saveProductEditDirectToSupabase(params: {
     );
 
     // 2. Build clean update payload for Supabase table `kadi_products` (Cloudinary URLs only, never Base64)
-    const workingPayload: Record<string, unknown> = {
+    const fullRowPayload: Record<string, unknown> = {
       name: String(prod.name || '').trim(),
       barcode: String(prod.barcode || '').trim(),
       price: cleanPrice,
@@ -2915,6 +3017,56 @@ export async function saveProductEditDirectToSupabase(params: {
       expiry_date: cleanExpiry || null,
       updated_at: updatedAtIso
     };
+
+    const workingPayload: Record<string, unknown> = (() => {
+      if (explicitPatchKeys.length === 0) {
+        return { ...fullRowPayload };
+      }
+      // Delta PATCH mode: send ONLY columns corresponding to changed fields (+ updated_at & sync_version)
+      const delta: Record<string, unknown> = {
+        updated_at: updatedAtIso
+      };
+      if (
+        (prod.syncVersion !== undefined || prod.sync_version !== undefined) &&
+        !cachedFlavor.disallowedCols.has('sync_version')
+      ) {
+        delta.sync_version = resolveProductSyncVersion(prod);
+      }
+      for (const key of explicitPatchKeys) {
+        if (key === 'name' || key === 'nameEn') delta.name = fullRowPayload.name;
+        else if (key === 'barcode') delta.barcode = fullRowPayload.barcode;
+        else if (key === 'price') delta.price = fullRowPayload.price;
+        else if (key === 'costPrice') delta.cost = fullRowPayload.cost;
+        else if (key === 'stock') delta.stock = fullRowPayload.stock;
+        else if (key === 'unitType' || key === 'unit') delta.unit = fullRowPayload.unit;
+        else if (key === 'expiryDate' || key === 'expiry_date') delta.expiry_date = fullRowPayload.expiry_date;
+        else if (key === 'published' || key === 'is_published') {
+          delta.is_published = Boolean(prod.is_published ?? prod.published ?? false);
+        } else if (key === 'deleted') {
+          delta.deleted = Boolean(prod.deleted);
+        } else if (key === 'soldCount' || key === 'sold_count') {
+          if (!cachedFlavor.disallowedCols.has('sold_count')) delta.sold_count = getProductSoldCount(prod);
+        } else if (key === 'isBestseller' || key === 'is_bestseller') {
+          if (!cachedFlavor.disallowedCols.has('is_bestseller')) delta.is_bestseller = isProductManualBestseller(prod);
+        } else if (key === 'categoryId' || key === 'categoryName' || key === 'categoryNameFr' || key === 'categoryNameEn') {
+          delta.category = fullRowPayload.category;
+          if (fullRowPayload.category_name !== undefined) delta.category_name = fullRowPayload.category_name;
+          if (fullRowPayload.category_name_fr !== undefined) delta.category_name_fr = fullRowPayload.category_name_fr;
+          if (fullRowPayload.category_name_en !== undefined) delta.category_name_en = fullRowPayload.category_name_en;
+        } else if (key === 'image' || key === 'imageUrl' || key === 'image_url') {
+          delta.image_url = finalImageUrl;
+        } else if ((key === 'imageProduct' || key === 'image_2') && !cachedFlavor.disallowedCols.has('image_2')) {
+          delta.image_2 = safeRemoteImage2;
+        } else if ((key === 'imageUsage' || key === 'image_3') && !cachedFlavor.disallowedCols.has('image_3')) {
+          delta.image_3 = safeRemoteImage3;
+        }
+      }
+      if (imageChanged && delta.image_url === undefined) {
+        delta.image_url = finalImageUrl;
+      }
+      // If delta ends up empty except updated_at, fall back cleanly to fullRowPayload
+      return Object.keys(delta).length > 1 ? delta : { ...fullRowPayload };
+    })();
 
     let updateRows: Record<string, unknown>[] = [];
     let updateRequestOk = false;
@@ -2979,6 +3131,7 @@ export async function saveProductEditDirectToSupabase(params: {
     if (confirmedRows.length === 0) {
       const insertRow: Record<string, unknown> = {
         id: prod.id,
+        ...fullRowPayload,
         ...workingPayload,
         is_published: Boolean(prod.is_published ?? prod.published ?? false)
       };
@@ -3170,20 +3323,23 @@ export async function flushPendingSyncQueue(
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return { syncedCount: 0, remainingCount: rawQueue.length, updatedProducts: [] };
     }
-    if (!getSupabaseClient()) {
+    const client = getSupabaseClient();
+    if (!client) {
       return { syncedCount: 0, remainingCount: rawQueue.length, updatedProducts: [] };
     }
 
-    // Process pending edits strictly oldest-first (الأقدم أولا)
-    const queue = [...rawQueue].sort((a, b) => (Number(a.queuedAt) || 0) - (Number(b.queuedAt) || 0));
+    // Coalesce any duplicate pending entries for the same product oldest-first without dropping distinct products
+    const coalesced = savePendingSyncQueue(rawQueue);
+    const queue = [...coalesced].sort((a, b) => (Number(a.queuedAt) || 0) - (Number(b.queuedAt) || 0));
 
     const byId = new Map(currentProducts.map((p) => [p.id, p]));
     const updatedProducts: Product[] = [];
 
-    for (const item of queue) {
-      if (!isSupabaseEnabled()) break;
+    const buildMergedCandidate = (item: PendingProductSyncItem): Product => {
       const base = byId.get(item.id);
-      const mergedCandidate: Product = {
+      const effectivePub =
+        item.is_published ?? item.published ?? base?.is_published ?? base?.published ?? false;
+      return {
         ...(base || {
           id: item.id,
           name: item.name,
@@ -3199,11 +3355,15 @@ export async function flushPendingSyncQueue(
         }),
         ...(item.patch || {}),
         id: item.id,
+        ...(item.canonicalId ? { canonicalId: item.canonicalId, canonical_id: item.canonicalId } : {}),
+        ...(item.syncVersion ? { syncVersion: item.syncVersion, sync_version: item.syncVersion } : {}),
         name: item.name,
         barcode: item.barcode,
         price: item.price,
         costPrice: item.cost,
         stock: item.stock,
+        published: Boolean(effectivePub),
+        is_published: Boolean(effectivePub),
         categoryId: item.category || base?.categoryId || 'general',
         ...(item.category_name || base?.categoryName
           ? { categoryName: item.category_name || base?.categoryName }
@@ -3238,16 +3398,94 @@ export async function flushPendingSyncQueue(
           : {}),
         updatedAt: Date.parse(item.updated_at) || item.queuedAt || Date.now()
       };
+    };
 
+    const buildEffectivePatch = (item: PendingProductSyncItem): Partial<Product> | undefined => {
+      const changed = Array.isArray(item.changedFields) ? item.changedFields : [];
+      if (changed.length === 0) return undefined;
+      const out: Record<string, unknown> = {};
+      const src = (item.patch || {}) as Record<string, unknown>;
+      for (const k of changed) {
+        if (k in src) {
+          out[k] = src[k];
+        }
+      }
+      return Object.keys(out).length > 0 ? (out as Partial<Product>) : undefined;
+    };
+
+    const singleOrImageItems: PendingProductSyncItem[] = [];
+    const batchableItems: PendingProductSyncItem[] = [];
+
+    for (const item of queue) {
+      const needsCloudinaryUpload =
+        Boolean(item.imageChanged) ||
+        isInlineBase64Image(item.image_url) ||
+        isInlineBase64Image(item.image_2) ||
+        isInlineBase64Image(item.image_3);
+      if (needsCloudinaryUpload || queue.length === 1) {
+        singleOrImageItems.push(item);
+      } else {
+        batchableItems.push(item);
+      }
+    }
+
+    // 1) Process image-changing or single-item edits via direct delta PATCH
+    for (const item of singleOrImageItems) {
+      if (!isSupabaseEnabled()) break;
+      const mergedCandidate = buildMergedCandidate(item);
       const res = await saveProductEditDirectToSupabase({
         product: mergedCandidate,
         imageChanged: Boolean(item.imageChanged),
         previousImageUrl: item.previousImageUrl,
-        patch: item.patch
+        patch: buildEffectivePatch(item)
       });
-
       if (res.cloudSynced) {
         updatedProducts.push(res.product);
+      }
+    }
+
+    // 2) Batch remaining multi-item backlog in chunks of 25 for minimal Supabase requests (e.g. 31 items -> 2 batches)
+    const BATCH_CHUNK_SIZE = 25;
+    for (let i = 0; i < batchableItems.length; i += BATCH_CHUNK_SIZE) {
+      if (!isSupabaseEnabled()) break;
+      const chunk = batchableItems.slice(i, i + BATCH_CHUNK_SIZE);
+      const candidates = chunk.map((item) => ({
+        item,
+        product: buildMergedCandidate(item)
+      }));
+
+      const upsertRes = await adaptiveUpsertChunk(
+        client,
+        candidates.map((c) => ({
+          product: c.product,
+          deleted: Boolean(c.product.deleted),
+          updatedAtMs: Number(c.product.updatedAt) || Date.now()
+        }))
+      );
+
+      if (upsertRes.ok) {
+        const syncedIds = candidates.map((c) => c.item.id);
+        const remainingQueue = loadPendingSyncQueue().filter((entry) => !syncedIds.includes(entry.id));
+        savePendingSyncQueue(remainingQueue);
+        clearSupabasePendingSyncIds(syncedIds);
+        for (const { product } of candidates) {
+          upsertCachedSupabaseProduct(product);
+          updatedProducts.push(product);
+        }
+      } else {
+        // Fallback safely per-item inside this chunk if bulk upsert encountered row/column specifics
+        for (const { item, product } of candidates) {
+          if (!isSupabaseEnabled()) break;
+          const res = await saveProductEditDirectToSupabase({
+            product,
+            imageChanged: false,
+            previousImageUrl: item.previousImageUrl,
+            patch: buildEffectivePatch(item)
+          });
+          if (res.cloudSynced) {
+            updatedProducts.push(res.product);
+          }
+        }
       }
     }
 

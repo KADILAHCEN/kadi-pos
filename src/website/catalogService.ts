@@ -25,14 +25,35 @@ import {
   isCategoryIdPlaceholder,
   resolveCategoryNames
 } from '../utils/categoryNames';
+import { CLOUDFLARE_PUBLISH_WORKER_URL } from '../utils/cloudflarePublish';
+import { isCloudflareEnabled, recordCloudflareOperation } from '../utils/cloudflareSyncControl';
+import {
+  deduplicateProductsByCanonicalIdentity,
+  resolveCanonicalProductId,
+  resolveProductSyncVersion
+} from '../utils/productSyncMetadata';
 
 export const PUBLIC_CATALOG_STORE_ID = 'storefront';
 export const DEFAULT_PUBLIC_CATALOG_ID = 'storefront';
 export const LEGACY_PUBLIC_CATALOG_ID = 'main';
 export const DEFAULT_PUBLIC_CATALOG_ID_EXPORT = DEFAULT_PUBLIC_CATALOG_ID;
 export const WEBSITE_CATALOG_CACHE_KEY = 'kadi_website_last_catalog_v1';
+export const CLOUDFLARE_WORKER_CATALOG_CACHE_KEY = 'kadi_cloudflare_worker_catalog_cache_v1';
 export const WEBSITE_CATALOG_TTL_MS = SUPABASE_PRODUCTS_CACHE_TTL_MS;
 export const WEBSITE_PAGE_SIZE = SUPABASE_PRODUCTS_PAGE_SIZE;
+const CLOUDFLARE_WORKER_READ_TIMEOUT_MS = 6_000;
+
+export function invalidateCloudflareWorkerCatalogCache(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(CLOUDFLARE_WORKER_CATALOG_CACHE_KEY);
+    } else if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(CLOUDFLARE_WORKER_CATALOG_CACHE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function buildCategoryLookupMap(): Map<string, StorefrontCategory> {
   const map = new Map<string, StorefrontCategory>();
@@ -241,8 +262,17 @@ export function docToStorefrontProduct(id: string, data: Record<string, any> | u
     explicitNameEn: safeData.categoryNameEn ?? safeData.category_name_en
   });
 
+  const canonicalId = resolveCanonicalProductId({
+    id,
+    canonicalId: typeof safeData.canonicalId === 'string' ? safeData.canonicalId : undefined,
+    canonical_id: typeof safeData.canonical_id === 'string' ? safeData.canonical_id : undefined
+  });
+  const syncVersion = resolveProductSyncVersion(safeData);
+
   return {
     id,
+    canonicalId,
+    syncVersion,
     name: String(safeData.name ?? '').trim(),
     ...(safeData.nameEn ? { nameEn: String(safeData.nameEn).trim() } : {}),
     ...(safeData.barcode ? { barcode: String(safeData.barcode).trim() } : {}),
@@ -266,7 +296,13 @@ export function docToStorefrontProduct(id: string, data: Record<string, any> | u
     sold_count: getProductSoldCount(safeData),
     isBestseller: isProductManualBestseller(safeData),
     is_bestseller: isProductManualBestseller(safeData),
-    updatedAt: safeData.updatedAt?.toMillis?.() || (typeof safeData.updatedAt === 'number' ? safeData.updatedAt : Date.now())
+    updatedAt:
+      safeData.updatedAt?.toMillis?.() ||
+      (typeof safeData.updatedAt === 'number'
+        ? safeData.updatedAt
+        : typeof safeData.updated_at === 'string' && Number.isFinite(Date.parse(safeData.updated_at))
+        ? Date.parse(safeData.updated_at)
+        : Date.now())
   };
 }
 
@@ -296,8 +332,13 @@ function posProductToStorefrontProduct(
     extraProd.categoryNameEn ?? extraProd.category_name_en
   );
 
+  const canonicalId = resolveCanonicalProductId(p);
+  const syncVersion = resolveProductSyncVersion(p);
+
   return {
     id: p.id,
+    canonicalId,
+    syncVersion,
     name: String(p.name ?? '').trim(),
     ...(p.nameEn ? { nameEn: String(p.nameEn).trim() } : {}),
     ...(p.barcode ? { barcode: String(p.barcode).trim() } : {}),
@@ -325,35 +366,243 @@ function posProductToStorefrontProduct(
   };
 }
 
+interface CloudflareWorkerCachePayload {
+  fetchedAt: number;
+  products: StorefrontProduct[];
+  categories?: StorefrontCategory[];
+  storeName?: string;
+  storeAddress?: string;
+  storePhone?: string;
+  storeImage?: string;
+  cover_image_url?: string;
+  logo_url?: string;
+  currency?: string;
+}
+
+function getCachedCloudflareWorkerCatalog(): CloudflareWorkerCachePayload | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(CLOUDFLARE_WORKER_CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CloudflareWorkerCachePayload> | null;
+    if (!parsed || !Array.isArray(parsed.products) || typeof parsed.fetchedAt !== 'number') {
+      return null;
+    }
+    if (Date.now() - parsed.fetchedAt >= WEBSITE_CATALOG_TTL_MS) return null;
+    if (parsed.products.length === 0) return null;
+    return parsed as CloudflareWorkerCachePayload;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedCloudflareWorkerCatalog(payload: CloudflareWorkerCachePayload): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(CLOUDFLARE_WORKER_CATALOG_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 /**
- * Fetch all published products exclusively from Supabase `kadi_products` (`is_published = true`).
+ * Primary Storefront Reader: reads published products directly from Cloudflare Worker (edge KV).
+ * Falls back cleanly to Supabase if Cloudflare is disabled (OFF), times out, fails, or returns 0 products.
+ */
+export async function fetchWebsiteCatalogFromCloudflareWorker(options?: {
+  forceRefresh?: boolean;
+  timeoutMs?: number;
+}): Promise<{
+  ok: boolean;
+  products: StorefrontProduct[];
+  categories?: StorefrontCategory[];
+  storeName?: string;
+  storeAddress?: string;
+  storePhone?: string;
+  storeImage?: string;
+  cover_image_url?: string;
+  logo_url?: string;
+  currency?: string;
+  fetchedAt?: number;
+  fromCache?: boolean;
+  error?: string;
+}> {
+  if (!isCloudflareEnabled()) {
+    return { ok: false, products: [], error: 'Cloudflare disabled (OFF)' };
+  }
+
+  if (!options?.forceRefresh) {
+    const cached = getCachedCloudflareWorkerCatalog();
+    if (cached && cached.products.length > 0) {
+      return { ok: true, ...cached, fromCache: true };
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, products: [], error: 'Offline' };
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller &&
+    setTimeout(() => {
+      controller.abort();
+    }, options?.timeoutMs ?? CLOUDFLARE_WORKER_READ_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(CLOUDFLARE_PUBLISH_WORKER_URL, {
+      method: 'GET',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {})
+    });
+    if (!res.ok) {
+      const errText = `HTTP ${res.status}`;
+      recordCloudflareOperation({ type: 'read', bytes: 256, readCount: 1, error: errText });
+      return { ok: false, products: [], error: errText };
+    }
+
+    const rawText = await res.text();
+    const byteLen =
+      typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(rawText).length : rawText.length;
+
+    let parsed: unknown;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : [];
+    } catch {
+      recordCloudflareOperation({
+        type: 'read',
+        bytes: byteLen,
+        readCount: 1,
+        error: 'Invalid Worker JSON'
+      });
+      return { ok: false, products: [], error: 'Invalid Worker JSON' };
+    }
+
+    const rawObj =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    const rawList: unknown[] = Array.isArray(parsed)
+      ? parsed
+      : rawObj && Array.isArray(rawObj.products)
+      ? rawObj.products
+      : rawObj && Array.isArray(rawObj.items)
+      ? rawObj.items
+      : rawObj &&
+        rawObj.catalog &&
+        typeof rawObj.catalog === 'object' &&
+        Array.isArray((rawObj.catalog as Record<string, unknown>).products)
+      ? ((rawObj.catalog as Record<string, unknown>).products as unknown[])
+      : [];
+
+    const normalized: StorefrontProduct[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const id = String(rec.id ?? '').trim();
+      const name = String(rec.name ?? '').trim();
+      if (!id || !name) continue;
+      if (rec.deleted === true) continue;
+      if (rec.is_published === false || rec.published === false) continue;
+      if (rec.price == null || !Number.isFinite(Number(rec.price))) continue;
+      normalized.push(docToStorefrontProduct(id, rec));
+    }
+
+    const deduped = deduplicateProductsByCanonicalIdentity(normalized);
+    recordCloudflareOperation({
+      type: 'read',
+      bytes: byteLen,
+      readCount: Math.max(1, deduped.length),
+      error: null
+    });
+
+    if (deduped.length === 0) {
+      return { ok: false, products: [], error: 'Empty Worker catalog' };
+    }
+
+    const headerSource =
+      rawObj?.catalog && typeof rawObj.catalog === 'object'
+        ? (rawObj.catalog as Record<string, unknown>)
+        : rawObj;
+
+    const workerCategories = Array.isArray(headerSource?.categories)
+      ? (headerSource.categories as StorefrontCategory[]).filter(
+          (c) => c && typeof c.id === 'string' && typeof c.name === 'string'
+        )
+      : undefined;
+
+    const cachedPayload: CloudflareWorkerCachePayload = {
+      fetchedAt: Date.now(),
+      products: deduped,
+      ...(workerCategories ? { categories: workerCategories } : {}),
+      ...(typeof headerSource?.storeName === 'string' ? { storeName: headerSource.storeName } : {}),
+      ...(typeof headerSource?.storeAddress === 'string'
+        ? { storeAddress: headerSource.storeAddress }
+        : {}),
+      ...(typeof headerSource?.storePhone === 'string' ? { storePhone: headerSource.storePhone } : {}),
+      ...(typeof headerSource?.storeImage === 'string' ? { storeImage: headerSource.storeImage } : {}),
+      ...(typeof headerSource?.cover_image_url === 'string'
+        ? { cover_image_url: headerSource.cover_image_url }
+        : {}),
+      ...(typeof headerSource?.logo_url === 'string' ? { logo_url: headerSource.logo_url } : {}),
+      ...(typeof headerSource?.currency === 'string' ? { currency: headerSource.currency } : {})
+    };
+    saveCachedCloudflareWorkerCatalog(cachedPayload);
+
+    return { ok: true, ...cachedPayload, fromCache: false };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Worker fetch error';
+    recordCloudflareOperation({ type: 'read', bytes: 256, readCount: 1, error: msg });
+    return { ok: false, products: [], error: msg };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetch all published products: Cloudflare Worker FIRST, automatic fallback to Supabase `kadi_products`.
  * Kept function name for backward compatibility with existing imports.
  */
 export async function fetchPublishedProductsFromFirestore(
   _catalogId = DEFAULT_PUBLIC_CATALOG_ID
 ): Promise<StorefrontProduct[]> {
   try {
+    const workerRes = await fetchWebsiteCatalogFromCloudflareWorker();
+    if (workerRes.ok && workerRes.products.length > 0) {
+      return workerRes.products;
+    }
+
     const res = await fetchPublishedProductsFromSupabase();
     if (!res.success) {
       console.error('Error fetching published products from Supabase kadi_products:', res.error);
       return [];
     }
     const catLookup = buildCategoryLookupMap();
-    return res.products
-      .filter((p) => p && p.price != null)
-      .map((p) => posProductToStorefrontProduct(p, catLookup));
+    return deduplicateProductsByCanonicalIdentity(
+      res.products
+        .filter((p) => p && p.price != null)
+        .map((p) => posProductToStorefrontProduct(p, catLookup))
+    );
   } catch (err) {
-    console.error('Error fetching published products from Supabase kadi_products:', err);
+    console.error('Error fetching published products:', err);
     return [];
   }
 }
 
 /**
- * Fetch bestseller products directly from Supabase `kadi_products`:
- * `is_published = true` AND (`sold_count > 0` OR `is_bestseller = true`), ordered by `sold_count DESC`.
+ * Fetch bestseller products: checks Cloudflare Worker first (if items carry bestseller/sold flags),
+ * and falls back cleanly to Supabase `kadi_products`.
  */
 export async function fetchBestsellerProductsForWebsite(): Promise<StorefrontProduct[]> {
   try {
+    const workerRes = await fetchWebsiteCatalogFromCloudflareWorker();
+    if (workerRes.ok && workerRes.products.length > 0) {
+      const workerBestsellers = filterAndSortBestsellers(workerRes.products);
+      if (workerBestsellers.length > 0) {
+        return workerBestsellers;
+      }
+    }
+
     const res = await fetchBestsellerProductsFromSupabase();
     if (!res.success) {
       return [];
@@ -365,13 +614,14 @@ export async function fetchBestsellerProductsForWebsite(): Promise<StorefrontPro
         .map((p) => posProductToStorefrontProduct(p, catLookup))
     );
   } catch (err) {
-    console.error('Error fetching bestseller products from Supabase kadi_products:', err);
+    console.error('Error fetching bestseller products:', err);
     return [];
   }
 }
 
 /**
- * Paginated fetch (20 products at a time) for the static storefront website.
+ * Paginated fetch (20 products at a time) for the static storefront website:
+ * Reads from Cloudflare Worker FIRST, falling back automatically to Supabase if Worker fails/is unavailable.
  */
 export async function fetchPublishedWebsitePage(options?: {
   catalogId?: string;
@@ -384,12 +634,87 @@ export async function fetchPublishedWebsitePage(options?: {
   hasMore: boolean;
   page: number;
   fromCache?: boolean;
+  source?: 'cloudflare' | 'supabase';
 }> {
   const catalogId = options?.catalogId || DEFAULT_PUBLIC_CATALOG_ID;
   const page = Math.max(0, Math.floor(options?.page ?? 0));
   const pageSize = Math.min(WEBSITE_PAGE_SIZE, Math.max(1, Math.floor(options?.pageSize ?? WEBSITE_PAGE_SIZE)));
 
   try {
+    // 1. Primary source: Cloudflare Worker edge KV
+    const workerRes = await fetchWebsiteCatalogFromCloudflareWorker({
+      forceRefresh: options?.forceRefresh
+    });
+
+    if (workerRes.ok && workerRes.products.length > 0) {
+      const startIdx = page * pageSize;
+      const endIdx = startIdx + pageSize;
+      const pageProducts = workerRes.products.slice(startIdx, endIdx);
+      const hasMore = endIdx < workerRes.products.length;
+
+      let catalog: StorefrontCatalog | null = null;
+      if (page === 0) {
+        const catLookup = buildCategoryLookupMap();
+        for (const wc of workerRes.categories || []) {
+          if (wc?.id && wc.id !== 'cat-all') catLookup.set(wc.id, wc);
+        }
+        const usedCategoriesMap = new Map<string, StorefrontCategory>();
+        for (const prod of workerRes.products) {
+          const resolvedCat = resolveCategoryEntry(
+            prod.categoryId,
+            catLookup,
+            prod.categoryName,
+            prod.categoryNameFr,
+            prod.categoryNameEn
+          );
+          if (!usedCategoriesMap.has(resolvedCat.id)) {
+            usedCategoriesMap.set(resolvedCat.id, resolvedCat);
+          }
+        }
+
+        // Only pull lightweight 1-row store profile if Worker response didn't carry store header
+        let st: { store_name?: string; address?: string; phone?: string; cover_image_url?: string; logo_url?: string } | null = null;
+        if (!workerRes.storeName) {
+          const settingsRes = await fetchStoreSettingsFromSupabase({ forceRefresh: options?.forceRefresh }).catch(
+            () => null
+          );
+          st = settingsRes && settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
+        }
+
+        catalog = {
+          catalogId,
+          storeName: workerRes.storeName || st?.store_name || 'متجر Kadi POS',
+          storeAddress: workerRes.storeAddress || st?.address || '',
+          storePhone: workerRes.storePhone || st?.phone || '',
+          cover_image_url: workerRes.cover_image_url || st?.cover_image_url || '',
+          logo_url: workerRes.logo_url || st?.logo_url || '',
+          storeImage:
+            workerRes.storeImage ||
+            workerRes.cover_image_url ||
+            workerRes.logo_url ||
+            st?.cover_image_url ||
+            st?.logo_url ||
+            '',
+          currency: resolveCurrencyLabel(workerRes.currency),
+          categories: Array.from(usedCategoriesMap.values()),
+          products: pageProducts,
+          sourceDocId: 'cloudflare:worker',
+          sourceLastUpdated: workerRes.fetchedAt || Date.now(),
+          isPublished: true
+        };
+      }
+
+      return {
+        catalog,
+        products: pageProducts,
+        hasMore,
+        page,
+        fromCache: workerRes.fromCache,
+        source: 'cloudflare'
+      };
+    }
+
+    // 2. Automatic Fallback: Supabase `kadi_products` (`is_published = true`)
     const pagePromise = fetchProductsPageFromSupabase({
       page,
       pageSize,
@@ -428,9 +753,11 @@ export async function fetchPublishedWebsitePage(options?: {
       });
     }
 
-    const mappedProducts = pageRes.products
-      .filter((p) => p && p.price != null)
-      .map((p) => posProductToStorefrontProduct(p, catLookup));
+    const mappedProducts = deduplicateProductsByCanonicalIdentity(
+      pageRes.products
+        .filter((p) => p && p.price != null)
+        .map((p) => posProductToStorefrontProduct(p, catLookup))
+    );
 
     const usedCategoriesMap = new Map<string, StorefrontCategory>();
     for (const prod of mappedProducts) {
@@ -471,7 +798,8 @@ export async function fetchPublishedWebsitePage(options?: {
       products: mappedProducts,
       hasMore: pageRes.hasMore,
       page,
-      fromCache: pageRes.fromCache
+      fromCache: pageRes.fromCache,
+      source: 'supabase'
     };
   } catch (err) {
     console.error('Error fetching paginated storefront products:', err);
@@ -518,15 +846,70 @@ export function subscribePublishedProductsFromFirestore(
 }
 
 /**
- * Fetch full storefront catalog from Supabase (with 10-min cache unless `forceRefresh` is true):
- * - Store profile from `store_settings`
- * - Published products from `kadi_products` (`is_published = true`)
+ * Fetch full storefront catalog: Cloudflare Worker FIRST, automatic fallback to Supabase
+ * (`store_settings` + `kadi_products` where `is_published = true`).
  */
 export async function fetchPublicStorefrontCatalog(
   catalogId = DEFAULT_PUBLIC_CATALOG_ID,
   options?: { forceRefresh?: boolean }
 ): Promise<StorefrontCatalog | null> {
   try {
+    // 1. Primary source: Cloudflare Worker edge KV
+    const workerRes = await fetchWebsiteCatalogFromCloudflareWorker({
+      forceRefresh: options?.forceRefresh
+    });
+
+    if (workerRes.ok && workerRes.products.length > 0) {
+      const catLookup = buildCategoryLookupMap();
+      for (const wc of workerRes.categories || []) {
+        if (wc?.id && wc.id !== 'cat-all') catLookup.set(wc.id, wc);
+      }
+      const usedCategoriesMap = new Map<string, StorefrontCategory>();
+      for (const prod of workerRes.products) {
+        const resolvedCat = resolveCategoryEntry(
+          prod.categoryId,
+          catLookup,
+          prod.categoryName,
+          prod.categoryNameFr,
+          prod.categoryNameEn
+        );
+        if (!usedCategoriesMap.has(resolvedCat.id)) {
+          usedCategoriesMap.set(resolvedCat.id, resolvedCat);
+        }
+      }
+
+      let st: { store_name?: string; address?: string; phone?: string; cover_image_url?: string; logo_url?: string } | null = null;
+      if (!workerRes.storeName) {
+        const settingsRes = await fetchStoreSettingsFromSupabase({ forceRefresh: options?.forceRefresh }).catch(
+          () => null
+        );
+        st = settingsRes && settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
+      }
+
+      return {
+        catalogId,
+        storeName: workerRes.storeName || st?.store_name || 'متجر Kadi POS',
+        storeAddress: workerRes.storeAddress || st?.address || '',
+        storePhone: workerRes.storePhone || st?.phone || '',
+        cover_image_url: workerRes.cover_image_url || st?.cover_image_url || '',
+        logo_url: workerRes.logo_url || st?.logo_url || '',
+        storeImage:
+          workerRes.storeImage ||
+          workerRes.cover_image_url ||
+          workerRes.logo_url ||
+          st?.cover_image_url ||
+          st?.logo_url ||
+          '',
+        currency: resolveCurrencyLabel(workerRes.currency),
+        categories: Array.from(usedCategoriesMap.values()),
+        products: workerRes.products,
+        sourceDocId: 'cloudflare:worker',
+        sourceLastUpdated: workerRes.fetchedAt || Date.now(),
+        isPublished: true
+      };
+    }
+
+    // 2. Automatic Fallback: Supabase
     const [settingsRes, prodRes, remoteCategories] = await Promise.all([
       fetchStoreSettingsFromSupabase({ forceRefresh: options?.forceRefresh }),
       fetchPublishedProductsFromSupabase({ forceRefresh: options?.forceRefresh }),
@@ -558,9 +941,11 @@ export async function fetchPublicStorefrontCatalog(
       });
     }
 
-    const products: StorefrontProduct[] = prodRes.products
-      .filter((p) => p && p.price != null)
-      .map((p) => posProductToStorefrontProduct(p, catLookup));
+    const products: StorefrontProduct[] = deduplicateProductsByCanonicalIdentity(
+      prodRes.products
+        .filter((p) => p && p.price != null)
+        .map((p) => posProductToStorefrontProduct(p, catLookup))
+    );
 
     const usedCategoriesMap = new Map<string, StorefrontCategory>();
     for (const prod of products) {
@@ -610,7 +995,7 @@ export async function fetchPublicStorefrontCatalog(
     };
     return catalog;
   } catch (err) {
-    console.error('Error fetching storefront catalog from Supabase kadi_products:', err);
+    console.error('Error fetching storefront catalog:', err);
     return null;
   }
 }

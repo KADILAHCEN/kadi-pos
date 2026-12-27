@@ -1,0 +1,829 @@
+/**
+ * Cloudflare Worker (`souk-publish`) backed by Cloudflare D1 (`env.DB`)
+ *
+ * Endpoints:
+ *   GET    /health                   -> Worker + D1 health and product counts
+ *   GET    /                         -> Public storefront published products (from D1)
+ *   GET    /products                 -> Public storefront published products (or ?scope=pos with x-cle)
+ *   POST   /products/publish         -> Publish / upsert product batch to D1
+ *   POST   /products/unpublish       -> Unpublish / hide product(s) in D1 (`is_published = 0`)
+ *   POST   /products/hide            -> Alias for /products/unpublish
+ *   PATCH  /products                 -> Partial/delta column update(s) in D1
+ *   PATCH  /products/:id             -> Partial/delta column update for single :id in D1
+ *   POST   /products/update          -> Partial/delta column update(s) in D1
+ *   POST   /                         -> Backward-compatible unified route (dispatches publish/unpublish/update by item.action)
+ *
+ * Rules enforced in D1:
+ *   - Identical catalog schema to Supabase `kadi_products`
+ *   - Cloudinary / HTTPS image URLs ONLY (rejects/strips `data:image/` & `blob:`)
+ *   - Last-Write-Wins conflict resolution by `(updated_at_ms, sync_version)`
+ *   - Canonical deduplication by `canonical_id`
+ */
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, x-cle, X-Cle',
+  'Access-Control-Max-Age': '86400'
+};
+
+let schemaEnsured = false;
+
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...CORS_HEADERS
+    }
+  });
+}
+
+function getExpectedSecret(env) {
+  return String(
+    (env &&
+      (env['CLE-PUBLICTION'] ||
+        env['CLE-PUBLICATION'] ||
+        env.CLE_PUBLICTION ||
+        env.CLE_PUBLICATION ||
+        env.PUBLISH_KEY ||
+        env.X_CLE)) ||
+      ''
+  ).trim();
+}
+
+function isAuthorized(request, env) {
+  const expected = getExpectedSecret(env);
+  if (!expected) return false;
+  const provided = String(
+    request.headers.get('x-cle') || request.headers.get('X-Cle') || ''
+  ).trim();
+  return Boolean(provided) && provided === expected;
+}
+
+export function sanitizeCloudImageUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (/^data:image\//i.test(trimmed) || /^blob:/i.test(trimmed)) return '';
+  if (!/^https?:\/\//i.test(trimmed)) return '';
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed)) return '';
+  return trimmed;
+}
+
+function toTimestampMs(item, fallbackMs = Date.now()) {
+  if (!item || typeof item !== 'object') return fallbackMs;
+  const rawMs = item.updated_at_ms ?? item.updatedAt;
+  if (typeof rawMs === 'number' && Number.isFinite(rawMs) && rawMs > 0) {
+    return Math.floor(rawMs);
+  }
+  const isoStr = typeof item.updated_at === 'string' ? item.updated_at : '';
+  if (isoStr) {
+    const parsed = Date.parse(isoStr);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return fallbackMs;
+}
+
+function toSyncVersion(item) {
+  const num = Number(item?.sync_version ?? item?.syncVersion);
+  return Number.isFinite(num) && num >= 1 ? Math.floor(num) : 1;
+}
+
+function toBoolInt(val, defaultVal = 0) {
+  if (val === true || val === 1 || val === '1' || val === 'true') return 1;
+  if (val === false || val === 0 || val === '0' || val === 'false') return 0;
+  return defaultVal;
+}
+
+function toNonNegNumber(val, fallback = 0) {
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : fallback;
+}
+
+function toCanonicalId(item) {
+  const explicit = String(item?.canonical_id || item?.canonicalId || '').trim();
+  if (explicit) return explicit;
+  return String(item?.id || '').trim();
+}
+
+function resolveAction(item, routeAction) {
+  if (routeAction) return routeAction;
+  const raw = String(item?.action || '').trim().toLowerCase();
+  if (raw === 'unpublish' || raw === 'hide') return 'unpublish';
+  if (raw === 'update' || raw === 'patch') return 'update';
+  if (item?.published === false || item?.is_published === false || item?.is_published === 0) {
+    if (!item?.name && item?.price == null) return 'unpublish';
+  }
+  return 'publish';
+}
+
+function normalizeImages(item) {
+  const slot1 =
+    sanitizeCloudImageUrl(item.image_url) ||
+    sanitizeCloudImageUrl(item.imageUrl) ||
+    sanitizeCloudImageUrl(item.image) ||
+    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[0]) : '');
+
+  const slot2 =
+    sanitizeCloudImageUrl(item.image_2) ||
+    sanitizeCloudImageUrl(item.imageProduct) ||
+    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[1]) : '');
+
+  const slot3 =
+    sanitizeCloudImageUrl(item.image_3) ||
+    sanitizeCloudImageUrl(item.imageUsage) ||
+    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[2]) : '');
+
+  return { slot1, slot2, slot3 };
+}
+
+function mapD1RowToJson(row, includeCost = false) {
+  const images = [row.image_url, row.image_2, row.image_3].filter(
+    (u) => typeof u === 'string' && u.length > 0
+  );
+  const out = {
+    id: row.id,
+    canonicalId: row.canonical_id || row.id,
+    canonical_id: row.canonical_id || row.id,
+    name: row.name,
+    ...(row.name_en ? { nameEn: row.name_en, name_en: row.name_en } : {}),
+    ...(row.sku ? { sku: row.sku } : {}),
+    barcode: row.barcode || '',
+    category: row.category_name || row.category || 'general',
+    categoryId: row.category || 'general',
+    categoryName: row.category_name || row.category || 'عام',
+    ...(row.category_name_fr ? { categoryNameFr: row.category_name_fr, category_name_fr: row.category_name_fr } : {}),
+    ...(row.category_name_en ? { categoryNameEn: row.category_name_en, category_name_en: row.category_name_en } : {}),
+    price: Number(row.price) || 0,
+    stock: Number(row.stock) || 0,
+    lowStockThreshold: Number(row.low_stock_threshold) || 5,
+    low_stock_threshold: Number(row.low_stock_threshold) || 5,
+    unitType: row.unit || 'piece',
+    unit: row.unit || 'piece',
+    ...(row.publish_slot != null ? { publishSlot: Number(row.publish_slot), publish_slot: Number(row.publish_slot) } : {}),
+    soldCount: Number(row.sold_count) || 0,
+    sold_count: Number(row.sold_count) || 0,
+    isBestseller: Boolean(row.is_bestseller),
+    is_bestseller: Boolean(row.is_bestseller),
+    published: Boolean(row.is_published),
+    is_published: Boolean(row.is_published),
+    deleted: Boolean(row.deleted),
+    imageUrl: row.image_url || '',
+    image_url: row.image_url || '',
+    image: row.image_url || '',
+    images,
+    ...(row.image_2 ? { imageProduct: row.image_2, image_2: row.image_2 } : {}),
+    ...(row.image_3 ? { imageUsage: row.image_3, image_3: row.image_3 } : {}),
+    ...(row.expiry_date ? { expiryDate: row.expiry_date, expiry_date: row.expiry_date } : {}),
+    syncVersion: Number(row.sync_version) || 1,
+    sync_version: Number(row.sync_version) || 1,
+    updatedAt: Number(row.updated_at_ms) || Date.parse(row.updated_at) || 0,
+    updated_at: row.updated_at,
+    created_at: row.created_at
+  };
+
+  if (includeCost) {
+    out.cost = Number(row.cost) || 0;
+    out.costPrice = Number(row.cost) || 0;
+  }
+
+  return out;
+}
+
+async function ensureSchemaReady(db) {
+  if (schemaEnsured) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS kadi_products (
+        id TEXT PRIMARY KEY,
+        canonical_id TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        name_en TEXT NOT NULL DEFAULT '',
+        sku TEXT NOT NULL DEFAULT '',
+        barcode TEXT NOT NULL DEFAULT '',
+        price REAL NOT NULL DEFAULT 0,
+        cost REAL NOT NULL DEFAULT 0,
+        stock REAL NOT NULL DEFAULT 0,
+        low_stock_threshold REAL NOT NULL DEFAULT 5,
+        category TEXT NOT NULL DEFAULT 'general',
+        category_name TEXT NOT NULL DEFAULT '',
+        category_name_fr TEXT NOT NULL DEFAULT '',
+        category_name_en TEXT NOT NULL DEFAULT '',
+        unit TEXT NOT NULL DEFAULT 'piece',
+        image_url TEXT NOT NULL DEFAULT '',
+        image_2 TEXT NOT NULL DEFAULT '',
+        image_3 TEXT NOT NULL DEFAULT '',
+        publish_slot INTEGER,
+        sold_count INTEGER NOT NULL DEFAULT 0,
+        is_bestseller INTEGER NOT NULL DEFAULT 0,
+        is_published INTEGER NOT NULL DEFAULT 0,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        expiry_date TEXT,
+        sync_version INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      )`
+    )
+    .run();
+  schemaEnsured = true;
+}
+
+async function checkConflictAndDedupeCanonical(db, id, canonicalId, updatedAtMs, syncVersion) {
+  const existing = await db
+    .prepare(
+      `SELECT id, canonical_id, updated_at_ms, sync_version
+       FROM kadi_products
+       WHERE id = ? OR (canonical_id != '' AND canonical_id = ?)`
+    )
+    .bind(id, canonicalId)
+    .all();
+
+  const rows = Array.isArray(existing?.results) ? existing.results : [];
+  for (const row of rows) {
+    const rowMs = Number(row.updated_at_ms) || 0;
+    const rowVer = Number(row.sync_version) || 1;
+    if (updatedAtMs < rowMs || (updatedAtMs === rowMs && syncVersion < rowVer)) {
+      return { skipConflict: true, currentRow: row };
+    }
+    if (row.id !== id && canonicalId && row.canonical_id === canonicalId) {
+      await db.prepare('DELETE FROM kadi_products WHERE id = ?').bind(row.id).run();
+    }
+  }
+  const exactRow = rows.find((r) => r.id === id) || null;
+  return { skipConflict: false, currentRow: exactRow };
+}
+
+async function upsertPublishProduct(db, item) {
+  const id = String(item?.id || '').trim();
+  if (!id) return { status: 'ignored', reason: 'missing_id' };
+
+  const updatedAtMs = toTimestampMs(item);
+  const updatedAtIso = new Date(updatedAtMs).toISOString();
+  const syncVersion = toSyncVersion(item);
+  const canonicalId = toCanonicalId(item);
+
+  const conflict = await checkConflictAndDedupeCanonical(
+    db,
+    id,
+    canonicalId,
+    updatedAtMs,
+    syncVersion
+  );
+  if (conflict.skipConflict) {
+    return { status: 'skipped_conflict', id };
+  }
+
+  const { slot1, slot2, slot3 } = normalizeImages(item);
+  const name = String(item.name || '').trim() || id;
+  const nameEn = String(item.nameEn ?? item.name_en ?? '').trim();
+  const sku = String(item.sku ?? '').trim();
+  const barcode = String(item.barcode ?? '').trim();
+  const price = toNonNegNumber(item.price, 0);
+  const cost = toNonNegNumber(item.cost ?? item.costPrice, 0);
+  const stock = toNonNegNumber(item.stock, 0);
+  const lowStockThreshold = toNonNegNumber(item.low_stock_threshold ?? item.lowStockThreshold, 5);
+  const category = String(item.categoryId ?? item.category_id ?? item.category ?? 'general').trim() || 'general';
+  const categoryName = String(item.categoryName ?? item.category_name ?? item.category ?? '').trim();
+  const categoryNameFr = String(item.categoryNameFr ?? item.category_name_fr ?? '').trim();
+  const categoryNameEn = String(item.categoryNameEn ?? item.category_name_en ?? '').trim();
+  const unit = String(item.unit ?? item.unitType ?? 'piece').trim() || 'piece';
+  const slotNum = Number(item.publish_slot ?? item.publishSlot);
+  const publishSlot = Number.isInteger(slotNum) && slotNum >= 1 ? slotNum : null;
+  const soldCount = Math.max(0, Math.floor(Number(item.sold_count ?? item.soldCount) || 0));
+  const isBestseller = toBoolInt(item.is_bestseller ?? item.isBestseller, 0);
+  const isPublished =
+    item.published === false || item.is_published === false || item.is_published === 0 ? 0 : 1;
+  const deleted = toBoolInt(item.deleted, 0);
+  const expiryDate = item.expiry_date ?? item.expiryDate ?? null;
+  const createdAt = String(item.created_at || updatedAtIso);
+
+  await db
+    .prepare(
+      `INSERT INTO kadi_products (
+        id, canonical_id, name, name_en, sku, barcode,
+        price, cost, stock, low_stock_threshold,
+        category, category_name, category_name_fr, category_name_en,
+        unit, image_url, image_2, image_3, publish_slot,
+        sold_count, is_bestseller, is_published, deleted, expiry_date,
+        sync_version, updated_at, updated_at_ms, created_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?
+      )
+      ON CONFLICT(id) DO UPDATE SET
+        canonical_id = excluded.canonical_id,
+        name = excluded.name,
+        name_en = excluded.name_en,
+        sku = excluded.sku,
+        barcode = excluded.barcode,
+        price = excluded.price,
+        cost = excluded.cost,
+        stock = excluded.stock,
+        low_stock_threshold = excluded.low_stock_threshold,
+        category = excluded.category,
+        category_name = excluded.category_name,
+        category_name_fr = excluded.category_name_fr,
+        category_name_en = excluded.category_name_en,
+        unit = excluded.unit,
+        image_url = excluded.image_url,
+        image_2 = excluded.image_2,
+        image_3 = excluded.image_3,
+        publish_slot = COALESCE(excluded.publish_slot, kadi_products.publish_slot),
+        sold_count = excluded.sold_count,
+        is_bestseller = excluded.is_bestseller,
+        is_published = excluded.is_published,
+        deleted = excluded.deleted,
+        expiry_date = excluded.expiry_date,
+        sync_version = excluded.sync_version,
+        updated_at = excluded.updated_at,
+        updated_at_ms = excluded.updated_at_ms
+      WHERE
+        excluded.updated_at_ms > kadi_products.updated_at_ms
+        OR (excluded.updated_at_ms = kadi_products.updated_at_ms AND excluded.sync_version >= kadi_products.sync_version)`
+    )
+    .bind(
+      id,
+      canonicalId,
+      name,
+      nameEn,
+      sku,
+      barcode,
+      price,
+      cost,
+      stock,
+      lowStockThreshold,
+      category,
+      categoryName,
+      categoryNameFr,
+      categoryNameEn,
+      unit,
+      slot1,
+      slot2,
+      slot3,
+      publishSlot,
+      soldCount,
+      isBestseller,
+      isPublished,
+      deleted,
+      expiryDate ? String(expiryDate).trim() : null,
+      syncVersion,
+      updatedAtIso,
+      updatedAtMs,
+      createdAt
+    )
+    .run();
+
+  return { status: 'published', id, syncVersion, updatedAtMs };
+}
+
+async function unpublishProduct(db, item) {
+  const id = String(item?.id || '').trim();
+  if (!id) return { status: 'ignored', reason: 'missing_id' };
+
+  const updatedAtMs = toTimestampMs(item);
+  const updatedAtIso = new Date(updatedAtMs).toISOString();
+  const syncVersion = toSyncVersion(item);
+  const canonicalId = toCanonicalId(item);
+
+  const conflict = await checkConflictAndDedupeCanonical(
+    db,
+    id,
+    canonicalId,
+    updatedAtMs,
+    syncVersion
+  );
+  if (conflict.skipConflict) {
+    return { status: 'skipped_conflict', id };
+  }
+
+  if (conflict.currentRow) {
+    await db
+      .prepare(
+        `UPDATE kadi_products
+         SET is_published = 0,
+             canonical_id = CASE WHEN ? != '' THEN ? ELSE canonical_id END,
+             sync_version = ?,
+             updated_at = ?,
+             updated_at_ms = ?
+         WHERE id = ?
+           AND (updated_at_ms < ? OR (updated_at_ms = ? AND sync_version <= ?))`
+      )
+      .bind(
+        canonicalId,
+        canonicalId,
+        syncVersion,
+        updatedAtIso,
+        updatedAtMs,
+        id,
+        updatedAtMs,
+        updatedAtMs,
+        syncVersion
+      )
+      .run();
+    return { status: 'unpublished', id, syncVersion, updatedAtMs };
+  }
+
+  // Row did not exist yet in D1; create a hidden tombstone record so older syncs cannot re-expose it
+  await upsertPublishProduct(db, {
+    ...item,
+    id,
+    canonical_id: canonicalId,
+    name: item.name || id,
+    published: false,
+    is_published: false,
+    updatedAt: updatedAtMs,
+    syncVersion
+  });
+  return { status: 'unpublished', id, syncVersion, updatedAtMs };
+}
+
+async function updatePartialProduct(db, item) {
+  const id = String(item?.id || '').trim();
+  if (!id) return { status: 'ignored', reason: 'missing_id' };
+
+  const updatedAtMs = toTimestampMs(item);
+  const updatedAtIso = new Date(updatedAtMs).toISOString();
+  const syncVersion = toSyncVersion(item);
+  const canonicalId = toCanonicalId(item);
+
+  const conflict = await checkConflictAndDedupeCanonical(
+    db,
+    id,
+    canonicalId,
+    updatedAtMs,
+    syncVersion
+  );
+  if (conflict.skipConflict) {
+    return { status: 'skipped_conflict', id };
+  }
+
+  if (!conflict.currentRow) {
+    return upsertPublishProduct(db, item);
+  }
+
+  const sets = [
+    'sync_version = ?',
+    'updated_at = ?',
+    'updated_at_ms = ?'
+  ];
+  const values = [syncVersion, updatedAtIso, updatedAtMs];
+
+  if (canonicalId) {
+    sets.push('canonical_id = ?');
+    values.push(canonicalId);
+  }
+  if ('name' in item && item.name != null) {
+    sets.push('name = ?');
+    values.push(String(item.name).trim());
+  }
+  if ('nameEn' in item || 'name_en' in item) {
+    sets.push('name_en = ?');
+    values.push(String(item.nameEn ?? item.name_en ?? '').trim());
+  }
+  if ('sku' in item) {
+    sets.push('sku = ?');
+    values.push(String(item.sku ?? '').trim());
+  }
+  if ('barcode' in item) {
+    sets.push('barcode = ?');
+    values.push(String(item.barcode ?? '').trim());
+  }
+  if ('price' in item && item.price != null) {
+    sets.push('price = ?');
+    values.push(toNonNegNumber(item.price, 0));
+  }
+  if ('cost' in item || 'costPrice' in item) {
+    sets.push('cost = ?');
+    values.push(toNonNegNumber(item.cost ?? item.costPrice, 0));
+  }
+  if ('stock' in item && item.stock != null) {
+    sets.push('stock = ?');
+    values.push(toNonNegNumber(item.stock, 0));
+  }
+  if ('low_stock_threshold' in item || 'lowStockThreshold' in item) {
+    sets.push('low_stock_threshold = ?');
+    values.push(toNonNegNumber(item.low_stock_threshold ?? item.lowStockThreshold, 5));
+  }
+  if ('categoryId' in item || 'category_id' in item) {
+    sets.push('category = ?');
+    values.push(String(item.categoryId ?? item.category_id ?? 'general').trim() || 'general');
+  }
+  if ('categoryName' in item || 'category_name' in item || 'category' in item) {
+    sets.push('category_name = ?');
+    values.push(String(item.categoryName ?? item.category_name ?? item.category ?? '').trim());
+  }
+  if ('categoryNameFr' in item || 'category_name_fr' in item) {
+    sets.push('category_name_fr = ?');
+    values.push(String(item.categoryNameFr ?? item.category_name_fr ?? '').trim());
+  }
+  if ('categoryNameEn' in item || 'category_name_en' in item) {
+    sets.push('category_name_en = ?');
+    values.push(String(item.categoryNameEn ?? item.category_name_en ?? '').trim());
+  }
+  if ('unitType' in item || 'unit' in item) {
+    sets.push('unit = ?');
+    values.push(String(item.unit ?? item.unitType ?? 'piece').trim() || 'piece');
+  }
+  if ('publishSlot' in item || 'publish_slot' in item) {
+    const sn = Number(item.publish_slot ?? item.publishSlot);
+    if (Number.isInteger(sn) && sn >= 1) {
+      sets.push('publish_slot = ?');
+      values.push(sn);
+    }
+  }
+  if ('soldCount' in item || 'sold_count' in item) {
+    sets.push('sold_count = ?');
+    values.push(Math.max(0, Math.floor(Number(item.sold_count ?? item.soldCount) || 0)));
+  }
+  if ('isBestseller' in item || 'is_bestseller' in item) {
+    sets.push('is_bestseller = ?');
+    values.push(toBoolInt(item.is_bestseller ?? item.isBestseller, 0));
+  }
+  if ('published' in item || 'is_published' in item) {
+    sets.push('is_published = ?');
+    values.push(toBoolInt(item.is_published ?? item.published, 1));
+  }
+  if ('deleted' in item) {
+    sets.push('deleted = ?');
+    values.push(toBoolInt(item.deleted, 0));
+  }
+  if ('expiryDate' in item || 'expiry_date' in item) {
+    const exp = item.expiry_date ?? item.expiryDate;
+    sets.push('expiry_date = ?');
+    values.push(exp ? String(exp).trim() : null);
+  }
+  if ('image_url' in item || 'imageUrl' in item || 'image' in item || 'images' in item) {
+    const img1 =
+      sanitizeCloudImageUrl(item.image_url) ||
+      sanitizeCloudImageUrl(item.imageUrl) ||
+      sanitizeCloudImageUrl(item.image) ||
+      (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[0]) : '');
+    sets.push('image_url = ?');
+    values.push(img1);
+  }
+  if ('image_2' in item || 'imageProduct' in item) {
+    const img2 =
+      sanitizeCloudImageUrl(item.image_2) || sanitizeCloudImageUrl(item.imageProduct);
+    sets.push('image_2 = ?');
+    values.push(img2);
+  }
+  if ('image_3' in item || 'imageUsage' in item) {
+    const img3 =
+      sanitizeCloudImageUrl(item.image_3) || sanitizeCloudImageUrl(item.imageUsage);
+    sets.push('image_3 = ?');
+    values.push(img3);
+  }
+
+  values.push(id, updatedAtMs, updatedAtMs, syncVersion);
+
+  await db
+    .prepare(
+      `UPDATE kadi_products
+       SET ${sets.join(', ')}
+       WHERE id = ?
+         AND (updated_at_ms < ? OR (updated_at_ms = ? AND sync_version <= ?))`
+    )
+    .bind(...values)
+    .run();
+
+  return { status: 'updated', id, syncVersion, updatedAtMs };
+}
+
+async function readLegacyKvProducts(kv) {
+  if (!kv || typeof kv.get !== 'function') return [];
+  try {
+    for (const candidateKey of ['products', 'catalog']) {
+      const raw = await kv.get(candidateKey, 'json');
+      const list = Array.isArray(raw)
+        ? raw
+        : raw && Array.isArray(raw.products)
+        ? raw.products
+        : raw && Array.isArray(raw.items)
+        ? raw.items
+        : null;
+      if (list && list.length > 0) return list;
+    }
+    if (typeof kv.list === 'function') {
+      const listed = await kv.list({ limit: 500 });
+      const out = [];
+      for (const entry of listed?.keys || []) {
+        const val = await kv.get(entry.name, 'json');
+        if (Array.isArray(val)) {
+          out.push(...val);
+        } else if (val && typeof val === 'object' && val.id) {
+          out.push(val);
+        }
+      }
+      return out;
+    }
+  } catch {
+    // ignore KV read fallback errors
+  }
+  return [];
+}
+
+async function mirrorD1PublishedToKvSafely(db, kv) {
+  if (!kv || typeof kv.put !== 'function') return;
+  try {
+    const res = await db
+      .prepare(
+        `SELECT id, canonical_id, name, name_en, sku, barcode,
+                price, stock, low_stock_threshold,
+                category, category_name, category_name_fr, category_name_en,
+                unit, image_url, image_2, image_3, publish_slot,
+                sold_count, is_bestseller, is_published, deleted,
+                expiry_date, sync_version, updated_at, updated_at_ms, created_at
+         FROM kadi_products
+         WHERE is_published = 1 AND deleted = 0
+         ORDER BY updated_at_ms DESC`
+      )
+      .all();
+    const rows = Array.isArray(res?.results) ? res.results : [];
+    const payload = rows.map((row) => mapD1RowToJson(row, false));
+    await kv.put('products', JSON.stringify(payload));
+  } catch {
+    // Preserve D1 success even if KV free-tier write limit is reached
+  }
+}
+
+export async function handleWorkerRequest(request, env) {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  if (!env || !env.DB) {
+    return jsonResponse(
+      { ok: false, error: 'Missing Cloudflare D1 binding `DB` on Worker souk-publish' },
+      500
+    );
+  }
+
+  const db = env.DB;
+  await ensureSchemaReady(db);
+
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const method = request.method.toUpperCase();
+
+  // Health endpoint
+  if (method === 'GET' && path === '/health') {
+    const counts = await db
+      .prepare(
+        `SELECT
+           COUNT(*) AS totalCount,
+           SUM(CASE WHEN is_published = 1 AND deleted = 0 THEN 1 ELSE 0 END) AS publishedCount
+         FROM kadi_products`
+      )
+      .first();
+    return jsonResponse({
+      ok: true,
+      worker: 'souk-publish',
+      engine: 'd1',
+      d1Bound: true,
+      kvPreserved: Boolean(env.PRODUITS),
+      secretConfigured: Boolean(getExpectedSecret(env)),
+      totalCount: Number(counts?.totalCount) || 0,
+      publishedCount: Number(counts?.publishedCount) || 0
+    });
+  }
+
+  // Public / POS read routes (D1 primary, legacy KV PRODUITS fallback if D1 is empty)
+  if (method === 'GET' && (path === '/' || path === '/products')) {
+    const scopePos = url.searchParams.get('scope') === 'pos' || url.searchParams.get('all') === '1';
+    if (scopePos && !isAuthorized(request, env)) {
+      return jsonResponse({ ok: false, error: 'Clé incorrecte' }, 403);
+    }
+
+    const res = scopePos
+      ? await db
+          .prepare(
+            `SELECT * FROM kadi_products
+             WHERE deleted = 0
+             ORDER BY updated_at_ms DESC`
+          )
+          .all()
+      : await db
+          .prepare(
+            `SELECT id, canonical_id, name, name_en, sku, barcode,
+                    price, stock, low_stock_threshold,
+                    category, category_name, category_name_fr, category_name_en,
+                    unit, image_url, image_2, image_3, publish_slot,
+                    sold_count, is_bestseller, is_published, deleted,
+                    expiry_date, sync_version, updated_at, updated_at_ms, created_at
+             FROM kadi_products
+             WHERE is_published = 1 AND deleted = 0
+             ORDER BY updated_at_ms DESC`
+          )
+          .all();
+
+    const rows = Array.isArray(res?.results) ? res.results : [];
+    if (rows.length > 0) {
+      return jsonResponse(rows.map((row) => mapD1RowToJson(row, scopePos)));
+    }
+    if (!scopePos && env.PRODUITS) {
+      const legacy = await readLegacyKvProducts(env.PRODUITS);
+      if (legacy.length > 0) {
+        return jsonResponse(legacy);
+      }
+    }
+    return jsonResponse([]);
+  }
+
+  // Protected write routes (Publish / Unpublish / Update)
+  if (!isAuthorized(request, env)) {
+    return jsonResponse({ ok: false, error: 'Clé incorrecte' }, 403);
+  }
+
+  let routeAction = null;
+  let routeProductId = null;
+
+  if (method === 'POST' && path === '/products/publish') {
+    routeAction = 'publish';
+  } else if (method === 'POST' && (path === '/products/unpublish' || path === '/products/hide')) {
+    routeAction = 'unpublish';
+  } else if (
+    (method === 'POST' && path === '/products/update') ||
+    (method === 'PATCH' && (path === '/products' || path === '/products/update' || path === '/'))
+  ) {
+    routeAction = 'update';
+  } else if (method === 'PATCH' && path.startsWith('/products/')) {
+    routeAction = 'update';
+    routeProductId = decodeURIComponent(path.slice('/products/'.length));
+  } else if (method !== 'POST' || path !== '/') {
+    return jsonResponse({ ok: false, error: 'Route not found' }, 404);
+  }
+
+  let parsedBody;
+  try {
+    parsedBody = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+  }
+
+  const rawItems = Array.isArray(parsedBody)
+    ? parsedBody
+    : parsedBody && Array.isArray(parsedBody.items)
+    ? parsedBody.items
+    : parsedBody && Array.isArray(parsedBody.products)
+    ? parsedBody.products
+    : parsedBody && typeof parsedBody === 'object'
+    ? [parsedBody]
+    : [];
+
+  if (rawItems.length === 0) {
+    return jsonResponse({ ok: false, error: 'Empty payload' }, 400);
+  }
+
+  const results = [];
+  for (const rawItem of rawItems) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const item = routeProductId && !rawItem.id ? { ...rawItem, id: routeProductId } : rawItem;
+    const action = resolveAction(item, routeAction);
+    if (action === 'unpublish') {
+      results.push(await unpublishProduct(db, item));
+    } else if (action === 'update') {
+      results.push(await updatePartialProduct(db, item));
+    } else {
+      results.push(await upsertPublishProduct(db, item));
+    }
+  }
+
+  if (env.PRODUITS) {
+    await mirrorD1PublishedToKvSafely(db, env.PRODUITS);
+  }
+
+  const skippedCount = results.filter((r) => r.status === 'skipped_conflict').length;
+  return jsonResponse({
+    ok: true,
+    engine: 'd1',
+    worker: 'souk-publish',
+    kvPreserved: Boolean(env.PRODUITS),
+    processedCount: results.length,
+    skippedConflictCount: skippedCount,
+    results
+  });
+}
+
+export function resetWorkerSchemaCacheForTests() {
+  schemaEnsured = false;
+}
+
+export default {
+  async fetch(request, env) {
+    try {
+      return await handleWorkerRequest(request, env);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Worker internal error' },
+        500
+      );
+    }
+  }
+};

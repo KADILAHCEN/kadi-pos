@@ -36,6 +36,8 @@ export interface StorefrontProduct {
   isBestseller?: boolean;
   is_bestseller?: boolean;
   updatedAt?: number;
+  canonicalId?: string;
+  syncVersion?: number;
 }
 
 export interface StorefrontCategory {

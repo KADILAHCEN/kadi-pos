@@ -1,0 +1,511 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import workerDefault, {
+  handleWorkerRequest,
+  resetWorkerSchemaCacheForTests,
+  sanitizeCloudImageUrl
+} from '../../../cloudflare/worker.js';
+import {
+  CLOUDFLARE_PUBLISH_WORKER_URL,
+  saveStoredPublishKey
+} from '../cloudflarePublish';
+import {
+  getCloudflareUsageSummary,
+  resetCloudflareUsageError,
+  setCloudflareEnabled
+} from '../cloudflareSyncControl';
+import {
+  unpublishProductUnified,
+  updateProductUnified
+} from '../dualCloudSync';
+import { setSupabaseEnabled } from '../supabaseSync';
+import type { Product } from '../../types';
+
+interface D1Row {
+  id: string;
+  canonical_id: string;
+  name: string;
+  name_en: string;
+  sku: string;
+  barcode: string;
+  price: number;
+  cost: number;
+  stock: number;
+  low_stock_threshold: number;
+  category: string;
+  category_name: string;
+  category_name_fr: string;
+  category_name_en: string;
+  unit: string;
+  image_url: string;
+  image_2: string;
+  image_3: string;
+  publish_slot: number | null;
+  sold_count: number;
+  is_bestseller: number;
+  is_published: number;
+  deleted: number;
+  expiry_date: string | null;
+  sync_version: number;
+  updated_at: string;
+  updated_at_ms: number;
+  created_at: string;
+}
+
+/**
+ * In-memory Cloudflare D1 binding simulator (`env.DB`) matching every query used in `cloudflare/worker.js`.
+ */
+function createMockD1Database() {
+  const rows = new Map<string, D1Row>();
+
+  return {
+    rows,
+    prepare(sql: string) {
+      let args: unknown[] = [];
+      const stmt = {
+        bind(...values: unknown[]) {
+          args = values;
+          return stmt;
+        },
+        async run() {
+          const cleanSql = sql.replace(/\s+/g, ' ').trim();
+
+          if (cleanSql.startsWith('CREATE TABLE IF NOT EXISTS kadi_products')) {
+            return { success: true };
+          }
+
+          if (cleanSql.startsWith('DELETE FROM kadi_products WHERE id = ?')) {
+            rows.delete(String(args[0]));
+            return { success: true };
+          }
+
+          if (cleanSql.startsWith('INSERT INTO kadi_products')) {
+            const incoming: D1Row = {
+              id: String(args[0]),
+              canonical_id: String(args[1] || ''),
+              name: String(args[2] || ''),
+              name_en: String(args[3] || ''),
+              sku: String(args[4] || ''),
+              barcode: String(args[5] || ''),
+              price: Number(args[6]) || 0,
+              cost: Number(args[7]) || 0,
+              stock: Number(args[8]) || 0,
+              low_stock_threshold: Number(args[9]) || 5,
+              category: String(args[10] || 'general'),
+              category_name: String(args[11] || ''),
+              category_name_fr: String(args[12] || ''),
+              category_name_en: String(args[13] || ''),
+              unit: String(args[14] || 'piece'),
+              image_url: String(args[15] || ''),
+              image_2: String(args[16] || ''),
+              image_3: String(args[17] || ''),
+              publish_slot: args[18] == null ? null : Number(args[18]),
+              sold_count: Number(args[19]) || 0,
+              is_bestseller: Number(args[20]) || 0,
+              is_published: Number(args[21]) || 0,
+              deleted: Number(args[22]) || 0,
+              expiry_date: args[23] == null ? null : String(args[23]),
+              sync_version: Number(args[24]) || 1,
+              updated_at: String(args[25]),
+              updated_at_ms: Number(args[26]) || 0,
+              created_at: String(args[27])
+            };
+            const cur = rows.get(incoming.id);
+            if (!cur) {
+              rows.set(incoming.id, incoming);
+            } else {
+              const allowed =
+                incoming.updated_at_ms > cur.updated_at_ms ||
+                (incoming.updated_at_ms === cur.updated_at_ms &&
+                  incoming.sync_version >= cur.sync_version);
+              if (allowed) {
+                rows.set(incoming.id, {
+                  ...incoming,
+                  publish_slot: incoming.publish_slot ?? cur.publish_slot,
+                  created_at: cur.created_at
+                });
+              }
+            }
+            return { success: true };
+          }
+
+          if (cleanSql.startsWith('UPDATE kadi_products SET is_published = 0')) {
+            const canonical = String(args[0] || '');
+            const syncVersion = Number(args[2]) || 1;
+            const updatedAt = String(args[3]);
+            const updatedAtMs = Number(args[4]) || 0;
+            const id = String(args[5]);
+            const cur = rows.get(id);
+            if (
+              cur &&
+              (cur.updated_at_ms < updatedAtMs ||
+                (cur.updated_at_ms === updatedAtMs && cur.sync_version <= syncVersion))
+            ) {
+              rows.set(id, {
+                ...cur,
+                is_published: 0,
+                canonical_id: canonical || cur.canonical_id,
+                sync_version: syncVersion,
+                updated_at: updatedAt,
+                updated_at_ms: updatedAtMs
+              });
+            }
+            return { success: true };
+          }
+
+          if (cleanSql.startsWith('UPDATE kadi_products SET sync_version = ?')) {
+            // Dynamic SET columns in updatePartialProduct
+            const setMatch = cleanSql.match(/^UPDATE kadi_products SET (.+) WHERE id = \?/);
+            if (!setMatch) return { success: true };
+            const setParts = setMatch[1].split(',').map((s) => s.trim());
+            const id = String(args[setParts.length]);
+            const incomingMs = Number(args[setParts.length + 1]) || 0;
+            const incomingVer = Number(args[setParts.length + 3]) || 1;
+            const cur = rows.get(id);
+            if (!cur) return { success: true };
+            if (
+              cur.updated_at_ms > incomingMs ||
+              (cur.updated_at_ms === incomingMs && cur.sync_version > incomingVer)
+            ) {
+              return { success: true };
+            }
+            const next: Record<string, unknown> = { ...cur };
+            setParts.forEach((part, idx) => {
+              const col = part.split('=')[0].trim();
+              next[col] = args[idx];
+            });
+            rows.set(id, next as unknown as D1Row);
+            return { success: true };
+          }
+
+          return { success: true };
+        },
+        async all() {
+          const cleanSql = sql.replace(/\s+/g, ' ').trim();
+          if (cleanSql.includes("WHERE id = ? OR (canonical_id != '' AND canonical_id = ?)")) {
+            const id = String(args[0] || '');
+            const canonical = String(args[1] || '');
+            const matched = Array.from(rows.values()).filter(
+              (r) => r.id === id || (canonical !== '' && r.canonical_id === canonical)
+            );
+            return { results: matched };
+          }
+          if (cleanSql.includes('WHERE is_published = 1 AND deleted = 0')) {
+            const matched = Array.from(rows.values())
+              .filter((r) => r.is_published === 1 && r.deleted === 0)
+              .sort((a, b) => b.updated_at_ms - a.updated_at_ms);
+            return { results: matched };
+          }
+          if (cleanSql.includes('WHERE deleted = 0')) {
+            const matched = Array.from(rows.values())
+              .filter((r) => r.deleted === 0)
+              .sort((a, b) => b.updated_at_ms - a.updated_at_ms);
+            return { results: matched };
+          }
+          return { results: Array.from(rows.values()) };
+        },
+        async first() {
+          const allRows = Array.from(rows.values());
+          return {
+            totalCount: allRows.length,
+            publishedCount: allRows.filter((r) => r.is_published === 1 && r.deleted === 0).length
+          };
+        }
+      };
+      return stmt;
+    }
+  };
+}
+
+describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
+  beforeEach(() => {
+    resetWorkerSchemaCacheForTests();
+  });
+
+  it('rejects data:image/ & blob: URLs while preserving valid Cloudinary HTTPS URLs', () => {
+    expect(sanitizeCloudImageUrl('data:image/jpeg;base64,ABC')).toBe('');
+    expect(sanitizeCloudImageUrl('blob:https://kadi.ma/1234')).toBe('');
+    expect(sanitizeCloudImageUrl('http://localhost:3000/img.png')).toBe('');
+    expect(
+      sanitizeCloudImageUrl('https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_001/img_1.jpg')
+    ).toBe('https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_001/img_1.jpg');
+  });
+
+  it('handles publish, partial update, unpublish, LWW conflict guard, Cloudinary-only images, and POS vs public reads on D1', async () => {
+    const db = createMockD1Database();
+    const env = { DB: db, CLE_PUBLICATION: 'secret-cf-test-key' };
+
+    // 1) Reject unauthorized write
+    const unauthRes = await workerDefault.fetch(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cle': 'wrong-key' },
+        body: JSON.stringify([{ id: 'p1', name: 'Test', price: 10 }])
+      }),
+      env
+    );
+    expect(unauthRes.status).toBe(403);
+
+    // 2) Publish single product via POST /products/publish with base64 injection attempt on image_2
+    const pubRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cle': 'secret-cf-test-key' },
+        body: JSON.stringify([
+          {
+            id: 'p-1',
+            canonicalId: 'barcode:61110001',
+            name: 'فرماج هولاند',
+            price: 45,
+            cost: 32,
+            stock: 15,
+            lowStockThreshold: 4,
+            categoryId: 'cat-dairy',
+            categoryName: 'أجبان',
+            imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_001/img_1.jpg',
+            image_2: 'data:image/jpeg;base64,MUST_BE_STRIPPED',
+            updatedAt: 10000,
+            syncVersion: 2
+          }
+        ])
+      }),
+      env
+    );
+    expect(pubRes.status).toBe(200);
+    const stored = db.rows.get('p-1');
+    expect(stored).toBeDefined();
+    expect(stored?.cost).toBe(32);
+    expect(stored?.low_stock_threshold).toBe(4);
+    expect(stored?.image_url).toBe(
+      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_001/img_1.jpg'
+    );
+    expect(stored?.image_2).toBe(''); // data:image stripped!
+
+    // 3) Public GET / omits `cost` wholesale price, while GET /products?scope=pos includes `cost`
+    const publicRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products', { method: 'GET' }),
+      env
+    );
+    const publicList = (await publicRes.json()) as Array<Record<string, unknown>>;
+    expect(publicList).toHaveLength(1);
+    expect(publicList[0]).not.toHaveProperty('cost');
+    expect(publicList[0]['price']).toBe(45);
+
+    const posRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products?scope=pos', {
+        method: 'GET',
+        headers: { 'x-cle': 'secret-cf-test-key' }
+      }),
+      env
+    );
+    const posList = (await posRes.json()) as Array<Record<string, unknown>>;
+    expect(posList[0]['cost']).toBe(32);
+
+    // 4) PATCH /products/update applies delta price update ONLY & preserves name/cost/stock/image
+    const patchRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/update', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-cle': 'secret-cf-test-key' },
+        body: JSON.stringify([
+          {
+            id: 'p-1',
+            canonicalId: 'barcode:61110001',
+            price: 59,
+            updatedAt: 12000,
+            syncVersion: 3
+          }
+        ])
+      }),
+      env
+    );
+    expect(patchRes.status).toBe(200);
+    expect(db.rows.get('p-1')?.price).toBe(59);
+    expect(db.rows.get('p-1')?.name).toBe('فرماج هولاند');
+    expect(db.rows.get('p-1')?.cost).toBe(32);
+
+    // 5) Older stale write (updatedAt=11000 or updatedAt=12000 with syncVersion=2) MUST be skipped
+    const staleRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/update', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-cle': 'secret-cf-test-key' },
+        body: JSON.stringify([
+          { id: 'p-1', canonicalId: 'barcode:61110001', price: 11, updatedAt: 12000, syncVersion: 2 }
+        ])
+      }),
+      env
+    );
+    const staleJson = (await staleRes.json()) as { skippedConflictCount: number };
+    expect(staleJson.skippedConflictCount).toBe(1);
+    expect(db.rows.get('p-1')?.price).toBe(59);
+
+    // 6) Unpublish via POST /products/unpublish hides from public GET while preserving D1 row
+    const hideRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/unpublish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cle': 'secret-cf-test-key' },
+        body: JSON.stringify([{ id: 'p-1', updatedAt: 15000, syncVersion: 4 }])
+      }),
+      env
+    );
+    expect(hideRes.status).toBe(200);
+    expect(db.rows.get('p-1')?.is_published).toBe(0);
+
+    const publicAfterHide = (await (
+      await handleWorkerRequest(
+        new Request('https://souk-publish.kadilahcen.workers.dev/', { method: 'GET' }),
+        env
+      )
+    ).json()) as Array<Record<string, unknown>>;
+    expect(publicAfterHide).toHaveLength(0);
+
+    // 7) Health check reports D1 engine, KV status & counts
+    const healthJson = (await (
+      await handleWorkerRequest(
+        new Request('https://souk-publish.kadilahcen.workers.dev/health', { method: 'GET' }),
+        env
+      )
+    ).json()) as Record<string, unknown>;
+    expect(healthJson).toEqual({
+      ok: true,
+      worker: 'souk-publish',
+      engine: 'd1',
+      d1Bound: true,
+      kvPreserved: false,
+      secretConfigured: true,
+      totalCount: 1,
+      publishedCount: 0
+    });
+  });
+
+  it('recognizes CLE-PUBLICTION secret and preserves/mirrors PRODUITS KV cleanly alongside D1 DB', async () => {
+    const db = createMockD1Database();
+    const kvMap = new Map<string, string>([
+      ['products', JSON.stringify([{ id: 'kv-legacy-1', name: 'منتج KV قديم', price: 20 }])]
+    ]);
+    const produitsKv = {
+      async get(key: string, type?: string) {
+        const raw = kvMap.get(key);
+        if (!raw) return null;
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      async put(key: string, val: string) {
+        kvMap.set(key, val);
+      },
+      async list() {
+        return { keys: Array.from(kvMap.keys()).map((name) => ({ name })) };
+      }
+    };
+    const env = { DB: db, PRODUITS: produitsKv, 'CLE-PUBLICTION': 'my-cle-secret' };
+
+    // Before first D1 publish, GET / gracefully falls back to existing PRODUITS KV items
+    const initialGet = (await (
+      await handleWorkerRequest(
+        new Request('https://souk-publish.kadilahcen.workers.dev/', { method: 'GET' }),
+        env
+      )
+    ).json()) as Array<Record<string, unknown>>;
+    expect(initialGet).toHaveLength(1);
+    expect(initialGet[0]['id']).toBe('kv-legacy-1');
+
+    // Publishing with x-cle matching CLE-PUBLICTION writes to D1 DB AND mirrors to PRODUITS KV
+    const pubRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cle': 'my-cle-secret' },
+        body: JSON.stringify([
+          {
+            id: 'd1-new-1',
+            name: 'أتاي بلدي',
+            price: 35,
+            imageUrl: 'https://res.cloudinary.com/demo/image/upload/tea.jpg',
+            updatedAt: 50000,
+            syncVersion: 1
+          }
+        ])
+      }),
+      env
+    );
+    expect(pubRes.status).toBe(200);
+    expect(db.rows.get('d1-new-1')?.name).toBe('أتاي بلدي');
+    const mirroredKv = JSON.parse(kvMap.get('products') || '[]') as Array<Record<string, unknown>>;
+    expect(mirroredKv[0]['id']).toBe('d1-new-1');
+  });
+
+  it('routes app unpublish & update calls to explicit souk-publish routes with 404 fallback and updates D1 limits', async () => {
+    const storeMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storeMap.set(k, String(v)),
+      removeItem: (k: string) => storeMap.delete(k),
+      clear: () => storeMap.clear()
+    });
+    Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true });
+    setSupabaseEnabled(false);
+    setCloudflareEnabled(true);
+    saveStoredPublishKey('secret-cf-test-key');
+    resetCloudflareUsageError(null);
+
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method || 'GET').toUpperCase();
+        calls.push({ url, method });
+        // Simulate 404 on first route only during update to verify transparent fallback to POST /
+        if (url.endsWith('/products/update')) {
+          return new Response('Not Found', { status: 404 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      })
+    );
+
+    const prod: Product = {
+      id: 'prod-d1-route',
+      name: 'زيت العود',
+      nameEn: 'Olive Oil',
+      sku: 'SKU-D1-1',
+      barcode: '611777888',
+      categoryId: 'cat-1',
+      price: 90,
+      costPrice: 65,
+      stock: 10,
+      lowStockThreshold: 3,
+      unitType: 'liter',
+      published: true,
+      is_published: true,
+      updatedAt: 1760000001000,
+      syncVersion: 1
+    };
+
+    const unpubRes = await unpublishProductUnified(prod);
+    expect(unpubRes.cloudflare.ok).toBe(true);
+    expect(calls[0]).toEqual({
+      url: `${CLOUDFLARE_PUBLISH_WORKER_URL}products/unpublish`,
+      method: 'POST'
+    });
+
+    const updRes = await updateProductUnified({
+      product: { ...prod, price: 95 },
+      patch: { price: 95 },
+      syncToCloudflare: true
+    });
+    expect(updRes.cloudflare.ok).toBe(true);
+    expect(calls[1]).toEqual({
+      url: `${CLOUDFLARE_PUBLISH_WORKER_URL}products/update`,
+      method: 'PATCH'
+    });
+    // Transparent fallback to root POST / on 404
+    expect(calls[2]).toEqual({
+      url: CLOUDFLARE_PUBLISH_WORKER_URL,
+      method: 'POST'
+    });
+
+    const summary = getCloudflareUsageSummary();
+    expect(summary.dailyWriteLimit).toBe(100_000);
+    expect(summary.dailyReadLimit).toBe(5_000_000);
+    expect(summary.writesToday).toBe(2);
+    expect(summary.requestsToday).toBe(2);
+
+    vi.unstubAllGlobals();
+  });
+});

@@ -58,6 +58,7 @@ import {
   isCategoryIdPlaceholder,
   resolveCategoryNames
 } from '../utils/categoryNames';
+import { deduplicateProductsByCanonicalIdentity } from '../utils/productSyncMetadata';
 
 type SortOrder = 'default' | 'price_asc' | 'price_desc';
 
@@ -515,14 +516,10 @@ export const WebsiteApp: React.FC = () => {
       if (pageRes.products.length > 0) {
         setCatalog((prev) => {
           if (!prev) return prev;
-          const seen = new Set(prev.products.map((p) => p.id));
-          const mergedProducts = [...prev.products];
-          for (const item of pageRes.products) {
-            if (!seen.has(item.id)) {
-              seen.add(item.id);
-              mergedProducts.push(item);
-            }
-          }
+          const mergedProducts = deduplicateProductsByCanonicalIdentity([
+            ...prev.products,
+            ...pageRes.products
+          ]);
           const updatedCatalog: StorefrontCatalog = {
             ...prev,
             products: mergedProducts,

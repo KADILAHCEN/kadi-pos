@@ -46,6 +46,10 @@ import {
   calibrateSupabaseUsageBytes
 } from '../../utils/supabaseUsageGuard';
 import {
+  getCloudflareUsageSummary,
+  CLOUDFLARE_STATE_CHANGED_EVENT
+} from '../../utils/cloudflareSyncControl';
+import {
   getAppImageFilesystemStats,
   downloadAllImagesOffline
 } from '../../utils/capacitorProductImageFilesystem';
@@ -141,6 +145,7 @@ export const ConnectedDevicesSection: React.FC = () => {
   const [isLoadingArchives, setIsLoadingArchives] = useState(false);
   const [restoringMonthKey, setRestoringMonthKey] = useState<string | null>(null);
   const [supabaseUsage, setSupabaseUsage] = useState(() => getSupabaseUsageSummary());
+  const [cloudflareUsage, setCloudflareUsage] = useState(() => getCloudflareUsageSummary());
   const [isCalibratingSupabase, setIsCalibratingSupabase] = useState(false);
   const [calibrateInput, setCalibrateInput] = useState('');
   const [apkImageStats, setApkImageStats] = useState<{ count: number; totalSizeBytes: number; formattedSize: string } | null>(null);
@@ -164,6 +169,7 @@ export const ConnectedDevicesSection: React.FC = () => {
       setCloudUsage(estimateFirestoreSnapshotUsage());
       setArchivableMonths(getArchivablePastMonths());
       setSupabaseUsage(getSupabaseUsageSummary());
+      setCloudflareUsage(getCloudflareUsageSummary());
       setApkImageStats(imgStats);
     } catch {
       // ignore
@@ -173,6 +179,12 @@ export const ConnectedDevicesSection: React.FC = () => {
   useEffect(() => {
     setDraftDeviceName(cloudSyncState.deviceName);
   }, [cloudSyncState.deviceName]);
+
+  useEffect(() => {
+    const refreshCf = () => setCloudflareUsage(getCloudflareUsageSummary());
+    window.addEventListener(CLOUDFLARE_STATE_CHANGED_EVENT, refreshCf);
+    return () => window.removeEventListener(CLOUDFLARE_STATE_CHANGED_EVENT, refreshCf);
+  }, []);
 
   useEffect(() => {
     void refreshStorageHealth();
@@ -707,6 +719,47 @@ export const ConnectedDevicesSection: React.FC = () => {
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Cloudflare Worker (souk-publish) & D1 Usage Guard Card */}
+      {cloudflareUsage && (
+        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+              <Database className="w-3.5 h-3.5 text-orange-500" />
+              <span>{isAr ? 'عداد استهلاك Cloudflare Worker و D1' : 'Cloudflare Worker & D1 Usage'}</span>
+            </span>
+            <span className="font-mono font-black text-[11px] tabular-nums text-slate-800 dark:text-slate-100" dir="ltr">
+              D1 {cloudflareUsage.writesToday}/{cloudflareUsage.dailyWriteLimit.toLocaleString('en-US')} ({cloudflareUsage.dailyPercent}%)
+            </span>
+          </div>
+
+          <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all ${
+                cloudflareUsage.statusColor === 'rose'
+                  ? 'bg-rose-500'
+                  : cloudflareUsage.statusColor === 'amber'
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500'
+              }`}
+              style={{ width: `${Math.max(4, cloudflareUsage.dailyPercent)}%` }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+            <span>
+              {isAr
+                ? `قراءة D1 اليوم: ${cloudflareUsage.readsToday.toLocaleString('en-US')} · طلبات Worker اليوم: ${cloudflareUsage.requestsToday} · انتظار: ${cloudflareUsage.pendingCount}`
+                : `D1 reads today: ${cloudflareUsage.readsToday.toLocaleString('en-US')} · Worker reqs today: ${cloudflareUsage.requestsToday} · Pending: ${cloudflareUsage.pendingCount}`}
+            </span>
+            <span className="font-mono">
+              {isAr
+                ? `حجم منقول بالشهر: ${formatCompactBytes(cloudflareUsage.bytesTransferredMonth)}`
+                : `Monthly transfer: ${formatCompactBytes(cloudflareUsage.bytesTransferredMonth)}`}
+            </span>
+          </div>
         </div>
       )}
 

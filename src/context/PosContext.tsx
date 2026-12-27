@@ -142,7 +142,6 @@ import {
   pushDeletedProductToSupabase,
   pushProductsBatchToSupabase,
   pushSingleProductToSupabase,
-  saveProductEditDirectToSupabase,
   fetchStoreSettingsFromSupabase,
   setSupabaseAutoSyncEnabled,
   isSupabaseProductsCacheExpired,
@@ -153,6 +152,19 @@ import {
   deleteCategoryFromSupabase,
   isSupabaseEnabled
 } from '../utils/supabaseSync';
+import {
+  flushAllCloudQueues,
+  publishProductsUnified,
+  unpublishProductUnified,
+  updateProductUnified
+} from '../utils/dualCloudSync';
+import {
+  CLOUDFLARE_ENABLED_CHANGED_EVENT,
+  flushCloudflarePendingQueue,
+  isCloudflareEnabled,
+  loadCloudflarePendingQueue
+} from '../utils/cloudflareSyncControl';
+import { invalidateCloudflareWorkerCatalogCache } from '../website/catalogService';
 import {
   getPendingScannedInvoicesCount,
   syncPendingScannedInvoices
@@ -3462,14 +3474,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           Object.prototype.hasOwnProperty.call(updated, 'imageUrl') ||
           Boolean(options?.pendingFile);
 
-    // 2. Online -> await Storage upload (if changed), update Supabase `products` (.eq('id', id)), and re-read from Supabase
-    //    Offline -> store in `pending_sync` on phone and flush automatically when internet returns
-    const syncRes = await saveProductEditDirectToSupabase({
+    // 2. Unified delta sync to active cloud targets (Supabase + Cloudflare if published/toggled)
+    //    If one target is OFF or offline, the other completes immediately and paused target queues safely.
+    const dualRes = await updateProductUnified({
       product: updatedProd,
+      patch: updated,
+      categories: latestCategoriesRef.current,
+      allProducts: latestProductsRef.current,
       imageChanged: inferredImageChanged,
       previousImageUrl: prevImgUrl,
-      pendingFile: options?.pendingFile,
-      patch: updated
+      pendingFile: options?.pendingFile
     });
 
     const pendingCount = Math.max(
@@ -3479,18 +3493,16 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setPendingProductSyncCount(pendingCount);
     setHasPendingLocalChanges(pendingCount > 0 || Boolean(getPendingCloudSyncFlag()));
 
-    if (!syncRes.cloudSynced) {
-      return {
-        success: syncRes.success,
-        cloudSynced: false,
-        queuedOffline: syncRes.queuedOffline,
-        error: syncRes.error,
-        product: syncRes.product
-      };
+    const freshProduct = dualRes.product;
+    const isFreshPub = Boolean(freshProduct.is_published ?? freshProduct.published);
+    if (isFreshPub || 'published' in updated || 'is_published' in updated) {
+      invalidateCloudflareWorkerCatalogCache();
     }
 
-    // 3. Apply the freshly re-read Supabase row to phone state + IndexedDB so old values never come back
-    const freshProduct = syncRes.product;
+    const activeCloudSynced =
+      dualRes.supabase.ok || (!isSupabaseEnabled() && dualRes.cloudflare.enabled && dualRes.cloudflare.ok);
+
+    // Apply resolved Cloudinary URL / canonical metadata even if one cloud target was queued
     const freshImg = freshProduct.image_url || freshProduct.imageUrl || freshProduct.image || '';
     if (freshImg) {
       const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
@@ -3507,7 +3519,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         void saveProductImagesVault(nextVault);
       }
       scheduleProductImageOfflineCache(id, freshImg, Number(freshProduct.updatedAt) || Date.now());
-    } else {
+    } else if (activeCloudSynced) {
       const nextVault = applyVaultRemovalInMemory(
         productImagesVaultRef.current,
         id,
@@ -3524,13 +3536,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     persistProductsNow(nextList);
     setProducts(nextList);
 
-    const isFreshPub = Boolean(freshProduct.is_published ?? freshProduct.published);
     const nextPubList = isFreshPub
       ? [freshProduct, ...liveWebsiteProductsRef.current.filter((p) => p.id !== id)]
       : liveWebsiteProductsRef.current.filter((p) => p.id !== id);
     liveWebsiteProductsRef.current = nextPubList;
     setLiveWebsiteProducts(nextPubList);
     setPublishedWebProductIds(nextPubList.map((p) => p.id));
+
+    if (!activeCloudSynced) {
+      return {
+        success: true,
+        cloudSynced: false,
+        queuedOffline: dualRes.supabase.queued || dualRes.cloudflare.queued,
+        error: dualRes.supabase.error || dualRes.cloudflare.error,
+        product: freshProduct
+      };
+    }
 
     return {
       success: true,
@@ -12758,32 +12779,44 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [buildCurrentLocalPayload]);
 
-  // Unified Online / Offline listener (replaces 3 duplicate online listeners)
+  // Unified Online / Offline & Independent Target Queue Listener (Supabase & Cloudflare flush independently)
   useEffect(() => {
     const flushQueuedEdits = async () => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      if (!productsHydrated || !isSupabaseEnabled()) return;
+      if (!productsHydrated) return;
 
-      if (loadPendingSyncQueue().length > 0) {
-        const res = await flushPendingSyncQueue(latestProductsRef.current);
-        if (res.updatedProducts.length > 0) {
-          const refreshedMap = new Map(res.updatedProducts.map((p) => [p.id, p]));
-          const nextList = latestProductsRef.current.map((p) => refreshedMap.get(p.id) || p);
-          for (const refreshed of res.updatedProducts) {
-            if (!latestProductsRef.current.some((p) => p.id === refreshed.id)) {
-              nextList.unshift(refreshed);
+      if (isSupabaseEnabled()) {
+        if (loadPendingSyncQueue().length > 0) {
+          const res = await flushPendingSyncQueue(latestProductsRef.current);
+          if (res.updatedProducts.length > 0) {
+            const refreshedMap = new Map(res.updatedProducts.map((p) => [p.id, p]));
+            const nextList = latestProductsRef.current.map((p) => refreshedMap.get(p.id) || p);
+            for (const refreshed of res.updatedProducts) {
+              if (!latestProductsRef.current.some((p) => p.id === refreshed.id)) {
+                nextList.unshift(refreshed);
+              }
             }
+            skipNextSupabaseAutoPushRef.current = true;
+            persistProductsNow(nextList);
+            setProducts(nextList);
           }
-          skipNextSupabaseAutoPushRef.current = true;
-          persistProductsNow(nextList);
-          setProducts(nextList);
+        }
+
+        if (getPendingScannedInvoicesCount() > 0) {
+          await syncPendingScannedInvoices({
+            getLatestProducts: () => latestProductsRef.current
+          });
         }
       }
 
-      if (getPendingScannedInvoicesCount() > 0) {
-        await syncPendingScannedInvoices({
-          getLatestProducts: () => latestProductsRef.current
+      if (isCloudflareEnabled() && loadCloudflarePendingQueue().length > 0) {
+        const cfFlush = await flushCloudflarePendingQueue({
+          allProducts: latestProductsRef.current,
+          categories: latestCategoriesRef.current
         });
+        if (cfFlush.syncedCount > 0) {
+          invalidateCloudflareWorkerCatalogCache();
+        }
       }
 
       const remaining = Math.max(
@@ -12803,7 +12836,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (offlineQueueRef.current.length > 0) {
         void syncPendingOfflineSales();
       }
-      if (!productsHydrated || !isSupabaseEnabled()) return;
+      if (!productsHydrated) return;
       void (async () => {
         await flushQueuedEdits();
       })();
@@ -12814,12 +12847,28 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setCloudFromCache(true);
     };
 
+    const handleCloudflareToggle = (e: Event) => {
+      const custom = e as CustomEvent<{ enabled?: boolean }>;
+      if (custom.detail?.enabled && productsHydrated) {
+        void flushCloudflarePendingQueue({
+          allProducts: latestProductsRef.current,
+          categories: latestCategoriesRef.current
+        }).then((cfFlush) => {
+          if (cfFlush.syncedCount > 0) {
+            invalidateCloudflareWorkerCatalogCache();
+          }
+        });
+      }
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener(CLOUDFLARE_ENABLED_CHANGED_EVENT, handleCloudflareToggle);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener(CLOUDFLARE_ENABLED_CHANGED_EVENT, handleCloudflareToggle);
     };
   }, [productsHydrated, syncPendingOfflineSales, syncSupabaseNow]);
 
@@ -12924,29 +12973,35 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     [pushCurrentStoreToCloud]
   );
 
-  // Startup-only flush for offline `pending_sync` edits & pending scanned invoices (online event is handled by unified listener above)
+  // Startup-only flush for offline `pending_sync` edits, Cloudflare pending queue & pending scanned invoices
   useEffect(() => {
-    if (!productsHydrated || !isSupabaseEnabled()) return;
+    if (!productsHydrated) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
     void (async () => {
-      if (loadPendingSyncQueue().length > 0) {
-        const res = await flushPendingSyncQueue(latestProductsRef.current);
-        if (res.updatedProducts.length > 0) {
-          const refreshedMap = new Map(res.updatedProducts.map((p) => [p.id, p]));
-          const nextList = latestProductsRef.current.map((p) => refreshedMap.get(p.id) || p);
-          for (const refreshed of res.updatedProducts) {
-            if (!latestProductsRef.current.some((p) => p.id === refreshed.id)) {
-              nextList.unshift(refreshed);
-            }
+      const flushes = await flushAllCloudQueues({
+        allProducts: latestProductsRef.current,
+        categories: latestCategoriesRef.current
+      });
+
+      if (flushes.supabase.updatedProducts.length > 0) {
+        const refreshedMap = new Map(flushes.supabase.updatedProducts.map((p) => [p.id, p]));
+        const nextList = latestProductsRef.current.map((p) => refreshedMap.get(p.id) || p);
+        for (const refreshed of flushes.supabase.updatedProducts) {
+          if (!latestProductsRef.current.some((p) => p.id === refreshed.id)) {
+            nextList.unshift(refreshed);
           }
-          skipNextSupabaseAutoPushRef.current = true;
-          persistProductsNow(nextList);
-          setProducts(nextList);
         }
+        skipNextSupabaseAutoPushRef.current = true;
+        persistProductsNow(nextList);
+        setProducts(nextList);
       }
 
-      if (getPendingScannedInvoicesCount() > 0) {
+      if (flushes.cloudflare.syncedCount > 0) {
+        invalidateCloudflareWorkerCatalogCache();
+      }
+
+      if (isSupabaseEnabled() && getPendingScannedInvoicesCount() > 0) {
         await syncPendingScannedInvoices({
           getLatestProducts: () => latestProductsRef.current
         });
@@ -12964,6 +13019,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       );
 
       if (
+        isSupabaseEnabled() &&
         isSupabaseAutoSyncEnabled() &&
         (remaining > 0 || isSupabaseProductsCacheExpired())
       ) {
@@ -13716,14 +13772,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     persistProductsNow(nextLocalProducts);
     setProducts(nextLocalProducts);
 
-    let cloudSynced = false;
-    let error: string | undefined;
-
     const usedCatIds = new Set(productsToPublish.map((p) => p.categoryId).filter(Boolean));
     const catsToPublish = activeCategories.filter(
       (c) => c.id !== 'cat-all' && (usedCatIds.has(c.id) || Boolean(c.image))
     );
-    if (catsToPublish.length > 0) {
+    if (catsToPublish.length > 0 && isSupabaseEnabled()) {
       void pushAllCategoriesToSupabase(catsToPublish).then((catRes) => {
         if (catRes.syncedCount > 0) {
           setCategories((prev) => {
@@ -13743,40 +13796,50 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
     }
 
-    if (productsToPublish.length === 1) {
-      const pushRes = await pushSingleProductToSupabase(productsToPublish[0]);
-      cloudSynced = pushRes.cloudSynced;
-      error = pushRes.error;
-      const syncedResolved = pushRes.resolvedProduct;
-      if (pushRes.imageUrl || syncedResolved) {
-        const syncedUrl = pushRes.imageUrl || syncedResolved?.image_url || syncedResolved?.imageUrl;
-        const patchedSingle: Product = {
-          ...productsToPublish[0],
-          ...(syncedResolved || {}),
-          ...(syncedUrl ? { image: syncedUrl, imageUrl: syncedUrl, image_url: syncedUrl } : {})
-        };
-        productsToPublish[0] = patchedSingle;
-        const withImg = nextLocalProducts.map((p) =>
-          p.id === patchedSingle.id ? { ...p, ...patchedSingle } : p
-        );
-        skipNextSupabaseAutoPushRef.current = true;
-        persistProductsNow(withImg);
-        setProducts(withImg);
+    const dualRes = await publishProductsUnified(productsToPublish, {
+      categories: activeCategories,
+      allProducts: sourceProducts
+    });
+
+    if (dualRes.products.length > 0) {
+      const resolvedById = new Map(dualRes.products.map((p) => [p.id, p]));
+      const syncedLocalList = nextLocalProducts.map((p) => {
+        const resolved = resolvedById.get(p.id);
+        return resolved ? { ...p, ...resolved } : p;
+      });
+      for (let i = 0; i < productsToPublish.length; i += 1) {
+        const resolved = resolvedById.get(productsToPublish[i].id);
+        if (resolved) {
+          productsToPublish[i] = resolved;
+        }
       }
-    } else {
-      const batchRes = await pushProductsBatchToSupabase(productsToPublish);
-      cloudSynced = batchRes.cloudSynced;
-      error = batchRes.error;
+      skipNextSupabaseAutoPushRef.current = true;
+      persistProductsNow(syncedLocalList);
+      setProducts(syncedLocalList);
     }
 
+    const pendingCount = Math.max(
+      loadPendingSyncQueue().length,
+      loadSupabasePendingSyncIds().length
+    );
+    setPendingProductSyncCount(pendingCount);
+    setHasPendingLocalChanges(pendingCount > 0 || Boolean(getPendingCloudSyncFlag()));
+
+    const cloudSynced = dualRes.anyOk;
     if (!cloudSynced) {
+      const errParts = [
+        dualRes.supabase.enabled ? dualRes.supabase.error : undefined,
+        dualRes.cloudflare.enabled ? dualRes.cloudflare.error : undefined
+      ].filter(Boolean);
       return {
         count: liveWebsiteProductsRef.current.length,
         cloudSynced: false,
         catalogId: DEFAULT_PUBLIC_CATALOG_ID,
-        error: error || 'فشل تأكيد النشر في Supabase'
+        error: errParts.join(' · ') || 'فشل تأكيد النشر السحابي'
       };
     }
+
+    invalidateCloudflareWorkerCatalogCache();
 
     const mergedById = new Map<string, Product>();
     for (const p of liveWebsiteProductsRef.current) {
@@ -13837,8 +13900,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       latestCategoriesRef.current
     );
 
+    const dualRes = await unpublishProductUnified(hiddenProd, {
+      categories: latestCategoriesRef.current
+    });
+
     const nextLocalProducts = latestProductsRef.current.map((p) =>
-      p.id === cleanId ? hiddenProd : p
+      p.id === cleanId ? dualRes.product : p
     );
     skipNextSupabaseAutoPushRef.current = true;
     persistProductsNow(nextLocalProducts);
@@ -13847,15 +13914,30 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       releasePublishSlot(existingLocal.publishSlot);
     }
 
-    const pushRes = await pushSingleProductToSupabase(hiddenProd);
-    if (!pushRes.cloudSynced) {
+    const pendingCount = Math.max(
+      loadPendingSyncQueue().length,
+      loadSupabasePendingSyncIds().length
+    );
+    setPendingProductSyncCount(pendingCount);
+    setHasPendingLocalChanges(pendingCount > 0 || Boolean(getPendingCloudSyncFlag()));
+
+    const cloudSynced =
+      dualRes.anyOk || (!isSupabaseEnabled() && !isCloudflareEnabled());
+
+    if (!cloudSynced) {
+      const errParts = [
+        dualRes.supabase.enabled ? dualRes.supabase.error : undefined,
+        dualRes.cloudflare.enabled ? dualRes.cloudflare.error : undefined
+      ].filter(Boolean);
       return {
         count: liveWebsiteProductsRef.current.length,
         cloudSynced: false,
         catalogId: DEFAULT_PUBLIC_CATALOG_ID,
-        error: pushRes.error || 'فشل إخفاء المنتج في Supabase'
+        error: errParts.join(' · ') || 'فشل إخفاء المنتج في السحابة'
       };
     }
+
+    invalidateCloudflareWorkerCatalogCache();
 
     const nextRemainingProducts = liveWebsiteProductsRef.current.filter(
       (p) => p.id !== cleanId

@@ -72,10 +72,11 @@ import {
 } from '../../utils/supabaseSync';
 import {
   getStoredPublishKey,
-  publishProductsToCloudflareWorker,
   retrySingleProductImageUpload,
   saveStoredPublishKey
 } from '../../utils/cloudflarePublish';
+import { publishProductsUnified } from '../../utils/dualCloudSync';
+import { invalidateCloudflareWorkerCatalogCache } from '../../website/catalogService';
 import {
   getImageRetryQueue,
   removeImageRetryItem,
@@ -185,6 +186,7 @@ export const ScanPublishView: React.FC = () => {
     updateSettings,
     currencySymbol,
     language,
+    updateProduct,
     updateProductAndSync,
     cloudSyncState,
     isOnline,
@@ -928,11 +930,21 @@ export const ScanPublishView: React.FC = () => {
       )
     );
       if (isOnline && !syncRes.cloudSynced) {
+        if (syncRes.queuedOffline) {
+          playSound('beep');
+          showToast(
+            isAr
+              ? `تم حفظ ثمن "${activeProduct.name}" (${cleanPrice.toFixed(2)} ${currencySymbol}) محلياً وفي انتظار المزامنة`
+              : `Saved price locally & queued for sync`,
+            true
+          );
+          return;
+        }
         playSound('error');
         showToast(
           isAr
-            ? `حفظ محلياً فقط — فشل تحديث الثمن في Supabase: ${syncRes.error || 'خطأ'}`
-            : `Kept locally — Supabase price save failed: ${syncRes.error || 'Error'}`,
+            ? `حفظ محلياً فقط — فشل تحديث الثمن السحابي: ${syncRes.error || 'خطأ'}`
+            : `Kept locally — cloud price save failed: ${syncRes.error || 'Error'}`,
           false
         );
         return;
@@ -945,7 +957,7 @@ export const ScanPublishView: React.FC = () => {
     );
   };
 
-  // Single focal CTA: "نشر في الموقع" — uploads slot_1..slot_3 sequentially, sends images[], imageUrl, exact category, zero base64 to Worker!
+  // Single focal CTA: "نشر في الموقع" — uploads once to Cloudinary & syncs unified payload to Supabase + Cloudflare
   const handlePublishSpotlightNow = async () => {
     if (!activeProduct) return;
     const cleanPrice = parsePriceNumber(draftPrice);
@@ -990,7 +1002,7 @@ export const ScanPublishView: React.FC = () => {
           : {})
       };
 
-      const workerRes = await publishProductsToCloudflareWorker([candidateProduct], publishKey, {
+      const dualRes = await publishProductsUnified([candidateProduct], {
         categories,
         allProducts: products,
         cloudinaryConfig: {
@@ -998,39 +1010,54 @@ export const ScanPublishView: React.FC = () => {
           uploadPresetOverride: effectiveCloudinaryUploadPreset,
           folderOverride: effectiveCloudinaryFolder
         },
+        secretKeyOverride: publishKey,
         forceUploadSlot1: hasNewLocalPending && pendingDiffersFromSaved
       });
       refreshImageRetryQueue();
 
-      if (!workerRes.ok) {
+      const cfInvalidKey = dualRes.cloudflare.enabled && dualRes.cloudflare.status === 403;
+      if (cfInvalidKey || !dualRes.anyOk) {
         playSound('error');
-        const failMsg = workerRes.status === 403 ? 'Clé incorrecte' : workerRes.message;
+        const failMsg = cfInvalidKey
+          ? 'Clé incorrecte'
+          : dualRes.cloudflare.error || dualRes.supabase.error || 'فشل النشر السحابي';
         setPublishResultStatus({
           ok: false,
           message: failMsg,
-          canRetryImage: (workerRes.imageWarningCount || 0) > 0 || workerRes.status === 0
+          canRetryImage: dualRes.cloudflare.status === 0
         });
         showToast(failMsg, false);
         return;
       }
 
-      const publishedItem = workerRes.publishedProducts?.[0];
-      const resolvedPrimaryUrl = publishedItem?.imageUrl || '';
-      const localImagePatch = workerRes.localImageUpdates?.[activeProduct.id] || {};
-      const updates: Partial<Product> = { ...localImagePatch };
+      const resolvedProduct = dualRes.products[0] || candidateProduct;
+      const resolvedPrimaryUrl =
+        resolvedProduct.image_url || resolvedProduct.imageUrl || '';
 
-      if (Number(cleanPrice) !== Number(activeProduct.price)) {
-        updates.price = cleanPrice;
-      }
-      if (hasNewHttpPending && pendingDiffersFromSaved) {
-        updates.image = trimmedPending;
-        updates.imageUrl = trimmedPending;
-        updates.image_url = trimmedPending;
-      }
-
-      if (Object.keys(updates).length > 0) {
-        await updateProductAndSync(activeProduct.id, updates);
-      }
+      updateProduct(
+        activeProduct.id,
+        {
+          price: cleanPrice,
+          published: true,
+          is_published: true,
+          canonicalId: resolvedProduct.canonicalId,
+          canonical_id: resolvedProduct.canonical_id,
+          syncVersion: resolvedProduct.syncVersion,
+          sync_version: resolvedProduct.sync_version,
+          ...(resolvedProduct.publishSlot ? { publishSlot: resolvedProduct.publishSlot } : {}),
+          ...(resolvedPrimaryUrl
+            ? {
+                image: resolvedPrimaryUrl,
+                imageUrl: resolvedPrimaryUrl,
+                image_url: resolvedPrimaryUrl
+              }
+            : {}),
+          ...(resolvedProduct.imageProduct ? { imageProduct: resolvedProduct.imageProduct, image_2: resolvedProduct.imageProduct } : {}),
+          ...(resolvedProduct.imageUsage ? { imageUsage: resolvedProduct.imageUsage, image_3: resolvedProduct.imageUsage } : {})
+        },
+        { skipAutoCloudPush: true }
+      );
+      invalidateCloudflareWorkerCatalogCache();
 
       setSlots((prev) =>
         prev.map((s) =>
@@ -1043,22 +1070,20 @@ export const ScanPublishView: React.FC = () => {
       }
 
       markPublishedLocally([activeProduct.id]);
-      const imgWarn = workerRes.imageWarnings?.[0];
+      const queueNote =
+        dualRes.supabase.queued && dualRes.cloudflare.ok
+          ? ' · Supabase في الانتظار'
+          : dualRes.cloudflare.queued && dualRes.supabase.ok
+          ? ' · Cloudflare في الانتظار'
+          : '';
+      const okMsg = `Publication réussie${queueNote}`;
       playSound('beep');
       setPublishResultStatus({
         ok: true,
-        message: imgWarn
-          ? `تم نشر "${activeProduct.name}" ${imgWarn.keptPreviousImage ? 'بالصورة القديمة' : 'بدون صورة'} — ${imgWarn.reason}`
-          : workerRes.message || 'Publication réussie',
-        imageUrl: resolvedPrimaryUrl || undefined,
-        canRetryImage: Boolean(imgWarn)
+        message: okMsg,
+        imageUrl: resolvedPrimaryUrl || undefined
       });
-      showToast(
-        imgWarn
-          ? `تحذير: تنشر "${activeProduct.name}" ${imgWarn.keptPreviousImage ? 'بالصورة القديمة' : 'بلا صورة'} (${imgWarn.reason})`
-          : 'Publication réussie',
-        true
-      );
+      showToast(okMsg, true);
     } catch (err) {
       playSound('error');
       const failMsg = err instanceof Error && err.message ? err.message : 'Erreur réseau';
@@ -1378,47 +1403,57 @@ export const ScanPublishView: React.FC = () => {
         showToast(isAr ? 'ما كاين حتى منتج منشور لإعادة نشره' : 'No products to publish', false);
         return;
       }
-      const res = await publishProductsToCloudflareWorker(targetProducts, publishKey, {
+      const dualRes = await publishProductsUnified(targetProducts, {
         categories,
         allProducts: products,
         cloudinaryConfig: {
           cloudNameOverride: effectiveCloudinaryCloudName,
           uploadPresetOverride: effectiveCloudinaryUploadPreset,
           folderOverride: effectiveCloudinaryFolder
-        }
+        },
+        secretKeyOverride: publishKey
       });
       refreshImageRetryQueue();
-      if (res.ok) {
-        if (res.localImageUpdates && Object.keys(res.localImageUpdates).length > 0) {
-          const bulkChanges = Object.entries(res.localImageUpdates).map(([id, changes]) => ({
-            id,
-            changes,
-            reason: 'حفظ روابط Cloudinary ورقم البلاصة بعد النشر'
-          }));
-          bulkUpdateProducts(bulkChanges);
+      const cfInvalidKey = dualRes.cloudflare.enabled && dualRes.cloudflare.status === 403;
+      if (!cfInvalidKey && dualRes.anyOk) {
+        for (const resolved of dualRes.products) {
+          const patch: Partial<Product> = {
+            published: true,
+            is_published: true,
+            canonicalId: resolved.canonicalId,
+            canonical_id: resolved.canonical_id,
+            syncVersion: resolved.syncVersion,
+            sync_version: resolved.sync_version,
+            ...(resolved.publishSlot ? { publishSlot: resolved.publishSlot } : {}),
+            ...(resolved.image_url
+              ? { image: resolved.image_url, imageUrl: resolved.image_url, image_url: resolved.image_url }
+              : {})
+          };
+          updateProduct(resolved.id, patch, { skipAutoCloudPush: true });
         }
+        invalidateCloudflareWorkerCatalogCache();
         markPublishedLocally(targetProducts.map((p) => p.id));
-        const succeeded = res.succeededCount ?? targetProducts.length;
-        const failed = res.failedCount ?? 0;
-        const imgWarnCount = res.imageWarningCount ?? 0;
-        const firstReason =
-          res.imageWarnings?.[0]?.reason || res.failedReasons?.[0] || '';
+        const supaStatus = dualRes.supabase.ok
+          ? 'Supabase ✓'
+          : dualRes.supabase.queued
+          ? 'Supabase (في الانتظار)'
+          : 'Supabase ✗';
+        const cfStatus = dualRes.cloudflare.ok
+          ? 'Cloudflare ✓'
+          : dualRes.cloudflare.queued
+          ? 'Cloudflare (في الانتظار)'
+          : 'Cloudflare ✗';
         const summaryMsg = isAr
-          ? `نجح: ${succeeded} · فشل: ${failed}${
-              imgWarnCount > 0
-                ? ` · تحذير صور: ${imgWarnCount} (تنشرو بالصورة القديمة أو بلا صورة)`
-                : ''
-            }${firstReason ? ` · السبب: ${firstReason}` : ''}`
-          : res.message;
+          ? `تم نشر ${targetProducts.length} منتج · ${cfStatus} · ${supaStatus}`
+          : `Published ${targetProducts.length} items · ${cfStatus} · ${supaStatus}`;
         playSound('beep');
         setCloudflarePublishStatus({ ok: true, message: summaryMsg });
         showToast(summaryMsg, true);
       } else {
         playSound('error');
-        const msg =
-          res.status === 403
-            ? 'Clé incorrecte'
-            : res.message || `نجح: 0 · فشل: ${targetProducts.length}`;
+        const msg = cfInvalidKey
+          ? 'Clé incorrecte'
+          : dualRes.cloudflare.error || dualRes.supabase.error || `نجح: 0 · فشل: ${targetProducts.length}`;
         setCloudflarePublishStatus({ ok: false, message: msg });
         showToast(msg, false);
       }

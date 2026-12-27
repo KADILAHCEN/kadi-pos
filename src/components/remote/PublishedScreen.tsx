@@ -16,9 +16,10 @@ import {
 } from '../../utils/cloudinaryUpload';
 import {
   getStoredPublishKey,
-  publishProductsToCloudflareWorker,
   retrySingleProductImageUpload
 } from '../../utils/cloudflarePublish';
+import { publishProductsUnified } from '../../utils/dualCloudSync';
+import { invalidateCloudflareWorkerCatalogCache } from '../../website/catalogService';
 import {
   getImageRetryQueue,
   removeImageRetryItem,
@@ -80,6 +81,7 @@ export function PublishedScreen({
     refreshPublishedCatalogFromWebsite,
     currencySymbol,
     language,
+    updateProduct,
     updateProductAndSync,
     bulkUpdateProducts,
     publishProductsToWeb,
@@ -381,49 +383,62 @@ export function PublishedScreen({
     setIsRepublishingAll(true);
     try {
       const publishKey = getStoredPublishKey();
-      const res = await publishProductsToCloudflareWorker(publishedProductsList, publishKey, {
+      const dualRes = await publishProductsUnified(publishedProductsList, {
         categories,
         allProducts: products,
         cloudinaryConfig: {
           cloudNameOverride: effectiveCloudName,
           uploadPresetOverride: effectiveUploadPreset,
           folderOverride: effectiveFolder
-        }
+        },
+        secretKeyOverride: publishKey
       });
       setImageRetryQueue(getImageRetryQueue());
-      if (res.ok) {
-        if (res.localImageUpdates && Object.keys(res.localImageUpdates).length > 0) {
-          const bulkChanges = Object.entries(res.localImageUpdates)
-            .filter(([id]) => productsById.has(id))
-            .map(([id, changes]) => ({
-              id,
-              changes,
-              reason: 'حفظ روابط Cloudinary بعد إعادة النشر'
-            }));
-          if (bulkChanges.length > 0) {
-            bulkUpdateProducts(bulkChanges);
-          }
+      const cfInvalidKey = dualRes.cloudflare.enabled && dualRes.cloudflare.status === 403;
+      if (!cfInvalidKey && dualRes.anyOk) {
+        for (const resolved of dualRes.products) {
+          if (!productsById.has(resolved.id)) continue;
+          updateProduct(
+            resolved.id,
+            {
+              published: true,
+              is_published: true,
+              canonicalId: resolved.canonicalId,
+              canonical_id: resolved.canonical_id,
+              syncVersion: resolved.syncVersion,
+              sync_version: resolved.sync_version,
+              ...(resolved.publishSlot ? { publishSlot: resolved.publishSlot } : {}),
+              ...(resolved.image_url
+                ? { image: resolved.image_url, imageUrl: resolved.image_url, image_url: resolved.image_url }
+                : {})
+            },
+            { skipAutoCloudPush: true }
+          );
         }
-        const succeeded = res.succeededCount ?? publishedProductsList.length;
-        const failed = res.failedCount ?? 0;
-        const warnCount = res.imageWarningCount ?? 0;
-        const firstReason =
-          res.imageWarnings?.[0]?.reason || res.failedReasons?.[0] || '';
+        invalidateCloudflareWorkerCatalogCache();
+        const cfStatus = dualRes.cloudflare.ok
+          ? 'Cloudflare ✓'
+          : dualRes.cloudflare.queued
+          ? 'Cloudflare (في الانتظار)'
+          : 'Cloudflare ✗';
+        const supaStatus = dualRes.supabase.ok
+          ? 'Supabase ✓'
+          : dualRes.supabase.queued
+          ? 'Supabase (في الانتظار)'
+          : 'Supabase ✗';
         playSound('beep');
         notify(
           isAr
-            ? `نجح: ${succeeded} · فشل: ${failed}${
-                warnCount > 0 ? ` · تحذير صور: ${warnCount}` : ''
-              }${firstReason ? ` · السبب: ${firstReason}` : ''}`
-            : res.message,
+            ? `تمت مزامنة ${publishedProductsList.length} منتج · ${cfStatus} · ${supaStatus}`
+            : `Synced ${publishedProductsList.length} products · ${cfStatus} · ${supaStatus}`,
           true
         );
       } else {
         playSound('error');
         notify(
-          res.status === 403
+          cfInvalidKey
             ? 'Clé incorrecte'
-            : res.message || `نجح: 0 · فشل: ${publishedProductsList.length}`,
+            : dualRes.cloudflare.error || dualRes.supabase.error || `نجح: 0 · فشل: ${publishedProductsList.length}`,
           false
         );
       }
@@ -442,8 +457,8 @@ export function PublishedScreen({
         playSound('error');
         notify(
           isAr
-            ? `فشل إخفاء المنتوج في Supabase: ${res.error || 'خطأ غير معروف'}`
-            : `Failed to hide product in Supabase: ${res.error || 'Unknown error'}`,
+            ? `فشل إخفاء المنتوج سحابياً: ${res.error || 'خطأ غير معروف'}`
+            : `Failed to hide product: ${res.error || 'Unknown error'}`,
           false
         );
         return;
@@ -451,8 +466,8 @@ export function PublishedScreen({
       playSound('click');
       notify(
         isAr
-          ? 'تم إخفاء المنتوج من الموقع بنجاح (is_published = false)'
-          : 'Hidden from website (is_published = false)'
+          ? 'تم إخفاء المنتوج من الموقع بنجاح (Supabase + Cloudflare)'
+          : 'Hidden from website (Supabase + Cloudflare)'
       );
       setPendingUnpublishProduct(null);
     } catch {
