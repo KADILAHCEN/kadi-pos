@@ -596,6 +596,15 @@ async function updatePartialProduct(db, item) {
   return { status: 'updated', id, syncVersion, updatedAtMs };
 }
 
+function stripSensitiveLegacyKvProduct(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const clean = { ...item };
+  delete clean.cost;
+  delete clean.costPrice;
+  delete clean.cost_price;
+  return clean;
+}
+
 async function readLegacyKvProducts(kv) {
   if (!kv || typeof kv.get !== 'function') return [];
   try {
@@ -608,7 +617,9 @@ async function readLegacyKvProducts(kv) {
         : raw && Array.isArray(raw.items)
         ? raw.items
         : null;
-      if (list && list.length > 0) return list;
+      if (list && list.length > 0) {
+        return list.map(stripSensitiveLegacyKvProduct).filter(Boolean);
+      }
     }
     if (typeof kv.list === 'function') {
       const listed = await kv.list({ limit: 500 });
@@ -616,9 +627,13 @@ async function readLegacyKvProducts(kv) {
       for (const entry of listed?.keys || []) {
         const val = await kv.get(entry.name, 'json');
         if (Array.isArray(val)) {
-          out.push(...val);
+          for (const item of val) {
+            const clean = stripSensitiveLegacyKvProduct(item);
+            if (clean) out.push(clean);
+          }
         } else if (val && typeof val === 'object' && val.id) {
-          out.push(val);
+          const clean = stripSensitiveLegacyKvProduct(val);
+          if (clean) out.push(clean);
         }
       }
       return out;

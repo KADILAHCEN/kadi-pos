@@ -458,6 +458,7 @@ export type AppTabId =
   | 'remise_box'
   | 'remote_sales'
   | 'scan_publish'
+  | 'whatsapp_catalog'
   | 'cpu_tax'
   | 'analytics'
   | 'customers_peak'

@@ -528,6 +528,8 @@ export interface StoreSettings {
   zakatHawlStartDate?: string;
   // Remote Sales & WhatsApp Catalog Settings
   whatsappBusinessPhone?: string;
+  /** Optional WhatsApp Business catalog phone number (empty by default; validated to international digits without + or spaces) */
+  whatsappCatalogPhone?: string;
   publicAppUrl?: string;
   /** Manual Facebook Page URL (Stage 1: no token, no auto-post) */
   facebookPageUrl?: string;

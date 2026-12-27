@@ -501,13 +501,23 @@ export function addDisallowedProductColumn(col: string): void {
   }
 }
 
-export function buildProductSelectString(includeExtended = true): string {
+export function buildProductSelectString(
+  includeExtended = true,
+  options?: { excludeCost?: boolean }
+): string {
   const cols: string[] = [...SUPABASE_PRODUCT_CORE_COLUMNS];
   if (includeExtended) {
     cols.push(...SUPABASE_PRODUCT_EXTENDED_COLUMNS);
   }
-  const allowed = cols.filter((c) => !cachedFlavor.disallowedCols.has(c));
-  return allowed.length > 0 ? allowed.join(',') : 'id,name,price,cost,stock,barcode,image_url,expiry_date';
+  const allowed = cols.filter((c) => {
+    if (cachedFlavor.disallowedCols.has(c)) return false;
+    if (options?.excludeCost && (c === 'cost' || c === 'cost_price')) return false;
+    return true;
+  });
+  const fallback = options?.excludeCost
+    ? 'id,name,price,stock,barcode,image_url,expiry_date'
+    : 'id,name,price,cost,stock,barcode,image_url,expiry_date';
+  return allowed.length > 0 ? allowed.join(',') : fallback;
 }
 
 const cachedDisallowedSettingsCols = new Set<string>();
@@ -3735,6 +3745,7 @@ async function selectProductRowsAdaptive(options: {
   order?: string;
   extraHeaders?: Record<string, string>;
   noStore?: boolean;
+  excludeCost?: boolean;
 }): Promise<{ ok: boolean; rows: Record<string, unknown>[]; error?: string }> {
   const { url, key } = getSupabaseConfig();
   if (!url || !key) {
@@ -3748,7 +3759,7 @@ async function selectProductRowsAdaptive(options: {
   };
 
   for (let attempt = 0; attempt < 12; attempt++) {
-    const selectStr = buildProductSelectString(true);
+    const selectStr = buildProductSelectString(true, { excludeCost: options.excludeCost });
     const params: string[] = [`select=${encodeURIComponent(selectStr)}`];
     if (options.filterQuery) params.push(options.filterQuery);
     if (options.order) params.push(`order=${options.order}`);
@@ -3860,7 +3871,8 @@ export async function fetchProductsPageFromSupabase(options?: {
       filterQuery: filterParts.length > 0 ? filterParts.join('&') : undefined,
       order: 'id.asc',
       limit: pageSize,
-      offset
+      offset,
+      excludeCost: Boolean(options?.publishedOnly)
     });
 
     if (!res.ok) {
@@ -4177,7 +4189,8 @@ export async function fetchPublishedProductsFromSupabase(options?: {
       extraHeaders: bypassCache
         ? { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
         : undefined,
-      noStore: bypassCache
+      noStore: bypassCache,
+      excludeCost: true
     });
 
     if (!res.ok) {
@@ -4279,7 +4292,8 @@ export async function fetchBestsellerProductsFromSupabase(options?: {
     const res = await selectProductRowsAdaptive({
       filterQuery: 'is_published=eq.true&or=(sold_count.gt.0,is_bestseller.eq.true)',
       order: 'sold_count.desc',
-      limit: SUPABASE_PRODUCTS_PAGE_SIZE
+      limit: SUPABASE_PRODUCTS_PAGE_SIZE,
+      excludeCost: true
     });
 
     if (!res.ok) {

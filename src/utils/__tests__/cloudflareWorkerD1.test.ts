@@ -508,4 +508,72 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('strips cost, costPrice, and cost_price from legacy PRODUITS KV fallback responses', async () => {
+    const db = createMockD1Database();
+    const primaryKv = {
+      async get(key: string, type?: string) {
+        if (key !== 'products') return null;
+        const val = [
+          {
+            id: 'kv-cost-1',
+            name: 'زيت نباتي',
+            price: 42,
+            cost: 30,
+            costPrice: 30,
+            cost_price: 30,
+            imageUrl: 'https://res.cloudinary.com/demo/image/upload/oil.jpg'
+          }
+        ];
+        return type === 'json' ? val : JSON.stringify(val);
+      }
+    };
+    const resPrimary = (await (
+      await handleWorkerRequest(
+        new Request('https://souk-publish.kadilahcen.workers.dev/', { method: 'GET' }),
+        { DB: db, PRODUITS: primaryKv, 'CLE-PUBLICTION': 'secret' }
+      )
+    ).json()) as Array<Record<string, unknown>>;
+
+    expect(resPrimary).toHaveLength(1);
+    expect(resPrimary[0]['name']).toBe('زيت نباتي');
+    expect(resPrimary[0]['price']).toBe(42);
+    expect(resPrimary[0]['imageUrl']).toBe('https://res.cloudinary.com/demo/image/upload/oil.jpg');
+    expect('cost' in resPrimary[0]).toBe(false);
+    expect('costPrice' in resPrimary[0]).toBe(false);
+    expect('cost_price' in resPrimary[0]).toBe(false);
+
+    const listKv = {
+      async get(key: string, type?: string) {
+        if (key !== 'legacy:item-2') return null;
+        const val = {
+          id: 'kv-list-2',
+          name: 'سكر قالب',
+          price: 18,
+          cost: 13,
+          costPrice: 13,
+          cost_price: 13,
+          image_url: 'https://res.cloudinary.com/demo/image/upload/sugar.jpg'
+        };
+        return type === 'json' ? val : JSON.stringify(val);
+      },
+      async list() {
+        return { keys: [{ name: 'legacy:item-2' }] };
+      }
+    };
+    const resList = (await (
+      await handleWorkerRequest(
+        new Request('https://souk-publish.kadilahcen.workers.dev/products', { method: 'GET' }),
+        { DB: db, PRODUITS: listKv, 'CLE-PUBLICTION': 'secret' }
+      )
+    ).json()) as Array<Record<string, unknown>>;
+
+    expect(resList).toHaveLength(1);
+    expect(resList[0]['name']).toBe('سكر قالب');
+    expect(resList[0]['price']).toBe(18);
+    expect(resList[0]['image_url']).toBe('https://res.cloudinary.com/demo/image/upload/sugar.jpg');
+    expect('cost' in resList[0]).toBe(false);
+    expect('costPrice' in resList[0]).toBe(false);
+    expect('cost_price' in resList[0]).toBe(false);
+  });
 });

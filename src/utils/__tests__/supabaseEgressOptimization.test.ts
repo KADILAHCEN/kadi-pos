@@ -9,6 +9,7 @@ import {
   SUPABASE_SETTINGS_CACHE_KEY,
   buildProductSelectString,
   clearSupabaseLastSyncedAt,
+  fetchBestsellerProductsFromSupabase,
   fetchProductImagesFromSupabase,
   fetchProductsFromSupabase,
   fetchProductsPageFromSupabase,
@@ -536,5 +537,74 @@ describe('Supabase Egress Optimization (Cloudinary-only, Zero Realtime, 20-item 
     setSupabaseLastSyncedAt('2026-12-20T10:00:00.000Z');
     await fetchRawEarRequestsFromSupabase({ forceRefresh: true });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('excludes cost and cost_price on public website Supabase queries while keeping POS queries intact', async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/rest/v1/kadi_product_images')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'pub-1',
+            name: 'أتاي سلطان',
+            price: 25,
+            stock: 12,
+            image_url: 'https://res.cloudinary.com/demo/image/upload/tea.jpg',
+            is_published: true,
+            sold_count: 5,
+            is_bestseller: true
+          }
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    const pubPage = await fetchProductsPageFromSupabase({
+      page: 0,
+      pageSize: 20,
+      publishedOnly: true,
+      forceRefresh: true
+    });
+    const pubAll = await fetchPublishedProductsFromSupabase({ forceRefresh: true });
+    const pubBest = await fetchBestsellerProductsFromSupabase({ forceRefresh: true });
+    const posPage = await fetchProductsPageFromSupabase({
+      page: 0,
+      pageSize: 20,
+      publishedOnly: false,
+      forceRefresh: true
+    });
+
+    const prodUrls = requestedUrls.filter((u) => u.includes('/rest/v1/kadi_products'));
+    expect(prodUrls.length).toBeGreaterThanOrEqual(4);
+
+    // First 3 URLs are public storefront paths: must NEVER request cost or cost_price
+    for (const u of prodUrls.slice(0, 3)) {
+      const selectParam = decodeURIComponent(new URL(u).searchParams.get('select') || '');
+      const cols = selectParam.split(',').map((c) => c.trim());
+      expect(cols).not.toContain('cost');
+      expect(cols).not.toContain('cost_price');
+      expect(cols).toContain('price');
+      expect(cols).toContain('image_url');
+    }
+
+    // 4th URL is POS path: keeps cost column untouched
+    const posCols = decodeURIComponent(new URL(prodUrls[3]).searchParams.get('select') || '')
+      .split(',')
+      .map((c) => c.trim());
+    expect(posCols).toContain('cost');
+
+    // Public products still display name, price, and image cleanly
+    for (const res of [pubPage, pubAll, pubBest]) {
+      expect(res.success).toBe(true);
+      expect(res.products[0].name).toBe('أتاي سلطان');
+      expect(res.products[0].price).toBe(25);
+      expect(res.products[0].imageUrl).toBe('https://res.cloudinary.com/demo/image/upload/tea.jpg');
+    }
+    expect(posPage.success).toBe(true);
   });
 });

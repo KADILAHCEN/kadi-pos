@@ -52,9 +52,14 @@ import {
   Eye,
   EyeOff,
   PackageCheck,
-  Database
+  Database,
+  MessageCircle
 } from 'lucide-react';
 import { OFFICIAL_APP_URL, buildQrImageUrl, openExternalLinkSafely } from '../../utils/remoteCatalog';
+import {
+  buildWhatsAppCatalogUrl,
+  normalizeWhatsAppCatalogPhone
+} from '../../utils/whatsappCatalog';
 import {
   compressImageFile,
   detectImageFormatLabel,
@@ -468,6 +473,9 @@ export const SettingsView: React.FC = () => {
   const [taxNumber, setTaxNumber] = useState(settings.taxNumber);
   const [commercialRegistration, setCommercialRegistration] = useState(settings.commercialRegistration);
   const [phone, setPhone] = useState(settings.phone);
+  const [whatsappCatalogPhone, setWhatsappCatalogPhone] = useState(
+    settings.whatsappCatalogPhone || ''
+  );
   const [address, setAddress] = useState(settings.address);
   const [publicAppUrl, setPublicAppUrl] = useState(() => {
     const raw = settings.publicAppUrl?.trim() || '';
@@ -802,6 +810,7 @@ export const SettingsView: React.FC = () => {
     setShowSimplifiedTaxInvoiceLabel(settings.showSimplifiedTaxInvoiceLabel ?? false);
     setShowTaxOnInvoice(settings.showTaxOnInvoice ?? false);
     setManagerPin(settings.managerPin || '1234');
+    setWhatsappCatalogPhone(settings.whatsappCatalogPhone || '');
   }, [
     settings.protectInventoryWithPin,
     settings.protectSettingsWithPin,
@@ -809,7 +818,8 @@ export const SettingsView: React.FC = () => {
     settings.allowCashierRestoreDefaults,
     settings.showSimplifiedTaxInvoiceLabel,
     settings.showTaxOnInvoice,
-    settings.managerPin
+    settings.managerPin,
+    settings.whatsappCatalogPhone
   ]);
 
   // Zakat al-Tijarah & 85g Gold / 595g Silver Nisab Settings
@@ -911,6 +921,7 @@ export const SettingsView: React.FC = () => {
       zakatCashOnHand: Math.max(0, Number(zakatCashOnHand) || 0),
       zakatPayableDebts: Math.max(0, Number(zakatPayableDebts) || 0),
       whatsappBusinessPhone: whatsappBusinessPhone.trim(),
+      whatsappCatalogPhone: whatsappCatalogPhone.trim(),
       publicAppUrl: publicAppUrl.trim() || OFFICIAL_APP_URL
     });
 
@@ -1463,6 +1474,55 @@ export const SettingsView: React.FC = () => {
                 onChange={(e) => setPhone(e.target.value)}
                 className="w-full px-3.5 py-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
               />
+            </div>
+            <div className="md:col-span-2">
+              <label
+                htmlFor="whatsapp-catalog-phone-input"
+                className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{isAr ? 'رقم واتساب المحل (اختياري)' : 'Store WhatsApp Number (optional)'}</span>
+              </label>
+              <input
+                id="whatsapp-catalog-phone-input"
+                type="tel"
+                dir="ltr"
+                value={whatsappCatalogPhone}
+                onChange={(e) => setWhatsappCatalogPhone(e.target.value)}
+                placeholder="212612345678"
+                className="w-full px-3.5 py-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+              />
+              {(() => {
+                const raw = whatsappCatalogPhone.trim();
+                const normalized = normalizeWhatsAppCatalogPhone(raw);
+                const catalogUrl = buildWhatsAppCatalogUrl(raw);
+                if (!raw) {
+                  return (
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      {isAr
+                        ? 'اختياري: يستعمل فقط في صفحة كتالوج واتساب لعرض رابط الكتالوج ومشاركته. إذا بقي فارغاً لن يظهر أي رابط أو زر واتساب.'
+                        : 'Optional: used only on the WhatsApp Catalog page to show and share the catalog link.'}
+                    </p>
+                  );
+                }
+                if (!normalized) {
+                  return (
+                    <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                      {isAr
+                        ? 'صيغة الرقم غير صالحة. أدخل رقماً دولياً بالأرقام فقط دون + أو مسافات (مثال: 212612345678 أو 0612345678).'
+                        : 'Invalid number format. Use international digits without + or spaces (e.g. 212612345678).'}
+                    </p>
+                  );
+                }
+                return (
+                  <p className="mt-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 flex flex-wrap items-center gap-1.5">
+                    <span>{isAr ? 'الصيغة الدولية المعتمدة:' : 'Normalized:'}</span>
+                    <span dir="ltr" className="font-mono">{normalized}</span>
+                    <span className="text-slate-400">·</span>
+                    <span dir="ltr" className="font-mono break-all">{catalogUrl}</span>
+                  </p>
+                );
+              })()}
             </div>
           </div>
 
