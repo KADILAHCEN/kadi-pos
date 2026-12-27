@@ -34,6 +34,10 @@ export interface ComputedPrayerItem {
 
 export interface SefrouPrayerSchedule {
   dateYmd: string; // YYYY-MM-DD in Africa/Casablanca
+  gregorianDateAr: string; // e.g. الأحد 27 دجنبر 2026
+  hijriDateAr: string; // e.g. 17 رجب 1448
+  isAfterMaghrib: boolean;
+  hijriOffsetDays: number;
   timezoneLabel: string; // e.g. GMT+0 or GMT+1
   sunriseFormatted: string;
   prayers: ComputedPrayerItem[];
@@ -45,6 +49,46 @@ export interface SefrouPrayerSchedule {
   countdownTextEn: string;
   inTenMinWarningWindow: boolean;
 }
+
+const ARABIC_WEEKDAYS = [
+  'الأحد',
+  'الإثنين',
+  'الثلاثاء',
+  'الأربعاء',
+  'الخميس',
+  'الجمعة',
+  'السبت'
+];
+
+const MOROCCAN_GREGORIAN_MONTHS = [
+  'يناير',
+  'فبراير',
+  'مارس',
+  'أبريل',
+  'ماي',
+  'يونيو',
+  'يوليوز',
+  'غشت',
+  'شتنبر',
+  'أكتوبر',
+  'نونبر',
+  'دجنبر'
+];
+
+const HIJRI_MONTHS_AR = [
+  'محرم',
+  'صفر',
+  'ربيع الأول',
+  'ربيع الثاني',
+  'جمادى الأولى',
+  'جمادى الثانية',
+  'رجب',
+  'شعبان',
+  'رمضان',
+  'شوال',
+  'ذو القعدة',
+  'ذو الحجة'
+];
 
 const PRAYER_META: Array<{
   key: PrayerKey;
@@ -163,14 +207,71 @@ export function formatCountdownEn(prayerName: string, diffMs: number): string {
   return `${prayerName} in ${hours}h ${minutes}m`;
 }
 
+export function formatGregorianDateMaAr(year: number, month: number, day: number): string {
+  const utcNoon = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+  const weekday = ARABIC_WEEKDAYS[utcNoon.getUTCDay()] || '';
+  const monthName = MOROCCAN_GREGORIAN_MONTHS[month - 1] || String(month);
+  return `${weekday} ${day} ${monthName} ${year}`;
+}
+
+export function formatHijriDateMaAr(
+  year: number,
+  month: number,
+  day: number,
+  isAfterMaghrib: boolean,
+  hijriOffsetDays = 0
+): string {
+  const clampedOffset = Math.max(-2, Math.min(2, Math.round(hijriOffsetDays || 0)));
+  const dayShift = (isAfterMaghrib ? 1 : 0) + clampedOffset;
+  const effectiveDate = new Date(Date.UTC(year, month - 1, day + dayShift, 12, 0, 0));
+
+  let hDay = 0;
+  let hMonth = 0;
+  let hYear = 0;
+
+  try {
+    const parts = new Intl.DateTimeFormat('en-u-ca-islamic-civil', {
+      timeZone: 'UTC',
+      day: 'numeric',
+      month: 'numeric',
+      year: 'numeric'
+    }).formatToParts(effectiveDate);
+    hDay = Number(parts.find((p) => p.type === 'day')?.value || 0);
+    hMonth = Number(parts.find((p) => p.type === 'month')?.value || 0);
+    hYear = Number(parts.find((p) => p.type === 'year')?.value || 0);
+  } catch {
+    // Fallback if runtime lacks islamic-civil calendar support
+    const fallback = new Intl.DateTimeFormat('en-u-ca-islamic', {
+      timeZone: 'UTC',
+      day: 'numeric',
+      month: 'numeric',
+      year: 'numeric'
+    }).formatToParts(effectiveDate);
+    hDay = Number(fallback.find((p) => p.type === 'day')?.value || 0);
+    hMonth = Number(fallback.find((p) => p.type === 'month')?.value || 0);
+    hYear = Number(fallback.find((p) => p.type === 'year')?.value || 0);
+  }
+
+  const hMonthName = HIJRI_MONTHS_AR[hMonth - 1] || String(hMonth);
+  return `${hDay} ${hMonthName} ${hYear}`;
+}
+
 /**
  * Compute full 5-prayer schedule for Sefrou, Morocco for the given instant `now`
  * completely offline using `adhan` + `Africa/Casablanca` timezone rules (auto Ramadan DST).
+ * Hijri date advances at Maghrib prayer time (NOT midnight) + optional moon-sighting offset.
  */
-export function getSefrouPrayerSchedule(now: Date = new Date()): SefrouPrayerSchedule {
+export function getSefrouPrayerSchedule(
+  now: Date = new Date(),
+  options?: { hijriOffsetDays?: number }
+): SefrouPrayerSchedule {
+  const hijriOffsetDays = Math.max(-2, Math.min(2, Math.round(options?.hijriOffsetDays || 0)));
   const { year, month, day, dateYmd } = getCasablancaDateParts(now);
   const todayTimes = computeRawPrayerTimesForYmd(year, month, day);
   const nowMs = now.getTime();
+  const isAfterMaghrib = nowMs >= todayTimes.maghrib.getTime();
+  const gregorianDateAr = formatGregorianDateMaAr(year, month, day);
+  const hijriDateAr = formatHijriDateMaAr(year, month, day, isAfterMaghrib, hijriOffsetDays);
 
   const rawItems: Array<Omit<ComputedPrayerItem, 'isPassed' | 'isNext'>> = PRAYER_META.map((meta) => {
     const time = todayTimes[meta.key];
@@ -223,6 +324,10 @@ export function getSefrouPrayerSchedule(now: Date = new Date()): SefrouPrayerSch
 
   return {
     dateYmd,
+    gregorianDateAr,
+    hijriDateAr,
+    isAfterMaghrib,
+    hijriOffsetDays,
     timezoneLabel: getCasablancaTimezoneLabel(now),
     sunriseFormatted: formatTimeCasablanca(todayTimes.sunrise),
     prayers,

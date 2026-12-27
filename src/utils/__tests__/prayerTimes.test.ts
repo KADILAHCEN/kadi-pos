@@ -87,4 +87,33 @@ describe('Sefrou Morocco prayer times calculator', () => {
     expect(FAJR_ADHAN_VOICES.some((v) => v.id === 'fajr_madinah')).toBe(true);
     expect(FAJR_ADHAN_VOICES.some((v) => v.id === 'custom')).toBe(true);
   });
+
+  it('formats Moroccan Gregorian and Hijri date, rolls over at Maghrib (not midnight), and applies -1/0/+1 offset', () => {
+    // Sunday 27 Dec 2026 before Maghrib (12:00 UTC)
+    const beforeMaghrib = getSefrouPrayerSchedule(new Date('2026-12-27T12:00:00Z'));
+    expect(beforeMaghrib.isAfterMaghrib).toBe(false);
+    expect(beforeMaghrib.gregorianDateAr).toBe('الأحد 27 دجنبر 2026');
+    expect(beforeMaghrib.hijriDateAr).toBe('17 رجب 1448');
+
+    // Sunday 27 Dec 2026 1 minute after Maghrib -> Hijri advances to 18 Rajab 1448 while Gregorian stays Sunday 27
+    const sunMaghribMs = beforeMaghrib.prayers.find((p) => p.key === 'maghrib')!.time.getTime();
+    const afterMaghrib = getSefrouPrayerSchedule(new Date(sunMaghribMs + 60_000));
+    expect(afterMaghrib.isAfterMaghrib).toBe(true);
+    expect(afterMaghrib.gregorianDateAr).toBe('الأحد 27 دجنبر 2026');
+    expect(afterMaghrib.hijriDateAr).toBe('18 رجب 1448');
+
+    // Monday 28 Dec 2026 at 01:00 AM (after midnight, before Maghrib) -> Gregorian is Monday 28, Hijri STAYS 18 Rajab 1448
+    const afterMidnight = getSefrouPrayerSchedule(new Date('2026-12-28T01:00:00Z'));
+    expect(afterMidnight.isAfterMaghrib).toBe(false);
+    expect(afterMidnight.gregorianDateAr).toBe('الإثنين 28 دجنبر 2026');
+    expect(afterMidnight.hijriDateAr).toBe('18 رجب 1448');
+
+    // Moon-sighting offset: -1 / +1
+    expect(
+      getSefrouPrayerSchedule(new Date('2026-12-27T12:00:00Z'), { hijriOffsetDays: -1 }).hijriDateAr
+    ).toBe('16 رجب 1448');
+    expect(
+      getSefrouPrayerSchedule(new Date('2026-12-27T12:00:00Z'), { hijriOffsetDays: 1 }).hijriDateAr
+    ).toBe('18 رجب 1448');
+  });
 });

@@ -69,7 +69,10 @@ export const PrayerTimesView: React.FC = () => {
     };
   }, []);
 
-  const schedule = useMemo(() => getSefrouPrayerSchedule(now), [now]);
+  const schedule = useMemo(
+    () => getSefrouPrayerSchedule(now, { hijriOffsetDays: settings.hijriOffsetDays }),
+    [now, settings.hijriOffsetDays]
+  );
 
   const updateSetting = (patch: Partial<PrayerSettings>) => {
     setSettings(savePrayerSettings(patch));
@@ -350,6 +353,24 @@ export const PrayerTimesView: React.FC = () => {
 
         {/* Next Prayer Highlight Card */}
         <div className="rounded-3xl bg-gradient-to-l from-emerald-700 to-teal-800 text-white p-5 sm:p-6 shadow-md">
+          {/* Date Bar: Gregorian + Hijri (advances at Maghrib) */}
+          <div className="mb-3 pb-3 border-b border-white/15 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-bold text-emerald-50">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span>{schedule.gregorianDateAr}</span>
+              <span className="text-emerald-200/70">،</span>
+              <span className="text-amber-200 font-black">{schedule.hijriDateAr}</span>
+            </div>
+            {(schedule.isAfterMaghrib || settings.hijriOffsetDays !== 0) && (
+              <span className="text-[10px] font-bold text-emerald-100/90">
+                {schedule.isAfterMaghrib ? 'اليوم الهجري بعد المغرب' : ''}
+                {schedule.isAfterMaghrib && settings.hijriOffsetDays !== 0 ? ' · ' : ''}
+                {settings.hijriOffsetDays !== 0
+                  ? `تصحيح: ${settings.hijriOffsetDays > 0 ? '+' : ''}${settings.hijriOffsetDays} يوم`
+                  : ''}
+              </span>
+            )}
+          </div>
+
           <div className="flex items-start justify-between gap-3">
             <div className="space-y-1.5 min-w-0">
               <div className="flex items-center gap-2 text-emerald-100 text-xs font-bold">
@@ -560,6 +581,44 @@ export const PrayerTimesView: React.FC = () => {
             <span className="text-xs font-mono font-black text-slate-700 dark:text-slate-200 w-10 text-end tabular-nums">
               {Math.round(settings.volume * 100)}%
             </span>
+          </div>
+
+          {/* Hijri Date Moon-Sighting Adjustment */}
+          <div className="px-3.5 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+                  تصحيح التاريخ الهجري
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  يتبدل اليوم الهجري مع المغرب · عدّل يوم عند اختلاف رؤية الهلال
+                </div>
+              </div>
+              <span className="text-xs font-black text-emerald-700 dark:text-emerald-300 shrink-0">
+                {schedule.hijriDateAr}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {([-1, 0, 1] as const).map((offset) => {
+                const isSelected = settings.hijriOffsetDays === offset;
+                const label =
+                  offset === -1 ? 'ناقص يوم (-1)' : offset === 0 ? 'تلقائي (0)' : 'زايد يوم (+1)';
+                return (
+                  <button
+                    key={offset}
+                    type="button"
+                    onClick={() => updateSetting({ hijriOffsetDays: offset })}
+                    className={`min-h-[40px] px-2 py-1.5 rounded-xl text-xs font-black border transition-colors ${
+                      isSelected
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Browser / Device Notifications Permission */}

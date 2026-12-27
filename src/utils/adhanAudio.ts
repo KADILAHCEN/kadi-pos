@@ -142,6 +142,7 @@ export interface PrayerSettings {
   customRegularFileName: string;
   customFajrFileName: string;
   volume: number; // 0..1
+  hijriOffsetDays: number; // -2..+2 moon-sighting adjustment
 }
 
 export const DEFAULT_PRAYER_SETTINGS: PrayerSettings = {
@@ -151,7 +152,8 @@ export const DEFAULT_PRAYER_SETTINGS: PrayerSettings = {
   fajrVoice: 'fajr_makkah',
   customRegularFileName: '',
   customFajrFileName: '',
-  volume: 0.9
+  volume: 0.9,
+  hijriOffsetDays: 0
 };
 
 const SETTINGS_KEY = 'kadi_prayer_settings_v1';
@@ -183,7 +185,11 @@ export function loadPrayerSettings(): PrayerSettings {
       volume:
         typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
           ? Math.min(1, Math.max(0.1, parsed.volume))
-          : DEFAULT_PRAYER_SETTINGS.volume
+          : DEFAULT_PRAYER_SETTINGS.volume,
+      hijriOffsetDays:
+        typeof parsed.hijriOffsetDays === 'number' && Number.isFinite(parsed.hijriOffsetDays)
+          ? Math.max(-2, Math.min(2, Math.round(parsed.hijriOffsetDays)))
+          : DEFAULT_PRAYER_SETTINGS.hijriOffsetDays
     };
   } catch {
     return { ...DEFAULT_PRAYER_SETTINGS };
