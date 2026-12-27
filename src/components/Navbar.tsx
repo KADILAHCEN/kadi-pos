@@ -110,11 +110,22 @@ export const Navbar = React.memo(() => {
 
   useEffect(() => {
     const handleSync = () => {
-      setIsSupabaseOn(isSupabaseEnabled());
-      setPendingSyncStats(getPendingSyncStats());
+      const nextSupabase = isSupabaseEnabled();
+      setIsSupabaseOn((prev) => (prev === nextSupabase ? prev : nextSupabase));
+      const nextStats = getPendingSyncStats();
+      setPendingSyncStats((prev) =>
+        prev.count === nextStats.count &&
+        prev.oldestQueuedAt === nextStats.oldestQueuedAt &&
+        prev.hasOlderThanTwoDays === nextStats.hasOlderThanTwoDays
+          ? prev
+          : nextStats
+      );
     };
     window.addEventListener('kadi:supabase-enabled-changed', handleSync);
-    const interval = window.setInterval(handleSync, 5000);
+    const interval = window.setInterval(() => {
+      if (document.hidden) return;
+      handleSync();
+    }, 5000);
     return () => {
       window.removeEventListener('kadi:supabase-enabled-changed', handleSync);
       window.clearInterval(interval);

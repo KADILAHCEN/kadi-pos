@@ -17,10 +17,10 @@ export function computeCreditTransactionPaidStatusMap(
   let unpaidPool = Math.max(0, Number(customerBalance) || 0);
 
   const indexedDebts = transactions
-    .map((tx, index) => ({ tx, index }))
+    .map((tx, index) => ({ tx, index, ts: tx.date ? Date.parse(tx.date) || 0 : 0 }))
     .filter(({ tx }) => tx.type === 'debt')
     .sort((a, b) => {
-      const diff = new Date(b.tx.date).getTime() - new Date(a.tx.date).getTime();
+      const diff = b.ts - a.ts;
       return diff !== 0 ? diff : a.index - b.index;
     });
 
@@ -63,9 +63,10 @@ export function computeCustomerOrderPaidStatusMap(
   }
 
   let fallbackUnpaidPool = Math.max(0, Number(customerBalance) || 0);
-  const sortedOrders = [...customerOrders].sort(
-    (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
-  );
+  const sortedOrders = customerOrders
+    .map((ord) => ({ ord, ts: ord.date ? Date.parse(ord.date) || 0 : 0 }))
+    .sort((a, b) => b.ts - a.ts)
+    .map((e) => e.ord);
 
   for (const ord of sortedOrders) {
     if (ord.paymentMethod !== 'credit' || ord.status === 'refunded') {

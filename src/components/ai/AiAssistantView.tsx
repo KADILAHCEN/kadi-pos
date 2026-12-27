@@ -19,7 +19,8 @@ import {
   X,
   Loader2,
   Database,
-  ArrowRight
+  ArrowRight,
+  Palette
 } from 'lucide-react';
 import {
   fetchLiveSupabaseStoreMetrics,
@@ -56,6 +57,16 @@ import {
 } from '../../utils/localSearchTools';
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
 import { StoreIntelligenceHub } from './StoreIntelligenceHub';
+import {
+  AI_ASSISTANT_THEME_EVENT,
+  AI_ASSISTANT_THEMES,
+  AiAssistantThemePrefs,
+  getFontScaleConfig,
+  loadAiAssistantThemePrefs,
+  OPEN_AI_THEME_SETTINGS_EVENT,
+  resolveEffectiveAiThemeId,
+  saveAiAssistantThemePrefs
+} from '../../utils/aiAssistantTheme';
 
 export interface AiAssistantViewProps {
   onClose?: () => void;
@@ -95,6 +106,53 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     settings,
     setCurrentTab
   } = usePos();
+
+  // Dynamic 4-Style Theme & Font Scale State (persisted in localStorage)
+  const [themePrefs, setThemePrefs] = useState<AiAssistantThemePrefs>(() =>
+    loadAiAssistantThemePrefs()
+  );
+  const [themeClockTick, setThemeClockTick] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const syncPrefs = () => setThemePrefs(loadAiAssistantThemePrefs());
+    window.addEventListener(AI_ASSISTANT_THEME_EVENT, syncPrefs);
+    window.addEventListener('storage', syncPrefs);
+    const intervalId = window.setInterval(() => {
+      setThemeClockTick(Date.now());
+    }, 60_000);
+    return () => {
+      window.removeEventListener(AI_ASSISTANT_THEME_EVENT, syncPrefs);
+      window.removeEventListener('storage', syncPrefs);
+      window.clearInterval(intervalId);
+    };
+  }, []);
+
+  const effectiveThemeId = useMemo(
+    () => resolveEffectiveAiThemeId(themePrefs, new Date(themeClockTick)),
+    [themePrefs, themeClockTick]
+  );
+  const activeTheme = AI_ASSISTANT_THEMES[effectiveThemeId];
+  const themeTokens = activeTheme.tokens;
+  const fontScaleCfg = getFontScaleConfig(themePrefs.fontScale);
+
+  const handleUpdateMonthlyTarget = (newTarget: number) => {
+    const updated = saveAiAssistantThemePrefs({
+      ...themePrefs,
+      monthlyTargetOverride: newTarget
+    });
+    setThemePrefs(updated);
+  };
+
+  const handleOpenThemeSettings = () => {
+    try {
+      sessionStorage.setItem('kadi_open_ai_theme_settings', '1');
+    } catch {
+      // ignore
+    }
+    setCurrentTab('settings');
+    window.dispatchEvent(new CustomEvent(OPEN_AI_THEME_SETTINGS_EVENT));
+    if (onClose) onClose();
+  };
 
   const savedDues = useMemo(() => loadSavedDues(), [expenses, orders]);
   const imageRetryQueue = useMemo(() => getImageRetryQueue(), [products, publishedWebProductIds]);
@@ -679,16 +737,23 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   return (
     <div
       dir="rtl"
-      className={`flex-1 flex flex-col w-full max-w-full min-w-0 h-full min-h-0 lg:min-h-[600px] overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 ${className} ${
-        isModal ? 'max-w-5xl mx-auto rounded-3xl shadow-sm border border-slate-200 dark:border-slate-800' : ''
+      data-ai-theme={activeTheme.id}
+      data-ai-font={fontScaleCfg.scale}
+      style={{
+        backgroundColor: themeTokens.canvasBg,
+        color: themeTokens.textPrimary,
+        borderColor: isModal ? themeTokens.cardBorder : undefined
+      }}
+      className={`ai-theme-root ${activeTheme.isDark ? 'dark' : ''} flex-1 flex flex-col w-full max-w-full min-w-0 h-full min-h-0 lg:min-h-[600px] overflow-hidden transition-colors ${className} ${
+        isModal ? 'max-w-5xl mx-auto rounded-3xl shadow-sm border' : ''
       }`}
     >
       <StickyPageHeader
         title="المساعد الذكي الشامل"
         subtitle={
           metrics?.lastSyncedAt
-            ? `جمع المعطيات والقراءة فقط (بدون تنفيذ) · آخر مزامنة: ${new Date(metrics.lastSyncedAt).toLocaleTimeString('ar-MA')}`
-            : 'جمع المعطيات والقراءة فقط (بدون صلاحيات تنفيذية)'
+            ? `ستايل: ${activeTheme.nameAr} · قراءة فقط · آخر مزامنة: ${new Date(metrics.lastSyncedAt).toLocaleTimeString('ar-MA')}`
+            : `ستايل: ${activeTheme.nameAr} · جمع المعطيات والقراءة فقط (بدون صلاحيات تنفيذية)`
         }
         subtitleTone={metricsError ? 'amber' : 'green'}
         isAr={true}
@@ -696,30 +761,60 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         onBack={onClose}
         backLabel={onClose ? 'إغلاق' : undefined}
         rightSlot={
-          <button
-            type="button"
-            onClick={loadSupabaseData}
-            disabled={isLoadingMetrics}
-            className="min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors shrink-0"
-            title="تحديث البيانات الحية من جداول Supabase"
-          >
-            <RefreshCw className={`w-4 h-4 ${isLoadingMetrics ? 'animate-spin text-emerald-500' : ''}`} />
-            <span className="hidden sm:inline">تحديث الأرقام</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleOpenThemeSettings}
+              style={{
+                backgroundColor: themeTokens.accentSoftBg,
+                borderColor: themeTokens.cardStrongBorder,
+                color: themeTokens.accentBright
+              }}
+              className="min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 transition-opacity hover:opacity-85 shrink-0"
+              title="تبديل ستايل المساعد الذكي من الإعدادات"
+            >
+              <Palette className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline whitespace-nowrap">{activeTheme.nameAr}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={loadSupabaseData}
+              disabled={isLoadingMetrics}
+              style={{
+                backgroundColor: themeTokens.cardSubtleBg,
+                borderColor: themeTokens.cardBorder,
+                color: themeTokens.textPrimary
+              }}
+              className="min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-opacity hover:opacity-85 shrink-0"
+              title="تحديث البيانات الحية من جداول Supabase"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoadingMetrics ? 'animate-spin' : ''}`} style={isLoadingMetrics ? { color: themeTokens.accentBright } : undefined} />
+              <span className="hidden sm:inline">تحديث الأرقام</span>
+            </button>
+          </div>
         }
       />
 
       {/* Connection & Offline Status Alert */}
       {metricsError && (
-        <div className="bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800 px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-amber-800 dark:text-amber-300 shrink-0 min-w-0">
+        <div
+          style={{
+            backgroundColor: themeTokens.warningSoft,
+            borderColor: themeTokens.cardBorder,
+            color: themeTokens.warning
+          }}
+          className="border-b px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-[11px] sm:text-xs shrink-0 min-w-0"
+        >
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-            <WifiOff className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <WifiOff className="w-4 h-4 shrink-0" />
             <span className="break-words sm:truncate min-w-0">{metricsError}</span>
           </div>
           <button
             type="button"
             onClick={loadSupabaseData}
-            className="px-2.5 py-1 rounded-lg bg-amber-200/80 dark:bg-amber-900/60 font-bold hover:bg-amber-300 transition-colors shrink-0 whitespace-nowrap"
+            style={{ backgroundColor: themeTokens.cardBg, color: themeTokens.textPrimary }}
+            className="px-2.5 py-1 rounded-lg font-bold hover:opacity-85 transition-opacity shrink-0 whitespace-nowrap"
           >
             إعادة المحاولة
           </button>
@@ -754,45 +849,64 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       )}
 
       {/* Full-App Command Control Strip */}
-      <div className="px-2 sm:px-4 py-1.5 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center gap-1.5 overflow-x-auto overscroll-x-contain shrink-0 w-full min-w-0">
+      <div
+        style={{
+          backgroundColor: themeTokens.headerBg,
+          borderColor: themeTokens.cardBorder
+        }}
+        className="px-2 sm:px-4 py-1.5 border-b flex items-center gap-1.5 overflow-x-auto overscroll-x-contain shrink-0 w-full min-w-0"
+      >
         {controlShortcuts.map((item) => (
           <button
             key={item.tab}
             type="button"
             onClick={() => handleNavigateTab(item.tab)}
-            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-opacity hover:opacity-85 ${item.tone}`}
+            style={{
+              backgroundColor: themeTokens.cardSubtleBg,
+              borderColor: themeTokens.cardBorder,
+              color: themeTokens.textSecondary
+            }}
+            className="px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-opacity hover:opacity-85"
           >
             <span>{item.label}</span>
             {typeof item.count === 'number' && (
-              <span className="tabular-nums font-black">{item.count}</span>
+              <span className="tabular-nums font-black" style={{ color: themeTokens.accentBright }}>
+                {item.count}
+              </span>
             )}
           </button>
         ))}
       </div>
 
       {/* Section Switcher: Store Intelligence vs Actionable Agent Suggestions vs Live Chat & Supabase Data */}
-      <div className="px-2 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-1.5 sm:gap-2 shrink-0 w-full min-w-0 overflow-x-auto overscroll-x-contain">
+      <div
+        style={{
+          backgroundColor: themeTokens.headerBg,
+          borderColor: themeTokens.cardBorder
+        }}
+        className="px-2 sm:px-4 py-2 border-b flex items-center gap-1.5 sm:gap-2 shrink-0 w-full min-w-0 overflow-x-auto overscroll-x-contain"
+      >
         <button
           type="button"
           onClick={() => setAssistantSection('intelligence')}
-          className={`min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shrink-0 whitespace-nowrap leading-tight ${
-            assistantSection === 'intelligence'
-              ? 'bg-emerald-600 text-white shadow-xs'
-              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-          }`}
+          style={{
+            backgroundColor: assistantSection === 'intelligence' ? themeTokens.tabActiveBg : themeTokens.tabIdleBg,
+            color: assistantSection === 'intelligence' ? themeTokens.tabActiveText : themeTokens.tabIdleText
+          }}
+          className="min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shrink-0 whitespace-nowrap leading-tight shadow-xs"
         >
-          <Sparkles className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+          <Sparkles className="w-3.5 h-3.5 shrink-0" />
           <span>عقل التجارة (20 أداة)</span>
         </button>
 
         <button
           type="button"
           onClick={() => setAssistantSection('suggestions')}
-          className={`min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shrink-0 whitespace-nowrap leading-tight ${
-            assistantSection === 'suggestions'
-              ? 'bg-emerald-600 text-white shadow-xs'
-              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-          }`}
+          style={{
+            backgroundColor: assistantSection === 'suggestions' ? themeTokens.tabActiveBg : themeTokens.tabIdleBg,
+            color: assistantSection === 'suggestions' ? themeTokens.tabActiveText : themeTokens.tabIdleText
+          }}
+          className="min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shrink-0 whitespace-nowrap leading-tight shadow-xs"
         >
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
           <span>اقتراحات الوكيل السريعة</span>
@@ -801,11 +915,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         <button
           type="button"
           onClick={() => setAssistantSection('chat')}
-          className={`min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shrink-0 whitespace-nowrap leading-tight ${
-            assistantSection === 'chat'
-              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
-              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-          }`}
+          style={{
+            backgroundColor: assistantSection === 'chat' ? themeTokens.tabActiveBg : themeTokens.tabIdleBg,
+            color: assistantSection === 'chat' ? themeTokens.tabActiveText : themeTokens.tabIdleText
+          }}
+          className="min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shrink-0 whitespace-nowrap leading-tight shadow-xs"
         >
           <Bot className="w-3.5 h-3.5 shrink-0" />
           <span>المحادثة والأرقام المباشرة</span>
@@ -814,8 +928,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
       {/* Main Content Body */}
       {assistantSection === 'intelligence' ? (
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full mx-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full min-w-0 mx-auto">
           <StoreIntelligenceHub
+            theme={activeTheme}
+            monthlyTargetOverride={themePrefs.monthlyTargetOverride}
+            onUpdateMonthlyTarget={handleUpdateMonthlyTarget}
             onSelectAction={(actionText) => {
               setAssistantSection('chat');
               void handleSendQuestion(actionText);
@@ -823,16 +940,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           />
         </div>
       ) : assistantSection === 'suggestions' ? (
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full mx-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full min-w-0 mx-auto">
           <AgentSuggestionsPanel mode="full" />
         </div>
       ) : (
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full max-w-full overflow-y-auto overflow-x-hidden lg:overflow-hidden pb-24 lg:pb-0">
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full max-w-full min-w-0 overflow-y-auto overflow-x-hidden lg:overflow-hidden pb-24 lg:pb-0">
         {/* Left/Main Column: 4 Real KPI Cards & Live Supabase Data View */}
         <div
           ref={dataPaneScrollRef}
           onScroll={onDataPaneScroll}
-          className="w-full min-w-0 lg:w-[48%] border-b lg:border-b-0 lg:border-l border-slate-200 dark:border-slate-800 flex flex-col shrink-0 lg:shrink lg:min-h-0 lg:overflow-y-auto px-2.5 py-3 sm:p-4 space-y-3 sm:space-y-4"
+          style={{ borderColor: themeTokens.cardBorder }}
+          className="w-full min-w-0 lg:w-[48%] border-b lg:border-b-0 lg:border-l flex flex-col shrink-0 lg:shrink lg:min-h-0 lg:overflow-y-auto px-3 py-3 sm:p-4 space-y-3 sm:space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
             <h2 className="text-[11px] sm:text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1.5 min-w-0">
@@ -865,11 +983,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           </div>
 
           {/* 4 Real Metric KPI Cards */}
-          <div className="grid grid-cols-2 gap-2 sm:gap-3 w-full min-w-0">
+          <div className="ai-two-col-grid sm:gap-3">
             {/* Card 1: Products */}
             <div
               onClick={() => setActiveTableTab('products')}
-              className={`p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer min-w-0 ${
+              className={`ai-card-contain p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer ${
                 activeTableTab === 'products'
                   ? 'border-emerald-500 ring-2 ring-emerald-500/20 bg-emerald-50/40 dark:bg-emerald-950/30'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -879,7 +997,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 <span className="text-[11px] sm:text-xs font-black truncate">المنتجات (products)</span>
                 <Package className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               </div>
-              <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
+              <div className="ai-fluid-number font-black text-slate-900 dark:text-white tabular-nums break-words">
                 {metrics && !metrics.isOffline && !metrics.error ? metrics.products.count : localTotals.productsCount}
               </div>
               <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
@@ -893,7 +1011,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             {/* Card 2: Sales */}
             <div
               onClick={() => setActiveTableTab('sales')}
-              className={`p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer min-w-0 ${
+              className={`ai-card-contain p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer ${
                 activeTableTab === 'sales'
                   ? 'border-emerald-500 ring-2 ring-emerald-500/20 bg-emerald-50/40 dark:bg-emerald-950/30'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-emerald-300'
@@ -903,7 +1021,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 <span className="text-[11px] sm:text-xs font-black truncate">المبيعات (sales)</span>
                 <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               </div>
-              <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
+              <div className="ai-fluid-number font-black text-slate-900 dark:text-white tabular-nums break-words">
                 {(metrics && !metrics.isOffline && !metrics.error ? metrics.sales.totalRevenue : localTotals.totalRevenue).toFixed(2).replace(/\.00$/, '')} {currencySymbol || 'د.م'}
               </div>
               <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
@@ -915,7 +1033,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             {/* Card 3: Customers */}
             <div
               onClick={() => setActiveTableTab('customers')}
-              className={`p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer min-w-0 ${
+              className={`ai-card-contain p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer ${
                 activeTableTab === 'customers'
                   ? 'border-blue-500 ring-2 ring-blue-500/20 bg-blue-50/40 dark:bg-blue-950/30'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-blue-300'
@@ -925,7 +1043,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 <span className="text-[11px] sm:text-xs font-black truncate">الزبائن (customers)</span>
                 <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               </div>
-              <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
+              <div className="ai-fluid-number font-black text-slate-900 dark:text-white tabular-nums break-words">
                 {metrics && !metrics.isOffline && !metrics.error ? metrics.customers.count : localTotals.customersCount}
               </div>
               <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
@@ -937,7 +1055,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             {/* Card 4: Credits */}
             <div
               onClick={() => setActiveTableTab('credits')}
-              className={`p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer min-w-0 ${
+              className={`ai-card-contain p-2.5 sm:p-3.5 rounded-2xl border transition-all cursor-pointer ${
                 activeTableTab === 'credits'
                   ? 'border-amber-500 ring-2 ring-amber-500/20 bg-amber-50/40 dark:bg-amber-950/30'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-amber-300'
@@ -947,7 +1065,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 <span className="text-[11px] sm:text-xs font-black truncate">الكريدي (credits)</span>
                 <CreditCard className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               </div>
-              <div className="text-base sm:text-xl font-black text-slate-900 dark:text-white tabular-nums break-words">
+              <div className="ai-fluid-number font-black text-slate-900 dark:text-white tabular-nums break-words">
                 {(metrics && !metrics.isOffline && !metrics.error ? metrics.credits.totalRemaining : localTotals.totalCredit).toFixed(2).replace(/\.00$/, '')} {currencySymbol || 'د.م'}
               </div>
               <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 mt-1 space-y-0.5 break-words">
@@ -1079,29 +1197,42 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         </div>
 
         {/* Right Column: Interactive Gemini Chat Grounded in Live Data */}
-        <div className="w-full min-w-0 lg:w-[52%] flex flex-col min-h-[380px] lg:min-h-0 flex-1 bg-white dark:bg-slate-900">
+        <div
+          style={{ backgroundColor: themeTokens.cardBg }}
+          className="w-full min-w-0 lg:w-[52%] flex flex-col min-h-[380px] lg:min-h-0 flex-1"
+        >
           {/* Chat Messages Stream */}
-          <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-3 sm:p-4 space-y-3 sm:space-y-3.5">
+          <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 sm:p-4 space-y-3 sm:space-y-3.5">
             {chatHistory.map((msg, idx) => {
               const isUser = msg.role === 'user';
               return (
                 <div key={idx} className={`flex items-start gap-2 sm:gap-2.5 min-w-0 ${isUser ? 'flex-row-reverse' : ''}`}>
                   <div
-                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 text-[11px] sm:text-xs font-bold ${
-                      isUser
-                        ? 'bg-slate-900 dark:bg-slate-700 text-white'
-                        : 'bg-emerald-600 text-white shadow-sm'
-                    }`}
+                    style={{
+                      backgroundColor: isUser ? themeTokens.cardSubtleBg : themeTokens.accent,
+                      color: isUser ? themeTokens.textPrimary : themeTokens.accentTextOnFill
+                    }}
+                    className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 text-[11px] sm:text-xs font-bold shadow-xs"
                   >
                     {isUser ? 'أنا' : <Bot className="w-4 h-4" />}
                   </div>
 
                   <div className={`max-w-[85%] min-w-0 space-y-1 ${isUser ? 'items-end' : ''}`}>
                     <div
-                      className={`p-2.5 sm:p-3.5 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
+                      style={
                         isUser
-                          ? 'bg-emerald-600 text-white rounded-tr-xs'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-tl-xs border border-slate-200/60 dark:border-slate-700/60'
+                          ? {
+                              backgroundColor: themeTokens.accent,
+                              color: themeTokens.accentTextOnFill
+                            }
+                          : {
+                              backgroundColor: themeTokens.cardSubtleBg,
+                              color: themeTokens.textPrimary,
+                              borderColor: themeTokens.cardBorder
+                            }
+                      }
+                      className={`p-2.5 sm:p-3.5 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
+                        isUser ? 'rounded-tr-xs' : 'rounded-tl-xs border'
                       }`}
                     >
                       {msg.text}
@@ -1112,7 +1243,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                         {msg.toolsUsed.map((tu, tidx) => (
                           <span
                             key={tidx}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 text-[10px] font-bold text-sky-800 dark:text-sky-200 tabular-nums"
+                            style={{
+                              backgroundColor: themeTokens.accentSoftBg,
+                              borderColor: themeTokens.cardStrongBorder,
+                              color: themeTokens.accentBright
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold tabular-nums"
                             title={tu.args && Object.keys(tu.args).length > 0 ? JSON.stringify(tu.args) : undefined}
                           >
                             <Database className="w-2.5 h-2.5 shrink-0" />
@@ -1132,36 +1268,41 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleNavigateTab(msg.suggestedAction!.tab)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
+                        style={{
+                          backgroundColor: themeTokens.accentSoftBg,
+                          borderColor: themeTokens.cardStrongBorder,
+                          color: themeTokens.accentBright
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold hover:opacity-85 transition-opacity"
                       >
                         <ArrowRight className="w-3 h-3 rtl:rotate-180 shrink-0" />
                         <span>{msg.suggestedAction.label}</span>
                       </button>
                     )}
 
-                    <div className="flex items-center gap-2 px-1 text-[10px] text-slate-400">
+                    <div className="flex items-center gap-2 px-1 text-[10px]" style={{ color: themeTokens.textMuted }}>
                       {msg.timestamp && <span>{msg.timestamp}</span>}
                       {!isUser && msg.source === 'offline' && (
-                        <span className="text-amber-600 dark:text-amber-400 font-semibold">أوفلاين</span>
+                        <span style={{ color: themeTokens.warning }} className="font-semibold">أوفلاين</span>
                       )}
                       {!isUser && (
                         <div className="flex items-center gap-1.5 ms-auto">
                           <button
                             type="button"
                             onClick={() => handleCopyText(msg.text, idx)}
-                            className="hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                            className="hover:opacity-80 transition-opacity"
                             title="نسخ الرد"
                           >
-                            {copiedIdx === idx ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                            {copiedIdx === idx ? <Check className="w-3 h-3" style={{ color: themeTokens.positive }} /> : <Copy className="w-3 h-3" />}
                           </button>
                           <button
                             type="button"
                             onClick={() => handleToggleSpeak(msg.text, idx)}
-                            className="hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                            className="hover:opacity-80 transition-opacity"
                             title="قراءة صوتية"
                           >
                             {speakingIdx === idx ? (
-                              <VolumeX className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                              <VolumeX className="w-3 h-3" style={{ color: themeTokens.accentBright }} />
                             ) : (
                               <Volume2 className="w-3 h-3" />
                             )}
@@ -1176,11 +1317,21 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
             {isSendingChat && (
               <div className="flex items-start gap-2.5 min-w-0">
-                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <div
+                  style={{ backgroundColor: themeTokens.accent, color: themeTokens.accentTextOnFill }}
+                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0"
+                >
                   <Bot className="w-4 h-4" />
                 </div>
-                <div className="p-2.5 sm:p-3.5 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2 min-w-0">
-                  <Loader2 className="w-4 h-4 animate-spin text-emerald-500 shrink-0" />
+                <div
+                  style={{
+                    backgroundColor: themeTokens.cardSubtleBg,
+                    borderColor: themeTokens.cardBorder,
+                    color: themeTokens.textSecondary
+                  }}
+                  className="p-2.5 sm:p-3.5 rounded-2xl border text-xs flex items-center gap-2 min-w-0"
+                >
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" style={{ color: themeTokens.accentBright }} />
                   <span>جاري تحليل معطيات المتجر...</span>
                 </div>
               </div>
@@ -1188,14 +1339,25 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           </div>
 
           {/* Quick Prompts Bar */}
-          <div className="w-full max-w-full min-w-0 px-2.5 sm:px-4 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 flex items-center gap-1.5 overflow-x-auto overscroll-x-contain shrink-0">
+          <div
+            style={{
+              backgroundColor: themeTokens.headerBg,
+              borderColor: themeTokens.cardBorder
+            }}
+            className="w-full max-w-full min-w-0 px-2.5 sm:px-4 py-2 border-t flex items-center gap-1.5 overflow-x-auto overscroll-x-contain shrink-0"
+          >
             {quickPrompts.map((qp, i) => (
               <button
                 key={i}
                 type="button"
                 onClick={() => void handleSendQuestion(qp)}
                 disabled={isSendingChat}
-                className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-300 hover:border-emerald-500 dark:hover:border-emerald-500 whitespace-nowrap transition-colors shrink-0"
+                style={{
+                  backgroundColor: themeTokens.cardSubtleBg,
+                  borderColor: themeTokens.cardBorder,
+                  color: themeTokens.textSecondary
+                }}
+                className="px-2.5 py-1.5 rounded-lg border text-[11px] font-bold whitespace-nowrap transition-opacity hover:opacity-85 shrink-0"
               >
                 {qp}
               </button>
@@ -1217,7 +1379,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           )}
 
           {/* Input & Send Strip */}
-          <div className="px-2.5 py-2.5 sm:p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0 w-full">
+          <div
+            style={{
+              backgroundColor: themeTokens.headerBg,
+              borderColor: themeTokens.cardBorder
+            }}
+            className="px-3 py-2.5 sm:p-3 border-t flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0 w-full"
+          >
             <input
               type="text"
               value={chatInput}
@@ -1230,14 +1398,23 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               }}
               placeholder="اكتب سؤالك هنا (مثلاً: شحال المداخيل اليوم؟ شكون عليه الكريدي؟)..."
               disabled={isSendingChat}
-              className="flex-1 min-w-0 h-10 px-2.5 sm:px-3 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-900 dark:text-white"
+              style={{
+                backgroundColor: themeTokens.inputBg,
+                borderColor: themeTokens.cardBorder,
+                color: themeTokens.textPrimary
+              }}
+              className="flex-1 min-w-0 h-10 px-2.5 sm:px-3 text-xs border rounded-xl focus:outline-hidden"
             />
 
             <button
               type="button"
               onClick={() => void handleSendQuestion()}
               disabled={isSendingChat || !chatInput.trim()}
-              className="h-10 px-3 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm shrink-0"
+              style={{
+                backgroundColor: themeTokens.accent,
+                color: themeTokens.accentTextOnFill
+              }}
+              className="h-10 px-3 sm:px-4 rounded-xl disabled:opacity-50 text-xs font-bold flex items-center gap-1.5 transition-opacity hover:opacity-90 shadow-sm shrink-0"
               title="إرسال السؤال"
             >
               <span>سول</span>

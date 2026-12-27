@@ -79,6 +79,14 @@ import { ClearAllInvoicesModal } from '../orders/ClearAllInvoicesModal';
 import { InvoicesTrashModal } from '../orders/InvoicesTrashModal';
 import { checkPinRateLimit } from '../../utils/pinSecurity';
 import { HijriHawlCard } from './HijriHawlCard';
+import { AiAssistantThemeSettingsCard } from './AiAssistantThemeSettingsCard';
+import {
+  AI_ASSISTANT_THEME_EVENT,
+  AI_ASSISTANT_THEMES,
+  loadAiAssistantThemePrefs,
+  OPEN_AI_THEME_SETTINGS_EVENT,
+  resolveEffectiveAiThemeId
+} from '../../utils/aiAssistantTheme';
 import {
   pushZakatNisabToSupabase,
   isSupabaseEnabled,
@@ -213,6 +221,10 @@ export const SettingsView: React.FC = () => {
 
   const [settingsPage, setSettingsPageState] = useState<SettingsPageId>(() => {
     try {
+      if (sessionStorage.getItem('kadi_open_ai_theme_settings') === '1') {
+        sessionStorage.removeItem('kadi_open_ai_theme_settings');
+        return 'theme_palettes';
+      }
       if (sessionStorage.getItem('kadi_settings_subtab') === 'devices') {
         return 'devices';
       }
@@ -220,6 +232,11 @@ export const SettingsView: React.FC = () => {
       // ignore
     }
     return getSavedViewState<SettingsPageId>('settings_active_page', 'hub');
+  });
+
+  const [aiThemeLabel, setAiThemeLabel] = useState<string>(() => {
+    const prefs = loadAiAssistantThemePrefs();
+    return AI_ASSISTANT_THEMES[resolveEffectiveAiThemeId(prefs)].nameAr;
   });
 
   const setSettingsPage = (next: SettingsPageId) => {
@@ -242,8 +259,26 @@ export const SettingsView: React.FC = () => {
         // ignore
       }
     };
+    const handleOpenAiThemeSettings = () => {
+      setSettingsPage('theme_palettes');
+      try {
+        sessionStorage.removeItem('kadi_open_ai_theme_settings');
+      } catch {
+        // ignore
+      }
+    };
+    const handleAiThemeChanged = () => {
+      const prefs = loadAiAssistantThemePrefs();
+      setAiThemeLabel(AI_ASSISTANT_THEMES[resolveEffectiveAiThemeId(prefs)].nameAr);
+    };
     window.addEventListener('kadi:open-connected-devices', handleOpenDevices);
-    return () => window.removeEventListener('kadi:open-connected-devices', handleOpenDevices);
+    window.addEventListener(OPEN_AI_THEME_SETTINGS_EVENT, handleOpenAiThemeSettings);
+    window.addEventListener(AI_ASSISTANT_THEME_EVENT, handleAiThemeChanged);
+    return () => {
+      window.removeEventListener('kadi:open-connected-devices', handleOpenDevices);
+      window.removeEventListener(OPEN_AI_THEME_SETTINGS_EVENT, handleOpenAiThemeSettings);
+      window.removeEventListener(AI_ASSISTANT_THEME_EVENT, handleAiThemeChanged);
+    };
   }, []);
 
   const [savedToast, setSavedToast] = useState(false);
@@ -1149,8 +1184,8 @@ export const SettingsView: React.FC = () => {
             />
             <HubSectionCard
               isAr={isAr}
-              title={isAr ? 'المظهر والألوان' : 'Theme & Color Palettes'}
-              status={`${activePalette.name || activePalette.nameEn || ''} · ${(settings.themeMode || 'system') === 'dark' ? (isAr ? 'ليلي' : 'Dark') : (settings.themeMode || 'system') === 'light' ? (isAr ? 'نهاري' : 'Light') : isAr ? 'تلقائي' : 'Auto'}`}
+              title={isAr ? 'المظهر وستايل المساعد الذكي' : 'Theme, Palettes & AI Style'}
+              status={`${aiThemeLabel} · ${activePalette.name || activePalette.nameEn || ''}`}
               icon={Palette}
               tone="blue"
               statusTone="slate"
@@ -2644,6 +2679,11 @@ export const SettingsView: React.FC = () => {
               </div>
             )}
           </div>
+        </div>
+
+        {/* Smart Assistant 4-Style Theme Switcher (ستايل المساعد الذكي) */}
+        <div className={settingsPage === 'theme_palettes' ? '' : 'hidden'}>
+          <AiAssistantThemeSettingsCard />
         </div>
 
         {/* Theme Mode & Auto Eye Comfort Switching (الوضع الليلي الحقيقي وراحة العين) */}

@@ -280,7 +280,7 @@ export const MobileBottomNav = React.memo<MobileBottomNavProps>(({ onSelectProte
                       key={tabId}
                       type="button"
                       onClick={() => navigateTab(tabId)}
-                      className={`relative min-h-[76px] p-2.5 rounded-2xl border flex flex-col items-center justify-center gap-1.5 text-center transition-all ${
+                      className={`relative min-h-[76px] p-2.5 rounded-2xl border flex flex-col items-center justify-center gap-1.5 text-center transition-colors ${
                         isActive
                           ? `${colorPreset.activeNavClass} ${colorPreset.ringClass}`
                           : 'bg-slate-50/70 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'

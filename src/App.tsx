@@ -265,9 +265,35 @@ const PosMainContent: React.FC = () => {
   useEffect(() => {
     setMobileTimerNow(Date.now());
     if (cart.length === 0) return;
-    const id = window.setInterval(() => setMobileTimerNow(Date.now()), 15_000);
-    return () => window.clearInterval(id);
+    const tick = () => {
+      if (!document.hidden) setMobileTimerNow(Date.now());
+    };
+    const id = window.setInterval(tick, 15_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, [cart.length]);
+
+  // Defer mounting secondary always-mounted lazy modals until after first paint
+  const [mountIdleModals, setMountIdleModals] = useState(false);
+  useEffect(() => {
+    const win = typeof window !== 'undefined' ? (window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    }) : null;
+    if (win && typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(() => setMountIdleModals(true), { timeout: 600 });
+      return () => {
+        if (typeof win.cancelIdleCallback === 'function') {
+          win.cancelIdleCallback(idleId);
+        }
+      };
+    }
+    const timerId = window.setTimeout(() => setMountIdleModals(true), 300);
+    return () => window.clearTimeout(timerId);
+  }, []);
   const mobileOpenInvoiceAlert = getOpenInvoiceAlertState(cart.length > 0, mobileTimerNow);
 
   const [scanFeedbackToast, setScanFeedbackToast] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -874,11 +900,15 @@ const PosMainContent: React.FC = () => {
           />
         )}
 
-        <ShopEarQuickModal />
-        <PurchaseInvoiceScanModal />
-        <PriceCheckerModal />
-        <QuickChangeCalculatorModal />
-        <DailyShopNotebookModal />
+        {mountIdleModals && (
+          <>
+            <ShopEarQuickModal />
+            <PurchaseInvoiceScanModal />
+            <PriceCheckerModal />
+            <QuickChangeCalculatorModal />
+            <DailyShopNotebookModal />
+          </>
+        )}
 
         {quickNewBarcodeReq && (
           <QuickNewBarcodeProductModal
@@ -952,7 +982,7 @@ const PosMainContent: React.FC = () => {
 
       {/* Global Kadi Voice Assistant, Security & Customer Display Modals */}
       <Suspense fallback={null}>
-        <VoiceAssistantModal />
+        {mountIdleModals && <VoiceAssistantModal />}
 
         {showTheftSecurityModal && (
           <TheftSecurityModal

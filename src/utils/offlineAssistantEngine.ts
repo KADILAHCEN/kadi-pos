@@ -33,9 +33,13 @@ import {
 } from './facebookPublishUtils';
 import { getEarliestExpiryFromBatches } from './fefoBatches';
 import {
+  computeProductNameSimilarity,
   extractSearchQueryKeywords,
+  findSimilarProductsLocal,
   formatLocalSearchProductsReply,
+  formatSimilarProductsReply,
   parseOfflineProductQuery,
+  parseSimilarityQuestion,
   searchProductsLocal,
   type LocalSearchProductsResult,
   type LocalToolReceipt
@@ -534,6 +538,93 @@ export function answerQuestionOfflineFromAppData(
       found: false,
       topic: 'read_only_refusal',
       suggestedAction: execTarget
+    };
+  }
+
+  // 0c. Product similarity / duplicate detection (100% offline, strictly read-only)
+  const simQuestion = parseSimilarityQuestion(rawQ);
+  if (simQuestion.isSimilarityQuestion && !/(اقسام|الاقسام|اصناف|الاصناف|categor)/.test(q)) {
+    // Mode A: Direct comparison between two product names (e.g. "تشابه بين فرماج hollande و hollandaids")
+    if (simQuestion.compareA && simQuestion.compareB) {
+      const pairSim = computeProductNameSimilarity(simQuestion.compareA, simQuestion.compareB, { minScore: 60 });
+      const hitsA = findSimilarProductsLocal(
+        (snapshot.products || []) as Array<Partial<Product> & Record<string, unknown>>,
+        (snapshot.categories || []) as Array<Partial<Category> & Record<string, unknown>>,
+        { query: simQuestion.compareA, min_score: 55, limit: 10 },
+        { source: 'LocalAppDB:kadi_db.products' }
+      );
+      const hitsB = findSimilarProductsLocal(
+        (snapshot.products || []) as Array<Partial<Product> & Record<string, unknown>>,
+        (snapshot.categories || []) as Array<Partial<Category> & Record<string, unknown>>,
+        { query: simQuestion.compareB, min_score: 55, limit: 10 },
+        { source: 'LocalAppDB:kadi_db.products' }
+      );
+
+      const seenIds = new Set<string>();
+      const combinedHits = [...hitsA.items, ...hitsB.items].filter((it) => {
+        if (seenIds.has(it.id)) return false;
+        seenIds.add(it.id);
+        return true;
+      });
+
+      const verdict = pairSim.isSimilar
+        ? `نعم، كاين تشابه قوي بين «${simQuestion.compareA}» و«${simQuestion.compareB}» بنسبة ${pairSim.score}%.`
+        : `التشابه ضعيف بين «${simQuestion.compareA}» و«${simQuestion.compareB}» (${pairSim.score}%).`;
+      const reasonsLine = pairSim.reasons.length > 0 ? `\nالأسباب: ${pairSim.reasons.join(' · ')}.` : '';
+      const catalogLines =
+        combinedHits.length > 0
+          ? `\n\nسلع لقيتها فقاعدة البيانات المحلية (${combinedHits.length} من أصل ${hitsA.total_scanned}):\n` +
+            combinedHits
+              .slice(0, 12)
+              .map((p) => {
+                const costLabel = p.cost_price === null ? 'خاوي (NULL)' : `${p.cost_price} ${sym}`;
+                const priceLabel = p.selling_price === null ? 'خاوي (NULL)' : `${p.selling_price} ${sym}`;
+                return `• ${p.name} | الباركود: ${p.barcode} | ثمن الشراء: ${costLabel} | ثمن البيع: ${priceLabel} | الكمية: ${p.stock} | الصورة: ${p.image_status}`;
+              })
+              .join('\n')
+          : `\n\nقلبت محلياً فـ ${hitsA.total_scanned} منتوج وما لقيت حتى واحد بهاد الأسماء مسجل دابا.`;
+
+      return {
+        reply: `${verdict}${reasonsLine}${catalogLines}\n(صلاحية البحث والقراءة فقط — الدمج أو التعديل كيكون بيدك.)`,
+        found: pairSim.isSimilar || combinedHits.length > 0,
+        topic: 'product_similarity_pair',
+        suggestedAction: { label: 'افتح المخزون والمنتجات', tab: 'inventory' },
+        toolsUsed: [
+          {
+            tool: 'find_similar_products',
+            source: 'LocalAppDB:kadi_db.products',
+            total_scanned: hitsA.total_scanned,
+            total_matched: combinedHits.length,
+            args: { compareA: simQuestion.compareA, compareB: simQuestion.compareB }
+          }
+        ]
+      };
+    }
+
+    // Mode B: Find products similar to a specific name OR scan whole catalog
+    const simResult = findSimilarProductsLocal(
+      (snapshot.products || []) as Array<Partial<Product> & Record<string, unknown>>,
+      (snapshot.categories || []) as Array<Partial<Category> & Record<string, unknown>>,
+      simQuestion.targetQuery ? { query: simQuestion.targetQuery, min_score: 60 } : { min_score: 60 },
+      { source: 'LocalAppDB:kadi_db.products' }
+    );
+    return {
+      reply: formatSimilarProductsReply(simResult, { currencySymbol: sym, maxDisplay: 20 }),
+      found: simResult.total_matches > 0,
+      topic: simQuestion.targetQuery ? 'product_similarity_query' : 'product_similarity_scan',
+      suggestedAction: { label: 'افتح المخزون لمراجعة السلع المتشابهة', tab: 'inventory' },
+      toolsUsed: [
+        {
+          tool: 'find_similar_products',
+          source: simResult.source,
+          total_scanned: simResult.total_scanned,
+          total_matched: simResult.total_matches,
+          args: {
+            ...(simResult.query ? { query: simResult.query } : {}),
+            min_score: simResult.min_score
+          }
+        }
+      ]
     };
   }
 

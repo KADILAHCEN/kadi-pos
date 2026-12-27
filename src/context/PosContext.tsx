@@ -229,6 +229,7 @@ import {
   clearDeletedOrderTombstones,
   clearPendingCloudSyncFlag,
   estimateCompactStoreSizeBytes,
+  filterOutDeletedCustomers,
   getCustomStoreDocId,
   getOrCreateDeviceId,
   getPendingCloudSyncFlag,
@@ -236,6 +237,7 @@ import {
   isValidStoreDocIdString,
   loadDeletedProductTombstones,
   loadLocalCloudBackup,
+  normalizeCustomerTombstoneName,
   recordDeletedProductTombstone,
   recordDeletedCustomerTombstone,
   recordDeletedCreditTxTombstone,
@@ -285,6 +287,7 @@ import {
 import { loadRemiseBoxData, RemiseBoxData, saveRemiseBoxData } from '../utils/remiseVault';
 import { saveAndShareJsonBackupInApk, saveOrShareFileToDevice } from '../utils/fileExport';
 import {
+  deleteCustomerFromSqlite,
   enqueueSyncQueueRowToSqlite,
   generateProductUuid,
   loadProductsFromSqlite,
@@ -2433,22 +2436,28 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             void saveOrdersToIndexedDB(resolvedOrders);
           }
 
-          let resolvedCustomers: Customer[] = [];
+          let rawResolvedCustomers: Customer[] = [];
           if (dbCustomers !== null && dbCustomers.length > 0) {
-            resolvedCustomers = dbCustomers;
+            rawResolvedCustomers = dbCustomers;
           } else if (lsCustomers !== null) {
-            resolvedCustomers = lsCustomers;
+            rawResolvedCustomers = lsCustomers;
           } else if (
             !hasStoreInitFlagSync(STORE_INIT_FLAG_KEYS.customers) &&
             localCloudBackup?.customers &&
             localCloudBackup.customers.length > 0
           ) {
-            resolvedCustomers = localCloudBackup.customers;
+            rawResolvedCustomers = localCloudBackup.customers;
           }
+          const resolvedCustomers = filterOutDeletedCustomers(rawResolvedCustomers);
           setCustomers(resolvedCustomers);
+          latestCustomersRef.current = resolvedCustomers;
           markStoreInitFlagSync(STORE_INIT_FLAG_KEYS.customers);
           safeLocalStorageSet('kadi_pos_customers', JSON.stringify(resolvedCustomers));
-          if (dbCustomers === null || (resolvedCustomers.length > 0 && dbCustomers.length === 0)) {
+          if (
+            dbCustomers === null ||
+            resolvedCustomers.length !== (dbCustomers?.length ?? 0) ||
+            (resolvedCustomers.length > 0 && dbCustomers.length === 0)
+          ) {
             void saveCustomersToIndexedDB(resolvedCustomers);
           }
 
@@ -3685,7 +3694,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         notes: 'تم إنشاؤه تلقائياً عبر التسجيل الصوتي',
         updatedAt: voiceNowMs
       };
-      clearDeletedCustomerTombstone(targetCust.id);
+      clearDeletedCustomerTombstone(targetCust.id, targetCust.name);
       setCustomers((prev) => {
         const next = [targetCust!, ...prev];
         void saveCustomersToIndexedDB(next);
@@ -4048,7 +4057,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           notes: 'تم إنشاؤه من الفاتورة السريعة',
           updatedAt: manualNowMs
         };
-        clearDeletedCustomerTombstone(targetCust.id);
+        clearDeletedCustomerTombstone(targetCust.id, targetCust.name);
         setCustomers((prev) => {
           const next = [targetCust!, ...prev];
           void saveCustomersToIndexedDB(next);
@@ -4371,7 +4380,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           notes: 'تم إنشاؤه من البيع السريع بالعبار',
           updatedAt: mahaliNowMs
         };
-        clearDeletedCustomerTombstone(targetCust.id);
+        clearDeletedCustomerTombstone(targetCust.id, targetCust.name);
         setCustomers((prev) => {
           const next = [targetCust!, ...prev];
           void saveCustomersToIndexedDB(next);
@@ -6343,8 +6352,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, [orders]);
 
   // Customers State (Offline-first: read strictly from local storage)
-  const [customers, setCustomers] = useState<Customer[]>(
-    () => readLocalArrayIfPresent<Customer>('kadi_pos_customers') ?? []
+  const [customers, setCustomers] = useState<Customer[]>(() =>
+    filterOutDeletedCustomers(readLocalArrayIfPresent<Customer>('kadi_pos_customers') ?? [])
   );
   const customersHydratedRef = useRef(false);
   const [customersHydrated, setCustomersHydrated] = useState(false);
@@ -6391,7 +6400,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       createdAt: new Date(nowMs).toISOString().split('T')[0],
       updatedAt: nowMs
     };
-    clearDeletedCustomerTombstone(newCust.id);
+    clearDeletedCustomerTombstone(newCust.id, newCust.name);
     setCustomers((prev) => {
       const next = [newCust, ...prev];
       void saveCustomersToIndexedDB(next);
@@ -6474,13 +6483,33 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const deleteCustomer = (id: string) => {
-    const target = customers.find((c) => c.id === id);
-    recordDeletedCustomerTombstone(id);
-    setCustomers((prev) => {
-      const next = prev.filter((c) => c.id !== id);
-      void saveCustomersToIndexedDB(next);
-      return next;
-    });
+    const currentList = latestCustomersRef.current.length > 0 ? latestCustomersRef.current : customers;
+    const target = currentList.find((c) => c.id === id) || customers.find((c) => c.id === id);
+    const next = currentList.filter((c) => c.id !== id);
+    const targetNormName = normalizeCustomerTombstoneName(target?.name);
+    const hasSameNameRemaining = Boolean(
+      targetNormName && next.some((c) => normalizeCustomerTombstoneName(c.name) === targetNormName)
+    );
+    // Always tombstone ID permanently; tombstone normalized name too unless another live customer shares it
+    recordDeletedCustomerTombstone(id, hasSameNameRemaining ? null : target?.name);
+
+    latestCustomersRef.current = next;
+    safeLocalStorageSet('kadi_pos_customers', JSON.stringify(next));
+    void saveCustomersToIndexedDB(next);
+    void deleteCustomerFromSqlite(id);
+    setCustomers(next);
+
+    // Immediately sync local cloud backup mirror so a quick reload never resurrects the deleted customer
+    try {
+      const nextBackup = buildCurrentLocalPayload();
+      nextBackup.customers = next;
+      nextBackup.lastUpdated = Date.now();
+      saveLocalCloudBackup(nextBackup);
+      void saveCloudBackupToIDB(nextBackup);
+    } catch {
+      // ignore backup mirror errors
+    }
+
     if (selectedCustomer?.id === id) {
       setSelectedCustomer(null);
     }
@@ -9243,7 +9272,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           notes: 'تم إنشاؤه عند تعديل الفاتورة',
           updatedAt: nowMs
         };
-        clearDeletedCustomerTombstone(autoCust.id);
+        clearDeletedCustomerTombstone(autoCust.id, autoCust.name);
         setCustomers((prev) => {
           const next = [autoCust, ...prev];
           void saveCustomersToIndexedDB(next);

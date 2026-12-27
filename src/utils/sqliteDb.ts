@@ -753,11 +753,32 @@ export async function mirrorCustomersToSqlite(customers: Customer[]): Promise<vo
   try {
     const db = await openKadiSqliteConnection();
     if (!db) return;
+    const valid = customers.filter((c) => c && c.id);
+    if (valid.length === 0) {
+      await db.execute('DELETE FROM customers;');
+      return;
+    }
+    const placeholders = valid.map(() => '?').join(', ');
+    await db.run(
+      `DELETE FROM customers WHERE id NOT IN (${placeholders});`,
+      valid.map((c) => c.id)
+    );
     await execBatchInChunks(
       db,
       'INSERT OR REPLACE INTO customers (id, name, phone, balance, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?);',
-      customers.filter((c) => c && c.id).map(customerToParams)
+      valid.map(customerToParams)
     );
+  } catch {
+    // keep IndexedDB authoritative on failure
+  }
+}
+
+export async function deleteCustomerFromSqlite(customerId: string): Promise<void> {
+  if (!isNativePlatform() || !customerId) return;
+  try {
+    const db = await openKadiSqliteConnection();
+    if (!db) return;
+    await db.run('DELETE FROM customers WHERE id = ?;', [customerId]);
   } catch {
     // keep IndexedDB authoritative on failure
   }

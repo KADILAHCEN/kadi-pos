@@ -1,4 +1,5 @@
 import { Product } from '../types';
+import { computeProductNameSimilarity, computeTokenSimilarity } from './localSearchTools';
 
 const TRANSLATION_SYNONYMS: Record<string, string[]> = {
   'حليب': ['lait', 'milk'],
@@ -60,7 +61,8 @@ export function areTokensEquivalent(tokenA: string, tokenB: string): boolean {
   if (synsA && synsA.includes(tokenB)) return true;
   const synsB = TRANSLATION_SYNONYMS[tokenB];
   if (synsB && synsB.includes(tokenA)) return true;
-  return false;
+  const sim = computeTokenSimilarity(tokenA, tokenB);
+  return sim.score >= 0.72;
 }
 
 export interface ProductMatchResult {
@@ -116,6 +118,18 @@ export function findSimilarExistingProducts(
         score += tokenScore;
         if (tokenScore >= 30) {
           reasons.push(`تشابه في الكلمات (${matchedTokens}/${nameTokens.length})`);
+        }
+      }
+      // Fuzzy / phonetic / cross-lingual similarity (e.g. "فرماج hollande" <-> "hollandaids")
+      const fuzzyA = computeProductNameSimilarity(newInput.name || '', p.name || '', { minScore: 60 });
+      const fuzzyB = p.nameEn
+        ? computeProductNameSimilarity(newInput.name || '', p.nameEn, { minScore: 60 })
+        : { score: 0, isSimilar: false, reasons: [], matchedPairs: [], sizeConflict: false };
+      const bestFuzzy = fuzzyB.score > fuzzyA.score ? fuzzyB : fuzzyA;
+      if (bestFuzzy.isSimilar && bestFuzzy.score > score) {
+        score = Math.max(score, bestFuzzy.score);
+        for (const r of bestFuzzy.reasons) {
+          if (!reasons.includes(r)) reasons.push(r);
         }
       }
     }

@@ -64,6 +64,7 @@ const PENDING_SYNC_ACTIVITY_KEY = 'kadi_pos_cloud_pending_activity';
 const PENDING_PRODUCT_WRITES_KEY = 'kadi_pending_product_writes_v1';
 const DELETED_PRODUCTS_TOMBSTONE_KEY = 'kadi_pos_deleted_products_v1';
 const DELETED_CUSTOMERS_TOMBSTONE_KEY = 'kadi_pos_deleted_customers_v1';
+const DELETED_CUSTOMER_NAMES_TOMBSTONE_KEY = 'kadi_pos_deleted_customer_names_v1';
 const DELETED_CREDIT_TX_TOMBSTONE_KEY = 'kadi_pos_deleted_credit_tx_v1';
 const DELETED_ORDERS_TOMBSTONE_KEY = 'kadi_pos_deleted_orders_v1';
 const KNOWN_CLOUD_PRODUCT_IDS_KEY = 'kadi_pos_known_cloud_product_ids_v1';
@@ -153,6 +154,7 @@ export interface MergeStoreOptions {
   locallyDeleted?: DeletedProductTombstones;
   kadiDeletedSnapshots?: Record<string, { id: string; deletedAt: number; barcode?: string }>;
   locallyDeletedCustomers?: Record<string, number>;
+  locallyDeletedCustomerNames?: Record<string, number>;
   locallyDeletedCreditTxs?: Record<string, number>;
   locallyDeletedOrders?: Record<string, number>;
 }
@@ -668,16 +670,125 @@ function clearIdTombstone(storageKey: string, id?: string): void {
   }
 }
 
+const CUSTOMER_TOMBSTONE_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+const CUSTOMER_TOMBSTONE_MAX = 5000;
+
+export function normalizeCustomerTombstoneName(name?: string | null): string {
+  if (!name) return '';
+  return String(name)
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ');
+}
+
+function loadPermanentTombstoneMap(storageKey: string): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const cutoff = Date.now() - CUSTOMER_TOMBSTONE_TTL_MS;
+    const out: Record<string, number> = {};
+    Object.entries(parsed).forEach(([id, ts]) => {
+      if (typeof ts === 'number' && ts >= cutoff) {
+        out[id] = ts;
+      }
+    });
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function recordPermanentTombstone(storageKey: string, key: string): Record<string, number> {
+  const current = loadPermanentTombstoneMap(storageKey);
+  if (key) {
+    current[key] = Date.now();
+  }
+  const trimmed = Object.fromEntries(
+    Object.entries(current)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, CUSTOMER_TOMBSTONE_MAX)
+  );
+  safeLocalStorageSet(storageKey, JSON.stringify(trimmed));
+  return trimmed;
+}
+
+function clearPermanentTombstone(storageKey: string, key?: string): void {
+  if (!key) return;
+  const current = loadPermanentTombstoneMap(storageKey);
+  if (key in current) {
+    delete current[key];
+    safeLocalStorageSet(storageKey, JSON.stringify(current));
+  }
+}
+
 export function loadDeletedCustomerTombstones(): Record<string, number> {
-  return loadIdTombstoneMap(DELETED_CUSTOMERS_TOMBSTONE_KEY);
+  return loadPermanentTombstoneMap(DELETED_CUSTOMERS_TOMBSTONE_KEY);
 }
 
-export function recordDeletedCustomerTombstone(customerId: string): Record<string, number> {
-  return recordIdTombstone(DELETED_CUSTOMERS_TOMBSTONE_KEY, customerId);
+export function loadDeletedCustomerNameTombstones(): Record<string, number> {
+  return loadPermanentTombstoneMap(DELETED_CUSTOMER_NAMES_TOMBSTONE_KEY);
 }
 
-export function clearDeletedCustomerTombstone(customerId?: string): void {
-  clearIdTombstone(DELETED_CUSTOMERS_TOMBSTONE_KEY, customerId);
+export function recordDeletedCustomerTombstone(
+  customerId: string,
+  customerName?: string | null
+): Record<string, number> {
+  const idMap = recordPermanentTombstone(DELETED_CUSTOMERS_TOMBSTONE_KEY, customerId);
+  const normName = normalizeCustomerTombstoneName(customerName);
+  if (normName) {
+    recordPermanentTombstone(DELETED_CUSTOMER_NAMES_TOMBSTONE_KEY, normName);
+  }
+  return idMap;
+}
+
+export function clearDeletedCustomerTombstone(
+  customerId?: string,
+  customerName?: string | null
+): void {
+  clearPermanentTombstone(DELETED_CUSTOMERS_TOMBSTONE_KEY, customerId);
+  const normName = normalizeCustomerTombstoneName(customerName);
+  if (normName) {
+    clearPermanentTombstone(DELETED_CUSTOMER_NAMES_TOMBSTONE_KEY, normName);
+  }
+}
+
+export function isCustomerDeletedByTombstones(
+  customer: { id?: string; name?: string; updatedAt?: number; createdAt?: string },
+  deletedIds?: Record<string, number>,
+  deletedNames?: Record<string, number>,
+  fallbackTs = 0
+): boolean {
+  const ids = deletedIds ?? loadDeletedCustomerTombstones();
+  const names = deletedNames ?? loadDeletedCustomerNameTombstones();
+  const cTs = customer.updatedAt || Date.parse(customer.createdAt || '') || fallbackTs || 0;
+  const idDelTs = customer.id ? ids[customer.id] || 0 : 0;
+  if (idDelTs > 0 && idDelTs >= cTs) return true;
+  const normName = normalizeCustomerTombstoneName(customer.name);
+  const nameDelTs = normName ? names[normName] || 0 : 0;
+  if (nameDelTs > 0 && nameDelTs >= cTs) return true;
+  return false;
+}
+
+export function filterOutDeletedCustomers<
+  T extends { id?: string; name?: string; updatedAt?: number; createdAt?: string }
+>(
+  customers: T[],
+  deletedIds?: Record<string, number>,
+  deletedNames?: Record<string, number>
+): T[] {
+  if (!Array.isArray(customers) || customers.length === 0) return [];
+  const ids = deletedIds ?? loadDeletedCustomerTombstones();
+  const names = deletedNames ?? loadDeletedCustomerNameTombstones();
+  if (Object.keys(ids).length === 0 && Object.keys(names).length === 0) {
+    return customers;
+  }
+  return customers.filter((c) => c && !isCustomerDeletedByTombstones(c, ids, names));
 }
 
 export function loadDeletedCreditTxTombstones(): Record<string, number> {
@@ -754,6 +865,7 @@ export function clearAllDeletionTombstones(): void {
   try {
     localStorage.removeItem(DELETED_PRODUCTS_TOMBSTONE_KEY);
     localStorage.removeItem(DELETED_CUSTOMERS_TOMBSTONE_KEY);
+    localStorage.removeItem(DELETED_CUSTOMER_NAMES_TOMBSTONE_KEY);
     localStorage.removeItem(DELETED_CREDIT_TX_TOMBSTONE_KEY);
     localStorage.removeItem(DELETED_ORDERS_TOMBSTONE_KEY);
   } catch {
@@ -1398,26 +1510,29 @@ export function mergePosStoreData(
     );
   }
 
-  // 5. Merge Customers by ID (respecting deletion tombstones & per-customer updatedAt)
+  // 5. Merge Customers by ID (respecting deletion tombstones by ID & normalized name & per-customer updatedAt)
   const deletedCustomers = options?.locallyDeletedCustomers ?? loadDeletedCustomerTombstones();
+  const deletedCustomerNames =
+    options?.locallyDeletedCustomerNames ?? loadDeletedCustomerNameTombstones();
   let mergedCustomers: Customer[] | undefined;
   if (Array.isArray(local.customers) || Array.isArray(remote.customers)) {
     const custMap = new Map<string, Customer>();
     (local.customers || []).forEach((c) => {
-      const delTs = deletedCustomers[c.id] || 0;
-      const cTs = c.updatedAt || Date.parse(c.createdAt || '') || local.lastUpdated || 0;
-      if (delTs > 0 && delTs >= cTs) return;
+      if (isCustomerDeletedByTombstones(c, deletedCustomers, deletedCustomerNames, local.lastUpdated || 0)) {
+        return;
+      }
       custMap.set(c.id, c);
     });
     (remote.customers || []).forEach((rc) => {
-      const delTs = deletedCustomers[rc.id] || 0;
-      const rTs = rc.updatedAt || Date.parse(rc.createdAt || '') || remote.lastUpdated || 0;
-      if (delTs > 0 && delTs >= rTs) return;
+      if (isCustomerDeletedByTombstones(rc, deletedCustomers, deletedCustomerNames, remote.lastUpdated || 0)) {
+        return;
+      }
       const lc = custMap.get(rc.id);
       if (!lc) {
         custMap.set(rc.id, rc);
         return;
       }
+      const rTs = rc.updatedAt || Date.parse(rc.createdAt || '') || remote.lastUpdated || 0;
       const lTs = lc.updatedAt || Date.parse(lc.createdAt || '') || local.lastUpdated || 0;
       const winner = rTs > lTs ? rc : rTs < lTs ? lc : remoteIsNewerStore ? rc : lc;
       custMap.set(rc.id, winner);
@@ -1859,6 +1974,7 @@ export async function pushMergedStoreToFirestore(params: {
                 locallyDeleted: loadDeletedProductTombstones(),
                 kadiDeletedSnapshots,
                 locallyDeletedCustomers: loadDeletedCustomerTombstones(),
+                locallyDeletedCustomerNames: loadDeletedCustomerNameTombstones(),
                 locallyDeletedCreditTxs: loadDeletedCreditTxTombstones(),
                 locallyDeletedOrders: loadDeletedOrderTombstones()
               })

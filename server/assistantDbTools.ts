@@ -10,7 +10,10 @@
  */
 
 import {
+  computeProductNameSimilarity,
+  findSimilarProductsLocal,
   searchProductsLocal,
+  type FindSimilarProductsArgs,
   type LocalSearchProductsArgs
 } from '../src/utils/localSearchTools.ts';
 
@@ -414,6 +417,22 @@ export const ASSISTANT_READONLY_TOOLS = [
   },
   {
     type: 'function' as const,
+    name: 'find_similar_products',
+    description:
+      'Detect similar or possibly duplicate products in Kadi POS using fuzzy spelling, phonetic stemming, French/Arabic/Darija normalization, and cross-lingual synonyms (e.g. "فرماج hollande" vs "hollandaids" vs "fromage hollandais"). Pass `compare_a` & `compare_b` to compare two names, pass `query` to find products similar to one item, or omit both to scan the entire catalog for duplicate pairs. Strictly read-only.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional target product name to find similar products in the catalog.' },
+        compare_a: { type: 'string', description: 'Optional first product name when comparing two specific names.' },
+        compare_b: { type: 'string', description: 'Optional second product name when comparing two specific names.' },
+        min_score: { type: 'number', description: 'Minimum similarity percentage 45-95 (default 60).' },
+        limit: { type: 'number', description: 'Max matches/pairs to return (default 30).' }
+      }
+    }
+  },
+  {
+    type: 'function' as const,
     name: 'search_categories',
     description: 'Search ALL categories in Supabase kadi_categories (with local fallback). Strictly read-only.',
     parameters: {
@@ -541,6 +560,76 @@ export async function executeReadOnlyDatabaseTool(
   const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
   const limitRaw = Number(args.limit);
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(200, Math.floor(limitRaw)) : 50;
+
+  // 0. FIND SIMILAR / DUPLICATE PRODUCTS — shared fuzzy/phonetic/cross-lingual tool
+  if (toolName === 'find_similar_products') {
+    const compareA = typeof args.compare_a === 'string' ? args.compare_a.trim() : '';
+    const compareB = typeof args.compare_b === 'string' ? args.compare_b.trim() : '';
+    const minScore = Number.isFinite(Number(args.min_score)) ? Number(args.min_score) : 60;
+    const rawProducts = Array.isArray(localRecords.products)
+      ? (localRecords.products as Array<Record<string, unknown>>)
+      : (await loadAllNormalizedProducts(localRecords)).products.map((p) => ({
+          ...p,
+          costPrice: p.cost,
+          price: p.price
+        }));
+    const rawCategories = (localRecords.categories || []) as Array<Record<string, unknown>>;
+
+    if (compareA && compareB) {
+      const comparison = computeProductNameSimilarity(compareA, compareB, { minScore });
+      const hitsA = findSimilarProductsLocal(rawProducts, rawCategories, { query: compareA, min_score: Math.max(50, minScore - 5), limit: 10 });
+      const hitsB = findSimilarProductsLocal(rawProducts, rawCategories, { query: compareB, min_score: Math.max(50, minScore - 5), limit: 10 });
+      const seen = new Set<string>();
+      const matchedItems = [...hitsA.items, ...hitsB.items].filter((it) => {
+        if (seen.has(it.id)) return false;
+        seen.add(it.id);
+        return true;
+      });
+      return {
+        output: {
+          tool: 'find_similar_products',
+          source: hitsA.source,
+          permissions: 'read_only',
+          compare_a: compareA,
+          compare_b: compareB,
+          similarity_score: comparison.score,
+          is_similar: comparison.isSimilar,
+          reasons: comparison.reasons,
+          size_conflict: comparison.sizeConflict,
+          total_scanned: hitsA.total_scanned,
+          total_matches: matchedItems.length,
+          items: matchedItems
+        },
+        summary: {
+          tool: toolName,
+          args: { compare_a: compareA, compare_b: compareB, min_score: minScore },
+          source: hitsA.source,
+          total_scanned: hitsA.total_scanned,
+          total_matched: matchedItems.length
+        }
+      };
+    }
+
+    const simRes = findSimilarProductsLocal(
+      rawProducts,
+      rawCategories,
+      args as FindSimilarProductsArgs,
+      { source: Array.isArray(localRecords.products) ? 'LocalAppDB:kadi_db.products' : 'Supabase:kadi_products' }
+    );
+    return {
+      output: simRes as unknown as Record<string, unknown>,
+      summary: {
+        tool: toolName,
+        args: {
+          ...(simRes.query ? { query: simRes.query } : {}),
+          min_score: simRes.min_score
+        },
+        source: simRes.source,
+        total_scanned: simRes.total_scanned,
+        total_matched: simRes.total_matches
+      }
+    };
+  }
 
   // 1. SEARCH PRODUCTS — ALWAYS runs the shared local `searchProductsLocal` tool first
   // whenever the app sends its local database snapshot (so online & offline share 100% identical search logic).

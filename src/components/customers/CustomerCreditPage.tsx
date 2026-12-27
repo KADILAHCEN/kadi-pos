@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -254,8 +254,10 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     [customerOrders, orderStatusMap]
   );
 
+  const deferredTxSearch = useDeferredValue(txSearch);
+
   const filteredTransactions = useMemo(() => {
-    const q = txSearch.trim().toLowerCase();
+    const q = deferredTxSearch.trim().toLowerCase();
     return filterTransactionsByTab(transactions, txStatusMap, txFilter).filter((tx) => {
       if (!q) return true;
       const inNotes = (tx.notes || '').toLowerCase().includes(q);
@@ -263,23 +265,25 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
       const inActor = (tx.recordedBy || '').toLowerCase().includes(q);
       return inNotes || inReceipt || inActor;
     });
-  }, [transactions, txStatusMap, txFilter, txSearch]);
+  }, [transactions, txStatusMap, txFilter, deferredTxSearch]);
 
   const filteredOrders = useMemo(() => {
-    const q = txSearch.trim().toLowerCase();
+    const q = deferredTxSearch.trim().toLowerCase();
     return filterUnpaidInvoices(customerOrders, orderStatusMap).filter((ord) => {
       if (!q) return true;
       const inNum = ord.orderNumber.toLowerCase().includes(q);
       const inItems = ord.items.some((i) => i.productName.toLowerCase().includes(q));
       return inNum || inItems;
     });
-  }, [customerOrders, orderStatusMap, txSearch]);
+  }, [customerOrders, orderStatusMap, deferredTxSearch]);
 
   // Customer Activity Log Metrics (سجل النشاط وسلوك الزبون)
   const activityBehavior = useMemo(() => {
-    const completed = [...customerOrders]
+    const completedEntries = customerOrders
       .filter((o) => o.status === 'completed')
-      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      .map((o) => ({ o, ts: o.date ? Date.parse(o.date) || 0 : 0 }))
+      .sort((a, b) => a.ts - b.ts);
+    const completed = completedEntries.map((e) => e.o);
 
     const totalOrdersValue = completed.reduce((s, o) => s + (o.grandTotal || 0), 0);
     const directPaid = completed
@@ -289,11 +293,10 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     const avgTicket = completed.length > 0 ? totalOrdersValue / completed.length : 0;
 
     let avgDaysBetweenVisits: number | null = null;
-    if (completed.length >= 2) {
+    if (completedEntries.length >= 2) {
       let totalGapMs = 0;
-      for (let i = 1; i < completed.length; i++) {
-        totalGapMs +=
-          new Date(completed[i].date).getTime() - new Date(completed[i - 1].date).getTime();
+      for (let i = 1; i < completedEntries.length; i++) {
+        totalGapMs += completedEntries[i].ts - completedEntries[i - 1].ts;
       }
       avgDaysBetweenVisits = Number(
         (totalGapMs / (completed.length - 1) / 86_400_000).toFixed(1)
@@ -444,7 +447,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     .toUpperCase();
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 space-y-4">
+    <div className="flex-1 flex flex-col h-full overflow-y-auto overscroll-contain bg-slate-50 dark:bg-slate-950 p-3 sm:p-6 pb-24 lg:pb-8 space-y-4">
       {/* Top Bar: Back + Customer Switcher + Print / WA / Delete */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-2xs">
         <div className="flex flex-wrap items-center gap-2.5">

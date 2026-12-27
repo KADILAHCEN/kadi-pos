@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useDeferredValue } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { Customer, Order, OrderItem } from '../../types';
@@ -44,6 +44,7 @@ import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemor
 import { AgentSuggestionsPanel } from '../ai/AgentSuggestionsPanel';
 
 const CUSTOMERS_PAGE_SIZE = 40;
+const DEBTORS_MODAL_PAGE_SIZE = 30;
 
 export const CustomersView: React.FC = () => {
   const {
@@ -169,12 +170,52 @@ export const CustomersView: React.FC = () => {
   const [customWhatsAppMsg, setCustomWhatsAppMsg] = useState('');
   const [copiedToast, setCopiedToast] = useState(false);
 
-  // Per-customer ledger analytics map
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const deferredDebtorsModalSearch = useDeferredValue(debtorsModalSearch);
+
+  // Single-pass O(T) transaction grouping by customerId (eliminates O(C*T log T) freeze)
+  const { txsByCustomerId, totalPaymentsReceived } = useMemo(() => {
+    const grouped = new Map<string, Array<{ tx: (typeof creditTransactions)[number]; ts: number }>>();
+    let totalPaidAll = 0;
+
+    for (let i = 0; i < creditTransactions.length; i++) {
+      const tx = creditTransactions[i];
+      if (!tx) continue;
+      if (tx.type === 'payment') {
+        totalPaidAll += tx.amount;
+      }
+      const ts = tx.date ? Date.parse(tx.date) || 0 : 0;
+      let bucket = grouped.get(tx.customerId);
+      if (!bucket) {
+        bucket = [];
+        grouped.set(tx.customerId, bucket);
+      }
+      bucket.push({ tx, ts });
+    }
+
+    const sortedMap = new Map<string, typeof creditTransactions>();
+    for (const [custId, entries] of grouped.entries()) {
+      entries.sort((a, b) => b.ts - a.ts);
+      sortedMap.set(
+        custId,
+        entries.map((e) => e.tx)
+      );
+    }
+
+    return {
+      txsByCustomerId: sortedMap,
+      totalPaymentsReceived: totalPaidAll
+    };
+  }, [creditTransactions]);
+
+  // Per-customer ledger analytics map in O(C + T)
   const customerStatsMap = useMemo(() => {
+    const nowMs = Date.now();
     const map = new Map<
       string,
       {
         latestTxDate?: string;
+        latestTxTs: number;
         daysInactive: number;
         isOverdue: boolean;
         txCount: number;
@@ -186,33 +227,42 @@ export const CustomersView: React.FC = () => {
       }
     >();
 
-    for (const c of customers) {
-      const txs = creditTransactions
-        .filter((tx) => tx.customerId === c.id)
-        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-      const totalDebtTaken = txs
-        .filter((tx) => tx.type === 'debt')
-        .reduce((s, tx) => s + tx.amount, 0);
-      const totalPaid = txs
-        .filter((tx) => tx.type === 'payment')
-        .reduce((s, tx) => s + tx.amount, 0);
+    for (let i = 0; i < customers.length; i++) {
+      const c = customers[i];
+      const txs = txsByCustomerId.get(c.id);
+      let totalDebtTaken = 0;
+      let totalPaid = 0;
+      let txCount = 0;
+      let latestTxDate: string | undefined;
+      let latestTxTs = 0;
+
+      if (txs && txs.length > 0) {
+        txCount = txs.length;
+        latestTxDate = txs[0].date;
+        latestTxTs = latestTxDate ? Date.parse(latestTxDate) || 0 : 0;
+        for (let j = 0; j < txs.length; j++) {
+          const tx = txs[j];
+          if (tx.type === 'debt') totalDebtTaken += tx.amount;
+          else if (tx.type === 'payment') totalPaid += tx.amount;
+        }
+      }
+
       const baseDebt = Math.max(totalDebtTaken, c.balance + totalPaid);
       const repaymentRate = baseDebt > 0 ? Math.min(100, Math.round((totalPaid / baseDebt) * 100)) : 100;
       const isOverLimit = Boolean(c.creditLimit && c.creditLimit > 0 && c.balance > c.creditLimit);
       const limitUsagePct =
         c.creditLimit && c.creditLimit > 0 ? Math.round((c.balance / c.creditLimit) * 100) : 0;
 
-      const refIso = txs[0]?.date || c.createdAt;
-      const daysInactive = refIso
-        ? Math.max(0, Math.floor((Date.now() - new Date(refIso).getTime()) / 86_400_000))
-        : 0;
+      const refTs = latestTxTs || (c.createdAt ? Date.parse(c.createdAt) || 0 : 0);
+      const daysInactive = refTs > 0 ? Math.max(0, Math.floor((nowMs - refTs) / 86_400_000)) : 0;
       const isOverdue = c.balance > 0 && daysInactive >= 15;
 
       map.set(c.id, {
-        latestTxDate: txs[0]?.date,
+        latestTxDate,
+        latestTxTs,
         daysInactive,
         isOverdue,
-        txCount: txs.length,
+        txCount,
         totalDebtTaken,
         totalPaid,
         repaymentRate,
@@ -221,38 +271,36 @@ export const CustomersView: React.FC = () => {
       });
     }
     return map;
-  }, [customers, creditTransactions]);
+  }, [customers, txsByCustomerId]);
 
   // Filtered & sorted customers matching search (Name OR Phone OR Notes)
   const filteredCustomers = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim().toLowerCase();
     const cleanDigits = query.replace(/[^\d+]/g, '');
 
     const filtered = customers.filter((c) => {
-      const matchesName = c.name.toLowerCase().includes(query);
-      const matchesPhone = cleanDigits
-        ? c.phone.replace(/[^\d+]/g, '').includes(cleanDigits)
-        : c.phone.toLowerCase().includes(query);
-      const matchesNotes = c.notes ? c.notes.toLowerCase().includes(query) : false;
-      const matchesEmail = c.email ? c.email.toLowerCase().includes(query) : false;
-
-      const matchesSearch = !query || matchesName || matchesPhone || matchesNotes || matchesEmail;
-
-      let matchesStatus = true;
-      if (statusFilter === 'debtors') {
-        matchesStatus = c.balance > 0;
-      } else if (statusFilter === 'overdue') {
-        matchesStatus = Boolean(customerStatsMap.get(c.id)?.isOverdue);
-      } else if (statusFilter === 'over_limit') {
-        matchesStatus = Boolean(c.creditLimit && c.creditLimit > 0 && c.balance > c.creditLimit);
-      } else if (statusFilter === 'settled') {
-        matchesStatus = c.balance <= 0;
+      if (query) {
+        const matchesName = c.name.toLowerCase().includes(query);
+        const matchesPhone = cleanDigits
+          ? c.phone.replace(/[^\d+]/g, '').includes(cleanDigits)
+          : c.phone.toLowerCase().includes(query);
+        const matchesNotes = c.notes ? c.notes.toLowerCase().includes(query) : false;
+        const matchesEmail = c.email ? c.email.toLowerCase().includes(query) : false;
+        if (!matchesName && !matchesPhone && !matchesNotes && !matchesEmail) {
+          return false;
+        }
       }
 
-      return matchesSearch && matchesStatus;
+      if (statusFilter === 'debtors') return c.balance > 0;
+      if (statusFilter === 'overdue') return Boolean(customerStatsMap.get(c.id)?.isOverdue);
+      if (statusFilter === 'over_limit') {
+        return Boolean(c.creditLimit && c.creditLimit > 0 && c.balance > c.creditLimit);
+      }
+      if (statusFilter === 'settled') return c.balance <= 0;
+      return true;
     });
 
-    return [...filtered].sort((a, b) => {
+    return filtered.sort((a, b) => {
       if (activeTab === 'loyalty') {
         return b.totalSpent - a.totalSpent || b.points - a.points;
       }
@@ -267,12 +315,8 @@ export const CustomersView: React.FC = () => {
         return bOver - aOver || b.balance - a.balance;
       }
       if (sortBy === 'recent') {
-        const aTime = customerStatsMap.get(a.id)?.latestTxDate
-          ? new Date(customerStatsMap.get(a.id)!.latestTxDate!).getTime()
-          : 0;
-        const bTime = customerStatsMap.get(b.id)?.latestTxDate
-          ? new Date(customerStatsMap.get(b.id)!.latestTxDate!).getTime()
-          : 0;
+        const aTime = customerStatsMap.get(a.id)?.latestTxTs ?? 0;
+        const bTime = customerStatsMap.get(b.id)?.latestTxTs ?? 0;
         return bTime - aTime || b.balance - a.balance;
       }
       if (sortBy === 'name') {
@@ -281,7 +325,7 @@ export const CustomersView: React.FC = () => {
       // Default: highest debt first
       return b.balance - a.balance || a.name.localeCompare(b.name, isAr ? 'ar' : 'en');
     });
-  }, [customers, searchQuery, statusFilter, sortBy, activeTab, customerStatsMap, isAr]);
+  }, [customers, deferredSearchQuery, statusFilter, sortBy, activeTab, customerStatsMap, isAr]);
 
   const [visibleCustomersLimit, setVisibleCustomersLimit] = useState<number>(CUSTOMERS_PAGE_SIZE);
   const loadMoreCustomersRef = useRef<HTMLDivElement | null>(null);
@@ -313,25 +357,31 @@ export const CustomersView: React.FC = () => {
     return () => observer.disconnect();
   }, [visibleCustomersLimit, filteredCustomers.length, viewMode]);
 
-  // Overall Credit Ledger KPIs
+  // Overall Credit Ledger KPIs (single O(C) pass)
   const metrics = useMemo(() => {
-    const totalDebt = customers.reduce((sum, c) => sum + (c.balance > 0 ? c.balance : 0), 0);
-    const debtorsCount = customers.filter((c) => c.balance > 0).length;
-    const overdueCount = customers.filter((c) => customerStatsMap.get(c.id)?.isOverdue).length;
-    const overLimitCount = customers.filter(
-      (c) => c.creditLimit && c.creditLimit > 0 && c.balance > c.creditLimit
-    ).length;
-    const settledCount = customers.filter((c) => c.balance <= 0).length;
-    const totalPaymentsReceived = creditTransactions
-      .filter((t) => t.type === 'payment')
-      .reduce((sum, t) => sum + t.amount, 0);
+    let totalDebt = 0;
+    let debtorsCount = 0;
+    let overdueCount = 0;
+    let overLimitCount = 0;
+    let settledCount = 0;
+
+    for (let i = 0; i < customers.length; i++) {
+      const c = customers[i];
+      if (c.balance > 0) {
+        totalDebt += c.balance;
+        debtorsCount++;
+        if (customerStatsMap.get(c.id)?.isOverdue) overdueCount++;
+        if (c.creditLimit && c.creditLimit > 0 && c.balance > c.creditLimit) overLimitCount++;
+      } else {
+        settledCount++;
+      }
+    }
+
     const collectionDenominator = totalDebt + totalPaymentsReceived;
     const collectionRatePct =
       collectionDenominator > 0
         ? Math.round((totalPaymentsReceived / collectionDenominator) * 100)
         : 100;
-
-    const lastTransaction = creditTransactions[0] || null;
 
     return {
       totalDebt,
@@ -341,9 +391,9 @@ export const CustomersView: React.FC = () => {
       settledCount,
       totalPaymentsReceived,
       collectionRatePct,
-      lastTransaction
+      lastTransaction: creditTransactions[0] || null
     };
-  }, [customers, creditTransactions, customerStatsMap]);
+  }, [customers, creditTransactions, customerStatsMap, totalPaymentsReceived]);
 
   const selectedPageCustomer = useMemo(() => {
     if (!selectedCustomerPageId) return null;
@@ -352,8 +402,8 @@ export const CustomersView: React.FC = () => {
 
   const selectedPageTransactions = useMemo(() => {
     if (!selectedPageCustomer) return [];
-    return creditTransactions.filter((tx) => tx.customerId === selectedPageCustomer.id);
-  }, [selectedPageCustomer, creditTransactions]);
+    return txsByCustomerId.get(selectedPageCustomer.id) || [];
+  }, [selectedPageCustomer, txsByCustomerId]);
 
   const selectedPageOrders = useMemo(() => {
     if (!selectedPageCustomer) return [];
@@ -367,7 +417,9 @@ export const CustomersView: React.FC = () => {
 
   const formatLastActivity = (isoDate?: string): string => {
     if (!isoDate) return isAr ? 'بدون حركات' : 'No activity';
-    const days = Math.max(0, Math.floor((Date.now() - new Date(isoDate).getTime()) / 86_400_000));
+    const ts = Date.parse(isoDate);
+    if (!Number.isFinite(ts)) return isAr ? 'بدون حركات' : 'No activity';
+    const days = Math.max(0, Math.floor((Date.now() - ts) / 86_400_000));
     if (days === 0) return isAr ? 'اليوم' : 'Today';
     if (days === 1) return isAr ? 'أمس' : 'Yesterday';
     return isAr ? `منذ ${days} يوم` : `${days}d ago`;
@@ -381,7 +433,7 @@ export const CustomersView: React.FC = () => {
   }, [customers]);
 
   const filteredDebtorsInModal = useMemo(() => {
-    const q = debtorsModalSearch.trim().toLowerCase();
+    const q = deferredDebtorsModalSearch.trim().toLowerCase();
     const digits = q.replace(/[^\d+]/g, '');
     if (!q) return debtorsList;
     return debtorsList.filter((c) => {
@@ -392,7 +444,14 @@ export const CustomersView: React.FC = () => {
       const mNotes = c.notes ? c.notes.toLowerCase().includes(q) : false;
       return mName || mPhone || mNotes;
     });
-  }, [debtorsList, debtorsModalSearch]);
+  }, [debtorsList, deferredDebtorsModalSearch]);
+
+  const [visibleDebtorsModalLimit, setVisibleDebtorsModalLimit] = useState(DEBTORS_MODAL_PAGE_SIZE);
+  useEffect(() => {
+    if (showDebtorsDetailsModal) {
+      setVisibleDebtorsModalLimit(DEBTORS_MODAL_PAGE_SIZE);
+    }
+  }, [showDebtorsDetailsModal, deferredDebtorsModalSearch]);
 
   const openCreatePaymentModal = (customer?: Customer) => {
     const target = customer || debtorsList[0] || null;
@@ -549,11 +608,11 @@ export const CustomersView: React.FC = () => {
     setTimeout(() => setCopiedToast(false), 2000);
   };
 
-  // Customer credit transactions
+  // Customer credit transactions (O(1) map lookup)
   const selectedCustomerTransactions = useMemo(() => {
     if (!statementCustomer) return [];
-    return creditTransactions.filter((tx) => tx.customerId === statementCustomer.id);
-  }, [statementCustomer, creditTransactions]);
+    return txsByCustomerId.get(statementCustomer.id) || [];
+  }, [statementCustomer, txsByCustomerId]);
 
   const selectedCustomerCreditOrders = useMemo(() => {
     if (!statementCustomer) return [];
@@ -594,7 +653,11 @@ export const CustomersView: React.FC = () => {
           onRebuildLedger={() => rebuildCustomerCreditLedger(selectedPageCustomer.id)}
         />
       ) : (
-        <div className="flex-1 flex flex-col h-full overflow-hidden px-3 sm:px-5 pb-4 space-y-3">
+        <div
+          ref={customersListScroll.ref}
+          onScroll={customersListScroll.onScroll}
+          className="flex-1 flex flex-col h-full overflow-y-auto overscroll-contain px-3 sm:px-5 pb-24 lg:pb-6 space-y-3"
+        >
           <StickyPageHeader
             title={isAr ? 'كناش الكريدي والعملاء' : 'Credit Ledger & Customers'}
             subtitle={
@@ -973,11 +1036,7 @@ export const CustomersView: React.FC = () => {
       </div>
 
       {/* Main Customers List / Cards / Table */}
-      <div
-        ref={customersListScroll.ref}
-        onScroll={customersListScroll.onScroll}
-        className="flex-1 overflow-y-auto"
-      >
+      <div className="w-full min-h-[240px]">
         {filteredCustomers.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-64 text-center p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
             <Search className="w-10 h-10 mb-2 stroke-1 text-slate-400 dark:text-slate-500" />
@@ -1193,7 +1252,7 @@ export const CustomersView: React.FC = () => {
               return (
                 <div
                   key={cust.id}
-                  className={`rounded-2xl p-5 bg-white dark:bg-slate-900 border transition-all flex flex-col justify-between shadow-2xs hover:shadow-sm ${
+                  className={`rounded-2xl p-5 bg-white dark:bg-slate-900 border transition-colors flex flex-col justify-between shadow-2xs hover:shadow-sm ${
                     isCriticalAlert
                       ? 'border-rose-300 dark:border-rose-800/80'
                       : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -1578,7 +1637,7 @@ export const CustomersView: React.FC = () => {
             )}
 
             {/* Debtors Detailed Breakdown List */}
-            <div className="flex-1 overflow-y-auto space-y-3 pe-1">
+            <div className="flex-1 overflow-y-auto overscroll-contain space-y-3 pe-1">
               {filteredDebtorsInModal.length === 0 ? (
                 <div className="py-12 text-center bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-800">
                   <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2" />
@@ -1589,14 +1648,12 @@ export const CustomersView: React.FC = () => {
                   </p>
                 </div>
               ) : (
-                filteredDebtorsInModal.map((cust) => {
-                  const custTxs = creditTransactions.filter((tx) => tx.customerId === cust.id);
-                  const totalDebtAdded = custTxs
-                    .filter((tx) => tx.type === 'debt')
-                    .reduce((sum, tx) => sum + tx.amount, 0);
-                  const totalPaid = custTxs
-                    .filter((tx) => tx.type === 'payment')
-                    .reduce((sum, tx) => sum + tx.amount, 0);
+                <>
+                {filteredDebtorsInModal.slice(0, visibleDebtorsModalLimit).map((cust) => {
+                  const custTxs = txsByCustomerId.get(cust.id) || [];
+                  const cStats = customerStatsMap.get(cust.id);
+                  const totalDebtAdded = cStats?.totalDebtTaken ?? 0;
+                  const totalPaid = cStats?.totalPaid ?? 0;
                   const baseTotal = Math.max(totalDebtAdded, cust.balance + totalPaid);
                   const paidPct = baseTotal > 0 ? Math.min(100, Math.round((totalPaid / baseTotal) * 100)) : 0;
                   const recentTxs = custTxs.slice(0, 3);
@@ -1775,6 +1832,32 @@ export const CustomersView: React.FC = () => {
                     </div>
                   );
                 })
+                }
+                {filteredDebtorsInModal.length > visibleDebtorsModalLimit && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleDebtorsModalLimit((prev) => prev + DEBTORS_MODAL_PAGE_SIZE)
+                      }
+                      className="min-h-[38px] px-4 py-2 text-xs font-bold rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 transition-colors"
+                    >
+                      {isAr
+                        ? `عرض +${Math.min(DEBTORS_MODAL_PAGE_SIZE, filteredDebtorsInModal.length - visibleDebtorsModalLimit)} (${filteredDebtorsInModal.length - visibleDebtorsModalLimit} متبقي)`
+                        : `Show +${Math.min(DEBTORS_MODAL_PAGE_SIZE, filteredDebtorsInModal.length - visibleDebtorsModalLimit)}`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleDebtorsModalLimit(filteredDebtorsInModal.length)}
+                      className="min-h-[38px] px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                    >
+                      {isAr
+                        ? `عرض الكل (${filteredDebtorsInModal.length})`
+                        : `Show all (${filteredDebtorsInModal.length})`}
+                    </button>
+                  </div>
+                )}
+                </>
               )}
             </div>
 

@@ -18,8 +18,20 @@ html.dark {
 }
 
 @layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
   :root {
     --font-arabic: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: hidden;
   }
 
   body {
@@ -38,6 +50,17 @@ html.dark {
     -webkit-user-select: text;
     user-select: text;
     touch-action: manipulation;
+  }
+
+  button,
+  a,
+  select {
+    touch-action: manipulation;
+  }
+
+  .overflow-y-auto,
+  .overflow-auto {
+    -webkit-overflow-scrolling: touch;
   }
 
   html[data-palette='epicerie_gold']:not(.dark) {
@@ -181,3 +204,175 @@ html.dark .recharts-cartesian-axis-tick-value {
     font-size: 9.5px;
   }
 }
+
+/* Scoped Smart Assistant 4-Style Theme System */
+.ai-theme-root[data-ai-theme="emerald_night"] {
+  --color-slate-950: #03120d;
+  --color-slate-900: #072219;
+  --color-slate-800: #0c2d21;
+  --color-slate-700: #144332;
+  --color-slate-500: #6ee7b7;
+  --color-slate-400: #86efac;
+  --color-slate-300: #bbf7d0;
+  --color-slate-200: #d1fae5;
+  --color-slate-100: #ecfdf5;
+}
+
+.ai-theme-root[data-ai-theme="pro_dark"] {
+  --color-slate-950: #070f1b;
+  --color-slate-900: #0f1d32;
+  --color-slate-800: #162742;
+  --color-slate-700: #243b5e;
+  --color-slate-500: #94a3b8;
+  --color-slate-400: #cbd5e1;
+  --color-slate-300: #e2e8f0;
+  --color-slate-200: #f1f5f9;
+  --color-slate-100: #f8fafc;
+}
+
+.ai-theme-root[data-ai-theme="bento_orange"] {
+  --color-slate-950: #09090b;
+  --color-slate-900: #141419;
+  --color-slate-800: #1d1d24;
+  --color-slate-700: #2e2e38;
+  --color-slate-500: #a1a1aa;
+  --color-slate-400: #d4d4d8;
+  --color-slate-300: #e4e4e7;
+  --color-slate-200: #f4f4f5;
+  --color-slate-100: #fafafa;
+}
+
+/* Force pure light surfaces inside Pure Light AI Assistant theme even when global app is dark */
+.ai-theme-root[data-ai-theme="pure_light"] {
+  color-scheme: light;
+}
+html.dark .ai-theme-root[data-ai-theme="pure_light"] .bg-white,
+.ai-theme-root[data-ai-theme="pure_light"] .bg-white {
+  background-color: #ffffff;
+}
+html.dark .ai-theme-root[data-ai-theme="pure_light"] .bg-slate-50,
+.ai-theme-root[data-ai-theme="pure_light"] .bg-slate-50 {
+  background-color: #f8fafc;
+}
+html.dark .ai-theme-root[data-ai-theme="pure_light"] .bg-slate-100,
+.ai-theme-root[data-ai-theme="pure_light"] .bg-slate-100 {
+  background-color: #f1f5f9;
+}
+html.dark .ai-theme-root[data-ai-theme="pure_light"] .text-slate-900,
+.ai-theme-root[data-ai-theme="pure_light"] .text-slate-900 {
+  color: #0f172a;
+}
+html.dark .ai-theme-root[data-ai-theme="pure_light"] .text-slate-700,
+.ai-theme-root[data-ai-theme="pure_light"] .text-slate-700 {
+  color: #334155;
+}
+html.dark .ai-theme-root[data-ai-theme="pure_light"] .text-slate-600,
+.ai-theme-root[data-ai-theme="pure_light"] .text-slate-600 {
+  color: #475569;
+}
+html.dark .ai-theme-root[data-ai-theme="pure_light"] .border-slate-200,
+.ai-theme-root[data-ai-theme="pure_light"] .border-slate-200 {
+  border-color: #e2e8f0;
+}
+.ai-theme-root[data-ai-theme="emerald_night"] header {
+  background-color: #051a13 !important;
+  border-color: rgba(16, 185, 129, 0.24) !important;
+}
+.ai-theme-root[data-ai-theme="pro_dark"] header {
+  background-color: #0b1626 !important;
+  border-color: rgba(148, 163, 184, 0.18) !important;
+}
+.ai-theme-root[data-ai-theme="bento_orange"] header {
+  background-color: #101014 !important;
+  border-color: rgba(249, 115, 22, 0.20) !important;
+}
+html.dark .ai-theme-root[data-ai-theme="pure_light"] header,
+.ai-theme-root[data-ai-theme="pure_light"] header {
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+}
+html.dark .ai-theme-root[data-ai-theme="pure_light"] header h2,
+.ai-theme-root[data-ai-theme="pure_light"] header h2 {
+  color: #0f172a !important;
+}
+.ai-theme-root[data-ai-theme="bento_orange"] header h2,
+.ai-theme-root[data-ai-theme="emerald_night"] header h2,
+.ai-theme-root[data-ai-theme="pro_dark"] header h2 {
+  color: #f8fafc !important;
+}
+
+/* Font size presets controlled from Settings -> ستايل المساعد الذكي */
+.ai-theme-root[data-ai-font="sm"] .text-xs {
+  font-size: 0.7rem;
+}
+.ai-theme-root[data-ai-font="sm"] .text-sm {
+  font-size: 0.81rem;
+}
+.ai-theme-root[data-ai-font="sm"] .text-base {
+  font-size: 0.93rem;
+}
+
+.ai-theme-root[data-ai-font="lg"] .text-xs {
+  font-size: 0.85rem;
+}
+.ai-theme-root[data-ai-font="lg"] .text-sm {
+  font-size: 0.99rem;
+}
+.ai-theme-root[data-ai-font="lg"] .text-base {
+  font-size: 1.14rem;
+}
+
+/* Mobile 360px Strict Containment & Fluid Typography for Smart Assistant */
+.ai-theme-root,
+.ai-theme-root * {
+  box-sizing: border-box;
+}
+
+.ai-theme-root {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.ai-theme-root h1,
+.ai-theme-root h2,
+.ai-theme-root h3,
+.ai-theme-root h4,
+.ai-theme-root p,
+.ai-theme-root span,
+.ai-theme-root div {
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+
+.ai-theme-root svg,
+.ai-theme-root canvas,
+.ai-theme-root img {
+  max-width: 100%;
+}
+
+@layer components {
+  .ai-two-col-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.625rem;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .ai-card-contain {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    overflow-wrap: break-word;
+  }
+
+  .ai-fluid-number {
+    font-size: clamp(0.95rem, 3.9vw, 1.35rem);
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+}
+
+
