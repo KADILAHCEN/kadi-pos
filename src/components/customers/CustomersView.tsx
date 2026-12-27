@@ -7,6 +7,7 @@ import { CustomerDebtInvoiceModal } from './CustomerDebtInvoiceModal';
 import { CustomerCreditPage } from './CustomerCreditPage';
 import { CreditItemsEditor } from './CreditItemsEditor';
 import { ExportCreditLedgerGmailModal } from './ExportCreditLedgerGmailModal';
+import { computeCustomerProfitDashboard } from '../../utils/customerProfitMath';
 import { LOSS_SALE_ERROR_MSG, isPriceBelowCost } from '../../utils/priceAlerts';
 import {
   Users,
@@ -101,8 +102,8 @@ export const CustomersView: React.FC = () => {
   );
 
   // Sort & View mode for Credit Ledger
-  const [sortBy, setSortBy] = useState<'debt_desc' | 'overdue' | 'recent' | 'over_limit' | 'name'>(() =>
-    getSavedViewState<'debt_desc' | 'overdue' | 'recent' | 'over_limit' | 'name'>('customers_sort_by', 'debt_desc')
+  const [sortBy, setSortBy] = useState<'debt_desc' | 'overdue' | 'recent' | 'over_limit' | 'profit' | 'name'>(() =>
+    getSavedViewState<'debt_desc' | 'overdue' | 'recent' | 'over_limit' | 'profit' | 'name'>('customers_sort_by', 'debt_desc')
   );
   const [viewMode, setViewMode] = useState<'cards' | 'table'>(() =>
     getSavedViewState<'cards' | 'table'>('customers_view_mode', 'cards')
@@ -224,6 +225,7 @@ export const CustomersView: React.FC = () => {
         repaymentRate: number;
         isOverLimit: boolean;
         limitUsagePct: number;
+        totalGrossProfit: number;
       }
     >();
 
@@ -257,6 +259,14 @@ export const CustomersView: React.FC = () => {
       const daysInactive = refTs > 0 ? Math.max(0, Math.floor((nowMs - refTs) / 86_400_000)) : 0;
       const isOverdue = c.balance > 0 && daysInactive >= 15;
 
+      const custOrders = orders.filter(
+        (o) =>
+          o.status === 'completed' &&
+          (o.customerId === c.id || (o.customerName && o.customerName === c.name))
+      );
+      const profitDash = computeCustomerProfitDashboard(custOrders, products, c.balance, latestTxDate);
+      const totalGrossProfit = profitDash.totalGrossProfit;
+
       map.set(c.id, {
         latestTxDate,
         latestTxTs,
@@ -267,11 +277,12 @@ export const CustomersView: React.FC = () => {
         totalPaid,
         repaymentRate,
         isOverLimit,
-        limitUsagePct
+        limitUsagePct,
+        totalGrossProfit
       });
     }
     return map;
-  }, [customers, txsByCustomerId]);
+  }, [customers, txsByCustomerId, orders, products]);
 
   // Filtered & sorted customers matching search (Name OR Phone OR Notes)
   const filteredCustomers = useMemo(() => {
@@ -303,6 +314,11 @@ export const CustomersView: React.FC = () => {
     return filtered.sort((a, b) => {
       if (activeTab === 'loyalty') {
         return b.totalSpent - a.totalSpent || b.points - a.points;
+      }
+      if (sortBy === 'profit') {
+        const aProf = customerStatsMap.get(a.id)?.totalGrossProfit ?? 0;
+        const bProf = customerStatsMap.get(b.id)?.totalGrossProfit ?? 0;
+        return bProf - aProf || b.balance - a.balance;
       }
       if (sortBy === 'overdue') {
         const aDays = a.balance > 0 ? (customerStatsMap.get(a.id)?.daysInactive ?? 0) : -1;
@@ -984,12 +1000,15 @@ export const CustomersView: React.FC = () => {
             <select
               value={sortBy}
               onChange={(e) =>
-                setSortBy(e.target.value as 'debt_desc' | 'overdue' | 'recent' | 'over_limit' | 'name')
+                setSortBy(e.target.value as 'debt_desc' | 'overdue' | 'recent' | 'over_limit' | 'profit' | 'name')
               }
               className="bg-transparent text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-hidden"
             >
               <option value="debt_desc" className="bg-white dark:bg-slate-900">
                 {isAr ? 'الأعلى ديناً' : 'Highest Debt'}
+              </option>
+              <option value="profit" className="bg-white dark:bg-slate-900">
+                {isAr ? '⭐ الأكثر ربحاً' : 'Most Profitable'}
               </option>
               <option value="overdue" className="bg-white dark:bg-slate-900">
                 {isAr ? 'الأكثر تأخراً أولاً' : 'Most Overdue First'}

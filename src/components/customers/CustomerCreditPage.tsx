@@ -39,6 +39,7 @@ import { CreditTransaction, Customer, Order, OrderItem, Product } from '../../ty
 import { calculateSalesReport } from '../../utils/posLedgerMath';
 import { CreditItemsEditor } from './CreditItemsEditor';
 import { EditOrderModal } from '../orders/EditOrderModal';
+import { CustomerProfitDashboardView } from './CustomerProfitDashboardView';
 import { LOSS_SALE_ERROR_MSG, isPriceBelowCost } from '../../utils/priceAlerts';
 import {
   CustomerCreditFilterTab,
@@ -151,6 +152,7 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
   const [editLimit, setEditLimit] = useState(customer.creditLimit ? String(customer.creditLimit) : '');
   const [editNotes, setEditNotes] = useState(customer.notes || '');
   const [showProfit, setShowProfit] = useState(false);
+  const [showProfitDashboard, setShowProfitDashboard] = useState(false);
 
   // Ledger row edit / delete / custom entry modals + order editing
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
@@ -511,6 +513,15 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
                 ? 'Facture détaillée (Période)'
                 : 'Detailed Debt Invoice'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowProfitDashboard(true)}
+            className="min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 shadow-2xs"
+          >
+            <TrendingUp className="w-3.5 h-3.5" />
+            <span>{isAr ? '📈 أرباح الزبون' : 'Profit Dashboard'}</span>
           </button>
 
           <button
@@ -2026,6 +2037,23 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
             : `Synced live with POS & Receipts (${storeName})`}
         </span>
       </div>
+
+      {showProfitDashboard && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 overflow-y-auto">
+          <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto">
+            <CustomerProfitDashboardView
+              customer={customer}
+              customerOrders={customerOrders}
+              transactions={transactions}
+              products={products}
+              currencySymbol={currencySymbol}
+              language={language}
+              storeName={storeName}
+              onClose={() => setShowProfitDashboard(false)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };
