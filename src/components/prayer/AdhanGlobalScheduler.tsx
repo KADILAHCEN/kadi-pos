@@ -1,22 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Square, Volume2, X } from 'lucide-react';
+import { Bell, Play, Square, Volume2, X } from 'lucide-react';
 import { MosqueIcon } from '../icons/MosqueIcon';
 import {
   adhanPlayer,
   type AdhanPlaybackState,
+  type AnyAdhanVoiceId,
+  type CustomAudioSlot,
   hasPrayerEventFired,
   loadPrayerSettings,
   markPrayerEventFired,
   type PrayerSettings,
+  prewarmSelectedAdhanVoices,
   showPrayerNotification,
   subscribePrayerSettings
 } from '../../utils/adhanAudio';
-import { getSefrouPrayerSchedule } from '../../utils/prayerTimes';
+import { syncNativeAdhanNotifications } from '../../utils/adhanNativeScheduler';
+import { getSefrouPrayerSchedule, type PrayerKey } from '../../utils/prayerTimes';
 
 interface ActiveAlertBanner {
   kind: 'adhan' | 'pre_alert';
+  prayerKey: PrayerKey;
   prayerNameAr: string;
   timeFormatted: string;
+  voiceId?: AnyAdhanVoiceId;
+  slot?: CustomAudioSlot;
   dismissed: boolean;
 }
 
@@ -36,11 +43,28 @@ export const AdhanGlobalScheduler: React.FC = () => {
   useEffect(() => {
     const unsubSettings = subscribePrayerSettings(setSettings);
     const unsubPlayer = adhanPlayer.subscribe(setPlayback);
+    const onGesture = () => adhanPlayer.unlockOnUserGesture();
+    window.addEventListener('pointerdown', onGesture, { once: true, passive: true });
+    window.addEventListener('keydown', onGesture, { once: true, passive: true });
     return () => {
       unsubSettings();
       unsubPlayer();
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
     };
   }, []);
+
+  // Pre-warm only the selected offline MP3 voices & sync native APK exact alarms
+  useEffect(() => {
+    void prewarmSelectedAdhanVoices(settings);
+    void syncNativeAdhanNotifications(settings);
+  }, [
+    settings.enabled,
+    settings.preAlertEnabled,
+    settings.regularVoice,
+    settings.fajrVoice,
+    settings.hijriOffsetDays
+  ]);
 
   // Main scheduler loop — checks every 15s and immediately when tab regains focus
   useEffect(() => {
@@ -48,23 +72,27 @@ export const AdhanGlobalScheduler: React.FC = () => {
       const cfg = settingsRef.current;
       const now = new Date();
       const nowMs = now.getTime();
-      const schedule = getSefrouPrayerSchedule(now);
+      const schedule = getSefrouPrayerSchedule(now, { hijriOffsetDays: cfg.hijriOffsetDays });
 
       for (const p of schedule.prayers) {
         const diffMs = p.time.getTime() - nowMs;
 
-        // 1) Exact prayer time window (0 to 90 seconds after prayer time)
-        if (cfg.enabled && diffMs <= 0 && diffMs >= -90_000) {
+        // 1) Exact prayer window (0 to 2m after prayer) + silent/banner wake catch-up up to 5m late
+        if (cfg.enabled && diffMs <= 0 && diffMs >= -300_000) {
           const eventId = `${schedule.dateYmd}:${p.key}:adhan`;
           if (!hasPrayerEventFired(eventId)) {
             markPrayerEventFired(eventId);
             const voiceId = p.isFajr ? cfg.fajrVoice : cfg.regularVoice;
-            const slot = p.isFajr ? 'fajr' : 'regular';
+            const slot: CustomAudioSlot = p.isFajr ? 'fajr' : 'regular';
+            const isWithinImmediateAudioWindow = diffMs >= -120_000;
 
             setBanner({
               kind: 'adhan',
+              prayerKey: p.key,
               prayerNameAr: p.nameAr,
               timeFormatted: p.timeFormatted,
+              voiceId,
+              slot,
               dismissed: false
             });
 
@@ -76,7 +104,7 @@ export const AdhanGlobalScheduler: React.FC = () => {
               `kadi-adhan-${eventId}`
             );
 
-            if (voiceId !== 'silent') {
+            if (voiceId !== 'silent' && isWithinImmediateAudioWindow) {
               void adhanPlayer.playVoice({
                 voiceId,
                 slot,
@@ -89,13 +117,14 @@ export const AdhanGlobalScheduler: React.FC = () => {
           }
         }
 
-        // 2) 10-minute pre-prayer reminder (window: 9m to 10m30s before prayer)
+        // 2) 10-minute pre-prayer reminder (window: 8.5m to 10.5m before prayer)
         if (cfg.preAlertEnabled && diffMs > 0 && diffMs <= 10 * 60_000 + 30_000 && diffMs >= 8.5 * 60_000) {
           const preEventId = `${schedule.dateYmd}:${p.key}:pre10`;
           if (!hasPrayerEventFired(preEventId)) {
             markPrayerEventFired(preEventId);
             setBanner({
               kind: 'pre_alert',
+              prayerKey: p.key,
               prayerNameAr: p.nameAr,
               timeFormatted: p.timeFormatted,
               dismissed: false
@@ -147,9 +176,28 @@ export const AdhanGlobalScheduler: React.FC = () => {
     setBanner((prev) => (prev ? { ...prev, dismissed: true } : null));
   };
 
+  const handleManualPlayAdhan = () => {
+    if (!banner || banner.voiceId === 'silent') return;
+    const voiceId = banner.voiceId || settingsRef.current.regularVoice;
+    const slot = banner.slot || (banner.prayerKey === 'fajr' ? 'fajr' : 'regular');
+    void adhanPlayer.playVoice({
+      voiceId,
+      slot,
+      mode: 'adhan',
+      prayerKey: banner.prayerKey,
+      prayerNameAr: banner.prayerNameAr,
+      volume: settingsRef.current.volume
+    });
+  };
+
   if (showAdhanBanner) {
     const pName = playback.prayerNameAr || banner?.prayerNameAr || 'الصلاة';
     const pTime = banner?.timeFormatted || '';
+    const canManualPlay =
+      !isAdhanPlaying &&
+      banner?.kind === 'adhan' &&
+      banner.voiceId !== 'silent';
+
     return (
       <div
         dir="rtl"
@@ -176,6 +224,8 @@ export const AdhanGlobalScheduler: React.FC = () => {
                   <Volume2 className="w-3.5 h-3.5 text-emerald-300 shrink-0 animate-pulse" />
                   <span>الأذان يشتغل الآن — مدينة صفرو</span>
                 </>
+              ) : playback.error ? (
+                <span className="text-amber-200">{playback.error}</span>
               ) : (
                 <span>مدينة صفرو · حي على الصلاة</span>
               )}
@@ -183,14 +233,26 @@ export const AdhanGlobalScheduler: React.FC = () => {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleStopAdhan}
-          className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-[0.99] text-white text-sm font-black flex items-center justify-center gap-2 shadow-md transition-colors"
-        >
-          <Square className="w-4 h-4 fill-current shrink-0" />
-          <span>{isAdhanPlaying ? 'إيقاف الأذان' : 'إغلاق التنبيه'}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {canManualPlay && (
+            <button
+              type="button"
+              onClick={handleManualPlayAdhan}
+              className="flex-1 min-h-[48px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white text-sm font-black flex items-center justify-center gap-2 shadow-md transition-colors"
+            >
+              <Play className="w-4 h-4 fill-current shrink-0" />
+              <span>تشغيل الأذان</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleStopAdhan}
+            className={`${canManualPlay ? 'flex-1' : 'w-full'} min-h-[48px] px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-[0.99] text-white text-sm font-black flex items-center justify-center gap-2 shadow-md transition-colors`}
+          >
+            <Square className="w-4 h-4 fill-current shrink-0" />
+            <span>{isAdhanPlaying ? 'إيقاف الأذان' : 'إغلاق التنبيه'}</span>
+          </button>
+        </div>
       </div>
     );
   }

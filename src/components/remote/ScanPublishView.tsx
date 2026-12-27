@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { Product } from '../../types';
 import {
@@ -19,9 +19,12 @@ import {
   OFFICIAL_WEBSITE_URL,
   openExternalLinkSafely
 } from '../../utils/remoteCatalog';
-import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
 import { PublicCatalogView } from './PublicCatalogView';
 import PublishedScreen from './PublishedScreen';
+
+const BarcodeScannerModal = lazy(() =>
+  import('../pos/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 import {
   AlertTriangle,
   Camera,
@@ -3426,14 +3429,16 @@ export const ScanPublishView: React.FC = () => {
 
       {/* Barcode Camera Scanner Modal */}
       {showBarcodeModal && (
-        <BarcodeScannerModal
-          mode="field"
-          allowContinuous={barcodeScanTarget === 'spotlight' && autoFillOnScan}
-          defaultContinuous={false}
-          title={isAr ? 'سكان الكود بار للنشر في الموقع' : 'Scan Barcode to Publish'}
-          onClose={() => setShowBarcodeModal(false)}
-          onScanned={(code) => handleBarcodeLookup(code, barcodeScanTarget)}
-        />
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            mode="field"
+            allowContinuous={barcodeScanTarget === 'spotlight' && autoFillOnScan}
+            defaultContinuous={false}
+            title={isAr ? 'سكان الكود بار للنشر في الموقع' : 'Scan Barcode to Publish'}
+            onClose={() => setShowBarcodeModal(false)}
+            onScanned={(code) => handleBarcodeLookup(code, barcodeScanTarget)}
+          />
+        </Suspense>
       )}
 
       {/* Live Website Storefront Preview Modal */}

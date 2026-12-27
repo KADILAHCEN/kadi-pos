@@ -196,6 +196,46 @@ export function loadPrayerSettings(): PrayerSettings {
   }
 }
 
+export function getSelectedAdhanAudioUrls(settings: PrayerSettings = loadPrayerSettings()): string[] {
+  const urls = new Set<string>(['/audio/adhan/short_alert.mp3']);
+  const regOpt = REGULAR_ADHAN_VOICES.find((v) => v.id === settings.regularVoice);
+  if (regOpt?.src) urls.add(regOpt.src);
+  const fajrOpt = FAJR_ADHAN_VOICES.find((v) => v.id === settings.fajrVoice);
+  if (fajrOpt?.src) urls.add(fajrOpt.src);
+  return Array.from(urls);
+}
+
+/**
+ * Caches only the user's chosen Adhan voices + short chime in the Cache API (`kadi-adhan-audio`)
+ * so offline playback works 100% without forcing a 4.2MB precache of unused voices on initial install.
+ */
+export async function prewarmSelectedAdhanVoices(
+  settings: PrayerSettings = loadPrayerSettings()
+): Promise<void> {
+  if (typeof window === 'undefined' || typeof caches === 'undefined' || typeof fetch !== 'function') {
+    return;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  try {
+    const cache = await caches.open('kadi-adhan-audio');
+    const urls = getSelectedAdhanAudioUrls(settings);
+    await Promise.all(
+      urls.map(async (url) => {
+        const hit = await cache.match(url);
+        if (hit) return;
+        const res = await fetch(url, { credentials: 'same-origin' });
+        if (res.ok) {
+          await cache.put(url, res);
+        }
+      })
+    );
+  } catch {
+    // ignore storage / offline cache errors
+  }
+}
+
 export function savePrayerSettings(patch: Partial<PrayerSettings>): PrayerSettings {
   const next = { ...loadPrayerSettings(), ...patch };
   if (typeof window !== 'undefined') {
@@ -205,6 +245,7 @@ export function savePrayerSettings(patch: Partial<PrayerSettings>): PrayerSettin
     } catch {
       // ignore storage quota failures
     }
+    void prewarmSelectedAdhanVoices(next);
   }
   return next;
 }
@@ -392,6 +433,46 @@ class AdhanPlayerController {
     }
   }
 
+  private audioUnlocked = false;
+
+  unlockOnUserGesture() {
+    if (this.audioUnlocked || typeof window === 'undefined') return;
+    this.audioUnlocked = true;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => undefined);
+        }
+        window.setTimeout(() => {
+          void ctx.close().catch(() => undefined);
+        }, 250);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private registerMediaSession(prayerNameAr: string | null) {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      if (typeof MediaMetadata !== 'undefined') {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: prayerNameAr ? `أذان صلاة ${prayerNameAr}` : 'الأذان — Kadi POS',
+          artist: 'صفرو · المغرب',
+          album: 'Kadi POS'
+        });
+      }
+      navigator.mediaSession.setActionHandler('stop', () => this.stop());
+      navigator.mediaSession.setActionHandler('pause', () => this.stop());
+    } catch {
+      // ignore unsupported MediaSession handlers
+    }
+  }
+
   private cleanupAudio() {
     if (this.audio) {
       try {
@@ -410,6 +491,14 @@ class AdhanPlayerController {
         // ignore
       }
       this.activeObjectUrl = null;
+    }
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.setActionHandler('stop', null);
+        navigator.mediaSession.setActionHandler('pause', null);
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -485,6 +574,7 @@ class AdhanPlayerController {
       prayerNameAr,
       error: null
     });
+    this.registerMediaSession(prayerNameAr);
 
     try {
       await audio.play();
@@ -557,8 +647,16 @@ export async function showPrayerNotification(title: string, body: string, tag: s
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.ready;
       if (reg && typeof reg.showNotification === 'function') {
-        await reg.showNotification(title, opts);
-        return;
+        try {
+          await reg.showNotification(title, {
+            ...opts,
+            actions: [{ action: 'stop-adhan', title: 'إيقاف الأذان' }]
+          } as NotificationOptions);
+          return;
+        } catch {
+          await reg.showNotification(title, opts);
+          return;
+        }
       }
     }
     new Notification(title, opts);

@@ -102,7 +102,9 @@ export default defineConfig(() => {
           'icon-192.png',
           'icon-512.png',
           'pwa-192x192.png',
-          'pwa-maskable-512x512.png'
+          'pwa-maskable-512x512.png',
+          'audio/adhan/morocco.mp3',
+          'audio/adhan/short_alert.mp3'
         ],
         manifest: {
           id: '/',
@@ -145,9 +147,23 @@ export default defineConfig(() => {
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /^\/\.well-known\//],
           ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^_v$/],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2,jpg,mp3}'],
-          globIgnores: ['**/app-version.json'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2,jpg}'],
+          globIgnores: ['**/app-version.json', '**/audio/adhan/**'],
           runtimeCaching: [
+            {
+              urlPattern: /\/audio\/adhan\/.*\.mp3$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'kadi-adhan-audio',
+                expiration: {
+                  maxEntries: 16,
+                  maxAgeSeconds: 60 * 60 * 24 * 365
+                },
+                cacheableResponse: {
+                  statuses: [0, 200]
+                }
+              }
+            },
             {
               urlPattern: /\/api\/.*/i,
               method: 'GET',
@@ -241,6 +257,7 @@ export default defineConfig(() => {
               { name: 'vendor-xlsx', test: /node_modules\/xlsx/ },
               { name: 'vendor-pdf', test: /node_modules\/(?:jspdf|html2canvas)/ },
               { name: 'vendor-ocr', test: /node_modules\/tesseract/ },
+              { name: 'vendor-heic', test: /node_modules\/heic2any/ },
               { name: 'vendor-barcode', test: /node_modules\/@zxing/ },
               { name: 'vendor-ui', test: /node_modules\/(?:lucide-react|motion)/ }
             ]

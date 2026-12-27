@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import express from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
@@ -24,14 +26,99 @@ export interface SecurityRouterState {
   authFailures: Map<string, { timestamps: number[]; lockedUntil: number }>;
   storePinHashes: Map<string, string>; // key: `${storeId}:${scope}` -> `scrypt$salt$hash`
   revokedTokens: Set<string>;
+  persistencePath?: string;
 }
 
-export function createSecurityRouterState(): SecurityRouterState {
+interface PersistedSecuritySnapshot {
+  version: 1;
+  storePinHashes: Record<string, string>;
+  authFailures: Record<string, { timestamps: number[]; lockedUntil: number }>;
+  revokedTokens: string[];
+}
+
+function loadPersistedSecurityState(persistencePath?: string): Partial<PersistedSecuritySnapshot> | null {
+  if (!persistencePath) return null;
+  try {
+    if (!fs.existsSync(persistencePath)) return null;
+    const raw = fs.readFileSync(persistencePath, 'utf8');
+    if (!raw.trim()) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedSecuritySnapshot>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function persistSecurityState(state: SecurityRouterState): void {
+  if (!state.persistencePath) return;
+  try {
+    const now = Date.now();
+    const cutoff = now - AUTH_WINDOW_MS;
+    const cleanFailures: Record<string, { timestamps: number[]; lockedUntil: number }> = {};
+    for (const [k, rec] of state.authFailures.entries()) {
+      const recent = rec.timestamps.filter((t) => t > cutoff);
+      if (recent.length > 0 || rec.lockedUntil > now) {
+        cleanFailures[k] = { timestamps: recent, lockedUntil: rec.lockedUntil };
+      }
+    }
+    const payload: PersistedSecuritySnapshot = {
+      version: 1,
+      storePinHashes: Object.fromEntries(state.storePinHashes.entries()),
+      authFailures: cleanFailures,
+      revokedTokens: Array.from(state.revokedTokens).slice(-1000)
+    };
+    const dir = path.dirname(state.persistencePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const tmpPath = `${state.persistencePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, state.persistencePath);
+  } catch {
+    // non-fatal on read-only filesystems
+  }
+}
+
+export function createSecurityRouterState(persistencePath?: string): SecurityRouterState {
+  const loaded = loadPersistedSecurityState(persistencePath);
+  const storePinHashes = new Map<string, string>();
+  const authFailures = new Map<string, { timestamps: number[]; lockedUntil: number }>();
+  const revokedTokens = new Set<string>();
+
+  if (loaded?.storePinHashes && typeof loaded.storePinHashes === 'object') {
+    for (const [k, v] of Object.entries(loaded.storePinHashes)) {
+      if (typeof v === 'string' && v.startsWith('scrypt$')) {
+        storePinHashes.set(k, v);
+      }
+    }
+  }
+  if (loaded?.authFailures && typeof loaded.authFailures === 'object') {
+    const now = Date.now();
+    const cutoff = now - AUTH_WINDOW_MS;
+    for (const [k, rec] of Object.entries(loaded.authFailures)) {
+      if (!rec || typeof rec !== 'object') continue;
+      const recent = Array.isArray(rec.timestamps) ? rec.timestamps.filter((t) => typeof t === 'number' && t > cutoff) : [];
+      const lockedUntil = typeof rec.lockedUntil === 'number' ? rec.lockedUntil : 0;
+      if (recent.length > 0 || lockedUntil > now) {
+        authFailures.set(k, { timestamps: recent, lockedUntil });
+      }
+    }
+  }
+  if (Array.isArray(loaded?.revokedTokens)) {
+    for (const jti of loaded.revokedTokens) {
+      if (typeof jti === 'string' && jti.trim()) {
+        revokedTokens.add(jti.trim());
+      }
+    }
+  }
+
   return {
     authRequestTimestamps: new Map(),
-    authFailures: new Map(),
-    storePinHashes: new Map(),
-    revokedTokens: new Set()
+    authFailures,
+    storePinHashes,
+    revokedTokens,
+    persistencePath
   };
 }
 
@@ -171,7 +258,7 @@ function setSessionCookie(req: express.Request, res: express.Response, token: st
     isHttps ? 'SameSite=None' : 'SameSite=Lax'
   ];
   if (isHttps) {
-    parts.push('Secure');
+    parts.push('Secure', 'Partitioned');
   }
   res.setHeader('Set-Cookie', parts.join('; '));
 }
@@ -187,8 +274,30 @@ function clearSessionCookie(req: express.Request, res: express.Response): void {
     'Max-Age=0',
     isHttps ? 'SameSite=None' : 'SameSite=Lax'
   ];
-  if (isHttps) parts.push('Secure');
+  if (isHttps) parts.push('Secure', 'Partitioned');
   res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function isAllowedOriginOrUrl(rawUrl: string, req: express.Request): boolean {
+  const url = new URL(rawUrl);
+  const originHost = url.hostname.toLowerCase();
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
+  const expectedHost = rawHost.replace(/:\d+$/, '').toLowerCase();
+  const extraAllowed = String(process.env.ALLOWED_CORS_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const isLocalOrigin =
+    originHost === 'localhost' ||
+    originHost === '127.0.0.1' ||
+    url.protocol === 'capacitor:';
+  const isExplicitlyAllowed =
+    extraAllowed.includes(rawUrl.trim().toLowerCase()) ||
+    extraAllowed.includes(originHost);
+
+  return !expectedHost || originHost === expectedHost || isLocalOrigin || isExplicitlyAllowed;
 }
 
 export function sameOriginGuard(
@@ -199,25 +308,7 @@ export function sameOriginGuard(
   const originHeader = req.headers.origin;
   if (typeof originHeader === 'string' && originHeader.trim()) {
     try {
-      const originUrl = new URL(originHeader);
-      const originHost = originUrl.hostname.toLowerCase();
-      const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-        .split(',')[0]
-        .trim();
-      const expectedHost = rawHost.replace(/:\d+$/, '').toLowerCase();
-      const extraAllowed = String(process.env.ALLOWED_CORS_ORIGINS || '')
-        .split(',')
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean);
-      const isLocalOrigin =
-        originHost === 'localhost' ||
-        originHost === '127.0.0.1' ||
-        originUrl.protocol === 'capacitor:';
-      const isExplicitlyAllowed =
-        extraAllowed.includes(originHeader.trim().toLowerCase()) ||
-        extraAllowed.includes(originHost);
-
-      if (expectedHost && originHost !== expectedHost && !isLocalOrigin && !isExplicitlyAllowed) {
+      if (!isAllowedOriginOrUrl(originHeader, req)) {
         return res.status(403).json({
           ok: false,
           error: 'Cross-origin request blocked.',
@@ -229,7 +320,84 @@ export function sameOriginGuard(
       return res.status(400).json({ ok: false, error: 'Invalid Origin header', code: 'INVALID_ORIGIN' });
     }
   }
+  const refererHeader = req.headers.referer;
+  if ((!originHeader || !originHeader.trim()) && typeof refererHeader === 'string' && refererHeader.trim()) {
+    try {
+      if (!isAllowedOriginOrUrl(refererHeader, req)) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Cross-origin referer blocked.',
+          code: 'FORBIDDEN_ORIGIN'
+        });
+      }
+    } catch {
+      return res.status(400).json({ ok: false, error: 'Invalid Referer header', code: 'INVALID_ORIGIN' });
+    }
+  }
   return next();
+}
+
+function hasValidJwtShape(token: string | null): boolean {
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      exp?: unknown;
+      sub?: unknown;
+      user_id?: unknown;
+    };
+    const sub = String(payload?.user_id || payload?.sub || '').trim();
+    if (!sub) return false;
+    if (typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function createApiCallerProofMiddleware(state?: SecurityRouterState) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const { session, bearerToken } = extractCallerSession(
+      req,
+      state || createSecurityRouterState()
+    );
+    if (session || hasValidJwtShape(bearerToken)) {
+      return next();
+    }
+
+    const strictAuth = String(process.env.STRICT_API_AUTH || '').toLowerCase() === 'true';
+    if (strictAuth) {
+      return res.status(401).json({
+        ok: false,
+        code: 'AUTH_REQUIRED',
+        error: 'جلسة مصادق عليها مطلوبة لتنفيذ هذا الطلب.'
+      });
+    }
+
+    const hasOrigin = typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0;
+    const hasReferer = typeof req.headers.referer === 'string' && req.headers.referer.trim().length > 0;
+    const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    const xRequestedWith = String(req.headers['x-requested-with'] || '').trim();
+    const isSameOriginFetch =
+      hasOrigin ||
+      hasReferer ||
+      secFetchSite === 'same-origin' ||
+      secFetchSite === 'same-site' ||
+      xRequestedWith === 'XMLHttpRequest';
+
+    if (!isSameOriginFetch) {
+      return res.status(401).json({
+        ok: false,
+        code: 'CALLER_PROOF_REQUIRED',
+        error: 'الطلب مرفوض خارج نطاق التطبيق أو بدون جلسة مصادق عليها.'
+      });
+    }
+
+    return next();
+  };
 }
 
 function createServerSupabaseClient(callerBearerToken?: string | null): SupabaseClient | null {
@@ -250,11 +418,14 @@ function createServerSupabaseClient(callerBearerToken?: string | null): Supabase
   });
 }
 
-export function createSecurityRouter(customState?: SecurityRouterState): {
+export function createSecurityRouter(
+  customState?: SecurityRouterState,
+  options?: { persistencePath?: string }
+): {
   router: express.Router;
   state: SecurityRouterState;
 } {
-  const state = customState || createSecurityRouterState();
+  const state = customState || createSecurityRouterState(options?.persistencePath);
   const router = express.Router();
 
   const cleanupInterval = setInterval(() => {
@@ -342,6 +513,9 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
     const locked = recent.length >= AUTH_MAX_FAILED_ATTEMPTS;
     const lockedUntil = locked ? now + AUTH_WINDOW_MS : 0;
     state.authFailures.set(key, { timestamps: recent, lockedUntil });
+    if (locked) {
+      persistSecurityState(state);
+    }
     return {
       locked,
       retryAfterSeconds: locked ? Math.ceil(AUTH_WINDOW_MS / 1000) : 0,
@@ -350,7 +524,9 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
   }
 
   function clearAuthFailure(key: string): void {
-    state.authFailures.delete(key);
+    if (state.authFailures.delete(key)) {
+      persistSecurityState(state);
+    }
   }
 
   // Apply origin guard + rate limiting to all /api/auth endpoints
@@ -373,6 +549,7 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
     const { session } = extractCallerSession(req, state);
     if (session?.jti) {
       state.revokedTokens.add(session.jti);
+      persistSecurityState(state);
     }
     clearSessionCookie(req, res);
     return res.json({ ok: true });
@@ -447,6 +624,7 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
       if (isValid) {
         // Persist salted scrypt hash in server state once verified
         state.storePinHashes.set(serverKey, hashPinWithScrypt(candidatePin));
+        persistSecurityState(state);
       }
     } else {
       // No server PIN hash provisioned yet -> fail closed cleanly unless caller explicitly sets one via /auth/setup-pin
@@ -561,6 +739,7 @@ export function createSecurityRouter(customState?: SecurityRouterState): {
 
     clearAuthFailure(lockKey);
     state.storePinHashes.set(serverKey, hashPinWithScrypt(newPin));
+    persistSecurityState(state);
     return res.json({ ok: true, updated: true });
   });
 

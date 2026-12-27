@@ -613,7 +613,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        },
         body: JSON.stringify({
           question: q,
           history: chatHistory.slice(-8).map((m) => ({ role: m.role, text: m.text })),

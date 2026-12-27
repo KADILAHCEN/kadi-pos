@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { getClientIp, sameOriginGuard } from './securityRouter.ts';
+import {
+  createApiCallerProofMiddleware,
+  getClientIp,
+  sameOriginGuard,
+  type SecurityRouterState
+} from './securityRouter.ts';
 
 export const DEFAULT_CLOUDINARY_UPLOAD_PRESET = 'kadi-pos-upload';
 export const DEFAULT_CLOUDINARY_FOLDER = 'kadi-pos';
@@ -11,6 +16,8 @@ const RATE_MAX_REQUESTS = 60;
 
 export interface CloudinaryRouterOptions {
   fetchImpl?: typeof fetch;
+  securityState?: SecurityRouterState;
+  enforceCallerProof?: boolean;
 }
 
 let serverCloudinarySeq = 0;
@@ -144,6 +151,9 @@ async function destroyCloudinaryAsset(params: {
 export function createCloudinaryRouter(options?: CloudinaryRouterOptions): express.Router {
   const fetchFn = options?.fetchImpl || globalThis.fetch;
   const router = express.Router();
+  const callerProofGuard = options?.enforceCallerProof
+    ? createApiCallerProofMiddleware(options.securityState)
+    : (_req: express.Request, _res: express.Response, next: express.NextFunction) => next();
   const requestTimestamps = new Map<string, number[]>();
 
   const cleanup = setInterval(() => {
@@ -216,7 +226,7 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
     });
   });
 
-  router.post('/cloudinary/upload', sameOriginGuard, rateLimitGuard, async (req, res) => {
+  router.post('/cloudinary/upload', sameOriginGuard, callerProofGuard, rateLimitGuard, async (req, res) => {
     try {
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
         imageDataUrl?: unknown;
@@ -370,7 +380,7 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
     }
   });
 
-  router.post('/cloudinary/delete', sameOriginGuard, rateLimitGuard, async (req, res) => {
+  router.post('/cloudinary/delete', sameOriginGuard, callerProofGuard, rateLimitGuard, async (req, res) => {
     try {
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
         barcode?: unknown;

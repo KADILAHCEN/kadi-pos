@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { Suspense, lazy, useState, useMemo, useRef } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { UnitType, Product, ProductVariant } from '../../types';
@@ -41,8 +41,11 @@ import {
   SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
 import { playSound } from '../../utils/audio';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ProductImagePicker } from './ProductImagePicker';
+
+const BarcodeScannerModal = lazy(() =>
+  import('./BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
@@ -2420,21 +2423,23 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
       {/* Camera Barcode Scanner Modal */}
       {showBarcodeScanner && (
-        <BarcodeScannerModal
-          mode="field"
-          title={isAr ? 'قراءة باركود السلعة بالكاميرا' : 'Scan Item Barcode'}
-          onClose={() => setShowBarcodeScanner(false)}
-          onScanned={(code) => {
-            setBarcode(code);
-            if (!sku) {
-              setSku('SKU-' + code.slice(-4));
-            }
-            setBarcodeErrorAlert(null);
-            if (code.trim().length >= 6) {
-              void handleLookupBarcode(code, !name.trim());
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            mode="field"
+            title={isAr ? 'قراءة باركود السلعة بالكاميرا' : 'Scan Item Barcode'}
+            onClose={() => setShowBarcodeScanner(false)}
+            onScanned={(code) => {
+              setBarcode(code);
+              if (!sku) {
+                setSku('SKU-' + code.slice(-4));
+              }
+              setBarcodeErrorAlert(null);
+              if (code.trim().length >= 6) {
+                void handleLookupBarcode(code, !name.trim());
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Quick Create / Edit Category Modal */}

@@ -53,6 +53,17 @@ export const SUPABASE_SHOP_EAR_FALLBACK_TABLE = 'ear_requests';
 export const SUPABASE_EAR_ARCHIVE_TABLE = 'ear_archive';
 export const SUPABASE_WEBSITE_EYE_TABLE = 'website_eye_events';
 
+type ProductWithStoreMeta = Partial<Product> & {
+  storeAddress?: string;
+  store_address?: string;
+  currency?: string;
+};
+
+interface SupabasePagedQuery<TResult = unknown> extends PromiseLike<TResult> {
+  order?: (column: string, options?: { ascending?: boolean }) => SupabasePagedQuery<TResult>;
+  range?: (from: number, to: number) => SupabasePagedQuery<TResult>;
+}
+
 export interface SupabaseStoreSettings {
   store_name?: string;
   phone?: string;
@@ -1098,12 +1109,13 @@ export function mapProductToSupabaseRow(
       if (!disallowed.has('image_url')) metaRow.image_url = resolvedImage;
       if (!disallowed.has('image')) metaRow.image = resolvedImage;
     }
-    const metaAddr = (product as any).storeAddress || (product as any).store_address;
+    const productMeta = product as ProductWithStoreMeta;
+    const metaAddr = productMeta.storeAddress || productMeta.store_address;
     if (metaAddr && !disallowed.has('store_address')) {
       metaRow.store_address = String(metaAddr).trim();
     }
     if (!disallowed.has('currency')) {
-      metaRow.currency = (product as any).currency || 'MAD';
+      metaRow.currency = productMeta.currency || 'MAD';
     }
     const outMeta: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(metaRow)) {
@@ -1216,8 +1228,10 @@ export function mapProductToSupabaseRow(
     row.expiry_date = resolvedExpiry || null;
   }
 
+  const productMeta = product as ProductWithStoreMeta;
+
   if (!disallowed.has('currency')) {
-    row.currency = (product as any).currency || 'MAD';
+    row.currency = productMeta.currency || 'MAD';
   }
 
   if (!disallowed.has('updated_at')) {
@@ -1231,7 +1245,7 @@ export function mapProductToSupabaseRow(
     row.deleted = Boolean(_options.deleted);
   }
 
-  const storeAddr = (product as any).storeAddress || (product as any).store_address;
+  const storeAddr = productMeta.storeAddress || productMeta.store_address;
   if (storeAddr && !disallowed.has('store_address')) {
     row.store_address = String(storeAddr).trim();
   }
@@ -3718,22 +3732,30 @@ export async function fetchProductsFromSupabase(options?: {
       let pageRows: Record<string, unknown>[] = [];
       let pageError: { message?: string; code?: string } | null = null;
       for (let attempt = 0; attempt < 20; attempt++) {
-        let query = client
+        const rawQuery = client
           .from(SUPABASE_PRODUCTS_TABLE)
           .select(buildProductSelectString(true));
-        if (typeof (query as any).order === 'function') {
-          query = (query as any).order('updated_at', { ascending: true });
-          if (typeof (query as any).order === 'function') {
-            query = (query as any).order('id', { ascending: true });
+        let query: SupabasePagedQuery<Awaited<typeof rawQuery>> = rawQuery as unknown as SupabasePagedQuery<
+          Awaited<typeof rawQuery>
+        >;
+        if (typeof query.order === 'function') {
+          query = query.order('updated_at', { ascending: true });
+          if (typeof query.order === 'function') {
+            query = query.order('id', { ascending: true });
           }
         }
-        if (typeof (query as any).range === 'function') {
-          query = (query as any).range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
+        let pageSupportsRange = false;
+        if (typeof query.range === 'function') {
+          pageSupportsRange = true;
+          query = query.range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
         }
         const res = await query;
         if (!res.error) {
           pageRows = Array.isArray(res.data) ? (res.data as unknown as Record<string, unknown>[]) : [];
           pageError = null;
+          if (!pageSupportsRange) {
+            offset = -1;
+          }
           break;
         }
         pageError = res.error;
@@ -3757,7 +3779,7 @@ export async function fetchProductsFromSupabase(options?: {
       }
 
       allRows.push(...pageRows);
-      if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || typeof (client.from(SUPABASE_PRODUCTS_TABLE) as any)?.range !== 'function') {
+      if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || offset < 0) {
         break;
       }
       offset += SUPABASE_DELTA_PAGE_SIZE;
@@ -4655,26 +4677,30 @@ export async function syncProductsWithSupabase(params: {
 
       for (let attempt = 0; attempt < 20; attempt++) {
         const selectStr = buildProductSelectString(true);
-        let query = client
+        const baseQuery = client
           .from(SUPABASE_PRODUCTS_TABLE)
           .select(selectStr);
 
-        if (useDelta && deltaCutoffIso) {
-          query = query.gt('updated_at', deltaCutoffIso);
-        }
+        const filteredQuery =
+          useDelta && deltaCutoffIso
+            ? baseQuery.gt('updated_at', deltaCutoffIso)
+            : baseQuery;
 
-        if (typeof (query as any).order === 'function') {
-          query = (query as any).order('updated_at', { ascending: true });
-          if (typeof (query as any).order === 'function') {
-            query = (query as any).order('id', { ascending: true });
+        let pagedQuery: SupabasePagedQuery<Awaited<typeof baseQuery>> =
+          filteredQuery as unknown as SupabasePagedQuery<Awaited<typeof baseQuery>>;
+
+        if (typeof pagedQuery.order === 'function') {
+          pagedQuery = pagedQuery.order('updated_at', { ascending: true });
+          if (typeof pagedQuery.order === 'function') {
+            pagedQuery = pagedQuery.order('id', { ascending: true });
           }
         }
-        if (typeof (query as any).range === 'function') {
+        if (typeof pagedQuery.range === 'function') {
           supportsRange = true;
-          query = (query as any).range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
+          pagedQuery = pagedQuery.range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
         }
 
-        const res = await query;
+        const res = await pagedQuery;
         if (!res.error) {
           pageRows = Array.isArray(res.data)
             ? (res.data as unknown as Record<string, unknown>[])
@@ -6646,15 +6672,17 @@ export async function fetchSupabaseProductCountsAudit(): Promise<SupabaseProduct
 
       for (let attempt = 0; attempt < 4; attempt++) {
         const cols = hasDeletedColumn ? 'id,name,deleted' : 'id,name';
-        let query = client.from(SUPABASE_PRODUCTS_TABLE).select(cols);
-        if (typeof (query as any).order === 'function') {
-          query = (query as any).order('id', { ascending: true });
+        const rawQuery = client.from(SUPABASE_PRODUCTS_TABLE).select(cols);
+        let pagedQuery: SupabasePagedQuery<Awaited<typeof rawQuery>> =
+          rawQuery as unknown as SupabasePagedQuery<Awaited<typeof rawQuery>>;
+        if (typeof pagedQuery.order === 'function') {
+          pagedQuery = pagedQuery.order('id', { ascending: true });
         }
-        if (typeof (query as any).range === 'function') {
+        if (typeof pagedQuery.range === 'function') {
           supportsRange = true;
-          query = (query as any).range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
+          pagedQuery = pagedQuery.range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
         }
-        const res = await query;
+        const res = await pagedQuery;
         if (!res.error) {
           pageRows = Array.isArray(res.data) ? (res.data as unknown as Record<string, unknown>[]) : [];
           pageErr = null;

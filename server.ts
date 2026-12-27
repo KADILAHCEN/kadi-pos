@@ -3,7 +3,11 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { createSecurityRouter } from './server/securityRouter.ts';
+import {
+  createApiCallerProofMiddleware,
+  createSecurityRouter,
+  sameOriginGuard
+} from './server/securityRouter.ts';
 import { createCloudinaryRouter } from './server/cloudinaryRouter.ts';
 import {
   ASSISTANT_READONLY_TOOLS,
@@ -98,31 +102,6 @@ function getClientIp(req: express.Request): string {
   return req.ip || req.socket.remoteAddress || 'unknown';
 }
 
-function aiOriginGuard(
-  req: express.Request,
-  res: express.Response,
-  next: express.NextFunction
-) {
-  const originHeader = req.headers.origin;
-  if (typeof originHeader === 'string' && originHeader.trim()) {
-    try {
-      const originHost = new URL(originHeader).hostname.toLowerCase();
-      const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-      const expectedHost = rawHost.replace(/:\d+$/, '').toLowerCase();
-      const isLocalOrigin = originHost === 'localhost' || originHost === '127.0.0.1';
-      if (expectedHost && originHost !== expectedHost && !isLocalOrigin) {
-        return res.status(403).json({
-          error: 'Cross-origin AI API request blocked.',
-          code: 'FORBIDDEN_ORIGIN'
-        });
-      }
-    } catch {
-      return res.status(400).json({ error: 'Invalid Origin header', code: 'INVALID_ORIGIN' });
-    }
-  }
-  return next();
-}
-
 function aiRateLimiter(
   req: express.Request,
   res: express.Response,
@@ -184,10 +163,20 @@ async function startServer() {
       });
     });
   }
-  const { router: securityRouter } = createSecurityRouter();
+  const securityStatePath = path.resolve(__dirname, '.kadi-security-state.json');
+  const { router: securityRouter, state: securityState } = createSecurityRouter(undefined, {
+    persistencePath: securityStatePath
+  });
+  const apiCallerProofGuard = createApiCallerProofMiddleware(securityState);
   app.use('/api', securityRouter);
-  app.use('/api', createCloudinaryRouter());
-  app.use('/api/ai', aiOriginGuard, aiRateLimiter);
+  app.use(
+    '/api',
+    createCloudinaryRouter({
+      securityState,
+      enforceCallerProof: true
+    })
+  );
+  app.use('/api/ai', sameOriginGuard, apiCallerProofGuard, aiRateLimiter);
 
   app.post('/api/ai/analyze', async (req, res) => {
     const ai = createGeminiClient();

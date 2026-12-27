@@ -107,7 +107,10 @@ export async function speakAiText(
   try {
     const res = await fetch('/api/ai/tts', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      },
       body: JSON.stringify({
         text: clean.slice(0, 1400),
         voiceName: 'Kore'
@@ -230,7 +233,10 @@ export async function transcribeAudioWithServer(
 ): Promise<string> {
   const res = await fetch('/api/ai/transcribe', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest'
+    },
     body: JSON.stringify({ audioBase64, audioMimeType, language })
   });
   const parsed = await safeParseJsonResponse<{ transcript?: string; error?: string }>(res);

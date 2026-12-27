@@ -1,4 +1,4 @@
-import { createWorker, Worker } from 'tesseract.js';
+import type { Worker } from 'tesseract.js';
 
 export interface ImageSharpnessResult {
   isBlurry: boolean;
@@ -880,10 +880,12 @@ let tesseractWorkerPromise: Promise<Worker> | null = null;
 
 async function getTesseractWorker(): Promise<Worker> {
   if (!tesseractWorkerPromise) {
-    tesseractWorkerPromise = createWorker(['ara', 'fra', 'eng']).catch((err) => {
-      tesseractWorkerPromise = null;
-      throw err;
-    });
+    tesseractWorkerPromise = import('tesseract.js')
+      .then(({ createWorker }) => createWorker(['ara', 'fra', 'eng']))
+      .catch((err) => {
+        tesseractWorkerPromise = null;
+        throw err;
+      });
   }
   return tesseractWorkerPromise;
 }

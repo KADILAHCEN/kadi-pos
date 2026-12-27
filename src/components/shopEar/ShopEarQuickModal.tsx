@@ -208,7 +208,10 @@ export const ShopEarQuickModal: React.FC = () => {
           });
           const res = await fetch('/api/ai/transcribe', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest'
+            },
             body: JSON.stringify({ audioBase64: base64, mimeType: blob.type || 'audio/webm' })
           });
           const parsed = await safeParseJsonResponse<{ text?: string }>(res);

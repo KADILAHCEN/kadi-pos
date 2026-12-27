@@ -246,7 +246,10 @@ export const VoiceAssistantModal: React.FC = () => {
       try {
         const res = await fetch('/api/ai/chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
           body: JSON.stringify({
             question,
             history: [],
@@ -590,7 +593,10 @@ export const VoiceAssistantModal: React.FC = () => {
       try {
         const res = await fetch('/api/ai/voice-command', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
           body: JSON.stringify({
             transcript: trimmedText || undefined,
             audioBase64: payload.audioBase64,

@@ -289,7 +289,10 @@ export async function deleteCloudinaryProductImage(params: {
   try {
     const res = await fetch('/api/cloudinary/delete', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      },
       credentials: 'same-origin',
       body: JSON.stringify({
         barcode: params.barcode,
@@ -446,7 +449,10 @@ export async function uploadProductImageToCloudinary(
     try {
       const serverRes = await fetch('/api/cloudinary/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        },
         credentials: 'same-origin',
         body: JSON.stringify({
           imageDataUrl: prepared.dataUrl,
@@ -678,7 +684,10 @@ export async function uploadAnyProductImageSafe(params: {
         try {
           const signedRes = await fetch('/api/cloudinary/upload', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest'
+            },
             credentials: 'same-origin',
             body: JSON.stringify({
               imageDataUrl: prepared.dataUrl,

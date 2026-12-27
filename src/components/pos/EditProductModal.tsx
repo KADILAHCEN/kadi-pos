@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import { Product, ProductBatch, UnitType } from '../../types';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
@@ -24,8 +24,11 @@ import {
   Trash2
 } from 'lucide-react';
 import { playSound } from '../../utils/audio';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ProductImagePicker } from './ProductImagePicker';
+
+const BarcodeScannerModal = lazy(() =>
+  import('./BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 import { ShelfLabelPrintModal } from '../inventory/ShelfLabelPrintModal';
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
@@ -1366,18 +1369,20 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
         {/* Camera Barcode Scanner Modal */}
         {showBarcodeScanner && (
-          <BarcodeScannerModal
-            mode="field"
-            title={isAr ? 'تحديث باركود المنتج بالكاميرا' : 'Scan Product Barcode'}
-            onClose={() => setShowBarcodeScanner(false)}
-            onScanned={(code) => {
-              setBarcode(code);
-              if (!sku) setSku('SKU-' + code.slice(-4));
-              if (code.trim().length >= 6) {
-                void handleLookupBarcode(code, !name.trim());
-              }
-            }}
-          />
+          <Suspense fallback={null}>
+            <BarcodeScannerModal
+              mode="field"
+              title={isAr ? 'تحديث باركود المنتج بالكاميرا' : 'Scan Product Barcode'}
+              onClose={() => setShowBarcodeScanner(false)}
+              onScanned={(code) => {
+                setBarcode(code);
+                if (!sku) setSku('SKU-' + code.slice(-4));
+                if (code.trim().length >= 6) {
+                  void handleLookupBarcode(code, !name.trim());
+                }
+              }}
+            />
+          </Suspense>
         )}
 
         {/* Shelf Label Print Modal */}

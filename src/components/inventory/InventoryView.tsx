@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import { getT } from '../../utils/translations';
 import { Product, UnitType } from '../../types';
@@ -43,10 +43,15 @@ import {
 } from 'lucide-react';
 import { AddCategoryModal } from './AddCategoryModal';
 import { BulkUpdateModal } from './BulkUpdateModal';
-import { EditProductModal } from '../pos/EditProductModal';
 import { RetailProductSearchSelect } from '../pos/RetailProductSearchSelect';
-import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
 import { ExportCatalogGmailModal } from './ExportCatalogGmailModal';
+
+const EditProductModal = lazy(() =>
+  import('../pos/EditProductModal').then((m) => ({ default: m.EditProductModal }))
+);
+const BarcodeScannerModal = lazy(() =>
+  import('../pos/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 import { ShelfLabelPrintModal } from './ShelfLabelPrintModal';
 import { saveOrShareFileToDevice } from '../../utils/fileExport';
 import { StocktakePanel } from './StocktakePanel';
@@ -3771,11 +3776,15 @@ export const InventoryView: React.FC = () => {
       />
 
       {/* Edit Product Modal */}
-      <EditProductModal
-        product={editingProduct}
-        isOpen={!!editingProduct}
-        onClose={() => setEditingProduct(null)}
-      />
+      {editingProduct && (
+        <Suspense fallback={null}>
+          <EditProductModal
+            product={editingProduct}
+            isOpen={!!editingProduct}
+            onClose={() => setEditingProduct(null)}
+          />
+        </Suspense>
+      )}
 
       {/* Category Modal with Camera, Phone Upload, and Category Deletion/Management */}
       <AddCategoryModal
@@ -3800,10 +3809,11 @@ export const InventoryView: React.FC = () => {
 
       {/* Camera Barcode Scanner Modal for Inventory Search */}
       {showBarcodeScanner && (
-        <BarcodeScannerModal
-          mode="field"
-          title={isAr ? 'البحث عن منتج في المخزون بالكاميرا' : 'Scan Barcode to Search Inventory'}
-          onClose={() => setShowBarcodeScanner(false)}
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            mode="field"
+            title={isAr ? 'البحث عن منتج في المخزون بالكاميرا' : 'Scan Barcode to Search Inventory'}
+            onClose={() => setShowBarcodeScanner(false)}
           onScanned={(code) => {
             const clean = code.trim();
             const matched = products.find(
@@ -3833,7 +3843,8 @@ export const InventoryView: React.FC = () => {
               );
             }
           }}
-        />
+          />
+        </Suspense>
       )}
 
       {/* Export Products, Images & Prices to File / Gmail Modal */}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   Camera,
   Check,
@@ -16,8 +16,11 @@ import {
   ChevronUp
 } from 'lucide-react';
 import { usePos } from '../../context/PosContext';
-import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
 import { StocktakeSessionRecord } from '../../types';
+
+const BarcodeScannerModal = lazy(() =>
+  import('../pos/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 import { safeLocalStorageSet } from '../../utils/storage';
 import { ProductImageThumb } from '../pos/ProductImageThumb';
 import { matchesProductSearch } from '../../utils/searchUtils';
@@ -1003,18 +1006,20 @@ export const StocktakePanel: React.FC = () => {
       </div>
 
       {showScanner && (
-        <BarcodeScannerModal
-          mode="field"
-          allowContinuous={true}
-          defaultContinuous={true}
-          title={
-            isAr
-              ? `جرد مستمر بالكاميرا (+${scanStep} عند كل مسح)`
-              : `Continuous Stocktake (+${scanStep} per scan)`
-          }
-          onClose={() => setShowScanner(false)}
-          onScanned={handleBarcodeScanned}
-        />
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            mode="field"
+            allowContinuous={true}
+            defaultContinuous={true}
+            title={
+              isAr
+                ? `جرد مستمر بالكاميرا (+${scanStep} عند كل مسح)`
+                : `Continuous Stocktake (+${scanStep} per scan)`
+            }
+            onClose={() => setShowScanner(false)}
+            onScanned={handleBarcodeScanned}
+          />
+        </Suspense>
       )}
     </div>
   );

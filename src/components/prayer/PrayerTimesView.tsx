@@ -35,6 +35,10 @@ import {
   savePrayerSettings,
   subscribePrayerSettings
 } from '../../utils/adhanAudio';
+import {
+  ensureNativeAdhanChannelAndPermission,
+  syncNativeAdhanNotifications
+} from '../../utils/adhanNativeScheduler';
 
 export const PrayerTimesView: React.FC = () => {
   const { language, setCurrentTab } = usePos();
@@ -127,6 +131,16 @@ export const PrayerTimesView: React.FC = () => {
   };
 
   const handleRequestNotifications = async () => {
+    try {
+      const nativeGranted = await ensureNativeAdhanChannelAndPermission(true);
+      if (nativeGranted) {
+        setNotifPermission('granted');
+        await syncNativeAdhanNotifications(settings);
+        return;
+      }
+    } catch {
+      // fall through to web notifications
+    }
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     try {
       const perm = await Notification.requestPermission();

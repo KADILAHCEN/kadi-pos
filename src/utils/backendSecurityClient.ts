@@ -4,6 +4,7 @@ import {
   validateProductPayload
 } from './criticalValidation';
 import { checkPinRateLimit, hashPosPin, recordPinAttempt } from './pinSecurity';
+import { recordAuditEvent } from './auditLog';
 
 export interface BackendCheckOutcome<T = unknown> {
   ok: boolean;
@@ -34,7 +35,10 @@ async function postJsonWithFallback<T>(
   try {
     const resp = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      },
       credentials: 'same-origin',
       signal: controller.signal,
       body: JSON.stringify(payload)
@@ -256,6 +260,11 @@ export async function validatePriceOverrideWithBackend(params: {
       error: String(serverRes.body.error || 'رفض الخادم تعديل السعر')
     };
   }
+
+  void recordAuditEvent({
+    action: 'price_override',
+    details: `تعديل سعر المنتج ${params.productId} إلى ${params.newPrice} د.م (السبب: ${params.reason || 'غير محدد'})`
+  });
 
   return { ok: true, verifiedByServer: serverRes.reachedServer };
 }

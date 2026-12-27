@@ -17,10 +17,14 @@ import {
   UserCredential
 } from 'firebase/auth';
 import {
+  doc,
   Firestore,
+  getDocFromServer,
   getFirestore,
   initializeFirestore,
-  memoryLocalCache
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -36,16 +40,30 @@ export function getFirebaseApp(): FirebaseApp {
 
 function createFirestoreClient(firebaseApp: FirebaseApp): Firestore {
   try {
+    const usePersistent = typeof window !== 'undefined' && typeof indexedDB !== 'undefined';
     return initializeFirestore(
       firebaseApp,
       {
         experimentalForceLongPolling: true,
-        localCache: memoryLocalCache()
+        localCache: usePersistent
+          ? persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+          : memoryLocalCache()
       },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        firebaseApp,
+        {
+          experimentalForceLongPolling: true,
+          localCache: memoryLocalCache()
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+    }
   }
 }
 
@@ -67,6 +85,28 @@ export const app = getFirebaseApp();
 export const db = createFirestoreClient(app);
 export const auth = createAuthClient(app);
 export const activeFirebaseConfig = firebaseConfig;
+
+export async function testFirestoreConnection(): Promise<boolean> {
+  if (typeof window === 'undefined') return true;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  try {
+    await runWithTimeout(
+      getDocFromServer(doc(db, 'test', 'connection')),
+      5_000,
+      'Firestore startup ping timed out'
+    );
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration (client is offline).');
+    }
+    return false;
+  }
+}
+
+if (typeof window !== 'undefined') {
+  void testFirestoreConnection();
+}
 
 export const REQUIRED_FIREBASE_AUTH_DOMAIN = 'kadi-pos.firebaseapp.com';
 const GOOGLE_REDIRECT_PENDING_KEY = 'kadi_google_redirect_pending_v1';

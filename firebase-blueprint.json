@@ -1058,6 +1058,56 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "KadiPosAuditLog": {
+      "title": "KadiPosAuditLog",
+      "description": "Immutable append-only audit trail entry recording sensitive POS operations (price overrides, deleted orders, drawer openings, PIN changes).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique audit log entry identifier matching document ID."
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Operation category (e.g. price_override, order_deleted, cash_drawer_open, credit_cleared, security_change)."
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Cashier, manager, or device identifier performing the action."
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Human-readable description of the operation."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase UID matching parent store."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp verified against request.time."
+        }
+      },
+      "required": [
+        "id",
+        "action",
+        "actor",
+        "details",
+        "ownerUid",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1078,6 +1128,12 @@
         "$ref": "#/entities/KadiPosProduct"
       },
       "description": "Primary real-time product subcollection where each product item (name, price, costPrice, stock, photo, expiryDate, batches) lives in its own document and loads first on startup."
+    },
+    "/kadi_pos/{docId}/audit_logs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/KadiPosAuditLog"
+      },
+      "description": "Immutable append-only audit trail subcollection logging sensitive store operations."
     },
     "/kadi_pos_invoice_files/{fileId}": {
       "schema": {

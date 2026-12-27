@@ -277,6 +277,36 @@ service cloud.firestore {
         && (!('updatedAtServer' in data) || data.updatedAtServer is timestamp);
     }
 
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id',
+          'action',
+          'actor',
+          'details',
+          'ownerUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'action',
+          'actor',
+          'details',
+          'ownerUid',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.action is string
+        && data.action.size() > 0
+        && data.action.size() <= 80
+        && data.actor is string
+        && data.actor.size() > 0
+        && data.actor.size() <= 160
+        && data.details is string
+        && data.details.size() <= 500
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
     function isValidPublishedProduct(data) {
       return data.keys().hasAll([
           'id',
@@ -820,6 +850,36 @@ service cloud.firestore {
           && isValidId(productId)
           && exists(/databases/$(database)/documents/kadi_pos/$(docId))
           && isStoreOperator(storeParent(docId));
+      }
+
+      // Immutable Audit Log Subcollection: /kadi_pos/{docId}/audit_logs/{logId}
+      match /audit_logs/{logId} {
+        allow get: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && isValidId(logId)
+          && (
+            (resource != null && existing().ownerUid == request.auth.uid)
+            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+          );
+
+        allow list: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && (
+            existing().ownerUid == request.auth.uid
+            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+          );
+
+        allow create: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && isValidId(logId)
+          && isValidAuditLog(incoming())
+          && incoming().id == logId
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && isStoreOperator(storeParent(docId))
+          && incoming().ownerUid == storeParent(docId).ownerUid
+          && incoming().createdAt == request.time;
+
+        allow update, delete: if false;
       }
     }
 

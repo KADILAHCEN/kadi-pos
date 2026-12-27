@@ -17,4 +17,4 @@ android/keystore.properties
 serviceAccount*.json
 firebase-adminsdk-*.json
 .vercel/
-
+.kadi-security-state.json*

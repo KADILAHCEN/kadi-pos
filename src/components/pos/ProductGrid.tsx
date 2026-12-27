@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Product, ProductModifier, Category } from '../../types';
 import {
   usePosCart,
@@ -10,9 +10,12 @@ import { getT } from '../../utils/translations';
 import { ScaleModal } from './ScaleModal';
 import { VariantModal } from './VariantModal';
 import { AddProductModal } from './AddProductModal';
-import { EditProductModal } from './EditProductModal';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { AddCategoryModal } from '../inventory/AddCategoryModal';
+
+const EditProductModal = lazy(() =>
+  import('./EditProductModal').then((m) => ({ default: m.EditProductModal }))
+);
 import { WeeklyTopProductsWidget } from './WeeklyTopProductsWidget';
 import { MahaliUnitSellModal } from './MahaliUnitSellModal';
 import { ProductGridCard } from './ProductGridCard';
@@ -1352,11 +1355,15 @@ export const ProductGrid = React.memo<ProductGridProps>(({ onOpenBarcodeScanner 
       />
 
       {/* Edit Product Modal (تعديل الاسم والثمن والمميزة والصورة) */}
-      <EditProductModal
-        product={editingProduct}
-        isOpen={!!editingProduct}
-        onClose={() => setEditingProduct(null)}
-      />
+      {editingProduct && (
+        <Suspense fallback={null}>
+          <EditProductModal
+            product={editingProduct}
+            isOpen={!!editingProduct}
+            onClose={() => setEditingProduct(null)}
+          />
+        </Suspense>
+      )}
 
       {/* Delete Product Confirmation Modal (واش متأكد باغي تمسح) */}
       <DeleteConfirmModal

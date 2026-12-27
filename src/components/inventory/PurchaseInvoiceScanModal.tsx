@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { usePos } from '../../context/PosContext';
 import { auth } from '../../firebase';
@@ -7,8 +7,11 @@ import { safeParseJsonResponse } from '../../utils/aiVoice';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { playSound } from '../../utils/audio';
-import { BarcodeScannerModal } from '../pos/BarcodeScannerModal';
 import { parsePurchaseInvoiceXml } from '../../utils/xmlInvoiceParser';
+
+const BarcodeScannerModal = lazy(() =>
+  import('../pos/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 import {
   assessImageSharpness,
   loadBlobToImage,
@@ -2323,7 +2326,10 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
 
       const res = await fetch('/api/ai/scan-purchase-invoice', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        },
         signal: controller.signal,
         body: JSON.stringify({
           imageBase64: base64,
@@ -7440,17 +7446,19 @@ export const PurchaseInvoiceScanModal: React.FC = () => {
       )}
 
       {showBarcodeCamScanner && (
-        <BarcodeScannerModal
-          mode="field"
-          defaultScanFormat="barcode"
-          title={
-            isAr
-              ? 'مسح باركود السلعة بكاميرا الهاتف لإضافتها للفاتورة'
-              : 'Scan Item Barcode with Camera for Invoice'
-          }
-          onClose={() => setShowBarcodeCamScanner(false)}
-          onScanned={handleCameraBarcodeDetected}
-        />
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            mode="field"
+            defaultScanFormat="barcode"
+            title={
+              isAr
+                ? 'مسح باركود السلعة بكاميرا الهاتف لإضافتها للفاتورة'
+                : 'Scan Item Barcode with Camera for Invoice'
+            }
+            onClose={() => setShowBarcodeCamScanner(false)}
+            onScanned={handleCameraBarcodeDetected}
+          />
+        </Suspense>
       )}
     </div>
   );
