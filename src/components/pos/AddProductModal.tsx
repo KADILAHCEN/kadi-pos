@@ -35,9 +35,12 @@ import { findSimilarExistingProducts, ProductMatchResult } from '../../utils/sma
 import { AddCategoryModal } from '../inventory/AddCategoryModal';
 import { ProductImageThumb } from './ProductImageThumb';
 import {
+  compressImageDataUrl,
   compressImageFile,
   detectImageFormatLabel,
   formatImageTypeLabelMessage,
+  MAX_PRODUCT_IMAGE_BYTES,
+  MAX_PRODUCT_IMAGE_DIM,
   SAFE_RASTER_IMAGE_ACCEPT
 } from '../../utils/imageUtils';
 import { playSound } from '../../utils/audio';
@@ -55,7 +58,8 @@ import { RetailProductSearchSelect } from './RetailProductSearchSelect';
 import { resolveProductImageUrl } from '../../utils/productImages';
 import {
   ensureProductImageCachedOffline,
-  getMemoryCachedProductImage
+  getMemoryCachedProductImage,
+  saveCachedProductImageToIDB
 } from '../../utils/storage';
 import { validateProductWithBackend } from '../../utils/backendSecurityClient';
 import {
@@ -725,67 +729,116 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
         }
       }
 
-      // Keep compact compressed offline image (< 290KB) if Cloudinary wasn't reached
-      const safeOfflineImage =
-        finalImage &&
-        finalImage.startsWith('data:image/') &&
-        finalImage.length <= 290_000
-          ? finalImage
-          : '';
-      const safeOfflineProductImg =
-        finalImageProduct &&
-        finalImageProduct.startsWith('data:image/') &&
-        finalImageProduct.length <= 290_000
-          ? finalImageProduct
-          : '';
-      const safeOfflineUsageImg =
-        finalImageUsage &&
-        finalImageUsage.startsWith('data:image/') &&
-        finalImageUsage.length <= 290_000
-          ? finalImageUsage
-          : '';
+      // Guarantee every local image (data: or blob:) is compressed cleanly to compact JPEG without ever dropping it
+      const ensureCompactOfflineImage = async (rawVal?: string): Promise<string> => {
+        const clean = resolveProductImageUrl(rawVal);
+        if (!clean) return '';
+        if (clean.startsWith('data:image/') || clean.startsWith('blob:')) {
+          if (clean.startsWith('data:image/jpeg') && clean.length <= 290_000) {
+            return clean;
+          }
+          try {
+            const compressed = await compressImageDataUrl(
+              clean,
+              MAX_PRODUCT_IMAGE_DIM,
+              MAX_PRODUCT_IMAGE_DIM,
+              0.65,
+              MAX_PRODUCT_IMAGE_BYTES
+            );
+            if (compressed && compressed.startsWith('data:image/')) {
+              return compressed;
+            }
+          } catch {
+            // keep clean data URL if compression fails
+          }
+          return clean.startsWith('data:image/') ? clean : '';
+        }
+        return clean;
+      };
 
-      const finalSlot2 = resolvedCloudProductUrl || (finalImageProduct && !finalImageProduct.startsWith('data:') ? finalImageProduct : safeOfflineProductImg);
-      const finalSlot3 = resolvedCloudUsageUrl || (finalImageUsage && !finalImageUsage.startsWith('data:') ? finalImageUsage : safeOfflineUsageImg);
+      const [safeOfflineImage, safeOfflineProductImg, safeOfflineUsageImg] = await Promise.all([
+        ensureCompactOfflineImage(finalImage),
+        ensureCompactOfflineImage(finalImageProduct),
+        ensureCompactOfflineImage(finalImageUsage)
+      ]);
+
+      if (resolvedCloudImageUrl && safeOfflineImage.startsWith('data:image/')) {
+        void saveCachedProductImageToIDB({
+          sourceUrl: resolvedCloudImageUrl,
+          dataUrl: safeOfflineImage
+        });
+      }
+      if (resolvedCloudProductUrl && safeOfflineProductImg.startsWith('data:image/')) {
+        void saveCachedProductImageToIDB({
+          sourceUrl: resolvedCloudProductUrl,
+          dataUrl: safeOfflineProductImg
+        });
+      }
+      if (resolvedCloudUsageUrl && safeOfflineUsageImg.startsWith('data:image/')) {
+        void saveCachedProductImageToIDB({
+          sourceUrl: resolvedCloudUsageUrl,
+          dataUrl: safeOfflineUsageImg
+        });
+      }
+
+      const finalSlot2 =
+        resolvedCloudProductUrl ||
+        (finalImageProduct && /^https?:\/\//i.test(finalImageProduct) ? finalImageProduct : '') ||
+        safeOfflineProductImg;
+      const finalSlot3 =
+        resolvedCloudUsageUrl ||
+        (finalImageUsage && /^https?:\/\//i.test(finalImageUsage) ? finalImageUsage : '') ||
+        safeOfflineUsageImg;
 
       let finalExtras: string[] = [];
       if (finalAdditionalImages.length > 0) {
-        if (canCloudUpload) {
-          const uploadedExtras = await Promise.all(
+        finalExtras = (
+          await Promise.all(
             finalAdditionalImages.map(async (extraUrl, idx) => {
-              if (!extraUrl.startsWith('data:image/')) return extraUrl;
-              try {
-                const res = await uploadProductImageToCloudinary({
-                  fileOrDataUrl: extraUrl,
-                  barcode: finalBarcode,
-                  productId: targetProdIdForUpload,
-                  slotSuffix: `extra_${idx + 4}`
-                });
-                if (res?.image_url) return res.image_url;
-              } catch {
-                // fall back to compact offline image
+              const cleanExtra = resolveProductImageUrl(extraUrl);
+              if (!cleanExtra) return '';
+              const compactLocal = await ensureCompactOfflineImage(cleanExtra);
+              if (canCloudUpload && (cleanExtra.startsWith('data:image/') || cleanExtra.startsWith('blob:'))) {
+                try {
+                  const res = await uploadProductImageToCloudinary({
+                    fileOrDataUrl: compactLocal || cleanExtra,
+                    barcode: finalBarcode,
+                    productId: targetProdIdForUpload,
+                    slotSuffix: `extra_${idx + 4}`
+                  });
+                  if (res?.image_url) {
+                    if (compactLocal.startsWith('data:image/')) {
+                      void saveCachedProductImageToIDB({
+                        sourceUrl: res.image_url,
+                        dataUrl: compactLocal
+                      });
+                    }
+                    return res.image_url;
+                  }
+                } catch {
+                  // fall back to compact offline image
+                }
               }
-              return extraUrl.length <= 290_000 ? extraUrl : '';
+              return compactLocal;
             })
-          );
-          finalExtras = uploadedExtras.filter(Boolean);
-        } else {
-          finalExtras = finalAdditionalImages.filter(
-            (u) => !u.startsWith('data:') || u.length <= 290_000
-          );
-        }
+          )
+        ).filter(Boolean);
       }
+
+      const localPrimaryDisplay = safeOfflineImage.startsWith('data:image/')
+        ? safeOfflineImage
+        : resolvedCloudImageUrl || safeOfflineImage;
 
       const payloadToSave: Omit<Product, 'id'> = {
         ...newProductData,
         ...(resolvedCloudImageUrl
           ? {
-              image: resolvedCloudImageUrl,
+              image: localPrimaryDisplay,
               imageUrl: resolvedCloudImageUrl,
               image_url: resolvedCloudImageUrl
             }
           : {
-              image: finalImage && !finalImage.startsWith('data:') ? finalImage : safeOfflineImage
+              image: localPrimaryDisplay
             }),
         ...(finalSlot2 ? { imageProduct: finalSlot2, image_2: finalSlot2 } : {}),
         ...(finalSlot3 ? { imageUsage: finalSlot3, image_3: finalSlot3 } : {}),

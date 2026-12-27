@@ -4,7 +4,7 @@
  * high-res camera photos, stock movements, and receipts.
  */
 
-import { resolveProductImageUrl } from './productImages';
+import { getCanonicalCloudinaryUrl, resolveProductImageUrl } from './productImages';
 import {
   compressImageDataUrl,
   estimateDataUrlBytes,
@@ -1032,6 +1032,9 @@ export async function loadCloudBackupFromIDB<T>(): Promise<T | null> {
 export interface ProductImageVaultEntry {
   image?: string;
   sourceUrl?: string;
+  imageProduct?: string;
+  imageUsage?: string;
+  additionalImages?: string[];
   updatedAt: number;
   deletedAt?: number;
 }
@@ -1058,6 +1061,37 @@ function getUrlCacheKey(url: string): string {
   return `${PRODUCT_IMAGE_URL_CACHE_PREFIX}${url.trim()}`;
 }
 
+function isSameRemoteImageSource(a?: string | null, b?: string | null): boolean {
+  const cleanA = resolveProductImageUrl(a);
+  const cleanB = resolveProductImageUrl(b);
+  if (!cleanA || !cleanB) return false;
+  if (cleanA === cleanB) return true;
+  return getCanonicalCloudinaryUrl(cleanA) === getCanonicalCloudinaryUrl(cleanB);
+}
+
+function setMemoryUrlCache(url: string, dataUrl: string): void {
+  const clean = resolveProductImageUrl(url);
+  if (!clean || !isInlineDataImage(dataUrl)) return;
+  memoryImagesByUrl.set(clean, dataUrl);
+  const canonical = getCanonicalCloudinaryUrl(clean);
+  if (canonical && canonical !== clean) {
+    memoryImagesByUrl.set(canonical, dataUrl);
+  }
+}
+
+function getMemoryUrlCache(url: string): string | undefined {
+  const clean = resolveProductImageUrl(url);
+  if (!clean) return undefined;
+  const exact = memoryImagesByUrl.get(clean);
+  if (exact && isInlineDataImage(exact)) return exact;
+  const canonical = getCanonicalCloudinaryUrl(clean);
+  if (canonical && canonical !== clean) {
+    const canonHit = memoryImagesByUrl.get(canonical);
+    if (canonHit && isInlineDataImage(canonHit)) return canonHit;
+  }
+  return undefined;
+}
+
 export function primeProductImageMemoryCache(vault: ProductImagesVault): void {
   for (const [productId, entry] of Object.entries(vault)) {
     if (!productId || !entry) continue;
@@ -1077,9 +1111,9 @@ export function primeProductImageMemoryCache(vault: ProductImagesVault): void {
     if (isInlineDataImage(img)) {
       memoryProductImagesById.set(productId, img);
       if (entry.sourceUrl && isRemoteHttpImage(entry.sourceUrl)) {
-        memoryImagesByUrl.set(entry.sourceUrl.trim(), img);
+        setMemoryUrlCache(entry.sourceUrl, img);
       }
-    } else {
+    } else if (!isRemoteHttpImage(img)) {
       memoryProductImagesById.delete(productId);
     }
   }
@@ -1091,14 +1125,19 @@ export function getMemoryCachedProductImage(productId?: string, srcUrl?: string)
     return cleanSrc;
   }
   if (cleanSrc) {
-    const byUrl = memoryImagesByUrl.get(cleanSrc);
-    if (byUrl && isInlineDataImage(byUrl)) return byUrl;
+    const byUrl = getMemoryUrlCache(cleanSrc);
+    if (byUrl) return byUrl;
   }
   if (productId) {
     const byId = memoryProductImagesById.get(productId);
     if (byId && isInlineDataImage(byId)) {
       const boundSourceUrl = memoryProductImageSourceUrl.get(productId);
-      if (!cleanSrc || !isRemoteHttpImage(cleanSrc) || !boundSourceUrl || boundSourceUrl === cleanSrc) {
+      if (
+        !cleanSrc ||
+        !isRemoteHttpImage(cleanSrc) ||
+        !boundSourceUrl ||
+        isSameRemoteImageSource(boundSourceUrl, cleanSrc)
+      ) {
         return byId;
       }
     }
@@ -1114,23 +1153,27 @@ export async function loadCachedProductImageFromIDB(
   if (memHit) return memHit;
 
   const cleanSrc = resolveProductImageUrl(srcUrl);
+  const canonicalSrc = cleanSrc ? getCanonicalCloudinaryUrl(cleanSrc) : '';
+  const urlCandidates = Array.from(
+    new Set([cleanSrc, canonicalSrc].filter((u) => Boolean(u) && isRemoteHttpImage(u)))
+  );
 
   // 1. Check URL cache inside `productsDB` first (then migrate legacy keyval fallback if found)
-  if (cleanSrc && isRemoteHttpImage(cleanSrc)) {
+  for (const candidateUrl of urlCandidates) {
     try {
-      const rec = await getProductImageRecordFromProductsDB(getUrlImageStoreKey(cleanSrc));
+      const rec = await getProductImageRecordFromProductsDB(getUrlImageStoreKey(candidateUrl));
       if (rec?.image && isInlineDataImage(rec.image)) {
-        memoryImagesByUrl.set(cleanSrc, rec.image);
+        setMemoryUrlCache(cleanSrc || candidateUrl, rec.image);
         if (productId) memoryProductImagesById.set(productId, rec.image);
         return rec.image;
       }
-      const legacyUrlImg = await getKeyVal<string>(getUrlCacheKey(cleanSrc));
+      const legacyUrlImg = await getKeyVal<string>(getUrlCacheKey(candidateUrl));
       if (legacyUrlImg && isInlineDataImage(legacyUrlImg)) {
-        memoryImagesByUrl.set(cleanSrc, legacyUrlImg);
+        setMemoryUrlCache(cleanSrc || candidateUrl, legacyUrlImg);
         if (productId) memoryProductImagesById.set(productId, legacyUrlImg);
         void putProductImageRecordInProductsDB({
-          key: getUrlImageStoreKey(cleanSrc),
-          sourceUrl: cleanSrc,
+          key: getUrlImageStoreKey(candidateUrl),
+          sourceUrl: candidateUrl,
           image: legacyUrlImg,
           updatedAt: Date.now()
         });
@@ -1153,11 +1196,11 @@ export async function loadCachedProductImageFromIDB(
           !cleanSrc ||
           !isRemoteHttpImage(cleanSrc) ||
           !entry.sourceUrl ||
-          entry.sourceUrl === cleanSrc;
+          isSameRemoteImageSource(entry.sourceUrl, cleanSrc);
         if (isInlineDataImage(vaultImg) && sameSourceOrLocal) {
           memoryProductImagesById.set(productId, vaultImg);
           if (cleanSrc && isRemoteHttpImage(cleanSrc)) {
-            memoryImagesByUrl.set(cleanSrc, vaultImg);
+            setMemoryUrlCache(cleanSrc, vaultImg);
           }
           return vaultImg;
         }
@@ -1228,16 +1271,20 @@ export async function saveCachedProductImageToIDB(params: {
   const nowTs = params.updatedAt || Date.now();
   const cleanSrc = resolveProductImageUrl(params.sourceUrl);
   if (cleanSrc && isRemoteHttpImage(cleanSrc) && isInlineDataImage(finalDataUrl)) {
-    memoryImagesByUrl.set(cleanSrc, finalDataUrl);
-    try {
-      await putProductImageRecordInProductsDB({
-        key: getUrlImageStoreKey(cleanSrc),
-        sourceUrl: cleanSrc,
-        image: finalDataUrl,
-        updatedAt: nowTs
-      });
-    } catch {
-      // non-fatal
+    setMemoryUrlCache(cleanSrc, finalDataUrl);
+    const canonical = getCanonicalCloudinaryUrl(cleanSrc);
+    const urlKeysToSave = Array.from(new Set([cleanSrc, canonical].filter(Boolean)));
+    for (const urlToSave of urlKeysToSave) {
+      try {
+        await putProductImageRecordInProductsDB({
+          key: getUrlImageStoreKey(urlToSave),
+          sourceUrl: urlToSave,
+          image: finalDataUrl,
+          updatedAt: nowTs
+        });
+      } catch {
+        // non-fatal
+      }
     }
   }
 
@@ -1415,62 +1462,127 @@ export function saveProductImagesVault(vault: ProductImagesVault): Promise<boole
   return run;
 }
 
+export interface ProductVaultUpsertInput {
+  productId: string;
+  image?: string;
+  sourceUrl?: string;
+  imageProduct?: string;
+  imageUsage?: string;
+  additionalImages?: string[];
+  updatedAt?: number;
+  forceReplace?: boolean;
+}
+
 export function applyVaultUpsertInMemory(
   vault: ProductImagesVault,
-  entries: Array<{ productId: string; image?: string; sourceUrl?: string; updatedAt?: number; forceReplace?: boolean }>
+  entries: ProductVaultUpsertInput[]
 ): { nextVault: ProductImagesVault; changed: boolean } {
   let changed = false;
   const nextVault: ProductImagesVault = { ...vault };
   for (const item of entries) {
     if (!item.productId) continue;
     const resolved = item.image ? resolveProductImageUrl(item.image) : '';
-    if (!resolved) continue;
+    const resolvedImg2 = item.imageProduct ? resolveProductImageUrl(item.imageProduct) : '';
+    const resolvedImg3 = item.imageUsage ? resolveProductImageUrl(item.imageUsage) : '';
+    const resolvedExtras = Array.isArray(item.additionalImages)
+      ? item.additionalImages.map((u) => resolveProductImageUrl(u)).filter(Boolean)
+      : undefined;
+
+    if (!resolved && !resolvedImg2 && !resolvedImg3 && (!resolvedExtras || resolvedExtras.length === 0)) {
+      continue;
+    }
+
     const ts = Number(item.updatedAt) || Date.now();
     const prev = nextVault[item.productId];
     if (!item.forceReplace && prev && prev.deletedAt && prev.deletedAt >= ts) {
       // Honor a newer intentional deletion
       continue;
     }
-    const resolvedSourceUrl =
-      item.sourceUrl || (isRemoteHttpImage(resolved) ? resolved : undefined);
-    // Keep already-cached offline data:image copy ONLY if it corresponds to the SAME remote URL (or isn't a forced edit)
+
+    // Ignore stale external URL downgrades when a local inline copy already exists and no explicit sourceUrl/forceReplace was provided
     if (
       !item.forceReplace &&
+      !item.sourceUrl &&
       prev &&
       isInlineDataImage(prev.image) &&
       isRemoteHttpImage(resolved) &&
-      (!prev.sourceUrl || prev.sourceUrl === resolved)
+      !resolvedImg2 &&
+      !resolvedImg3 &&
+      (!resolvedExtras || resolvedExtras.length === 0) &&
+      (!prev.sourceUrl || isSameRemoteImageSource(prev.sourceUrl, resolved))
     ) {
       continue;
     }
-    if (
+
+    const resolvedSourceUrl =
+      item.sourceUrl ||
+      (resolved && isRemoteHttpImage(resolved) ? resolved : undefined) ||
+      prev?.sourceUrl;
+
+    // Preserve an existing inline offline data:image copy when uploading/syncing yields an HTTP URL
+    // for the SAME image (even when `forceReplace: true` is passed by sync callers).
+    const prevInlineImg = prev?.image && isInlineDataImage(prev.image) ? resolveProductImageUrl(prev.image) : '';
+    const isSameOrInitialCloudPromotion =
+      Boolean(prevInlineImg) &&
+      Boolean(resolved) &&
+      isRemoteHttpImage(resolved) &&
+      (!prev?.sourceUrl || isSameRemoteImageSource(prev.sourceUrl, resolved));
+
+    const nextPrimaryImage = isSameOrInitialCloudPromotion
+      ? prevInlineImg
+      : resolved || prev?.image || undefined;
+
+    const nextImg2 = resolvedImg2 || prev?.imageProduct || undefined;
+    const nextImg3 = resolvedImg3 || prev?.imageUsage || undefined;
+    const nextExtras =
+      resolvedExtras && resolvedExtras.length > 0
+        ? resolvedExtras
+        : prev?.additionalImages && prev.additionalImages.length > 0
+        ? prev.additionalImages
+        : undefined;
+
+    const nextEntry: ProductImageVaultEntry = {
+      ...(nextPrimaryImage ? { image: nextPrimaryImage } : {}),
+      ...(resolvedSourceUrl ? { sourceUrl: resolvedSourceUrl } : {}),
+      ...(nextImg2 ? { imageProduct: nextImg2 } : {}),
+      ...(nextImg3 ? { imageUsage: nextImg3 } : {}),
+      ...(nextExtras ? { additionalImages: nextExtras } : {}),
+      updatedAt: ts
+    };
+
+    const extrasEqual =
+      (prev?.additionalImages || []).join('|') === (nextEntry.additionalImages || []).join('|');
+    const isDifferent =
       !prev ||
-      prev.image !== resolved ||
-      prev.sourceUrl !== resolvedSourceUrl ||
-      prev.deletedAt ||
-      item.forceReplace
-    ) {
-      nextVault[item.productId] = {
-        image: resolved,
-        ...(resolvedSourceUrl ? { sourceUrl: resolvedSourceUrl } : {}),
-        updatedAt: ts
-      };
-      if (isInlineDataImage(resolved)) {
-        memoryProductImagesById.set(item.productId, resolved);
-        if (resolvedSourceUrl) {
-          memoryImagesByUrl.set(resolvedSourceUrl, resolved);
+      prev.image !== nextEntry.image ||
+      prev.sourceUrl !== nextEntry.sourceUrl ||
+      prev.imageProduct !== nextEntry.imageProduct ||
+      prev.imageUsage !== nextEntry.imageUsage ||
+      !extrasEqual ||
+      Boolean(prev.deletedAt);
+
+    if (isDifferent || item.forceReplace) {
+      nextVault[item.productId] = nextEntry;
+      if (nextPrimaryImage && isInlineDataImage(nextPrimaryImage)) {
+        memoryProductImagesById.set(item.productId, nextPrimaryImage);
+        if (resolvedSourceUrl && isRemoteHttpImage(resolvedSourceUrl)) {
+          memoryProductImageSourceUrl.set(item.productId, resolvedSourceUrl);
+          setMemoryUrlCache(resolvedSourceUrl, nextPrimaryImage);
         }
-      } else {
+      } else if (nextPrimaryImage && isRemoteHttpImage(nextPrimaryImage)) {
         memoryProductImagesById.delete(item.productId);
+        memoryProductImageSourceUrl.set(item.productId, nextPrimaryImage);
       }
-      changed = true;
+      if (isDifferent) {
+        changed = true;
+      }
     }
   }
   return { nextVault, changed };
 }
 
 export async function upsertProductImagesInVault(
-  entries: Array<{ productId: string; image?: string; sourceUrl?: string; updatedAt?: number; forceReplace?: boolean }>,
+  entries: ProductVaultUpsertInput[],
   existingVault?: ProductImagesVault
 ): Promise<ProductImagesVault> {
   const base = existingVault ?? (await loadProductImagesVault());
@@ -1536,6 +1648,7 @@ export function hydrateProductsWithImageVault(
   let anyChanged = false;
   const next = products.map((p) => {
     const resolvedOwn = resolveProductImageUrl(p.image);
+    const resolvedOwnImgUrl = resolveProductImageUrl(p.image_url || p.imageUrl);
     const entry = vault[p.id];
     const prodTs = Number(p.updatedAt) || 0;
 
@@ -1549,41 +1662,72 @@ export function hydrateProductsWithImageVault(
       return p;
     }
 
-    const vaultImg =
-      entry?.image && (!entry.deletedAt || entry.updatedAt > entry.deletedAt)
-        ? resolveProductImageUrl(entry.image)
-        : '';
+    const activeEntry = entry && (!entry.deletedAt || entry.updatedAt > entry.deletedAt) ? entry : undefined;
+    const vaultImg = activeEntry?.image ? resolveProductImageUrl(activeEntry.image) : '';
 
-    // Prefer local offline IndexedDB data:image ONLY when it corresponds to the same http(s) URL
+    // Resolve slot 1 (primary)
+    let targetPrimaryImg = resolvedOwn;
     if (
       isInlineDataImage(vaultImg) &&
-      isRemoteHttpImage(resolvedOwn) &&
-      (!entry?.sourceUrl || entry.sourceUrl === resolvedOwn)
+      (!resolvedOwn ||
+        (isRemoteHttpImage(resolvedOwn) &&
+          (!activeEntry?.sourceUrl || isSameRemoteImageSource(activeEntry.sourceUrl, resolvedOwn))))
     ) {
-      anyChanged = true;
-      return { ...p, image: vaultImg };
+      targetPrimaryImg = vaultImg;
+    } else if (!resolvedOwn && vaultImg) {
+      targetPrimaryImg = vaultImg;
     }
 
-    if (resolvedOwn) {
-      if (resolvedOwn !== p.image) {
+    // Preserve HTTPS cloud URL metadata in imageUrl/image_url even while displaying local data:image
+    const preservedCloudUrl =
+      (isRemoteHttpImage(resolvedOwnImgUrl) ? resolvedOwnImgUrl : '') ||
+      (activeEntry?.sourceUrl && isRemoteHttpImage(activeEntry.sourceUrl) ? activeEntry.sourceUrl : '') ||
+      (isRemoteHttpImage(resolvedOwn) ? resolvedOwn : '');
+
+    // Resolve secondary slots (slot 2, 3, extras) from product or vault backup
+    const ownImg2 = resolveProductImageUrl(p.imageProduct ?? p.image_2);
+    const ownImg3 = resolveProductImageUrl(p.imageUsage ?? p.image_3);
+    const ownExtras = Array.isArray(p.additionalImages)
+      ? p.additionalImages.map((u) => resolveProductImageUrl(u)).filter(Boolean)
+      : [];
+
+    const targetImg2 = ownImg2 || (activeEntry?.imageProduct ? resolveProductImageUrl(activeEntry.imageProduct) : '');
+    const targetImg3 = ownImg3 || (activeEntry?.imageUsage ? resolveProductImageUrl(activeEntry.imageUsage) : '');
+    const vaultExtras = Array.isArray(activeEntry?.additionalImages)
+      ? activeEntry.additionalImages.map((u) => resolveProductImageUrl(u)).filter(Boolean)
+      : [];
+    const targetExtras = ownExtras.length > 0 ? ownExtras : vaultExtras;
+
+    const imgChanged = targetPrimaryImg !== (p.image || '');
+    const urlMetaChanged = Boolean(
+      preservedCloudUrl && (p.imageUrl !== preservedCloudUrl || p.image_url !== preservedCloudUrl)
+    );
+    const img2Changed = Boolean(targetImg2 && (p.imageProduct !== targetImg2 || p.image_2 !== targetImg2));
+    const img3Changed = Boolean(targetImg3 && (p.imageUsage !== targetImg3 || p.image_3 !== targetImg3));
+    const extrasChanged = targetExtras.length > 0 && ownExtras.length === 0;
+
+    if (!imgChanged && !urlMetaChanged && !img2Changed && !img3Changed && !extrasChanged) {
+      if (!targetPrimaryImg && p.image) {
         anyChanged = true;
-        return { ...p, image: resolvedOwn };
+        const { image: _droppedLegacy, ...rest } = p;
+        return rest as Product;
       }
       return p;
     }
 
-    if (vaultImg) {
-      anyChanged = true;
-      return { ...p, image: vaultImg };
+    anyChanged = true;
+    const nextProd: Product = {
+      ...p,
+      ...(targetPrimaryImg ? { image: targetPrimaryImg } : {}),
+      ...(preservedCloudUrl ? { imageUrl: preservedCloudUrl, image_url: preservedCloudUrl } : {}),
+      ...(targetImg2 ? { imageProduct: targetImg2, image_2: targetImg2 } : {}),
+      ...(targetImg3 ? { imageUsage: targetImg3, image_3: targetImg3 } : {}),
+      ...(targetExtras.length > 0 ? { additionalImages: targetExtras } : {})
+    };
+    if (!targetPrimaryImg && 'image' in nextProd) {
+      delete nextProd.image;
     }
-
-    if (p.image) {
-      anyChanged = true;
-      const { image: _droppedLegacy, ...rest } = p;
-      return rest as Product;
-    }
-
-    return p;
+    return nextProd;
   });
 
   return anyChanged ? next : products;

@@ -40,7 +40,9 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
 }) => {
   const rawResolvedSrc = resolveProductImageUrl(src);
   const resolvedSrc = rawResolvedSrc ? optimizeCloudinaryThumbnailUrl(rawResolvedSrc, maxWidth) : '';
-  const initialLocalHit = getMemoryCachedProductImage(productId, resolvedSrc);
+  const initialLocalHit =
+    getMemoryCachedProductImage(productId, rawResolvedSrc) ||
+    getMemoryCachedProductImage(productId, resolvedSrc);
   const [cachedSrc, setCachedSrc] = useState<string | null>(initialLocalHit);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
@@ -53,7 +55,9 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
       return;
     }
 
-    const immediate = getMemoryCachedProductImage(productId, resolvedSrc);
+    const immediate =
+      getMemoryCachedProductImage(productId, rawResolvedSrc) ||
+      getMemoryCachedProductImage(productId, resolvedSrc);
     if (immediate) {
       setCachedSrc(immediate);
       return;
@@ -61,12 +65,14 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
 
     setCachedSrc(null);
 
-    if (!resolvedSrc && !productId) {
+    if (!rawResolvedSrc && !productId) {
       return;
     }
 
+    const lookupUrl = rawResolvedSrc || resolvedSrc;
+
     // Step 1: Always look in IndexedDB on the phone first
-    void loadCachedProductImageFromIDB(productId, resolvedSrc).then((idbImg) => {
+    void loadCachedProductImageFromIDB(productId, lookupUrl).then((idbImg) => {
       if (!active) return;
       if (idbImg) {
         setCachedSrc(idbImg);
@@ -75,8 +81,8 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
       }
 
       // Step 2: Only fetch & compress from internet if not in IndexedDB
-      if (resolvedSrc && /^https?:\/\//i.test(resolvedSrc)) {
-        void ensureProductImageCachedOffline({ productId, src: resolvedSrc }).then(
+      if (lookupUrl && /^https?:\/\//i.test(lookupUrl)) {
+        void ensureProductImageCachedOffline({ productId, src: lookupUrl }).then(
           (fetchedDataUrl) => {
             if (!active) return;
             if (fetchedDataUrl) {
@@ -91,15 +97,16 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
     return () => {
       active = false;
     };
-  }, [productId, resolvedSrc]);
+  }, [productId, rawResolvedSrc, resolvedSrc]);
 
   // Retry automatically if network comes back after an offline failure
   useEffect(() => {
     if (!failedSrc || typeof window === 'undefined') return;
+    const lookupUrl = rawResolvedSrc || resolvedSrc;
     const handleOnline = () => {
       setFailedSrc(null);
-      if (resolvedSrc && /^https?:\/\//i.test(resolvedSrc)) {
-        void ensureProductImageCachedOffline({ productId, src: resolvedSrc }).then(
+      if (lookupUrl && /^https?:\/\//i.test(lookupUrl)) {
+        void ensureProductImageCachedOffline({ productId, src: lookupUrl }).then(
           (fetchedDataUrl) => {
             if (fetchedDataUrl) {
               setCachedSrc(fetchedDataUrl);
@@ -111,7 +118,7 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
     };
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);
-  }, [failedSrc, productId, resolvedSrc]);
+  }, [failedSrc, productId, rawResolvedSrc, resolvedSrc]);
 
   const effectiveSrc = cachedSrc || resolvedSrc;
 
@@ -138,7 +145,30 @@ export const ProductImageThumb: React.FC<ProductImageThumbProps> = ({
       referrerPolicy="no-referrer"
       loading={lazy ? 'lazy' : undefined}
       decoding="async"
-      onError={() => setFailedSrc(effectiveSrc)}
+      onError={() => {
+        if (!/^data:image\//i.test(effectiveSrc)) {
+          const fallbackMem =
+            getMemoryCachedProductImage(productId, rawResolvedSrc) ||
+            getMemoryCachedProductImage(productId, resolvedSrc);
+          if (fallbackMem) {
+            setCachedSrc(fallbackMem);
+            setFailedSrc(null);
+            return;
+          }
+          void loadCachedProductImageFromIDB(productId, rawResolvedSrc || resolvedSrc).then(
+            (idbImg) => {
+              if (idbImg) {
+                setCachedSrc(idbImg);
+                setFailedSrc(null);
+              } else {
+                setFailedSrc(effectiveSrc);
+              }
+            }
+          );
+          return;
+        }
+        setFailedSrc(effectiveSrc);
+      }}
       className={className}
     />
   );

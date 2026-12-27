@@ -50,6 +50,10 @@ export interface DeletedProductSnapshot {
 
 export interface ProductsDBImageEntry {
   image?: string;
+  sourceUrl?: string;
+  imageProduct?: string;
+  imageUsage?: string;
+  additionalImages?: string[];
   updatedAt: number;
   deletedAt?: number;
 }
@@ -59,6 +63,9 @@ export interface ProductsDBImageRecord {
   productId?: string;
   sourceUrl?: string;
   image?: string;
+  imageProduct?: string;
+  imageUsage?: string;
+  additionalImages?: string[];
   updatedAt: number;
   deletedAt?: number;
 }
@@ -165,11 +172,19 @@ export function mergeProductListsNonDestructively(
       resolveProductImageUrl(winner.imageUsage ?? winner.image_3) ||
       resolveProductImageUrl(prev.imageUsage ?? prev.image_3) ||
       resolveProductImageUrl(item.imageUsage ?? item.image_3);
+    const normalizeExtras = (arr?: string[]) =>
+      Array.isArray(arr) ? arr.map((u) => resolveProductImageUrl(u)).filter(Boolean) : [];
+    const winnerExtras = normalizeExtras(winner.additionalImages);
+    const prevExtras = normalizeExtras(prev.additionalImages);
+    const itemExtras = normalizeExtras(item.additionalImages);
+    const preservedExtras =
+      winnerExtras.length > 0 ? winnerExtras : prevExtras.length > 0 ? prevExtras : itemExtras;
     byId.set(item.id, {
       ...winner,
       ...(preservedInlineImg ? { image: preservedInlineImg } : {}),
       ...(preservedImg2 ? { imageProduct: preservedImg2, image_2: preservedImg2 } : {}),
-      ...(preservedImg3 ? { imageUsage: preservedImg3, image_3: preservedImg3 } : {})
+      ...(preservedImg3 ? { imageUsage: preservedImg3, image_3: preservedImg3 } : {}),
+      ...(preservedExtras.length > 0 ? { additionalImages: preservedExtras } : {})
     });
   };
 
@@ -414,8 +429,18 @@ export async function loadImageVaultFromProductsDB(): Promise<Record<string, Pro
             (typeof row.key === 'string' && row.key.startsWith('prod:') ? row.key.slice(5) : '');
           if (!productId) continue;
           const img = row.image ? resolveProductImageUrl(row.image) : undefined;
+          const img2 = row.imageProduct ? resolveProductImageUrl(row.imageProduct) : undefined;
+          const img3 = row.imageUsage ? resolveProductImageUrl(row.imageUsage) : undefined;
+          const extras = Array.isArray(row.additionalImages)
+            ? row.additionalImages.map((u) => resolveProductImageUrl(u)).filter(Boolean)
+            : undefined;
+          const srcUrl = row.sourceUrl ? resolveProductImageUrl(row.sourceUrl) : undefined;
           out[productId] = {
             image: img || undefined,
+            ...(srcUrl ? { sourceUrl: srcUrl } : {}),
+            ...(img2 ? { imageProduct: img2 } : {}),
+            ...(img3 ? { imageUsage: img3 } : {}),
+            ...(extras && extras.length > 0 ? { additionalImages: extras } : {}),
             updatedAt: Number(row.updatedAt) || 0,
             deletedAt: row.deletedAt ? Number(row.deletedAt) : undefined
           };
@@ -459,6 +484,12 @@ export function saveImageVaultToProductsDB(
                 key: getProductImageStoreKey(productId),
                 productId,
                 image: entry.image,
+                ...(entry.sourceUrl ? { sourceUrl: entry.sourceUrl } : {}),
+                ...(entry.imageProduct ? { imageProduct: entry.imageProduct } : {}),
+                ...(entry.imageUsage ? { imageUsage: entry.imageUsage } : {}),
+                ...(entry.additionalImages && entry.additionalImages.length > 0
+                  ? { additionalImages: entry.additionalImages }
+                  : {}),
                 updatedAt: Number(entry.updatedAt) || 0,
                 ...(entry.deletedAt ? { deletedAt: Number(entry.deletedAt) } : {})
               };

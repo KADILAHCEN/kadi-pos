@@ -2063,12 +2063,45 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const syncProductsIntoVault = (items: Product[]) => {
     const entries = items
-      .filter((p) => Boolean(p && p.id && p.image))
-      .map((p) => ({
-        productId: p.id,
-        image: p.image,
-        updatedAt: p.updatedAt || Date.now()
-      }));
+      .filter(
+        (p) =>
+          Boolean(p && p.id) &&
+          Boolean(
+            p.image ||
+              p.image_url ||
+              p.imageUrl ||
+              p.imageProduct ||
+              p.image_2 ||
+              p.imageUsage ||
+              p.image_3 ||
+              (Array.isArray(p.additionalImages) && p.additionalImages.length > 0)
+          )
+      )
+      .map((p) => {
+        const remoteSrc =
+          p.image_url && /^https?:\/\//i.test(p.image_url)
+            ? p.image_url
+            : p.imageUrl && /^https?:\/\//i.test(p.imageUrl)
+            ? p.imageUrl
+            : p.image && /^https?:\/\//i.test(p.image)
+            ? p.image
+            : undefined;
+        return {
+          productId: p.id,
+          image: p.image || remoteSrc,
+          ...(remoteSrc ? { sourceUrl: remoteSrc } : {}),
+          ...(p.imageProduct || p.image_2
+            ? { imageProduct: p.imageProduct || p.image_2 }
+            : {}),
+          ...(p.imageUsage || p.image_3
+            ? { imageUsage: p.imageUsage || p.image_3 }
+            : {}),
+          ...(Array.isArray(p.additionalImages) && p.additionalImages.length > 0
+            ? { additionalImages: p.additionalImages }
+            : {}),
+          updatedAt: p.updatedAt || Date.now()
+        };
+      });
     if (entries.length === 0) return;
     const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, entries);
     if (changed) {
@@ -2125,7 +2158,12 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         return;
       }
       const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
-        { productId, image: localDataUrl, updatedAt: updatedAt || Date.now() }
+        {
+          productId,
+          image: localDataUrl,
+          ...(/^https?:\/\//i.test(cleanSrc) ? { sourceUrl: cleanSrc } : {}),
+          updatedAt: updatedAt || Date.now()
+        }
       ]);
       if (changed) {
         productImagesVaultRef.current = nextVault;
@@ -2136,15 +2174,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const next = prev.map((p) => {
           if (p.id !== productId) return p;
           if (!p.image) return p; // Respect if user subsequently deleted image
-          // Keep HTTPS Storage URLs in state when already uploaded; vault holds offline thumbnail
-          if (/^https?:\/\//i.test(p.image) || /^https?:\/\//i.test(p.imageUrl || '')) {
-            return p;
-          }
           if (p.image === localDataUrl) return p;
+          // Preserve HTTP metadata in imageUrl/image_url while displaying local offline JPEG copy
+          const httpMeta =
+            p.image_url && /^https?:\/\//i.test(p.image_url)
+              ? p.image_url
+              : p.imageUrl && /^https?:\/\//i.test(p.imageUrl)
+              ? p.imageUrl
+              : /^https?:\/\//i.test(p.image)
+              ? p.image
+              : undefined;
           modified = true;
-          return { ...p, image: localDataUrl, updatedAt: updatedAt || Date.now() };
+          return {
+            ...p,
+            image: localDataUrl,
+            ...(httpMeta ? { imageUrl: httpMeta, image_url: httpMeta } : {}),
+            updatedAt: updatedAt || p.updatedAt || Date.now()
+          };
         });
         if (!modified) return prev;
+        skipNextSupabaseAutoPushRef.current = true;
         persistProductsNow(next);
         return next;
       });
@@ -2356,12 +2405,45 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           const hydratedProducts = hydrateProductsWithImageVault(cleanedProducts, loadedVault);
           primeProductImageMemoryCache(loadedVault);
           const vaultEntries = hydratedProducts
-            .filter((p) => Boolean(p && p.id && p.image))
-            .map((p) => ({
-              productId: p.id,
-              image: p.image,
-              updatedAt: p.updatedAt || Date.now()
-            }));
+            .filter((p) =>
+              Boolean(
+                p &&
+                  p.id &&
+                  (p.image ||
+                    p.image_url ||
+                    p.imageUrl ||
+                    p.imageProduct ||
+                    p.image_2 ||
+                    p.imageUsage ||
+                    p.image_3 ||
+                    (Array.isArray(p.additionalImages) && p.additionalImages.length > 0))
+              )
+            )
+            .map((p) => {
+              const remoteSrc =
+                p.image_url && /^https?:\/\//i.test(p.image_url)
+                  ? p.image_url
+                  : p.imageUrl && /^https?:\/\//i.test(p.imageUrl)
+                  ? p.imageUrl
+                  : p.image && /^https?:\/\//i.test(p.image)
+                  ? p.image
+                  : undefined;
+              return {
+                productId: p.id,
+                image: p.image || remoteSrc,
+                ...(remoteSrc ? { sourceUrl: remoteSrc } : {}),
+                ...(p.imageProduct || p.image_2
+                  ? { imageProduct: p.imageProduct || p.image_2 }
+                  : {}),
+                ...(p.imageUsage || p.image_3
+                  ? { imageUsage: p.imageUsage || p.image_3 }
+                  : {}),
+                ...(Array.isArray(p.additionalImages) && p.additionalImages.length > 0
+                  ? { additionalImages: p.additionalImages }
+                  : {}),
+                updatedAt: p.updatedAt || Date.now()
+              };
+            });
           if (vaultEntries.length > 0) {
             const { nextVault, changed } = applyVaultUpsertInMemory(loadedVault, vaultEntries);
             if (changed) {
@@ -2975,6 +3057,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const initialPublished = Boolean(
       enrichedProductData.is_published ?? enrichedProductData.published ?? false
     );
+    const localPrimaryImg =
+      cachedImmediateImage && isInlineDataImageUrl(cachedImmediateImage)
+        ? cachedImmediateImage
+        : undefined;
     const newProduct: Product = {
       ...enrichedProductData,
       name: validation.sanitized.name,
@@ -2988,7 +3074,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       stock: validation.sanitized.stock,
       lowStockThreshold: validation.sanitized.lowStockThreshold,
       unitType: validation.sanitized.unitType,
-      image: initialRemoteUrl || cachedImmediateImage,
+      image: localPrimaryImg || initialRemoteUrl || cachedImmediateImage,
       ...(initialRemoteUrl ? { imageUrl: initialRemoteUrl, image_url: initialRemoteUrl } : {}),
       ...(normalizedImgProduct
         ? { imageProduct: normalizedImgProduct, image_2: normalizedImgProduct }
@@ -3016,15 +3102,30 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
     clearDeletedProductTombstone(newProduct.id, newProduct.barcode);
     void clearDeletedProductSnapshotFromKadiDB(newProduct.id);
-    if (cachedImmediateImage) {
+    if (
+      cachedImmediateImage ||
+      normalizedImgProduct ||
+      normalizedImgUsage ||
+      (newProduct.additionalImages && newProduct.additionalImages.length > 0)
+    ) {
       const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
-        { productId: newProduct.id, image: cachedImmediateImage, updatedAt: nowTs }
+        {
+          productId: newProduct.id,
+          image: localPrimaryImg || cachedImmediateImage || initialRemoteUrl,
+          ...(initialRemoteUrl ? { sourceUrl: initialRemoteUrl } : {}),
+          ...(normalizedImgProduct ? { imageProduct: normalizedImgProduct } : {}),
+          ...(normalizedImgUsage ? { imageUsage: normalizedImgUsage } : {}),
+          ...(newProduct.additionalImages && newProduct.additionalImages.length > 0
+            ? { additionalImages: newProduct.additionalImages }
+            : {}),
+          updatedAt: nowTs
+        }
       ]);
       if (changed) {
         productImagesVaultRef.current = nextVault;
         void saveProductImagesVault(nextVault);
       }
-      if (isInlineDataImageUrl(cachedImmediateImage)) {
+      if (cachedImmediateImage && isInlineDataImageUrl(cachedImmediateImage)) {
         newProduct.localImagePath = buildRelativeImagePath('product', newProduct.id);
         void saveLocalDataUrlToDirectoryData(
           'product',
@@ -3034,7 +3135,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         );
       }
       // Download/compress <= 300x300 < 100KB and persist locally in IndexedDB
-      scheduleProductImageOfflineCache(newProduct.id, cachedImmediateImage, nowTs);
+      if (cachedImmediateImage) {
+        scheduleProductImageOfflineCache(
+          newProduct.id,
+          initialRemoteUrl && !isInlineDataImageUrl(cachedImmediateImage)
+            ? initialRemoteUrl
+            : cachedImmediateImage,
+          nowTs
+        );
+      }
     }
     const nextProducts = [newProduct, ...currentProducts];
     skipNextSupabaseAutoPushRef.current = true;
@@ -3060,6 +3169,21 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (!options?.skipAutoCloudPush) {
       void pushSingleProductToFirestorePrimaryRef.current(newProduct).then((res) => {
         if (res?.cloudSynced) {
+          if (res.imageUrl) {
+            const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
+              {
+                productId: newProduct.id,
+                image: res.imageUrl,
+                sourceUrl: res.imageUrl,
+                updatedAt: nowTs
+              }
+            ]);
+            if (changed) {
+              productImagesVaultRef.current = nextVault;
+              void saveProductImagesVault(nextVault);
+            }
+          }
+          skipNextSupabaseAutoPushRef.current = true;
           setProducts((prev) =>
             prev.map((p) =>
               p.id === newProduct.id
@@ -3121,11 +3245,25 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const latestProd =
       latestProductsRef.current.find((p) => p.id === localRes.product!.id) || localRes.product;
-    const syncedDisplayImg = pushRes.imageUrl || pushRes.imageBase64;
+    const localInlineImg =
+      latestProd.image && isInlineDataImageUrl(latestProd.image) ? latestProd.image : undefined;
+    const syncedDisplayImg = localInlineImg || pushRes.imageUrl || pushRes.imageBase64;
     if (pushRes.imageUrl && pushRes.imageUrl !== latestProd.image_url) {
+      const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
+        {
+          productId: latestProd.id,
+          image: localInlineImg || pushRes.imageUrl,
+          sourceUrl: pushRes.imageUrl,
+          updatedAt: Number(latestProd.updatedAt) || Date.now()
+        }
+      ]);
+      if (changed) {
+        productImagesVaultRef.current = nextVault;
+        void saveProductImagesVault(nextVault);
+      }
       const updatedWithUrl: Product = {
         ...latestProd,
-        image: pushRes.imageUrl,
+        image: localInlineImg || pushRes.imageUrl,
         imageUrl: pushRes.imageUrl,
         image_url: pushRes.imageUrl
       };
@@ -3178,6 +3316,27 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         : getMemoryCachedProductImage(id, rawUpdatedImage) || rawUpdatedImage
       : undefined;
 
+    const hasExplicitImg2Pre =
+      Object.prototype.hasOwnProperty.call(updated, 'imageProduct') ||
+      Object.prototype.hasOwnProperty.call(updated, 'image_2');
+    const preNormalizedImg2 = hasExplicitImg2Pre
+      ? normalizeProductImageSrc(updated.imageProduct ?? updated.image_2) || ''
+      : undefined;
+    const hasExplicitImg3Pre =
+      Object.prototype.hasOwnProperty.call(updated, 'imageUsage') ||
+      Object.prototype.hasOwnProperty.call(updated, 'image_3');
+    const preNormalizedImg3 = hasExplicitImg3Pre
+      ? normalizeProductImageSrc(updated.imageUsage ?? updated.image_3) || ''
+      : undefined;
+    const hasExplicitExtrasPre = Object.prototype.hasOwnProperty.call(updated, 'additionalImages');
+    const preNormalizedExtras = hasExplicitExtrasPre
+      ? Array.isArray(updated.additionalImages)
+        ? updated.additionalImages
+            .map((u) => normalizeProductImageSrc(u))
+            .filter((u): u is string => Boolean(u))
+        : []
+      : undefined;
+
     if (hasExplicitImageField) {
       if (normalizedUpdatedImage) {
         const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
@@ -3187,6 +3346,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             sourceUrl: /^https?:\/\//i.test(normalizedUpdatedImage)
               ? normalizedUpdatedImage
               : undefined,
+            ...(preNormalizedImg2 ? { imageProduct: preNormalizedImg2 } : {}),
+            ...(preNormalizedImg3 ? { imageUsage: preNormalizedImg3 } : {}),
+            ...(preNormalizedExtras && preNormalizedExtras.length > 0
+              ? { additionalImages: preNormalizedExtras }
+              : {}),
             updatedAt: nowTs,
             forceReplace: true
           }
@@ -3204,6 +3368,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         productImagesVaultRef.current = nextVault;
         void saveProductImagesVault(nextVault);
         void deleteProductImageFilesystem(id, 'product');
+      }
+    } else if (
+      preNormalizedImg2 ||
+      preNormalizedImg3 ||
+      (preNormalizedExtras && preNormalizedExtras.length > 0)
+    ) {
+      const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
+        {
+          productId: id,
+          ...(preNormalizedImg2 ? { imageProduct: preNormalizedImg2 } : {}),
+          ...(preNormalizedImg3 ? { imageUsage: preNormalizedImg3 } : {}),
+          ...(preNormalizedExtras && preNormalizedExtras.length > 0
+            ? { additionalImages: preNormalizedExtras }
+            : {}),
+          updatedAt: nowTs
+        }
+      ]);
+      if (changed) {
+        productImagesVaultRef.current = nextVault;
+        void saveProductImagesVault(nextVault);
       }
     }
 
@@ -3381,6 +3565,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
       void pushSingleProductToFirestorePrimaryRef.current(targetProductForCloud).then((res) => {
         if (res?.cloudSynced) {
+          skipNextSupabaseAutoPushRef.current = true;
           setProducts((prev) =>
             prev.map((p) =>
               p.id === targetProductForCloud.id
@@ -3502,42 +3687,148 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const activeCloudSynced =
       dualRes.supabase.ok || (!isSupabaseEnabled() && dualRes.cloudflare.enabled && dualRes.cloudflare.ok);
 
-    // Apply resolved Cloudinary URL / canonical metadata even if one cloud target was queued
-    const freshImg = freshProduct.image_url || freshProduct.imageUrl || freshProduct.image || '';
-    if (freshImg) {
+    // Never wipe local product photos just because remote server returned an empty image field.
+    // Only erase a photo from vault/product when the user explicitly cleared it in `updated`.
+    const userExplicitlyClearedPrimary =
+      Object.prototype.hasOwnProperty.call(updated, 'image') &&
+      !normalizeProductImageSrc(updated.image);
+    const userExplicitlyClearedSlot2 =
+      (Object.prototype.hasOwnProperty.call(updated, 'imageProduct') ||
+        Object.prototype.hasOwnProperty.call(updated, 'image_2')) &&
+      !normalizeProductImageSrc(updated.imageProduct ?? updated.image_2);
+    const userExplicitlyClearedSlot3 =
+      (Object.prototype.hasOwnProperty.call(updated, 'imageUsage') ||
+        Object.prototype.hasOwnProperty.call(updated, 'image_3')) &&
+      !normalizeProductImageSrc(updated.imageUsage ?? updated.image_3);
+    const userExplicitlyClearedExtras =
+      Object.prototype.hasOwnProperty.call(updated, 'additionalImages') &&
+      (!Array.isArray(updated.additionalImages) || updated.additionalImages.length === 0);
+
+    const localInlinePrimary =
+      updatedProd.image && isInlineDataImageUrl(updatedProd.image)
+        ? updatedProd.image
+        : prevProdSnapshot?.image && isInlineDataImageUrl(prevProdSnapshot.image)
+        ? prevProdSnapshot.image
+        : undefined;
+    const preservedPrimaryImg = userExplicitlyClearedPrimary
+      ? ''
+      : freshProduct.image ||
+        updatedProd.image ||
+        prevProdSnapshot?.image ||
+        '';
+    const preservedCloudUrl = userExplicitlyClearedPrimary
+      ? undefined
+      : (freshProduct.image_url && /^https?:\/\//i.test(freshProduct.image_url)
+          ? freshProduct.image_url
+          : undefined) ||
+        (freshProduct.imageUrl && /^https?:\/\//i.test(freshProduct.imageUrl)
+          ? freshProduct.imageUrl
+          : undefined) ||
+        (updatedProd.image_url && /^https?:\/\//i.test(updatedProd.image_url)
+          ? updatedProd.image_url
+          : undefined) ||
+        (prevProdSnapshot?.image_url && /^https?:\/\//i.test(prevProdSnapshot.image_url)
+          ? prevProdSnapshot.image_url
+          : undefined);
+    const finalDisplayPrimary =
+      !userExplicitlyClearedPrimary && localInlinePrimary
+        ? localInlinePrimary
+        : preservedPrimaryImg;
+
+    const preservedSlot2 = userExplicitlyClearedSlot2
+      ? ''
+      : normalizeProductImageSrc(freshProduct.imageProduct ?? freshProduct.image_2) ||
+        normalizeProductImageSrc(updatedProd.imageProduct ?? updatedProd.image_2) ||
+        normalizeProductImageSrc(prevProdSnapshot?.imageProduct ?? prevProdSnapshot?.image_2) ||
+        '';
+    const preservedSlot3 = userExplicitlyClearedSlot3
+      ? ''
+      : normalizeProductImageSrc(freshProduct.imageUsage ?? freshProduct.image_3) ||
+        normalizeProductImageSrc(updatedProd.imageUsage ?? updatedProd.image_3) ||
+        normalizeProductImageSrc(prevProdSnapshot?.imageUsage ?? prevProdSnapshot?.image_3) ||
+        '';
+    const freshExtrasNorm = Array.isArray(freshProduct.additionalImages)
+      ? freshProduct.additionalImages.map((u) => normalizeProductImageSrc(u)).filter((u): u is string => Boolean(u))
+      : [];
+    const localExtrasNorm = Array.isArray(updatedProd.additionalImages)
+      ? updatedProd.additionalImages.map((u) => normalizeProductImageSrc(u)).filter((u): u is string => Boolean(u))
+      : Array.isArray(prevProdSnapshot?.additionalImages)
+      ? prevProdSnapshot.additionalImages.map((u) => normalizeProductImageSrc(u)).filter((u): u is string => Boolean(u))
+      : [];
+    const preservedExtras = userExplicitlyClearedExtras
+      ? []
+      : freshExtrasNorm.length > 0
+      ? freshExtrasNorm
+      : localExtrasNorm;
+
+    const protectedFreshProduct: Product = {
+      ...freshProduct,
+      ...(updatedProd.localImagePath && !userExplicitlyClearedPrimary
+        ? { localImagePath: updatedProd.localImagePath }
+        : prevProdSnapshot?.localImagePath && !userExplicitlyClearedPrimary
+        ? { localImagePath: prevProdSnapshot.localImagePath }
+        : {}),
+      image: finalDisplayPrimary,
+      ...(preservedCloudUrl
+        ? { imageUrl: preservedCloudUrl, image_url: preservedCloudUrl }
+        : userExplicitlyClearedPrimary
+        ? { imageUrl: undefined, image_url: undefined }
+        : {}),
+      imageProduct: preservedSlot2,
+      image_2: preservedSlot2,
+      imageUsage: preservedSlot3,
+      image_3: preservedSlot3,
+      ...(preservedExtras.length > 0 || userExplicitlyClearedExtras
+        ? { additionalImages: preservedExtras }
+        : {})
+    };
+
+    if (
+      !userExplicitlyClearedPrimary &&
+      (finalDisplayPrimary || preservedCloudUrl || preservedSlot2 || preservedSlot3 || preservedExtras.length > 0)
+    ) {
       const { nextVault, changed } = applyVaultUpsertInMemory(productImagesVaultRef.current, [
         {
           productId: id,
-          image: freshImg,
-          sourceUrl: /^https?:\/\//i.test(freshImg) ? freshImg : undefined,
-          updatedAt: Number(freshProduct.updatedAt) || Date.now(),
-          forceReplace: true
+          image: finalDisplayPrimary || preservedCloudUrl,
+          ...(preservedCloudUrl ? { sourceUrl: preservedCloudUrl } : {}),
+          ...(preservedSlot2 ? { imageProduct: preservedSlot2 } : {}),
+          ...(preservedSlot3 ? { imageUsage: preservedSlot3 } : {}),
+          ...(preservedExtras.length > 0 ? { additionalImages: preservedExtras } : {}),
+          updatedAt: Number(protectedFreshProduct.updatedAt) || Date.now(),
+          forceReplace: inferredImageChanged
         }
       ]);
       if (changed) {
         productImagesVaultRef.current = nextVault;
         void saveProductImagesVault(nextVault);
       }
-      scheduleProductImageOfflineCache(id, freshImg, Number(freshProduct.updatedAt) || Date.now());
-    } else if (activeCloudSynced) {
+      if (finalDisplayPrimary || preservedCloudUrl) {
+        scheduleProductImageOfflineCache(
+          id,
+          preservedCloudUrl && !localInlinePrimary ? preservedCloudUrl : finalDisplayPrimary || preservedCloudUrl,
+          Number(protectedFreshProduct.updatedAt) || Date.now()
+        );
+      }
+    } else if (userExplicitlyClearedPrimary) {
       const nextVault = applyVaultRemovalInMemory(
         productImagesVaultRef.current,
         id,
-        Number(freshProduct.updatedAt) || Date.now()
+        Number(protectedFreshProduct.updatedAt) || Date.now()
       );
       productImagesVaultRef.current = nextVault;
       void saveProductImagesVault(nextVault);
     }
 
     const nextList = latestProductsRef.current.map((p) =>
-      p.id === id ? freshProduct : p
+      p.id === id ? protectedFreshProduct : p
     );
     skipNextSupabaseAutoPushRef.current = true;
     persistProductsNow(nextList);
     setProducts(nextList);
 
     const nextPubList = isFreshPub
-      ? [freshProduct, ...liveWebsiteProductsRef.current.filter((p) => p.id !== id)]
+      ? [protectedFreshProduct, ...liveWebsiteProductsRef.current.filter((p) => p.id !== id)]
       : liveWebsiteProductsRef.current.filter((p) => p.id !== id);
     liveWebsiteProductsRef.current = nextPubList;
     setLiveWebsiteProducts(nextPubList);
@@ -3549,7 +3840,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         cloudSynced: false,
         queuedOffline: dualRes.supabase.queued || dualRes.cloudflare.queued,
         error: dualRes.supabase.error || dualRes.cloudflare.error,
-        product: freshProduct
+        product: protectedFreshProduct
       };
     }
 
@@ -3557,7 +3848,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       success: true,
       cloudSynced: true,
       queuedOffline: false,
-      product: freshProduct
+      product: protectedFreshProduct
     };
   };
 
@@ -12107,6 +12398,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                 cur.categoryName !== p.categoryName ||
                 cur.categoryNameFr !== p.categoryNameFr ||
                 cur.image !== p.image ||
+                (cur.imageProduct ?? cur.image_2 ?? '') !== (p.imageProduct ?? p.image_2 ?? '') ||
+                (cur.imageUsage ?? cur.image_3 ?? '') !== (p.imageUsage ?? p.image_3 ?? '') ||
+                (Array.isArray(cur.additionalImages) ? cur.additionalImages.join('|') : '') !==
+                  (Array.isArray(p.additionalImages) ? p.additionalImages.join('|') : '') ||
                 Boolean(cur.is_published ?? cur.published) !==
                   Boolean(p.is_published ?? p.published)
               );

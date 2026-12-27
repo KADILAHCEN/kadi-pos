@@ -1,11 +1,17 @@
 import React, { useId, useRef, useState } from 'react';
 import { Image as ImageIcon, Loader2, Smartphone, Upload, X } from 'lucide-react';
 import { ProductImageThumb } from './ProductImageThumb';
-import { SAFE_RASTER_IMAGE_ACCEPT } from '../../utils/imageUtils';
+import {
+  compressImageDataUrl,
+  MAX_PRODUCT_IMAGE_BYTES,
+  MAX_PRODUCT_IMAGE_DIM,
+  SAFE_RASTER_IMAGE_ACCEPT
+} from '../../utils/imageUtils';
 import {
   type SafeProductImageUploadResult,
   uploadAnyProductImageSafe
 } from '../../utils/cloudinaryUpload';
+import { saveCachedProductImageToIDB } from '../../utils/storage';
 
 export interface ProductImagePickerProps {
   imageSrc: string;
@@ -78,10 +84,59 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
         setUploadSizeKb(null);
       }
 
-      if (resolvedUrl) {
+      if (result.previewDataUrl && result.previewDataUrl.startsWith('data:image/')) {
+        void saveCachedProductImageToIDB({
+          productId: isPrimarySlot ? productId : undefined,
+          sourceUrl: result.cloudUrl,
+          dataUrl: result.previewDataUrl
+        });
+      }
+
+      if (resolvedUrl && !resolvedUrl.startsWith('blob:')) {
         onImageChange(resolvedUrl, result);
-      } else if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-        onImageChange(URL.createObjectURL(file), result);
+      } else {
+        // Ensure a persistent data:image URL rather than an ephemeral blob: URL
+        const objUrl =
+          resolvedUrl && resolvedUrl.startsWith('blob:')
+            ? resolvedUrl
+            : typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(file)
+            : '';
+        let fallbackDataUrl = '';
+        if (objUrl) {
+          try {
+            fallbackDataUrl = await compressImageDataUrl(
+              objUrl,
+              MAX_PRODUCT_IMAGE_DIM,
+              MAX_PRODUCT_IMAGE_DIM,
+              0.65,
+              MAX_PRODUCT_IMAGE_BYTES
+            );
+          } catch {
+            fallbackDataUrl = '';
+          } finally {
+            if (!resolvedUrl && objUrl.startsWith('blob:')) {
+              URL.revokeObjectURL(objUrl);
+            }
+          }
+        }
+        if (!fallbackDataUrl && typeof FileReader !== 'undefined') {
+          fallbackDataUrl = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.onerror = () => resolve('');
+            reader.readAsDataURL(file);
+          });
+        }
+        if (fallbackDataUrl) {
+          void saveCachedProductImageToIDB({
+            productId: isPrimarySlot ? productId : undefined,
+            dataUrl: fallbackDataUrl
+          });
+          onImageChange(fallbackDataUrl, result);
+        } else if (resolvedUrl) {
+          onImageChange(resolvedUrl, result);
+        }
       }
     } finally {
       setIsUploading(false);

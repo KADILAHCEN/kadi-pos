@@ -1551,22 +1551,26 @@ export function mergeLocalAndSupabaseProducts(params: {
       const winnerIsBestseller = isProductManualBestseller(winner);
       const remIsBestseller = isProductManualBestseller(remProd);
 
-      const mergedImg =
-        (isHttpImageUrl(winner.image_url || winner.imageUrl || winner.image)
-          ? winner.image_url || winner.imageUrl || winner.image
-          : undefined) ||
+      const resolvedRemImgUrl = resolveProductImageUrl(remProd.image_url || remProd.imageUrl || remProd.image);
+      const resolvedLocalImgUrl = resolveProductImageUrl(localProd.image_url || localProd.imageUrl || localProd.image);
+      const resolvedWinnerImgUrl = resolveProductImageUrl(winner.image_url || winner.imageUrl || winner.image);
+
+      const mergedHttpImg =
+        (isHttpImageUrl(resolvedWinnerImgUrl) ? resolvedWinnerImgUrl : undefined) ||
+        (isHttpImageUrl(resolvedLocalImgUrl) ? resolvedLocalImgUrl : undefined) ||
+        (isHttpImageUrl(resolvedRemImgUrl) ? resolvedRemImgUrl : undefined);
+
+      const mergedInlineImg =
         (isInlineBase64Image(winner.image) ? winner.image : undefined) ||
-        (isHttpImageUrl(localProd.image_url || localProd.imageUrl || localProd.image)
-          ? localProd.image_url || localProd.imageUrl || localProd.image
-          : undefined) ||
         (isInlineBase64Image(localProd.image) ? localProd.image : undefined) ||
-        (isHttpImageUrl(remProd.image_url || remProd.imageUrl || remProd.image)
-          ? remProd.image_url || remProd.imageUrl || remProd.image
-          : undefined) ||
-        (isInlineBase64Image(remProd.image) ? remProd.image : undefined) ||
-        winner.image ||
-        localProd.image ||
-        remProd.image;
+        (isInlineBase64Image(remProd.image) ? remProd.image : undefined);
+
+      const mergedImg =
+        mergedInlineImg ||
+        mergedHttpImg ||
+        resolveProductImageUrl(winner.image) ||
+        resolveProductImageUrl(localProd.image) ||
+        resolveProductImageUrl(remProd.image);
 
       const winnerImg2 = resolveProductImageUrl(winner.imageProduct ?? winner.image_2);
       const localImg2 = resolveProductImageUrl(localProd.imageProduct ?? localProd.image_2);
@@ -1629,7 +1633,11 @@ export function mergeLocalAndSupabaseProducts(params: {
         ...(mergedCatFr ? { categoryNameFr: mergedCatFr } : {}),
         ...(mergedCatEn ? { categoryNameEn: mergedCatEn } : {}),
         ...(mergedImg ? { image: mergedImg } : {}),
-        ...(isHttpImageUrl(mergedImg) ? { imageUrl: mergedImg, image_url: mergedImg } : {}),
+        ...(mergedHttpImg
+          ? { imageUrl: mergedHttpImg, image_url: mergedHttpImg }
+          : isHttpImageUrl(mergedImg)
+          ? { imageUrl: mergedImg, image_url: mergedImg }
+          : {}),
         ...(mergedImg2 ? { imageProduct: mergedImg2, image_2: mergedImg2 } : {}),
         ...(mergedImg3 ? { imageUsage: mergedImg3, image_3: mergedImg3 } : {}),
         ...(mergedExtras.length > 0 ? { additionalImages: mergedExtras } : {}),
@@ -1781,13 +1789,13 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
       )
     )
   ]);
-  const resolvedExtras = resolvedExtrasRaw.filter(
-    (u): u is string => typeof u === 'string' && isHttpImageUrl(u)
-  );
+  const preservedExtras = rawExtras
+    .map((extraUrl, idx) => resolvedExtrasRaw[idx] || extraUrl)
+    .filter((u): u is string => typeof u === 'string' && Boolean(u.trim()));
   const secondaryPatch: Partial<Product> = {
     ...(resolvedSlot2 && isHttpImageUrl(resolvedSlot2) ? { imageProduct: resolvedSlot2, image_2: resolvedSlot2 } : {}),
     ...(resolvedSlot3 && isHttpImageUrl(resolvedSlot3) ? { imageUsage: resolvedSlot3, image_3: resolvedSlot3 } : {}),
-    ...(Array.isArray(product.additionalImages) ? { additionalImages: resolvedExtras } : {})
+    ...(Array.isArray(product.additionalImages) ? { additionalImages: preservedExtras } : {})
   };
 
   const existingHttp = [product.image_url, product.imageUrl, product.image]
@@ -2027,11 +2035,19 @@ export function applyRemoteProductImagesToProducts(
       }
     }
 
+    const existingExtras = Array.isArray(prod.additionalImages)
+      ? prod.additionalImages.map((u) => resolveProductImageUrl(u)).filter(Boolean)
+      : [];
+
     return {
       ...prod,
       ...(slot2 ? { imageProduct: slot2, image_2: slot2 } : {}),
       ...(slot3 ? { imageUsage: slot3, image_3: slot3 } : {}),
-      additionalImages: extras
+      ...(extras.length > 0
+        ? { additionalImages: extras }
+        : existingExtras.length > 0
+        ? { additionalImages: existingExtras }
+        : {})
     };
   });
 }
@@ -2738,8 +2754,20 @@ export async function saveProductEditDirectToSupabase(params: {
     ''
   ).trim();
 
+  const nextCandidateImage = (() => {
+    const imgField = (prod.image || '').trim();
+    const urlField = (prod.image_url || prod.imageUrl || '').trim();
+    if (imageChanged) {
+      if (isInlineBase64Image(imgField) && (!urlField || urlField === previousImageUrl)) {
+        return imgField;
+      }
+      return urlField || imgField || '';
+    }
+    return previousImageUrl || urlField || imgField || '';
+  })();
+
   const resolvedLocalImg = imageChanged
-    ? (prod.image_url || prod.imageUrl || prod.image || '').trim() || null
+    ? nextCandidateImage || null
     : previousImageUrl || prod.image_url || prod.imageUrl || prod.image || null;
 
   const cleanExpiry = (prod.expiryDate ?? prod.expiry_date ?? '').trim();
@@ -2874,7 +2902,7 @@ export async function saveProductEditDirectToSupabase(params: {
         const primaryOutcome = await uploadEditedProductImageAndWait({
           productId: prod.id,
           barcode: prod.barcode,
-          nextImage: prod.image_url || prod.imageUrl || prod.image || '',
+          nextImage: nextCandidateImage,
           previousImageUrl,
           imageChanged,
           pendingFile: params.pendingFile
@@ -2917,7 +2945,7 @@ export async function saveProductEditDirectToSupabase(params: {
         uploadEditedProductImageAndWait({
           productId: prod.id,
           barcode: prod.barcode,
-          nextImage: prod.image_url || prod.imageUrl || prod.image || '',
+          nextImage: nextCandidateImage,
           previousImageUrl,
           imageChanged,
           pendingFile: params.pendingFile
@@ -2939,12 +2967,12 @@ export async function saveProductEditDirectToSupabase(params: {
           : Promise.resolve(undefined)
       ]);
       imageOutcome = primaryOutcome;
-      if (uploaded2 !== undefined) finalImage2 = uploaded2 || null;
-      if (uploaded3 !== undefined) finalImage3 = uploaded3 || null;
-      if (uploadedExtras !== undefined) {
-        finalExtras = uploadedExtras.filter(
-          (u): u is string => typeof u === 'string' && Boolean(u.trim())
-        );
+      if (uploaded2 !== undefined) finalImage2 = uploaded2 || resolvedLocalImg2 || null;
+      if (uploaded3 !== undefined) finalImage3 = uploaded3 || resolvedLocalImg3 || null;
+      if (uploadedExtras !== undefined && resolvedLocalExtras) {
+        finalExtras = resolvedLocalExtras
+          .map((orig, idx) => uploadedExtras[idx] || orig)
+          .filter((u): u is string => typeof u === 'string' && Boolean(u.trim()));
       }
     } catch (uploadErr) {
       const errMsg = uploadErr instanceof Error ? uploadErr.message : 'فشل رفع الصورة، عاود حاول';
@@ -3215,9 +3243,24 @@ export async function saveProductEditDirectToSupabase(params: {
       }
     }
 
-    const authoritativeImage = reReadProduct
-      ? reReadProduct.image_url || reReadProduct.imageUrl || reReadProduct.image || localDisplayImage || ''
-      : localDisplayImage || '';
+    const authoritativeRemoteUrl = reReadProduct
+      ? reReadProduct.image_url || reReadProduct.imageUrl || (isHttpImageUrl(reReadProduct.image) ? reReadProduct.image : undefined) || (isHttpImageUrl(localDisplayImage) ? localDisplayImage : undefined)
+      : isHttpImageUrl(localDisplayImage)
+      ? localDisplayImage
+      : undefined;
+
+    const preservedLocalPrimary =
+      isInlineBase64Image(prod.image) && (!imageChanged || isInlineBase64Image(localDisplayImage))
+        ? prod.image
+        : isInlineBase64Image(localDisplayImage)
+        ? localDisplayImage
+        : undefined;
+
+    const authoritativeImage =
+      preservedLocalPrimary ||
+      (reReadProduct
+        ? reReadProduct.image_url || reReadProduct.imageUrl || reReadProduct.image || localDisplayImage || prod.image || ''
+        : localDisplayImage || prod.image || '');
 
     const mergedFreshProduct: Product = reReadProduct
       ? {
@@ -3237,9 +3280,13 @@ export async function saveProductEditDirectToSupabase(params: {
           published: prod.published ?? prod.is_published ?? reReadProduct.published,
           is_published: prod.is_published ?? prod.published ?? reReadProduct.is_published,
           image: authoritativeImage,
-          ...(authoritativeImage
+          ...(authoritativeRemoteUrl
+            ? { imageUrl: authoritativeRemoteUrl, image_url: authoritativeRemoteUrl }
+            : isHttpImageUrl(authoritativeImage)
             ? { imageUrl: authoritativeImage, image_url: authoritativeImage }
-            : { imageUrl: undefined, image_url: undefined }),
+            : !authoritativeImage
+            ? { imageUrl: undefined, image_url: undefined }
+            : {}),
           imageProduct: finalImage2 || '',
           image_2: finalImage2 || '',
           imageUsage: finalImage3 || '',
@@ -3377,18 +3424,36 @@ export async function flushPendingSyncQueue(
         unitType: item.unit || base?.unitType || 'piece',
         expiryDate: item.expiry_date ?? '',
         expiry_date: item.expiry_date ?? '',
-        image: item.image_url || '',
-        ...(item.image_url
+        image:
+          item.image_url ||
+          (!item.imageChanged ? base?.image || '' : ''),
+        ...(item.image_url && isHttpImageUrl(item.image_url)
           ? { imageUrl: item.image_url, image_url: item.image_url }
-          : { imageUrl: undefined, image_url: undefined }),
-        ...(item.image_2 !== undefined
-          ? { imageProduct: item.image_2 || '', image_2: item.image_2 || '' }
+          : !item.imageChanged && (base?.image_url || base?.imageUrl)
+          ? { imageUrl: base?.imageUrl || base?.image_url, image_url: base?.image_url || base?.imageUrl }
+          : item.imageChanged && !item.image_url
+          ? { imageUrl: undefined, image_url: undefined }
           : {}),
-        ...(item.image_3 !== undefined
-          ? { imageUsage: item.image_3 || '', image_3: item.image_3 || '' }
+        ...(item.image_2
+          ? { imageProduct: item.image_2, image_2: item.image_2 }
+          : base?.imageProduct || base?.image_2
+          ? {
+              imageProduct: base.imageProduct || base.image_2 || '',
+              image_2: base.image_2 || base.imageProduct || ''
+            }
           : {}),
-        ...(item.additional_images !== undefined
+        ...(item.image_3
+          ? { imageUsage: item.image_3, image_3: item.image_3 }
+          : base?.imageUsage || base?.image_3
+          ? {
+              imageUsage: base.imageUsage || base.image_3 || '',
+              image_3: base.image_3 || base.imageUsage || ''
+            }
+          : {}),
+        ...(Array.isArray(item.additional_images) && item.additional_images.length > 0
           ? { additionalImages: item.additional_images }
+          : Array.isArray(base?.additionalImages) && base.additionalImages.length > 0
+          ? { additionalImages: base.additionalImages }
           : {}),
         ...(item.sold_count !== undefined
           ? { soldCount: item.sold_count, sold_count: item.sold_count }

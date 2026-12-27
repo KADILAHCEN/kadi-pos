@@ -46,6 +46,11 @@ import {
   getMemoryCachedProductImage,
   loadCachedProductImageFromIDB
 } from '../../utils/storage';
+import {
+  compressImageDataUrl,
+  MAX_PRODUCT_IMAGE_BYTES,
+  MAX_PRODUCT_IMAGE_DIM
+} from '../../utils/imageUtils';
 import { validateProductWithBackend } from '../../utils/backendSecurityClient';
 import { resolveCategoryNames } from '../../utils/categoryNames';
 import { AddCategoryModal } from '../inventory/AddCategoryModal';
@@ -335,19 +340,51 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     const sortedBatches = batches.length > 0 ? sortBatchesFefo(batches) : [];
     const resolvedExpiry = (expiryDate || '').trim();
 
+    const ensureCompactImg = async (raw?: string): Promise<string> => {
+      const clean = raw ? resolveProductImageUrl(raw) : '';
+      if (!clean) return '';
+      if (clean.startsWith('data:image/') || clean.startsWith('blob:')) {
+        if (clean.startsWith('data:image/jpeg') && clean.length <= 290_000) {
+          return clean;
+        }
+        try {
+          const compressed = await compressImageDataUrl(
+            clean,
+            MAX_PRODUCT_IMAGE_DIM,
+            MAX_PRODUCT_IMAGE_DIM,
+            0.65,
+            MAX_PRODUCT_IMAGE_BYTES
+          );
+          if (compressed && compressed.startsWith('data:image/')) {
+            return compressed;
+          }
+        } catch {
+          // keep clean data URL if compression fails
+        }
+        return clean.startsWith('data:image/') ? clean : '';
+      }
+      return clean;
+    };
+
     const imageChanged = hasUserChangedImageRef.current;
     const keptOldImage = initialImageUrlRef.current;
     const nextImageVal = imageChanged
-      ? image
-        ? resolveProductImageUrl(image)
-        : ''
+      ? await ensureCompactImg(image)
       : keptOldImage || (image ? resolveProductImageUrl(image) : '');
 
-    const nextImg2Val = imageProduct ? resolveProductImageUrl(imageProduct) : '';
-    const nextImg3Val = imageUsage ? resolveProductImageUrl(imageUsage) : '';
-    const nextAdditionalImages = additionalImages
-      .map((u) => resolveProductImageUrl(u))
-      .filter(Boolean);
+    const nextImg2Val = hasUserChangedImg2Ref.current
+      ? await ensureCompactImg(imageProduct)
+      : imageProduct
+      ? resolveProductImageUrl(imageProduct)
+      : '';
+    const nextImg3Val = hasUserChangedImg3Ref.current
+      ? await ensureCompactImg(imageUsage)
+      : imageUsage
+      ? resolveProductImageUrl(imageUsage)
+      : '';
+    const nextAdditionalImages = hasUserChangedExtrasRef.current
+      ? (await Promise.all(additionalImages.map((u) => ensureCompactImg(u)))).filter(Boolean)
+      : additionalImages.map((u) => resolveProductImageUrl(u)).filter(Boolean);
 
     const targetCategoryId =
       categoryId && categoryId !== 'cat-all'
@@ -374,19 +411,23 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
       stock: safeStock,
       barcode: barcode.trim(),
       sku: sku.trim() || (barcode.trim() ? `SKU-${barcode.trim().slice(-4)}` : `SKU-${product.id.slice(-4)}`),
-      image: nextImageVal,
-      ...(nextImageVal && /^https?:\/\//i.test(nextImageVal)
-        ? { imageUrl: nextImageVal, image_url: nextImageVal }
-        : imageChanged && !nextImageVal
-        ? { imageUrl: '', image_url: '' }
+      ...(imageChanged
+        ? {
+            image: nextImageVal,
+            ...(nextImageVal && /^https?:\/\//i.test(nextImageVal)
+              ? { imageUrl: nextImageVal, image_url: nextImageVal }
+              : !nextImageVal
+              ? { imageUrl: '', image_url: '' }
+              : {})
+          }
         : {}),
-      ...(hasUserChangedImg2Ref.current || nextImg2Val
+      ...(hasUserChangedImg2Ref.current
         ? { imageProduct: nextImg2Val, image_2: nextImg2Val }
         : {}),
-      ...(hasUserChangedImg3Ref.current || nextImg3Val
+      ...(hasUserChangedImg3Ref.current
         ? { imageUsage: nextImg3Val, image_3: nextImg3Val }
         : {}),
-      ...(hasUserChangedExtrasRef.current || nextAdditionalImages.length > 0
+      ...(hasUserChangedExtrasRef.current
         ? { additionalImages: nextAdditionalImages }
         : {}),
       batches: sortedBatches,

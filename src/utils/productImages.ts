@@ -98,6 +98,38 @@ export function optimizeCloudinaryThumbnailUrl(src?: string | null, width = 400)
   return `${prefix}${nextSegments.join('/')}${suffix}`;
 }
 
+/**
+ * Strips dynamic Cloudinary delivery transform segments (e.g. `c_limit,w_320,h_320,q_auto,f_auto`)
+ * so resized thumbnails (`w_320`), upload previews (`w_800`), and raw upload URLs
+ * map to one canonical cache key in IndexedDB & memory caches.
+ */
+export function getCanonicalCloudinaryUrl(src?: string | null): string {
+  const clean = resolveProductImageUrl(src);
+  if (!clean) return '';
+  if (!/^https?:\/\/res\.cloudinary\.com\//i.test(clean)) return clean;
+
+  const marker = '/image/upload/';
+  const idx = clean.indexOf(marker);
+  if (idx === -1) return clean;
+
+  const prefix = clean.slice(0, idx + marker.length);
+  const rest = clean.slice(idx + marker.length);
+
+  const qIdx = rest.search(/[?#]/);
+  const pathPart = qIdx >= 0 ? rest.slice(0, qIdx) : rest;
+  const suffix = qIdx >= 0 ? rest.slice(qIdx) : '';
+
+  const segments = pathPart.split('/');
+  const firstSeg = segments[0] || '';
+  const isTransformSegment =
+    firstSeg.length > 0 &&
+    !/^v\d+$/.test(firstSeg) &&
+    /(?:^|,)(?:c_|w_|h_|q_|f_|dpr_|g_|ar_|e_|t_)/.test(firstSeg);
+
+  const normalizedSegments = isTransformSegment ? segments.slice(1) : segments;
+  return `${prefix}${normalizedSegments.join('/')}${suffix}`;
+}
+
 export type ProductImageRole = 'box' | 'product' | 'usage' | 'extra';
 
 export interface ProductGallerySlide {
