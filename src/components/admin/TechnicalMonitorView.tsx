@@ -26,15 +26,19 @@ import {
 import {
   buildAuditSummaryForReport,
   extractShortCloudinaryLabel,
+  grantTechnicalMonitorPinSession,
+  isTechnicalMonitorAccessGranted,
   isTechnicalMonitorAdmin,
   loadLastMonitorReport,
+  revokeTechnicalMonitorPinSession,
   runTechnicalMonitorScan,
   saveLastMonitorReport,
-  TECHNICAL_MONITOR_ADMIN_EMAIL,
+  TECHNICAL_MONITOR_ADMIN_EVENT,
   type MonitorFinding,
   type MonitorSeverity,
   type TechnicalMonitorReport
 } from '../../utils/technicalMonitor';
+import { PinGateModal } from '../auth/PinGateModal';
 
 function formatDateTimeAr(iso?: string | null): string {
   if (!iso) return 'ما دارش فحص مازال';
@@ -154,6 +158,8 @@ const WHATSAPP_STATUS_LABEL: Record<string, { label: string; tone: string }> = {
 export function TechnicalMonitorView() {
   const { settings } = usePos();
   const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  const [monitorSessionTick, setMonitorSessionTick] = useState(0);
+  const [showPinUnlockModal, setShowPinUnlockModal] = useState(false);
   const [authReady, setAuthReady] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -169,10 +175,19 @@ export function TechnicalMonitorView() {
       setFirebaseUser(u);
       setAuthReady(true);
     });
-    return () => unsub();
+    const onSessionChange = () => setMonitorSessionTick((t) => t + 1);
+    window.addEventListener(TECHNICAL_MONITOR_ADMIN_EVENT, onSessionChange);
+    return () => {
+      unsub();
+      window.removeEventListener(TECHNICAL_MONITOR_ADMIN_EVENT, onSessionChange);
+    };
   }, []);
 
-  const isAdmin = useMemo(() => isTechnicalMonitorAdmin(firebaseUser), [firebaseUser]);
+  const isEmailAdmin = useMemo(() => isTechnicalMonitorAdmin(firebaseUser), [firebaseUser]);
+  const isAdmin = useMemo(
+    () => isTechnicalMonitorAccessGranted(firebaseUser),
+    [firebaseUser, monitorSessionTick]
+  );
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -207,7 +222,7 @@ export function TechnicalMonitorView() {
     setScanError(null);
     setIsScanning(true);
     try {
-      const actorEmail = firebaseUser?.email || TECHNICAL_MONITOR_ADMIN_EMAIL;
+      const actorEmail = firebaseUser?.email || 'manager_pin_session';
       const nextReport = await runTechnicalMonitorScan({
         settings,
         scannedBy: actorEmail
@@ -270,13 +285,27 @@ export function TechnicalMonitorView() {
           )}
           <button
             type="button"
+            onClick={() => setShowPinUnlockModal(true)}
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-black transition-colors"
+          >
+            فتح بالرقم السري للمشرف
+          </button>
+          <button
+            type="button"
             disabled={isSigningIn}
             onClick={handleAdminSignIn}
-            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-black transition-colors"
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-60 text-white text-sm font-black transition-colors"
           >
-            {isSigningIn ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول بحساب المشرف'}
+            {isSigningIn ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول بحساب Google الموثق'}
           </button>
         </div>
+        <PinGateModal
+          isOpen={showPinUnlockModal}
+          onClose={() => setShowPinUnlockModal(false)}
+          onSuccess={() => grantTechnicalMonitorPinSession()}
+          title="فتح المراقب التقني"
+          description="دخل الرقم السري ديال المشرف باش تفتح الفحص والتقارير."
+        />
       </div>
     );
   }
@@ -300,15 +329,26 @@ export function TechnicalMonitorView() {
         isAr={true}
         bleed={false}
         rightSlot={
-          <button
-            type="button"
-            onClick={handleRunScan}
-            disabled={isScanning}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center gap-2 transition-colors shrink-0"
-          >
-            <RefreshCw className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
-            <span>{isScanning ? 'جاري الفحص...' : 'فحص دابا'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {!isEmailAdmin && (
+              <button
+                type="button"
+                onClick={() => revokeTechnicalMonitorPinSession()}
+                className="min-h-[42px] px-3 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition-colors"
+              >
+                قفل
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleRunScan}
+              disabled={isScanning}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center gap-2 transition-colors shrink-0"
+            >
+              <RefreshCw className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
+              <span>{isScanning ? 'جاري الفحص...' : 'فحص دابا'}</span>
+            </button>
+          </div>
         }
       />
 

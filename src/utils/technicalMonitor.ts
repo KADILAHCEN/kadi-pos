@@ -169,11 +169,82 @@ export interface TechnicalMonitorReport {
   unverifiedItems: string[];
 }
 
+export const TECHNICAL_MONITOR_PIN_SESSION_KEY = 'kadi_technical_monitor_pin_session_v1';
+export const TECHNICAL_MONITOR_ADMIN_EVENT = 'kadi_technical_monitor_admin_changed';
+export const TECHNICAL_MONITOR_PIN_SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+
+let memoryPinSessionUnlockedAt: number | null = null;
+
+function notifyTechnicalMonitorAdminChanged(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(TECHNICAL_MONITOR_ADMIN_EVENT));
+  }
+}
+
 export function isTechnicalMonitorAdmin(user: User | null | undefined): boolean {
   if (!user || user.isAnonymous) return false;
   if (!user.emailVerified) return false;
   const email = String(user.email || '').trim().toLowerCase();
   return email === TECHNICAL_MONITOR_ADMIN_EMAIL;
+}
+
+export function hasTechnicalMonitorPinSession(now = Date.now()): boolean {
+  let unlockedAt: number | null = memoryPinSessionUnlockedAt;
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      const raw = window.sessionStorage.getItem(TECHNICAL_MONITOR_PIN_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { unlockedAt?: number };
+        if (typeof parsed?.unlockedAt === 'number' && Number.isFinite(parsed.unlockedAt)) {
+          unlockedAt = parsed.unlockedAt;
+        }
+      } else {
+        unlockedAt = null;
+      }
+    } catch {
+      // fall back to in-memory flag
+    }
+  }
+  if (!unlockedAt) return false;
+  if (now - unlockedAt > TECHNICAL_MONITOR_PIN_SESSION_TTL_MS) {
+    revokeTechnicalMonitorPinSession();
+    return false;
+  }
+  return true;
+}
+
+export function grantTechnicalMonitorPinSession(now = Date.now()): void {
+  memoryPinSessionUnlockedAt = now;
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      window.sessionStorage.setItem(
+        TECHNICAL_MONITOR_PIN_SESSION_KEY,
+        JSON.stringify({ unlockedAt: now })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  notifyTechnicalMonitorAdminChanged();
+}
+
+export function revokeTechnicalMonitorPinSession(): void {
+  memoryPinSessionUnlockedAt = null;
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      window.sessionStorage.removeItem(TECHNICAL_MONITOR_PIN_SESSION_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
+  notifyTechnicalMonitorAdminChanged();
+}
+
+export function isTechnicalMonitorAccessGranted(
+  user: User | null | undefined,
+  now = Date.now()
+): boolean {
+  return isTechnicalMonitorAdmin(user) || hasTechnicalMonitorPinSession(now);
 }
 
 export function extractShortCloudinaryLabel(url: string): string {

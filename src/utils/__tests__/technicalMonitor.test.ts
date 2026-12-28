@@ -3,9 +3,14 @@ import type { User } from 'firebase/auth';
 import {
   buildAuditSummaryForReport,
   classifyWhatsAppNumberStatus,
+  grantTechnicalMonitorPinSession,
+  hasTechnicalMonitorPinSession,
+  isTechnicalMonitorAccessGranted,
   isTechnicalMonitorAdmin,
+  revokeTechnicalMonitorPinSession,
   runTechnicalMonitorScan,
-  TECHNICAL_MONITOR_ADMIN_EMAIL
+  TECHNICAL_MONITOR_ADMIN_EMAIL,
+  TECHNICAL_MONITOR_PIN_SESSION_TTL_MS
 } from '../technicalMonitor';
 
 describe('Technical Monitor (المراقب التقني) Level 1', () => {
@@ -43,6 +48,29 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
         isAnonymous: false
       } as User)
     ).toBe(true);
+  });
+
+  it('grants Technical Monitor access via time-limited Manager PIN session without weakening email check', () => {
+    revokeTechnicalMonitorPinSession();
+    expect(hasTechnicalMonitorPinSession()).toBe(false);
+    expect(isTechnicalMonitorAccessGranted(null)).toBe(false);
+
+    const t0 = 50_000_000;
+    grantTechnicalMonitorPinSession(t0);
+    expect(hasTechnicalMonitorPinSession(t0 + 1000)).toBe(true);
+    expect(isTechnicalMonitorAccessGranted(null, t0 + 1000)).toBe(true);
+    // Strict email check MUST remain false when no verified admin email exists
+    expect(isTechnicalMonitorAdmin(null)).toBe(false);
+
+    // Expires after TTL
+    expect(
+      hasTechnicalMonitorPinSession(t0 + TECHNICAL_MONITOR_PIN_SESSION_TTL_MS + 1)
+    ).toBe(false);
+
+    // Explicit revoke locks immediately
+    grantTechnicalMonitorPinSession(t0);
+    revokeTechnicalMonitorPinSession();
+    expect(isTechnicalMonitorAccessGranted(null, t0 + 100)).toBe(false);
   });
 
   it('classifies WhatsApp numbers into empty, placeholder_default, invalid, and real_configured', () => {

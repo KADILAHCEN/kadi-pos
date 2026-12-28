@@ -22,7 +22,10 @@ import {
 } from 'lucide-react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { auth } from '../firebase';
-import { isTechnicalMonitorAdmin } from '../utils/technicalMonitor';
+import {
+  isTechnicalMonitorAccessGranted,
+  TECHNICAL_MONITOR_ADMIN_EVENT
+} from '../utils/technicalMonitor';
 import {
   AppTabId,
   usePosSales,
@@ -70,12 +73,21 @@ export const MobileBottomNav = React.memo<MobileBottomNavProps>(({ onSelectProte
   const [switchPinInput, setSwitchPinInput] = useState('');
   const [switchPinError, setSwitchPinError] = useState<string | null>(null);
   const [firebaseUser, setFirebaseUser] = React.useState<FirebaseUser | null>(() => auth.currentUser);
+  const [monitorSessionTick, setMonitorSessionTick] = React.useState(0);
 
   React.useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => setFirebaseUser(u));
-    return () => unsub();
+    const onSessionChange = () => setMonitorSessionTick((t) => t + 1);
+    window.addEventListener(TECHNICAL_MONITOR_ADMIN_EVENT, onSessionChange);
+    return () => {
+      unsub();
+      window.removeEventListener(TECHNICAL_MONITOR_ADMIN_EVENT, onSessionChange);
+    };
   }, []);
-  const isMonitorAdmin = React.useMemo(() => isTechnicalMonitorAdmin(firebaseUser), [firebaseUser]);
+  const isMonitorAdmin = React.useMemo(
+    () => isTechnicalMonitorAccessGranted(firebaseUser),
+    [firebaseUser, monitorSessionTick]
+  );
 
   const isAr = language === 'ar';
   const isFr = language === 'fr';

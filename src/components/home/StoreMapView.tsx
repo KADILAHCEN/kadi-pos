@@ -34,8 +34,15 @@ import {
   X
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth } from '../../firebase';
-import { isTechnicalMonitorAdmin } from '../../utils/technicalMonitor';
+import { auth, signInWithGoogleForFirestore } from '../../firebase';
+import {
+  grantTechnicalMonitorPinSession,
+  isTechnicalMonitorAccessGranted,
+  isTechnicalMonitorAdmin,
+  revokeTechnicalMonitorPinSession,
+  TECHNICAL_MONITOR_ADMIN_EVENT
+} from '../../utils/technicalMonitor';
+import { PinGateModal } from '../auth/PinGateModal';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { MosqueIcon } from '../icons/MosqueIcon';
 import { normalizeSearchText } from '../../utils/searchUtils';
@@ -92,11 +99,24 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
     getSavedViewState<string>('store_map.searchQuery', '')
   );
   const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  const [monitorSessionTick, setMonitorSessionTick] = useState(0);
+  const [showAdminPinModal, setShowAdminPinModal] = useState(false);
+  const [isSigningInMonitorAdmin, setIsSigningInMonitorAdmin] = useState(false);
+  const [monitorSignInMsg, setMonitorSignInMsg] = useState<string | null>(null);
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => setFirebaseUser(u));
-    return () => unsub();
+    const onSessionChange = () => setMonitorSessionTick((t) => t + 1);
+    window.addEventListener(TECHNICAL_MONITOR_ADMIN_EVENT, onSessionChange);
+    return () => {
+      unsub();
+      window.removeEventListener(TECHNICAL_MONITOR_ADMIN_EVENT, onSessionChange);
+    };
   }, []);
-  const isMonitorAdmin = useMemo(() => isTechnicalMonitorAdmin(firebaseUser), [firebaseUser]);
+  const isEmailMonitorAdmin = useMemo(() => isTechnicalMonitorAdmin(firebaseUser), [firebaseUser]);
+  const isMonitorAdmin = useMemo(
+    () => isTechnicalMonitorAccessGranted(firebaseUser),
+    [firebaseUser, monitorSessionTick]
+  );
   useEffect(() => {
     setSavedViewState('store_map.searchQuery', searchQuery);
   }, [searchQuery]);
@@ -385,7 +405,24 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
         icon: Sparkles
       },
 
-      // Pillar 3: الأرقام والتقارير (7 sections - Blue)
+      // Pillar 3: الأرقام والتقارير (Blue)
+      ...(isMonitorAdmin
+        ? [
+            {
+              id: 'sec-technical-monitor',
+              tab: 'technical_monitor' as AppTabId,
+              titleAr: 'المراقب التقني',
+              titleFr: 'Moniteur Technique',
+              titleEn: 'Technical Monitor',
+              subtitleAr: 'فحص Supabase وCloudinary وCloudflare وتقرير بالدارجة',
+              subtitleFr: 'Audit Supabase, Cloudinary et Cloudflare',
+              subtitleEn: 'Read-only health audit & parity monitor',
+              keywords: 'المراقب التقني فحص مراقبة تقني مراقب فحوصات supabase cloudinary cloudflare admin monitor',
+              pillar: 'numbers' as PillarKey,
+              icon: ShieldCheck
+            }
+          ]
+        : []),
       {
         id: 'sec-home-summary',
         tab: 'home_summary',
@@ -483,23 +520,6 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
         pillar: 'numbers',
         icon: MosqueIcon
       },
-      ...(isMonitorAdmin
-        ? [
-            {
-              id: 'sec-technical-monitor',
-              tab: 'technical_monitor' as AppTabId,
-              titleAr: 'المراقب التقني (Admin)',
-              titleFr: 'Moniteur Technique (Admin)',
-              titleEn: 'Technical Monitor (Admin)',
-              subtitleAr: 'فحص Supabase وCloudinary وCloudflare وتقرير بالدارجة',
-              subtitleFr: 'Audit Supabase, Cloudinary et Cloudflare',
-              subtitleEn: 'Read-only health audit & parity monitor',
-              keywords: 'المراقب التقني فحص مراقبة تقني supabase cloudinary cloudflare admin monitor',
-              pillar: 'numbers' as PillarKey,
-              icon: ShieldCheck
-            }
-          ]
-        : []),
       {
         id: 'sec-settings',
         tab: 'settings',
@@ -681,6 +701,80 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
           </div>
         </section>
 
+        {/* Temporary diagnostic status line (no email, no PIN, no secrets) */}
+        <div className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 font-bold text-slate-700 dark:text-slate-200">
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                isMonitorAdmin ? 'bg-emerald-500' : 'bg-amber-500'
+              }`}
+              aria-hidden="true"
+            />
+            <span>{isMonitorAdmin ? 'داخل كمشرف: نعم' : 'داخل كمشرف: لا'}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {isMonitorAdmin ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSelectSection('technical_monitor')}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
+                >
+                  فتح المراقب التقني
+                </button>
+                {!isEmailMonitorAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => revokeTechnicalMonitorPinSession()}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold transition-colors"
+                  >
+                    قفل
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMonitorSignInMsg(null);
+                    setShowAdminPinModal(true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
+                >
+                  دخول بالرقم السري
+                </button>
+                <button
+                  type="button"
+                  disabled={isSigningInMonitorAdmin}
+                  onClick={async () => {
+                    setMonitorSignInMsg(null);
+                    setIsSigningInMonitorAdmin(true);
+                    try {
+                      const signed = await signInWithGoogleForFirestore();
+                      if (signed && !isTechnicalMonitorAdmin(signed)) {
+                        setMonitorSignInMsg('هاد الحساب ما عندوش صلاحية المشرف.');
+                      }
+                    } catch {
+                      setMonitorSignInMsg('تعذر تسجيل الدخول بـ Google. تقدر تدخل بالرقم السري.');
+                    } finally {
+                      setIsSigningInMonitorAdmin(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-[11px] font-bold transition-colors"
+                >
+                  {isSigningInMonitorAdmin ? 'جاري الدخول...' : 'دخول Google'}
+                </button>
+              </>
+            )}
+          </div>
+          {monitorSignInMsg && (
+            <div className="w-full text-[11px] font-bold text-rose-600 dark:text-rose-400">
+              {monitorSignInMsg}
+            </div>
+          )}
+        </div>
+
         {/* Empty filter state */}
         {filteredSections.length === 0 ? (
           <EmptyStateCard
@@ -776,6 +870,21 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
           </div>
         )}
       </div>
+
+      <PinGateModal
+        isOpen={showAdminPinModal}
+        onClose={() => setShowAdminPinModal(false)}
+        onSuccess={() => {
+          grantTechnicalMonitorPinSession();
+          setMonitorSignInMsg(null);
+        }}
+        title={isAr ? 'دخول المشرف للمراقب التقني' : 'Admin Technical Monitor'}
+        description={
+          isAr
+            ? 'دخل الرقم السري ديال المشرف باش تبان بطاقة المراقب التقني وتفتح الفحص.'
+            : 'Enter the manager PIN to unlock the Technical Monitor.'
+        }
+      />
     </div>
   );
 };
