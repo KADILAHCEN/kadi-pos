@@ -49,8 +49,6 @@ import {
   Wifi,
   WifiOff,
   SlidersHorizontal,
-  Eye,
-  EyeOff,
   PackageCheck,
   Database,
   MessageCircle
@@ -83,6 +81,9 @@ import { FacebookPageSettingsCard } from './FacebookPageSettingsCard';
 import { ClearAllInvoicesModal } from '../orders/ClearAllInvoicesModal';
 import { InvoicesTrashModal } from '../orders/InvoicesTrashModal';
 import { checkPinRateLimit } from '../../utils/pinSecurity';
+import { verifyPinWithRateLimit } from '../../utils/backendSecurityClient';
+import { formatLockoutDuration, isValidNewPinFormat } from '../../utils/pinRecovery';
+import { recordAuditEvent } from '../../utils/auditLog';
 import { HijriHawlCard } from './HijriHawlCard';
 import { AiAssistantThemeSettingsCard } from './AiAssistantThemeSettingsCard';
 import {
@@ -209,6 +210,8 @@ export const SettingsView: React.FC = () => {
     unresolvedTheftAlerts,
     currentUser,
     verifyManagerPin,
+    updateManagerPinHash,
+    isDefaultManagerPinActive,
     verifyUserPin,
     verifyMahalPin,
     updateMahalPin,
@@ -639,8 +642,14 @@ export const SettingsView: React.FC = () => {
   const [showRestoreDefaultsModal, setShowRestoreDefaultsModal] = useState(false);
   const [restorePinInput, setRestorePinInput] = useState('');
   const [restorePermissionError, setRestorePermissionError] = useState<string | null>(null);
-  const [showManagerPinValue, setShowManagerPinValue] = useState(false);
-  const [pinSavedToast, setPinSavedToast] = useState(false);
+  const [showChangeManagerPinForm, setShowChangeManagerPinForm] = useState(false);
+  const [oldManagerPinInput, setOldManagerPinInput] = useState('');
+  const [newManagerPinInput, setNewManagerPinInput] = useState('');
+  const [confirmNewManagerPinInput, setConfirmNewManagerPinInput] = useState('');
+  const [managerPinChangeError, setManagerPinChangeError] = useState<string | null>(null);
+  const [managerPinChangeSuccess, setManagerPinChangeSuccess] = useState<string | null>(null);
+  const [isChangingManagerPin, setIsChangingManagerPin] = useState(false);
+  const [managerPinLockSeconds, setManagerPinLockSeconds] = useState(0);
 
   // Sync controlled SettingsView form fields after restoring a backup
   useEffect(() => {
@@ -795,7 +804,6 @@ export const SettingsView: React.FC = () => {
   const [printerName, setPrinterName] = useState(settings.printerName || 'طابعة إيصالات افتراضية (80mm / 58mm)');
   const [printerConnectionType, setPrinterConnectionType] = useState<'browser_dialog' | 'bluetooth' | 'network'>(settings.printerConnectionType || 'browser_dialog');
   const [autoPrintOnCheckout, setAutoPrintOnCheckout] = useState(settings.autoPrintOnCheckout || false);
-  const [managerPin, setManagerPin] = useState(settings.managerPin || '1234');
 
   useEffect(() => {
     if (settings.printerName) setPrinterName(settings.printerName);
@@ -809,7 +817,6 @@ export const SettingsView: React.FC = () => {
     setAllowCashierRestoreDefaults(settings.allowCashierRestoreDefaults ?? false);
     setShowSimplifiedTaxInvoiceLabel(settings.showSimplifiedTaxInvoiceLabel ?? false);
     setShowTaxOnInvoice(settings.showTaxOnInvoice ?? false);
-    setManagerPin(settings.managerPin || '1234');
     setWhatsappCatalogPhone(settings.whatsappCatalogPhone || '');
   }, [
     settings.protectInventoryWithPin,
@@ -818,9 +825,22 @@ export const SettingsView: React.FC = () => {
     settings.allowCashierRestoreDefaults,
     settings.showSimplifiedTaxInvoiceLabel,
     settings.showTaxOnInvoice,
-    settings.managerPin,
     settings.whatsappCatalogPhone
   ]);
+
+  useEffect(() => {
+    if (!showChangeManagerPinForm) return;
+    const rate = checkPinRateLimit('kadi_pos_default:manager');
+    setManagerPinLockSeconds(rate.allowed ? 0 : rate.retryAfterSeconds);
+  }, [showChangeManagerPinForm]);
+
+  useEffect(() => {
+    if (!showChangeManagerPinForm || managerPinLockSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setManagerPinLockSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [showChangeManagerPinForm, managerPinLockSeconds]);
 
   // Zakat al-Tijarah & 85g Gold / 595g Silver Nisab Settings
   const [zakatNisabType, setZakatNisabType] = useState<'gold' | 'silver'>(
@@ -914,7 +934,6 @@ export const SettingsView: React.FC = () => {
       printerName,
       printerConnectionType,
       autoPrintOnCheckout,
-      managerPin: managerPin.trim() || '1234',
       zakatNisabType,
       goldPricePerGram: safeGold,
       silverPricePerGram: safeSilver,
@@ -3392,74 +3411,250 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
 
-          {/* Manager PIN Input (Open access, instant save & show/hide) */}
-          <div className="max-w-md space-y-2 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
-            <label className="block text-xs font-bold text-slate-800 dark:text-slate-200">
-              {isAr ? 'إعدادات الكود السري للمدير (Manager PIN)' : 'Primary Manager Security PIN'}
-            </label>
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1">
-                <input
-                  type={showManagerPinValue ? 'text' : 'password'}
-                  maxLength={6}
-                  value={managerPin}
-                  onChange={(e) => setManagerPin(e.target.value)}
-                  placeholder="••••"
-                  className="w-full px-3.5 py-2.5 pe-10 text-sm font-mono font-bold tracking-widest bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-emerald-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowManagerPinValue((prev) => !prev)}
-                  className="absolute end-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                  title={showManagerPinValue ? (isAr ? 'إخفاء الرمز' : 'Hide PIN') : (isAr ? 'إظهار الرمز' : 'Show PIN')}
-                >
-                  {showManagerPinValue ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+          {/* Manager PIN Section (Hashed storage, optional change: Old -> New x2, never displayed) */}
+          <div className="max-w-md space-y-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>{isAr ? 'الرقم السري للمدير' : 'Manager Security PIN'}</span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  {isDefaultManagerPinActive
+                    ? isAr
+                      ? 'الرقم الافتراضي خدام عادي دابا (اختياري تغييره).'
+                      : 'Default PIN is active (changing is optional).'
+                    : isAr
+                    ? 'رقم سري مخصص ومشفّر مفعّل (ما كيبانش فـ الواجهة).'
+                    : 'Custom encrypted PIN is active (never displayed).'}
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const cleanPin = managerPin.trim() || '1234';
-                  setManagerPin(cleanPin);
-                  updateSettings({
-                    managerPin: cleanPin,
-                    protectSettingsWithPin: false
-                  });
-                  setPinSavedToast(true);
-                  window.setTimeout(() => setPinSavedToast(false), 2500);
-                }}
-                className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                  isDefaultManagerPinActive
+                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                    : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                }`}
               >
-                <Check className="w-3.5 h-3.5" />
-                <span>{isAr ? 'حفظ الكود السري' : 'Save PIN'}</span>
-              </button>
-            </div>
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="text-slate-500 dark:text-slate-400">
-                {!managerPin.trim() || managerPin.trim() === '1234'
+                {isDefaultManagerPinActive
                   ? isAr
-                    ? 'يُستعمل الكود الافتراضي للمحل — يُنصح بتغييره'
-                    : 'Default store PIN active — change recommended'
+                    ? 'افتراضي'
+                    : 'Default'
                   : isAr
-                  ? 'رمز سري مخصص مفعّل لحماية الإدارة'
-                  : 'Custom Manager PIN active'}
+                  ? 'مشفّر'
+                  : 'Hashed'}
               </span>
-              {pinSavedToast && (
-                <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                  {isAr ? 'تم حفظ الكود السري' : 'PIN saved'}
-                </span>
-              )}
             </div>
-            {(!managerPin.trim() || managerPin.trim() === '1234') && (
-              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800/70 text-[11px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span>
-                  {isAr
-                    ? 'تنبيه أمان: ما زلت تستعمل الكود السري الافتراضي. يُنصح بتغييره فوراً إلى رقم سري خاص لحماية المخزون وإعدادات الاستعادة.'
-                    : 'Security Notice: You are still using the default PIN. Change it to a personal PIN to protect inventory & reset actions.'}
-                </span>
+
+            {managerPinChangeSuccess && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                <Check className="w-4 h-4 shrink-0" />
+                <span>{managerPinChangeSuccess}</span>
               </div>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowChangeManagerPinForm((prev) => !prev);
+                setOldManagerPinInput('');
+                setNewManagerPinInput('');
+                setConfirmNewManagerPinInput('');
+                setManagerPinChangeError(null);
+              }}
+              className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-2 transition-colors shadow-2xs"
+            >
+              <KeyRound className="w-4 h-4 shrink-0" />
+              <span>{isAr ? 'تبديل الرقم السري' : 'Change Manager PIN'}</span>
+            </button>
+
+            {showChangeManagerPinForm && (
+              <div className="pt-2 space-y-2.5 border-t border-slate-200 dark:border-slate-700/70">
+                {managerPinLockSeconds > 0 && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-[11px] font-bold text-rose-700 dark:text-rose-300">
+                    {isAr
+                      ? `تسد الدخول مؤقتاً بعد 5 محاولات غلاطة. انتظر ${formatLockoutDuration(managerPinLockSeconds, true)}.`
+                      : `Locked after 5 failed attempts. Wait ${formatLockoutDuration(managerPinLockSeconds, false)}.`}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    {isAr ? 'الرقم السري القديم' : 'Current PIN'}
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={6}
+                    disabled={managerPinLockSeconds > 0 || isChangingManagerPin}
+                    value={oldManagerPinInput}
+                    onChange={(e) => {
+                      setOldManagerPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      setManagerPinChangeError(null);
+                    }}
+                    placeholder="••••"
+                    className="w-full px-3.5 py-2 text-sm font-mono font-bold tracking-widest bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-emerald-500 disabled:opacity-50"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    {isAr ? 'الرقم السري الجديد (4 إلى 6 أرقام)' : 'New PIN (4–6 digits)'}
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="new-password"
+                    maxLength={6}
+                    disabled={managerPinLockSeconds > 0 || isChangingManagerPin}
+                    value={newManagerPinInput}
+                    onChange={(e) => {
+                      setNewManagerPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      setManagerPinChangeError(null);
+                    }}
+                    placeholder="••••"
+                    className="w-full px-3.5 py-2 text-sm font-mono font-bold tracking-widest bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-emerald-500 disabled:opacity-50"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    {isAr ? 'عاود الرقم السري الجديد' : 'Confirm New PIN'}
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="new-password"
+                    maxLength={6}
+                    disabled={managerPinLockSeconds > 0 || isChangingManagerPin}
+                    value={confirmNewManagerPinInput}
+                    onChange={(e) => {
+                      setConfirmNewManagerPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      setManagerPinChangeError(null);
+                    }}
+                    placeholder="••••"
+                    className="w-full px-3.5 py-2 text-sm font-mono font-bold tracking-widest bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-emerald-500 disabled:opacity-50"
+                  />
+                </div>
+
+                {managerPinChangeError && (
+                  <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                    {managerPinChangeError}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={managerPinLockSeconds > 0 || isChangingManagerPin}
+                    onClick={async () => {
+                      setManagerPinChangeError(null);
+                      setManagerPinChangeSuccess(null);
+
+                      if (!oldManagerPinInput.trim()) {
+                        setManagerPinChangeError(
+                          isAr ? 'دخل الرقم السري القديم الأول.' : 'Enter your current PIN first.'
+                        );
+                        return;
+                      }
+                      if (!isValidNewPinFormat(newManagerPinInput)) {
+                        setManagerPinChangeError(
+                          isAr
+                            ? 'الرقم الجديد خاص يكون من 4 إلى 6 أرقام فقط.'
+                            : 'New PIN must be 4 to 6 digits.'
+                        );
+                        return;
+                      }
+                      if (newManagerPinInput !== confirmNewManagerPinInput) {
+                        setManagerPinChangeError(
+                          isAr
+                            ? 'الرقمين الجداد ما متطابقينش. عاود دخلهم بنفس الشكل.'
+                            : 'New PIN entries do not match.'
+                        );
+                        return;
+                      }
+
+                      setIsChangingManagerPin(true);
+                      try {
+                        const outcome = await verifyPinWithRateLimit({
+                          pin: oldManagerPinInput,
+                          scope: 'manager',
+                          storeId: 'kadi_pos_default',
+                          localCheck: (candidate) =>
+                            verifyManagerPin(candidate, { skipRateLimitRecord: true })
+                        });
+                        if (!outcome.ok) {
+                          playSound('error');
+                          if (outcome.retryAfterSeconds && outcome.retryAfterSeconds > 0) {
+                            setManagerPinLockSeconds(outcome.retryAfterSeconds);
+                            setManagerPinChangeError(
+                              isAr
+                                ? `تسد التحقق مؤقتاً بعد 5 محاولات غلاطة. انتظر ${formatLockoutDuration(outcome.retryAfterSeconds, true)}.`
+                                : `Locked after 5 failed attempts. Wait ${formatLockoutDuration(outcome.retryAfterSeconds, false)}.`
+                            );
+                          } else {
+                            const leftMsg =
+                              typeof outcome.remainingAttempts === 'number'
+                                ? isAr
+                                  ? ` (باقي ${outcome.remainingAttempts} محاولات)`
+                                  : ` (${outcome.remainingAttempts} left)`
+                                : '';
+                            setManagerPinChangeError(
+                              `${isAr ? 'الرقم السري القديم غير صحيح.' : 'Current PIN is incorrect.'}${leftMsg}`
+                            );
+                          }
+                          return;
+                        }
+
+                        updateManagerPinHash(newManagerPinInput);
+                        void recordAuditEvent({
+                          action: 'security_change',
+                          details: 'تم تبديل الرقم السري للمدير (مشفّر)'
+                        });
+                        playSound('success');
+                        setOldManagerPinInput('');
+                        setNewManagerPinInput('');
+                        setConfirmNewManagerPinInput('');
+                        setShowChangeManagerPinForm(false);
+                        setManagerPinChangeSuccess(
+                          isAr
+                            ? 'تم تبديل الرقم السري وحفظه مشفّر بنجاح.'
+                            : 'Manager PIN updated and saved encrypted.'
+                        );
+                        window.setTimeout(() => setManagerPinChangeSuccess(null), 4000);
+                      } finally {
+                        setIsChangingManagerPin(false);
+                      }
+                    }}
+                    className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'حفظ الرقم الجديد' : 'Save New PIN'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowChangeManagerPinForm(false);
+                      setOldManagerPinInput('');
+                      setNewManagerPinInput('');
+                      setConfirmNewManagerPinInput('');
+                      setManagerPinChangeError(null);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                  >
+                    {isAr ? 'إلغاء' : 'Cancel'}
+                  </button>
+                </div>
+
+                <p className="text-[10px] text-slate-400">
+                  {isAr
+                    ? 'الحفظ كيدوز مشفّر (SHA-256). بعد 5 محاولات غلاطة كيتسد الدخول 15 دقيقة.'
+                    : 'Stored as SHA-256 hash. Locks for 15 minutes after 5 failed attempts.'}
+                </p>
+              </div>
+            )}
+
             <div className="pt-2 border-t border-slate-200 dark:border-slate-700/70 space-y-2">
               <button
                 type="button"
@@ -3469,10 +3664,10 @@ export const SettingsView: React.FC = () => {
                   setNewMahalPinError(null);
                   setShowChangeMahalPinModal(true);
                 }}
-                className="w-full py-2.5 px-4 rounded-xl bg-slate-700 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-extrabold flex items-center justify-center gap-2 transition-colors shadow-2xs"
+                className="w-full py-2 px-4 rounded-xl bg-slate-700 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] font-bold flex items-center justify-center gap-2 transition-colors shadow-2xs"
               >
-                <KeyRound className="w-4 h-4 shrink-0" />
-                <span>{isAr ? 'بدل الرقم السري' : 'Change Snapshot PIN'}</span>
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span>{isAr ? 'تبديل رقم اللقطة الاحتياطية (Snapshot)' : 'Change Snapshot PIN'}</span>
               </button>
               {mahalPinSuccessMsg && (
                 <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">

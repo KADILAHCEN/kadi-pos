@@ -283,6 +283,7 @@ import {
 } from '../utils/invoicesTrash';
 import {
   checkPinRateLimit,
+  clearPinRateLimit,
   hashPosPin,
   recordPinAttempt,
   toCloudSyncedStaffUser,
@@ -498,7 +499,9 @@ interface PosContextType {
   addUser: (user: Omit<AppUser, 'id' | 'createdAt'>) => void;
   updateUser: (id: string, updated: Partial<AppUser>) => void;
   deleteUser: (id: string) => void;
-  verifyManagerPin: (pin: string) => boolean;
+  verifyManagerPin: (pin: string, options?: { skipRateLimitRecord?: boolean }) => boolean;
+  updateManagerPinHash: (newPin: string) => void;
+  isDefaultManagerPinActive: boolean;
   verifyUserPin: (userId: string, pin: string) => boolean;
   verifyMahalPin: (pin: string) => boolean;
   updateMahalPin: (newPin: string) => void;
@@ -1154,6 +1157,8 @@ export type PosUiContextType = Pick<
   | 'currentUser'
   | 'setCurrentUserId'
   | 'verifyManagerPin'
+  | 'updateManagerPinHash'
+  | 'isDefaultManagerPinActive'
   | 'verifyUserPin'
   | 'verifyMahalPin'
   | 'updateMahalPin'
@@ -1942,21 +1947,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     playSound('click');
   };
 
-  const verifyManagerPin = (pin: string): boolean => {
+  const verifyManagerPin = (
+    pin: string,
+    options?: { skipRateLimitRecord?: boolean }
+  ): boolean => {
     const cleanPin = pin.trim();
     if (!cleanPin) return false;
     const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(null);
     const rateKey = `${scopeId}:manager`;
-    if (!checkPinRateLimit(rateKey).allowed) return false;
+    if (!options?.skipRateLimitRecord && !checkPinRateLimit(rateKey).allowed) return false;
 
     let matched = false;
-    if (settings.managerPin && settings.managerPin === cleanPin) {
-      matched = true;
-    } else if (
-      cloudSecurityConfig.managerPinHash &&
-      verifyPosPin(cleanPin, cloudSecurityConfig.managerPinHash, null, scopeId)
-    ) {
-      matched = true;
+    if (cloudSecurityConfig.managerPinHash) {
+      // Once a custom hashed PIN is set, verify strictly against the SHA-256 hash
+      matched = verifyPosPin(cleanPin, cloudSecurityConfig.managerPinHash, null, scopeId);
+    } else if (settings.managerPin && settings.managerPin.trim()) {
+      matched = settings.managerPin.trim() === cleanPin;
     } else {
       const manager = users.find(
         (u) =>
@@ -1964,12 +1970,55 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           u.active !== false &&
           (u.pin === cleanPin || verifyPosPin(cleanPin, u.pinHash, null, scopeId))
       );
-      matched = !!manager;
+      matched = Boolean(manager) || cleanPin === '1234';
     }
 
-    recordPinAttempt(rateKey, matched);
+    if (!options?.skipRateLimitRecord) {
+      recordPinAttempt(rateKey, matched);
+    }
     return matched;
   };
+
+  const isDefaultManagerPinActive = useMemo(() => {
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(null);
+    if (cloudSecurityConfig.managerPinHash) {
+      return verifyPosPin('1234', cloudSecurityConfig.managerPinHash, null, scopeId);
+    }
+    const plain = (settings.managerPin || '').trim();
+    return !plain || plain === '1234';
+  }, [cloudSecurityConfig.managerPinHash, settings.managerPin]);
+
+  const updateManagerPinHash = useCallback((newPin: string) => {
+    const clean = (newPin || '').trim();
+    if (!/^\d{4,6}$/.test(clean)) return;
+    const scopeId = getCustomStoreDocId() || resolveActiveStoreDocId(null);
+    const newHash = hashPosPin(clean, scopeId);
+    const nowMs = Date.now();
+    // Clear any legacy plaintext PIN in settings so only the hash persists
+    setSettings((prev) => ({
+      ...prev,
+      managerPin: undefined,
+      updatedAt: nowMs
+    }));
+    // Keep active manager user hash synchronized without storing plaintext PIN
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.role === 'manager' ? { ...u, pin: '****', pinHash: newHash, updatedAt: nowMs } : u
+      )
+    );
+    setCloudSecurityConfig((prev) => {
+      const next = {
+        ...prev,
+        managerPinHash: newHash,
+        updatedAt: nowMs
+      };
+      safeLocalStorageSet('kadi_pos_security_config_v1', JSON.stringify(next));
+      return next;
+    });
+    // Reset failed attempt lockout after a verified change or recovery
+    clearPinRateLimit(`${scopeId}:manager`);
+    clearPinRateLimit('kadi_pos_default:manager');
+  }, []);
 
   const verifyUserPin = (userId: string, pin: string): boolean => {
     const cleanPin = (pin || '').trim();
@@ -14352,6 +14401,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     updateUser,
     deleteUser,
     verifyManagerPin,
+    updateManagerPinHash,
+    isDefaultManagerPinActive,
     verifyUserPin,
     verifyMahalPin,
     updateMahalPin,
@@ -14520,6 +14571,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     updateUser,
     deleteUser,
     verifyManagerPin,
+    updateManagerPinHash,
+    isDefaultManagerPinActive,
     verifyUserPin,
     verifyMahalPin,
     updateMahalPin,
@@ -14689,6 +14742,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       updateUser: (...args: Parameters<PosContextType['updateUser']>) => liveActionsRef.current.updateUser(...args),
       deleteUser: (...args: Parameters<PosContextType['deleteUser']>) => liveActionsRef.current.deleteUser(...args),
       verifyManagerPin: (...args: Parameters<PosContextType['verifyManagerPin']>) => liveActionsRef.current.verifyManagerPin(...args),
+      updateManagerPinHash: (...args: Parameters<PosContextType['updateManagerPinHash']>) => liveActionsRef.current.updateManagerPinHash(...args),
       verifyUserPin: (...args: Parameters<PosContextType['verifyUserPin']>) => liveActionsRef.current.verifyUserPin(...args),
       verifyMahalPin: (...args: Parameters<PosContextType['verifyMahalPin']>) => liveActionsRef.current.verifyMahalPin(...args),
       updateMahalPin: (...args: Parameters<PosContextType['updateMahalPin']>) => liveActionsRef.current.updateMahalPin(...args),
@@ -14870,6 +14924,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       currentUser,
       setCurrentUserId: stableActions.setCurrentUserId,
       verifyManagerPin: stableActions.verifyManagerPin,
+      updateManagerPinHash: stableActions.updateManagerPinHash,
+      isDefaultManagerPinActive,
       verifyUserPin: stableActions.verifyUserPin,
       verifyMahalPin: stableActions.verifyMahalPin,
       updateMahalPin: stableActions.updateMahalPin,
