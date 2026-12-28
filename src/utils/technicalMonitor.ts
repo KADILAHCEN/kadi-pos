@@ -1,0 +1,1040 @@
+/**
+ * Level 1 Read-Only Technical Monitor Engine ("المراقب التقني")
+ *
+ * Strict Security Boundaries:
+ *   - Admin-only access: verified Firebase user matching TECHNICAL_MONITOR_ADMIN_EMAIL.
+ *   - Level 1 ALWAYS read-only: performs GET / HEAD requests ONLY. Zero mutations.
+ *   - NEVER reads, stores, returns, or prints service_role keys or any secret value.
+ *   - Env checks return boolean presence ONLY (`موجود` / `ناقص`).
+ *   - Level 2 safe fixes are returned as read-only preview proposals only (never auto-executed).
+ *   - Level 3 actions (delete products, change prices, delete images, change DB permissions, deploy Cloudflare)
+ *     are permanently forbidden in the app.
+ */
+
+import type { User } from 'firebase/auth';
+import type { StoreSettings } from '../types';
+import { CLOUDFLARE_PUBLISH_WORKER_URL } from './cloudflarePublish';
+import { getSupabaseConfig } from './supabaseSync';
+import { normalizeWhatsAppCatalogPhone } from './whatsappCatalog';
+
+export const TECHNICAL_MONITOR_ADMIN_EMAIL = 'kadilahcen@gmail.com';
+export const TECHNICAL_MONITOR_LAST_REPORT_KEY = 'kadi_technical_monitor_last_report_v1';
+
+const SUPABASE_SCAN_SELECT =
+  'id,name,barcode,price,stock,category,unit,image_url,updated_at,is_published';
+const SUPABASE_PAGE_SIZE = 500;
+const SUPABASE_MAX_PAGES = 20;
+const REQUEST_TIMEOUT_MS = 8_000;
+const IMAGE_CHECK_CONCURRENCY = 6;
+
+const KNOWN_PLACEHOLDER_WHATSAPP_DIGITS = new Set([
+  '212661234567',
+  '212600000000',
+  '212612345678',
+  '212500000000'
+]);
+
+export type MonitorSeverity = 'red' | 'yellow' | 'green';
+
+export interface MonitorProductRef {
+  id: string;
+  name: string;
+  price?: number | null;
+  stock?: number | null;
+  detail?: string;
+}
+
+export interface MonitorDuplicateImageGroup {
+  url: string;
+  shortLabel: string;
+  count: number;
+  products: MonitorProductRef[];
+}
+
+export interface MonitorImageCheckResult {
+  url: string;
+  shortLabel: string;
+  status: number;
+  ok: boolean;
+  latencyMs: number;
+  sizeKB: number;
+  contentType: string;
+}
+
+export interface MonitorFinding {
+  id: string;
+  severity: MonitorSeverity;
+  area: 'supabase' | 'cloudinary' | 'cloudflare' | 'settings' | 'security';
+  title: string;
+  summary: string;
+  evidence: string;
+  recommendation: string;
+  requiresManualAction?: boolean;
+  items?: string[];
+}
+
+export interface MonitorEnvCheck {
+  key: string;
+  present: boolean;
+  scope: 'browser_public' | 'server_secret';
+  note: string;
+}
+
+export interface MonitorLevel2Proposal {
+  id: string;
+  type: 'restore_d1_image_url' | 'normalize_cloudinary_url';
+  productId: string;
+  productName: string;
+  field: 'image_url';
+  currentValue: string;
+  proposedValue: string;
+  reason: string;
+}
+
+export interface MonitorParityMismatch {
+  id: string;
+  name: string;
+  supabaseValue: string;
+  cloudflareValue: string;
+}
+
+export type WhatsAppFieldStatus = 'real_configured' | 'empty' | 'placeholder_default' | 'invalid';
+
+export interface TechnicalMonitorReport {
+  checkedAtIso: string;
+  scannedBy: string;
+  durationMs: number;
+  permissionLevel: 1;
+  summary: {
+    overallStatus: MonitorSeverity;
+    redCount: number;
+    yellowCount: number;
+    greenCount: number;
+  };
+  supabase: {
+    reachable: boolean;
+    error?: string;
+    totalCount: number | null;
+    publishedCount: number;
+    latencyMs: number;
+    missingImages: MonitorProductRef[];
+    duplicateImages: MonitorDuplicateImageGroup[];
+    badPrices: MonitorProductRef[];
+    emptyNames: string[];
+    outOfStock: MonitorProductRef[];
+    nonCloudinaryUrls: MonitorProductRef[];
+    anonCanReadCost: boolean | null;
+    storeSettingsCount: number | null;
+    storeSettingsHasWhatsappColumn: boolean | null;
+  };
+  cloudinary: {
+    uniqueUrlsChecked: number;
+    brokenUrls: MonitorImageCheckResult[];
+    slowUrls: MonitorImageCheckResult[];
+    heavyUrls: MonitorImageCheckResult[];
+    avgLatencyMs: number;
+    maxSizeKB: number;
+  };
+  cloudflare: {
+    reachable: boolean;
+    error?: string;
+    healthOk: boolean | null;
+    engine: string;
+    supabaseConfigured: boolean | null;
+    d1Bound: boolean | null;
+    kvPreserved: boolean | null;
+    secretConfigured: boolean | null;
+    productCount: number;
+    latencyMs: number;
+    cacheControl: string;
+    xDataSource: string;
+    hasCostField: boolean;
+    parity: {
+      isExactMatch: boolean;
+      countDelta: number;
+      missingInCloudflare: MonitorProductRef[];
+      extraInCloudflare: MonitorProductRef[];
+      nameMismatches: MonitorParityMismatch[];
+      priceMismatches: MonitorParityMismatch[];
+      imageMismatches: MonitorParityMismatch[];
+    };
+  };
+  settingsAndEnv: {
+    whatsappCatalogPhoneStatus: WhatsAppFieldStatus;
+    whatsappBusinessPhoneStatus: WhatsAppFieldStatus;
+    envChecks: MonitorEnvCheck[];
+  };
+  findings: MonitorFinding[];
+  level2Proposals: MonitorLevel2Proposal[];
+  unverifiedItems: string[];
+}
+
+export function isTechnicalMonitorAdmin(user: User | null | undefined): boolean {
+  if (!user || user.isAnonymous) return false;
+  if (!user.emailVerified) return false;
+  const email = String(user.email || '').trim().toLowerCase();
+  return email === TECHNICAL_MONITOR_ADMIN_EMAIL;
+}
+
+export function extractShortCloudinaryLabel(url: string): string {
+  const clean = String(url || '').trim();
+  if (!clean) return '(خاوي)';
+  const parts = clean.split('/').filter(Boolean);
+  if (parts.length >= 3) {
+    return parts.slice(-3).join('/');
+  }
+  return clean.slice(0, 60);
+}
+
+export function classifyWhatsAppNumberStatus(raw?: string | null): WhatsAppFieldStatus {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return 'empty';
+  const normalized = normalizeWhatsAppCatalogPhone(trimmed);
+  if (!normalized) return 'invalid';
+  if (
+    KNOWN_PLACEHOLDER_WHATSAPP_DIGITS.has(normalized) ||
+    /^(\d)\1{7,}$/.test(normalized)
+  ) {
+    return 'placeholder_default';
+  }
+  return 'real_configured';
+}
+
+function readBrowserEnvPresence(key: string): boolean {
+  try {
+    const metaEnv = (import.meta as unknown as { env?: Record<string, unknown> })?.env;
+    const raw = metaEnv?.[key];
+    return typeof raw === 'string' && raw.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function buildEnvChecks(): MonitorEnvCheck[] {
+  const supabaseCfg = getSupabaseConfig();
+  return [
+    {
+      key: 'VITE_SUPABASE_URL',
+      present: readBrowserEnvPresence('VITE_SUPABASE_URL') || Boolean(supabaseCfg.url),
+      scope: 'browser_public',
+      note: 'رابط Supabase العام (بلا مفتاح سري).'
+    },
+    {
+      key: 'VITE_SUPABASE_ANON_KEY',
+      present: readBrowserEnvPresence('VITE_SUPABASE_ANON_KEY') || Boolean(supabaseCfg.key),
+      scope: 'browser_public',
+      note: 'مفتاح anon/publishable العمومي فقط.'
+    },
+    {
+      key: 'VITE_CLOUDINARY_CLOUD_NAME',
+      present: readBrowserEnvPresence('VITE_CLOUDINARY_CLOUD_NAME'),
+      scope: 'browser_public',
+      note: 'اسم حساب Cloudinary لعرض الصور.'
+    },
+    {
+      key: 'VITE_CLOUDINARY_UPLOAD_PRESET',
+      present: readBrowserEnvPresence('VITE_CLOUDINARY_UPLOAD_PRESET'),
+      scope: 'browser_public',
+      note: 'إعداد الرفع المباشر للصور (unsigned preset).'
+    },
+    {
+      key: 'SUPABASE_SERVICE_ROLE_KEY',
+      present: false,
+      scope: 'server_secret',
+      note: 'ممنوع يكون فالمتصفح — خاصو يبقى غير فـ Edge Function أو Worker Secrets.'
+    }
+  ];
+}
+
+async function timedFetch(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<{ ok: boolean; status: number; latencyMs: number; headers: Headers | null; res: Response | null; error?: string }> {
+  const t0 = Date.now();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      ...init,
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {})
+    });
+    return {
+      ok: res.ok,
+      status: res.status,
+      latencyMs: Date.now() - t0,
+      headers: res.headers,
+      res
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      latencyMs: Date.now() - t0,
+      headers: null,
+      res: null,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function checkUrlsWithConcurrency(urls: string[]): Promise<MonitorImageCheckResult[]> {
+  const results: MonitorImageCheckResult[] = new Array(urls.length);
+  let nextIdx = 0;
+
+  async function worker() {
+    while (nextIdx < urls.length) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      const url = urls[idx];
+      const res = await timedFetch(url, { method: 'HEAD' }, 7_000);
+      const bytes = Number(res.headers?.get('content-length') || 0);
+      results[idx] = {
+        url,
+        shortLabel: extractShortCloudinaryLabel(url),
+        status: res.status,
+        ok: res.ok,
+        latencyMs: res.latencyMs,
+        sizeKB: bytes > 0 ? Math.round(bytes / 1024) : 0,
+        contentType: res.headers?.get('content-type') || ''
+      };
+    }
+  }
+
+  const workers = Array.from(
+    { length: Math.min(IMAGE_CHECK_CONCURRENCY, Math.max(1, urls.length)) },
+    () => worker()
+  );
+  await Promise.all(workers);
+  return results;
+}
+
+interface RawSupabaseRow {
+  id: string;
+  name?: string | null;
+  barcode?: string | null;
+  price?: number | string | null;
+  stock?: number | string | null;
+  image_url?: string | null;
+  updated_at?: string | null;
+  is_published?: boolean;
+}
+
+interface RawWorkerRow {
+  id?: string;
+  name?: string;
+  price?: number | string | null;
+  image_url?: string;
+  imageUrl?: string;
+  image?: string;
+  [key: string]: unknown;
+}
+
+export async function runTechnicalMonitorScan(options: {
+  settings: Partial<StoreSettings>;
+  scannedBy: string;
+  workerUrl?: string;
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
+}): Promise<TechnicalMonitorReport> {
+  const startedAt = Date.now();
+  const checkedAtIso = new Date(startedAt).toISOString();
+  const workerBaseUrl = String(options.workerUrl || CLOUDFLARE_PUBLISH_WORKER_URL)
+    .trim()
+    .replace(/\/+$/, '');
+  const sbCfg = getSupabaseConfig();
+  const sbUrl = String(options.supabaseUrl ?? sbCfg.url ?? '')
+    .trim()
+    .replace(/\/+$/, '');
+  const sbAnonKey = String(options.supabaseAnonKey ?? sbCfg.key ?? '').trim();
+
+  // 1) Read-only Supabase audit
+  let sbReachable = false;
+  let sbError: string | undefined;
+  let sbTotalCount: number | null = null;
+  let sbLatencyMs = 0;
+  let sbRows: RawSupabaseRow[] = [];
+  let anonCanReadCost: boolean | null = null;
+  let storeSettingsCount: number | null = null;
+  let storeSettingsHasWhatsappColumn: boolean | null = null;
+
+  if (sbUrl && sbAnonKey) {
+    const sbHeaders = {
+      apikey: sbAnonKey,
+      Authorization: `Bearer ${sbAnonKey}`,
+      Accept: 'application/json'
+    };
+
+    const countCall = await timedFetch(
+      `${sbUrl}/rest/v1/kadi_products?select=id&limit=1`,
+      { headers: { ...sbHeaders, Prefer: 'count=exact' } }
+    );
+    if (countCall.ok && countCall.headers) {
+      const range = countCall.headers.get('content-range') || '';
+      const slashIdx = range.indexOf('/');
+      if (slashIdx >= 0) {
+        const parsedTotal = Number(range.slice(slashIdx + 1));
+        if (Number.isFinite(parsedTotal)) sbTotalCount = parsedTotal;
+      }
+    }
+
+    const tPub = Date.now();
+    let failedPage = false;
+    for (let page = 0; page < SUPABASE_MAX_PAGES; page += 1) {
+      const offset = page * SUPABASE_PAGE_SIZE;
+      const endpoint =
+        `${sbUrl}/rest/v1/kadi_products` +
+        `?select=${encodeURIComponent(SUPABASE_SCAN_SELECT)}` +
+        `&is_published=eq.true` +
+        `&order=updated_at.desc,id.asc` +
+        `&offset=${offset}&limit=${SUPABASE_PAGE_SIZE}`;
+      const call = await timedFetch(endpoint, { headers: sbHeaders });
+      if (!call.ok || !call.res) {
+        sbError = call.error || `Supabase HTTP ${call.status}`;
+        failedPage = true;
+        break;
+      }
+      const batch = (await call.res.json()) as unknown;
+      if (!Array.isArray(batch)) {
+        sbError = 'Supabase returned invalid JSON list';
+        failedPage = true;
+        break;
+      }
+      sbRows = sbRows.concat(batch as RawSupabaseRow[]);
+      if (batch.length < SUPABASE_PAGE_SIZE) break;
+    }
+    sbLatencyMs = Date.now() - tPub;
+    sbReachable = !failedPage;
+
+    // Security probe: check ONLY whether anon can query `cost` column (never store/log the value!)
+    const costProbe = await timedFetch(
+      `${sbUrl}/rest/v1/kadi_products?select=id,cost&is_published=eq.true&limit=1`,
+      { headers: sbHeaders }
+    );
+    anonCanReadCost = costProbe.status === 200 || costProbe.status === 206;
+
+    // Settings probe: count & column check only
+    const settingsProbe = await timedFetch(
+      `${sbUrl}/rest/v1/store_settings?select=*&limit=1`,
+      { headers: { ...sbHeaders, Prefer: 'count=exact' } }
+    );
+    if (settingsProbe.ok && settingsProbe.res) {
+      const cr = settingsProbe.headers?.get('content-range') || '';
+      const si = cr.indexOf('/');
+      if (si >= 0) {
+        const n = Number(cr.slice(si + 1));
+        if (Number.isFinite(n)) storeSettingsCount = n;
+      }
+      const rows = (await settingsProbe.res.json()) as unknown;
+      if (Array.isArray(rows) && rows[0] && typeof rows[0] === 'object') {
+        const cols = Object.keys(rows[0] as Record<string, unknown>);
+        storeSettingsHasWhatsappColumn = cols.some((k) => /whatsapp/i.test(k));
+      }
+    }
+  } else {
+    sbError = 'VITE_SUPABASE_URL أو VITE_SUPABASE_ANON_KEY ناقص.';
+  }
+
+  // Analyze Supabase published rows
+  const missingImages: MonitorProductRef[] = [];
+  const badPrices: MonitorProductRef[] = [];
+  const emptyNames: string[] = [];
+  const outOfStock: MonitorProductRef[] = [];
+  const nonCloudinaryUrls: MonitorProductRef[] = [];
+  const imgFreq = new Map<string, MonitorProductRef[]>();
+
+  for (const row of sbRows) {
+    const id = String(row.id || '').trim();
+    const name = String(row.name || '').trim();
+    const price = row.price == null ? null : Number(row.price);
+    const stock = row.stock == null ? null : Number(row.stock);
+    const imageUrl = String(row.image_url || '').trim();
+
+    if (!name) emptyNames.push(id || '(بدون id)');
+    if (price == null || !Number.isFinite(price) || price <= 0) {
+      badPrices.push({ id, name: name || id, price });
+    }
+    if (stock != null && Number.isFinite(stock) && stock <= 0) {
+      outOfStock.push({ id, name: name || id, stock });
+    }
+    if (!imageUrl) {
+      missingImages.push({ id, name: name || id, price });
+    } else {
+      if (!imageUrl.startsWith('https://res.cloudinary.com/')) {
+        nonCloudinaryUrls.push({ id, name: name || id, detail: extractShortCloudinaryLabel(imageUrl) });
+      }
+      const list = imgFreq.get(imageUrl) || [];
+      list.push({ id, name: name || id, price });
+      imgFreq.set(imageUrl, list);
+    }
+  }
+
+  const duplicateImages: MonitorDuplicateImageGroup[] = Array.from(imgFreq.entries())
+    .filter(([, list]) => list.length > 1)
+    .map(([url, products]) => ({
+      url,
+      shortLabel: extractShortCloudinaryLabel(url),
+      count: products.length,
+      products
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  const duplicateUrlSet = new Set(duplicateImages.map((g) => g.url));
+
+  // 2) Read-only Cloudinary HEAD checks on unique published URLs
+  const uniqueUrls = Array.from(imgFreq.keys());
+  const imgChecks = uniqueUrls.length > 0 ? await checkUrlsWithConcurrency(uniqueUrls) : [];
+  const brokenUrls = imgChecks.filter((c) => !c.ok);
+  const slowUrls = imgChecks.filter((c) => c.latencyMs > 1500);
+  const heavyUrls = imgChecks.filter((c) => c.sizeKB > 400);
+  const avgLatencyMs =
+    imgChecks.length > 0
+      ? Math.round(imgChecks.reduce((sum, c) => sum + c.latencyMs, 0) / imgChecks.length)
+      : 0;
+  const maxSizeKB = imgChecks.length > 0 ? Math.max(...imgChecks.map((c) => c.sizeKB)) : 0;
+
+  // 3) Read-only Cloudflare Worker Live checks
+  const healthCall = await timedFetch(`${workerBaseUrl}/health`);
+  let healthJson: Record<string, unknown> | null = null;
+  if (healthCall.ok && healthCall.res) {
+    try {
+      healthJson = (await healthCall.res.json()) as Record<string, unknown>;
+    } catch {
+      healthJson = null;
+    }
+  }
+
+  const cfRootCall = await timedFetch(`${workerBaseUrl}/`);
+  let cfRows: RawWorkerRow[] = [];
+  let cfReachable = false;
+  let cfError: string | undefined;
+  if (cfRootCall.ok && cfRootCall.res) {
+    try {
+      const parsed = (await cfRootCall.res.json()) as unknown;
+      if (Array.isArray(parsed)) {
+        cfRows = parsed as RawWorkerRow[];
+        cfReachable = true;
+      } else {
+        cfError = 'Cloudflare returned non-array JSON';
+      }
+    } catch {
+      cfError = 'Cloudflare returned invalid JSON';
+    }
+  } else {
+    cfError = cfRootCall.error || `Cloudflare HTTP ${cfRootCall.status}`;
+  }
+
+  const cfHasCostField = cfRows.some(
+    (item) => item && ('cost' in item || 'costPrice' in item || 'cost_price' in item)
+  );
+  const cfCacheControl = cfRootCall.headers?.get('cache-control') || 'none';
+  const cfXDataSource = cfRootCall.headers?.get('x-data-source') || 'none';
+  const cfEngine = typeof healthJson?.engine === 'string' ? healthJson.engine : 'unknown';
+
+  // Parity comparison Supabase vs Cloudflare live
+  const sbMap = new Map(sbRows.map((r) => [String(r.id || '').trim(), r]));
+  const cfMap = new Map(
+    cfRows
+      .filter((r) => r && r.id)
+      .map((r) => [String(r.id).trim(), r])
+  );
+
+  const missingInCloudflare: MonitorProductRef[] = [];
+  const extraInCloudflare: MonitorProductRef[] = [];
+  const nameMismatches: MonitorParityMismatch[] = [];
+  const priceMismatches: MonitorParityMismatch[] = [];
+  const imageMismatches: MonitorParityMismatch[] = [];
+  const level2Proposals: MonitorLevel2Proposal[] = [];
+
+  for (const [id, sbRow] of sbMap.entries()) {
+    const cfRow = cfMap.get(id);
+    const sbName = String(sbRow.name || '').trim();
+    const sbPrice = Number(sbRow.price);
+    const sbImg = String(sbRow.image_url || '').trim();
+    if (!cfRow) {
+      missingInCloudflare.push({ id, name: sbName || id, price: Number.isFinite(sbPrice) ? sbPrice : null });
+      continue;
+    }
+    const cfName = String(cfRow.name || '').trim();
+    if (sbName !== cfName) {
+      nameMismatches.push({ id, name: sbName || id, supabaseValue: sbName, cloudflareValue: cfName });
+    }
+    const cfPrice = Number(cfRow.price);
+    if (Number.isFinite(sbPrice) && Number.isFinite(cfPrice) && sbPrice !== cfPrice) {
+      priceMismatches.push({
+        id,
+        name: sbName || id,
+        supabaseValue: String(sbPrice),
+        cloudflareValue: String(cfPrice)
+      });
+    }
+    const cfImg = String(cfRow.image_url || cfRow.imageUrl || cfRow.image || '').trim();
+    if (sbImg !== cfImg) {
+      imageMismatches.push({
+        id,
+        name: sbName || id,
+        supabaseValue: extractShortCloudinaryLabel(sbImg),
+        cloudflareValue: extractShortCloudinaryLabel(cfImg)
+      });
+
+      // Read-only Level 2 proposal preview: only when Supabase holds a duplicate/empty URL and Cloudflare D1 holds a valid Cloudinary URL
+      if (
+        cfImg.startsWith('https://res.cloudinary.com/') &&
+        (!sbImg || duplicateUrlSet.has(sbImg))
+      ) {
+        level2Proposals.push({
+          id: `l2_restore_${id}`,
+          type: 'restore_d1_image_url',
+          productId: id,
+          productName: sbName || id,
+          field: 'image_url',
+          currentValue: sbImg || '(خاوي)',
+          proposedValue: cfImg,
+          reason: !sbImg
+            ? 'المنتج بلا صورة في Supabase وD1 مازال فيه رابط Cloudinary صالح.'
+            : 'الصورة في Supabase مكررة وD1 مازال فيه رابط Cloudinary مختلف.'
+        });
+      }
+    }
+  }
+
+  for (const [id, cfRow] of cfMap.entries()) {
+    if (!sbMap.has(id)) {
+      extraInCloudflare.push({
+        id,
+        name: String(cfRow.name || id).trim(),
+        price: cfRow.price == null ? null : Number(cfRow.price)
+      });
+    }
+  }
+
+  const isExactMatch =
+    sbReachable &&
+    cfReachable &&
+    sbRows.length === cfRows.length &&
+    missingInCloudflare.length === 0 &&
+    extraInCloudflare.length === 0 &&
+    nameMismatches.length === 0 &&
+    priceMismatches.length === 0 &&
+    imageMismatches.length === 0;
+
+  // 4) Settings & env checks (presence ONLY)
+  const whatsappCatalogPhoneStatus = classifyWhatsAppNumberStatus(options.settings.whatsappCatalogPhone);
+  const whatsappBusinessPhoneStatus = classifyWhatsAppNumberStatus(options.settings.whatsappBusinessPhone);
+  const envChecks = buildEnvChecks();
+
+  // 5) Compose Darija findings with Red / Yellow / Green severity
+  const findings: MonitorFinding[] = [];
+
+  if (!sbReachable) {
+    findings.push({
+      id: 'sb_unreachable',
+      severity: 'red',
+      area: 'supabase',
+      title: 'Supabase ما كيجاوبش دابا',
+      summary: 'تعذر جلب المنتجات المنشورة من Supabase.',
+      evidence: sbError || 'خطأ في الاتصال',
+      recommendation: 'تحقق من الإنترنت ومن متغيرات البيئة VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY.'
+    });
+  } else {
+    findings.push({
+      id: 'sb_ok',
+      severity: 'green',
+      area: 'supabase',
+      title: 'Supabase خدام مزيان',
+      summary: `جلب ${sbRows.length} منتج منشور بنجاح (من أصل ${sbTotalCount ?? '؟'}).`,
+      evidence: `زمن الاستجابة: ${sbLatencyMs}ms`,
+      recommendation: 'ما خاص حتى تدخل.'
+    });
+  }
+
+  if (!cfReachable) {
+    findings.push({
+      id: 'cf_unreachable',
+      severity: 'red',
+      area: 'cloudflare',
+      title: 'Cloudflare Worker ما كيجاوبش',
+      summary: 'الرابط الحي ديال Worker ما رجعش قائمة المنتجات.',
+      evidence: cfError || 'HTTP error',
+      recommendation: 'تحقق من حالة Worker souk-publish في Cloudflare Dashboard.',
+      requiresManualAction: true
+    });
+  } else if (!isExactMatch) {
+    findings.push({
+      id: 'cf_parity_mismatch',
+      severity: 'red',
+      area: 'cloudflare',
+      title: `عدم تطابق بين Supabase (${sbRows.length}) وCloudflare (${cfRows.length})`,
+      summary:
+        missingInCloudflare.length > 0
+          ? `${missingInCloudflare.length} منتج منشور ما كيبانش عند Cloudflare.`
+          : 'كاين فرق فالأثمنة أو الأسماء أو الصور بين المصدرين.',
+      evidence: `Engine: ${cfEngine} · فرق العدد: ${sbRows.length - cfRows.length} · صور مختلفة: ${imageMismatches.length} · أثمنة مختلفة: ${priceMismatches.length}`,
+      recommendation:
+        'إلا كان Engine باقي d1، خاصك تعاود تنشر cloudflare/worker.js وتزيد SUPABASE_URL و SUPABASE_ANON_KEY و CLOUDINARY_CLOUD_NAME فـ Worker Secrets. قبل Deploy راجع روابط D1 فمقترحات المستوى 2.',
+      requiresManualAction: true,
+      items: missingInCloudflare.slice(0, 25).map((p) => p.name)
+    });
+  } else {
+    findings.push({
+      id: 'cf_parity_ok',
+      severity: 'green',
+      area: 'cloudflare',
+      title: 'Cloudflare متطابق 100% مع Supabase',
+      summary: `نفس ${cfRows.length} منتج بنفس الأسماء والأثمنة وروابط الصور.`,
+      evidence: `Engine: ${cfEngine} · X-Data-Source: ${cfXDataSource} · ${cfRootCall.latencyMs}ms`,
+      recommendation: 'مزيان، خليه كيف ما هو.'
+    });
+  }
+
+  if (anonCanReadCost === true) {
+    findings.push({
+      id: 'sec_cost_exposed',
+      severity: 'red',
+      area: 'security',
+      title: 'عمود cost (ثمن الشراء) مقروء بـ anon مباشرة من Supabase',
+      summary: 'الموقع وCloudflare ما كيبينوهش، ولكن أي شخص عندو المفتاح العمومي يقدر يجبد cost عبر REST API.',
+      evidence: 'اختبار GET select=id,cost رجع HTTP 200 (بلا عرض أي ثمن).',
+      recommendation:
+        'إنشاء View عمومي products_public بلا عمود cost مع security_invoker=true أو سحب SELECT(cost) من anon يدوياً في SQL.',
+      requiresManualAction: true
+    });
+  } else if (anonCanReadCost === false) {
+    findings.push({
+      id: 'sec_cost_protected',
+      severity: 'green',
+      area: 'security',
+      title: 'عمود cost محمي من القراءة العمومية',
+      summary: 'طلب anon على عمود cost مرفوض.',
+      evidence: 'تم التحقق بدون قراءة أي ثمن شراء.',
+      recommendation: 'مزيان.'
+    });
+  }
+
+  if (cfHasCostField) {
+    findings.push({
+      id: 'cf_cost_leak',
+      severity: 'red',
+      area: 'security',
+      title: 'تسريب عمود cost فـ Cloudflare Worker الحي',
+      summary: 'الرد العمومي من Worker كيحتوي حقل ثمن الشراء.',
+      evidence: 'وجدنا cost / costPrice / cost_price فالرد الحي.',
+      recommendation: 'أعد نشر cloudflare/worker.js المحدث فوراً لإزالة هاد الحقول.',
+      requiresManualAction: true
+    });
+  } else if (cfReachable) {
+    findings.push({
+      id: 'cf_no_cost',
+      severity: 'green',
+      area: 'security',
+      title: 'رد Cloudflare الحي خالي من cost',
+      summary: 'ما كاين حتى حقل cost أو costPrice أو cost_price في الرد العمومي.',
+      evidence: `${cfRows.length} منتج مفحوص`,
+      recommendation: 'مزيان.'
+    });
+  }
+
+  if (missingImages.length > 0) {
+    findings.push({
+      id: 'sb_missing_images',
+      severity: 'red',
+      area: 'supabase',
+      title: `${missingImages.length} منتج منشور بلا صورة (image_url خاوي)`,
+      summary: 'هاد المنتجات كتبان للزبون بـ no-image.png وكتأثر على البيع.',
+      evidence: `من أصل ${sbRows.length} منتج منشور`,
+      recommendation: 'ضيف ليهم الصور الحقيقية فـ Cloudinary من داخل التطبيق (بلا اختراع صور).',
+      items: missingImages.map((p) => `${p.name} (${p.price ?? '—'} د.م)`)
+    });
+  }
+
+  if (duplicateImages.length > 0) {
+    const affectedCount = duplicateImages.reduce((s, g) => s + g.count, 0);
+    findings.push({
+      id: 'sb_duplicate_images',
+      severity: 'red',
+      area: 'cloudinary',
+      title: `${affectedCount} منتج كيتشاركو نفس الصورة المكررة`,
+      summary: 'تكرار الصورة كيدوّخ الزبون وكيضر بالثقة في الكتالوج.',
+      evidence: duplicateImages.map((g) => `${g.shortLabel} (${g.count} منتجات)`).join(' · '),
+      recommendation: 'شوف مقترحات المستوى 2 تحت (إرجاع الروابط الأصلية من D1 إلا كانت مختلفة) أو بدل الصور يدوياً.',
+      items: duplicateImages.flatMap((g) => g.products.map((p) => `${p.name} → ${g.shortLabel}`))
+    });
+  }
+
+  if (badPrices.length > 0) {
+    findings.push({
+      id: 'sb_bad_prices',
+      severity: 'red',
+      area: 'supabase',
+      title: `${badPrices.length} منتج عندو ثمن خاوي أو صفر`,
+      summary: 'ثمن البيع غلط كيوقف البيع أو كيدير خسارة.',
+      evidence: `${badPrices.length} حالة`,
+      recommendation: 'صحح الأثمنة يدوياً من إدارة المخزون (تبديل الأثمنة ممنوع تلقائياً — مستوى 3).',
+      requiresManualAction: true,
+      items: badPrices.map((p) => `${p.name} (${String(p.price ?? 'null')})`)
+    });
+  } else if (sbReachable) {
+    findings.push({
+      id: 'sb_prices_ok',
+      severity: 'green',
+      area: 'supabase',
+      title: 'كل الأثمنة المنشورة صالحة',
+      summary: 'ما كاين حتى منتج بثمن خاوي أو صفر أو سالب.',
+      evidence: `${sbRows.length} منتج مفحوص`,
+      recommendation: 'مزيان.'
+    });
+  }
+
+  if (brokenUrls.length > 0) {
+    findings.push({
+      id: 'cld_broken',
+      severity: 'red',
+      area: 'cloudinary',
+      title: `${brokenUrls.length} رابط صورة مكسور في Cloudinary`,
+      summary: 'هاد الصور ما كتتحملش عند الزوار.',
+      evidence: brokenUrls.map((b) => `${b.shortLabel} (HTTP ${b.status || 'ERR'})`).join(' · '),
+      recommendation: 'راجع الروابط أو عاود ربط الصور الصحيحة من Cloudinary.',
+      items: brokenUrls.map((b) => `${b.shortLabel} (HTTP ${b.status})`)
+    });
+  } else if (uniqueUrls.length > 0) {
+    findings.push({
+      id: 'cld_ok',
+      severity: 'green',
+      area: 'cloudinary',
+      title: 'كل روابط Cloudinary خدامة 200',
+      summary: `${uniqueUrls.length} رابط فريد كيجاوب بنجاح بلا روابط مكسرة.`,
+      evidence: `متوسط السرعة: ${avgLatencyMs}ms · أكبر صورة: ${maxSizeKB}KB`,
+      recommendation: 'مزيان.'
+    });
+  }
+
+  if (heavyUrls.length > 0 || slowUrls.length > 0) {
+    findings.push({
+      id: 'cld_perf',
+      severity: 'yellow',
+      area: 'cloudinary',
+      title: 'كاين صور ثقيلة أو بطيئة شوية',
+      summary: `${heavyUrls.length} صورة فوق 400KB و${slowUrls.length} صورة فوق 1.5 ثانية.`,
+      evidence: `أكبر حجم: ${maxSizeKB}KB`,
+      recommendation: 'يستحسن ضغط الصور أو استعمال تحويلات Cloudinary (`f_auto,q_auto`).'
+    });
+  }
+
+  if (nonCloudinaryUrls.length > 0) {
+    findings.push({
+      id: 'cld_non_cloudinary',
+      severity: 'yellow',
+      area: 'cloudinary',
+      title: `${nonCloudinaryUrls.length} منتج بصورة ماشي من Cloudinary`,
+      summary: 'خاص الصور تكون كلها من Cloudinary.',
+      evidence: nonCloudinaryUrls.slice(0, 5).map((p) => p.name).join(' · '),
+      recommendation: 'حول الروابط لـ Cloudinary باش تبقى المعاينة موحدة.',
+      items: nonCloudinaryUrls.map((p) => `${p.name}: ${p.detail || ''}`)
+    });
+  }
+
+  if (cfReachable && /no-store/i.test(cfCacheControl)) {
+    findings.push({
+      id: 'cf_cache_nostore',
+      severity: 'yellow',
+      area: 'cloudflare',
+      title: 'Cloudflare Worker ما كيديرش Cache للزوار',
+      summary: 'هيدر Cache-Control هو no-store — أي تحديث أو زيادة فالترافيك غادي تضغط مباشرة على المصدر.',
+      evidence: `Cache-Control: ${cfCacheControl}`,
+      recommendation:
+        'فـ Worker الجديد زيد `[cache] enabled = true` فـ wrangler.toml أو `caches.default` باش يخدم `s-maxage=10` فعلياً.',
+      requiresManualAction: true
+    });
+  }
+
+  if (whatsappCatalogPhoneStatus === 'placeholder_default' || whatsappBusinessPhoneStatus === 'placeholder_default') {
+    findings.push({
+      id: 'wa_placeholder',
+      severity: 'yellow',
+      area: 'settings',
+      title: 'رقم واتساب افتراضي وهمي مكتشف',
+      summary: 'واحد من أرقام واتساب باقي فيه الرقم الافتراضي (+212661234567 أو رقم تجريبي).',
+      evidence: `كتالوج: ${whatsappCatalogPhoneStatus} · بيع عن بعد: ${whatsappBusinessPhoneStatus}`,
+      recommendation: 'بدلو برقم واتساب الحقيقي ديال المحال من الإعدادات باش ما يضيعوش الزبناء.'
+    });
+  } else if (whatsappCatalogPhoneStatus === 'empty') {
+    findings.push({
+      id: 'wa_empty',
+      severity: 'yellow',
+      area: 'settings',
+      title: 'رقم واتساب الكتالوج مازال خاوي',
+      summary: 'مزيان أنه ما كيعرضش رابط وهمي، ولكن زر مشاركة الكتالوج مخبي حتى تزيد الرقم.',
+      evidence: 'whatsappCatalogPhone = خاوي',
+      recommendation: 'زيد الرقم الحقيقي فـ الإعدادات إلا بغيتي تشارك رابط واتساب للزبناء.'
+    });
+  } else if (whatsappCatalogPhoneStatus === 'invalid') {
+    findings.push({
+      id: 'wa_invalid',
+      severity: 'red',
+      area: 'settings',
+      title: 'صيغة رقم واتساب الكتالوج غير صالحة',
+      summary: 'رابط واتساب ما غاديش يخدم بهاد الرقم.',
+      evidence: 'تحقق من أن الرقم بالصيغة الدولية بلا حروف.',
+      recommendation: 'صححو من الإعدادات (مثال: 2126XXXXXXXX).'
+    });
+  } else {
+    findings.push({
+      id: 'wa_ok',
+      severity: 'green',
+      area: 'settings',
+      title: 'رقم واتساب الكتالوج مضبوط بصيغة صالحة',
+      summary: 'الرابط جاهز للمشاركة.',
+      evidence: 'صيغة دولية صحيحة (الرقم مخفي للأمان).',
+      recommendation: 'مزيان.'
+    });
+  }
+
+  if (storeSettingsHasWhatsappColumn === false) {
+    findings.push({
+      id: 'sb_settings_no_wa_col',
+      severity: 'yellow',
+      area: 'settings',
+      title: 'جدول store_settings ما فيهش عمود واتساب',
+      summary: 'رقم واتساب الكتالوج كيتحفظ محلياً وما كيتزامنش فهاد الجدول.',
+      evidence: `عدد الصفوف المقروءة بـ anon: ${storeSettingsCount ?? '؟'}`,
+      recommendation: 'إلا بغيتي مزامنة الرقم بين الأجهزة، زيد العمود فـ Supabase يدوياً.',
+      requiresManualAction: true
+    });
+  }
+
+  const missingBrowserEnvs = envChecks.filter((e) => e.scope === 'browser_public' && !e.present);
+  if (missingBrowserEnvs.length > 0) {
+    findings.push({
+      id: 'env_missing',
+      severity: 'red',
+      area: 'settings',
+      title: 'متغيرات بيئة ناقصة فالواجهة',
+      summary: missingBrowserEnvs.map((e) => e.key).join(', '),
+      evidence: 'فحص الوجود فقط (بلا عرض أي قيمة).',
+      recommendation: 'زيد المتغيرات الناقصة فـ Cloudflare Pages وعاود البناء.',
+      requiresManualAction: true
+    });
+  } else {
+    findings.push({
+      id: 'env_ok',
+      severity: 'green',
+      area: 'settings',
+      title: 'كل متغيرات البيئة العمومية موجودة',
+      summary: 'URL ومفتاح Supabase العمومي وإعدادات Cloudinary كلها موجودة.',
+      evidence: 'تم الفحص بلا عرض أي قيمة سرية.',
+      recommendation: 'مزيان.'
+    });
+  }
+
+  const redCount = findings.filter((f) => f.severity === 'red').length;
+  const yellowCount = findings.filter((f) => f.severity === 'yellow').length;
+  const greenCount = findings.filter((f) => f.severity === 'green').length;
+  const overallStatus: MonitorSeverity = redCount > 0 ? 'red' : yellowCount > 0 ? 'yellow' : 'green';
+
+  const unverifiedItems = [
+    'متغيرات البيئة داخل لوحة Cloudflare Pages وWorker Secrets (خاص فحصها من Dashboard أو عبر Edge Function).',
+    'سياسات RLS الحقيقية داخل SQL في Supabase (المتصفح كيفحص غير سلوك anon من الخارج).',
+    'حالة مفاتيح service_role (ممنوع تكون فالمتصفح — كتبقى غير فالسيرفر).'
+  ];
+
+  return {
+    checkedAtIso,
+    scannedBy: options.scannedBy,
+    durationMs: Date.now() - startedAt,
+    permissionLevel: 1,
+    summary: { overallStatus, redCount, yellowCount, greenCount },
+    supabase: {
+      reachable: sbReachable,
+      ...(sbError ? { error: sbError } : {}),
+      totalCount: sbTotalCount,
+      publishedCount: sbRows.length,
+      latencyMs: sbLatencyMs,
+      missingImages,
+      duplicateImages,
+      badPrices,
+      emptyNames,
+      outOfStock,
+      nonCloudinaryUrls,
+      anonCanReadCost,
+      storeSettingsCount,
+      storeSettingsHasWhatsappColumn
+    },
+    cloudinary: {
+      uniqueUrlsChecked: imgChecks.length,
+      brokenUrls,
+      slowUrls,
+      heavyUrls,
+      avgLatencyMs,
+      maxSizeKB
+    },
+    cloudflare: {
+      reachable: cfReachable,
+      ...(cfError ? { error: cfError } : {}),
+      healthOk: typeof healthJson?.ok === 'boolean' ? healthJson.ok : null,
+      engine: cfEngine,
+      supabaseConfigured:
+        typeof healthJson?.supabaseConfigured === 'boolean' ? healthJson.supabaseConfigured : null,
+      d1Bound: typeof healthJson?.d1Bound === 'boolean' ? healthJson.d1Bound : null,
+      kvPreserved: typeof healthJson?.kvPreserved === 'boolean' ? healthJson.kvPreserved : null,
+      secretConfigured:
+        typeof healthJson?.secretConfigured === 'boolean' ? healthJson.secretConfigured : null,
+      productCount: cfRows.length,
+      latencyMs: cfRootCall.latencyMs,
+      cacheControl: cfCacheControl,
+      xDataSource: cfXDataSource,
+      hasCostField: cfHasCostField,
+      parity: {
+        isExactMatch,
+        countDelta: sbRows.length - cfRows.length,
+        missingInCloudflare,
+        extraInCloudflare,
+        nameMismatches,
+        priceMismatches,
+        imageMismatches
+      }
+    },
+    settingsAndEnv: {
+      whatsappCatalogPhoneStatus,
+      whatsappBusinessPhoneStatus,
+      envChecks
+    },
+    findings,
+    level2Proposals,
+    unverifiedItems
+  };
+}
+
+export function buildAuditSummaryForReport(report: TechnicalMonitorReport): string {
+  const raw =
+    `فحص مستوى 1 | SB=${report.supabase.publishedCount} CF=${report.cloudflare.productCount} | ` +
+    `R=${report.summary.redCount} Y=${report.summary.yellowCount} G=${report.summary.greenCount} | ` +
+    `missingImg=${report.supabase.missingImages.length} dupGroups=${report.supabase.duplicateImages.length} ` +
+    `brokenImg=${report.cloudinary.brokenUrls.length} costExposed=${String(report.supabase.anonCanReadCost)} ` +
+    `match=${report.cloudflare.parity.isExactMatch ? 'yes' : 'no'}`;
+  return raw.slice(0, 500);
+}
+
+export function saveLastMonitorReport(report: TechnicalMonitorReport): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(TECHNICAL_MONITOR_LAST_REPORT_KEY, JSON.stringify(report));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadLastMonitorReport(): TechnicalMonitorReport | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(TECHNICAL_MONITOR_LAST_REPORT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as TechnicalMonitorReport;
+    if (!parsed || typeof parsed.checkedAtIso !== 'string' || !parsed.summary) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}

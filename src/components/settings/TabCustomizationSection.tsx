@@ -98,7 +98,7 @@ export const TabCustomizationSection: React.FC = () => {
 
       {/* Interactive Tab Selector Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-        {POS_TAB_CATALOG.map((tab) => {
+        {POS_TAB_CATALOG.filter((tab) => tab.adminOnly !== true).map((tab) => {
           const { IconComponent, colorPreset } = resolveTabVisual(tab.id, customizations);
           const isSelected = selectedTabId === tab.id;
           const isCustomized = Boolean(customizations[tab.id]?.icon || customizations[tab.id]?.color);

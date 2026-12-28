@@ -1,4 +1,4 @@
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { isCloudAuthenticatedUser, resolveActiveStoreDocIdForUser } from './firestoreSync';
 
@@ -7,7 +7,9 @@ export type AuditActionType =
   | 'order_deleted'
   | 'cash_drawer_open'
   | 'credit_cleared'
-  | 'security_change';
+  | 'security_change'
+  | 'technical_monitor_scan'
+  | 'technical_monitor_fix';
 
 export interface AuditLogEntry {
   id: string;
@@ -35,6 +37,66 @@ export function loadLocalAuditLogs(): AuditLogEntry[] {
   } catch {
     return [];
   }
+}
+
+export async function loadTechnicalMonitorAuditLogs(maxEntries = 30): Promise<AuditLogEntry[]> {
+  const localMonitorLogs = loadLocalAuditLogs().filter(
+    (entry) =>
+      entry &&
+      (entry.action === 'technical_monitor_scan' || entry.action === 'technical_monitor_fix')
+  );
+
+  const byId = new Map<string, AuditLogEntry>();
+  for (const entry of localMonitorLogs) {
+    if (entry.id) byId.set(entry.id, entry);
+  }
+
+  if (isCloudAuthenticatedUser(auth.currentUser)) {
+    const storeDocId = resolveActiveStoreDocIdForUser(auth.currentUser);
+    try {
+      const q = query(
+        collection(db, 'kadi_pos', storeDocId, 'audit_logs'),
+        orderBy('createdAt', 'desc'),
+        limit(Math.max(10, Math.min(maxEntries * 3, 120)))
+      );
+      const snap = await getDocs(q);
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as {
+          id?: string;
+          action?: string;
+          actor?: string;
+          details?: string;
+          createdAt?: { toDate?: () => Date } | string;
+        };
+        if (
+          data?.action !== 'technical_monitor_scan' &&
+          data?.action !== 'technical_monitor_fix'
+        ) {
+          return;
+        }
+        const id = String(data.id || docSnap.id);
+        let createdAtIso = byId.get(id)?.createdAtIso || '';
+        if (data.createdAt && typeof data.createdAt === 'object' && typeof data.createdAt.toDate === 'function') {
+          createdAtIso = data.createdAt.toDate().toISOString();
+        } else if (typeof data.createdAt === 'string') {
+          createdAtIso = data.createdAt;
+        }
+        byId.set(id, {
+          id,
+          action: data.action,
+          actor: String(data.actor || '').slice(0, 160),
+          details: String(data.details || '').slice(0, 500),
+          createdAtIso: createdAtIso || new Date().toISOString()
+        });
+      });
+    } catch {
+      // Non-fatal: keep local audit entries visible when offline or rules restrict list
+    }
+  }
+
+  return Array.from(byId.values())
+    .sort((a, b) => Date.parse(b.createdAtIso || '') - Date.parse(a.createdAtIso || ''))
+    .slice(0, maxEntries);
 }
 
 export async function recordAuditEvent(params: {

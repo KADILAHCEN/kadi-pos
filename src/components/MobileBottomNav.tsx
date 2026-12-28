@@ -265,6 +265,7 @@ export const MobileBottomNav = React.memo<MobileBottomNavProps>(({ onSelectProte
                 {POS_TAB_CATALOG.filter(
                   (tab) =>
                     tab.id !== 'prayer_times' &&
+                    tab.adminOnly !== true &&
                     (!settings.simpleCashierMode ||
                       FOCUSED_CASHIER_TAB_IDS.has(tab.id) ||
                       tab.id === currentTab)

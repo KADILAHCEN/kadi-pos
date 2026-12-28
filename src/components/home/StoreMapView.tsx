@@ -22,6 +22,7 @@ import {
   Send,
   ScanLine,
   Settings,
+  ShieldCheck,
   ShoppingCart,
   Sparkles,
   Star,
@@ -32,6 +33,9 @@ import {
   Wallet,
   X
 } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { auth } from '../../firebase';
+import { isTechnicalMonitorAdmin } from '../../utils/technicalMonitor';
 import { getLocalTodayYMD } from '../../utils/expenses';
 import { MosqueIcon } from '../icons/MosqueIcon';
 import { normalizeSearchText } from '../../utils/searchUtils';
@@ -87,6 +91,12 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
   const [searchQuery, setSearchQuery] = useState(() =>
     getSavedViewState<string>('store_map.searchQuery', '')
   );
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => setFirebaseUser(u));
+    return () => unsub();
+  }, []);
+  const isMonitorAdmin = useMemo(() => isTechnicalMonitorAdmin(firebaseUser), [firebaseUser]);
   useEffect(() => {
     setSavedViewState('store_map.searchQuery', searchQuery);
   }, [searchQuery]);
@@ -473,6 +483,23 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
         pillar: 'numbers',
         icon: MosqueIcon
       },
+      ...(isMonitorAdmin
+        ? [
+            {
+              id: 'sec-technical-monitor',
+              tab: 'technical_monitor' as AppTabId,
+              titleAr: 'المراقب التقني (Admin)',
+              titleFr: 'Moniteur Technique (Admin)',
+              titleEn: 'Technical Monitor (Admin)',
+              subtitleAr: 'فحص Supabase وCloudinary وCloudflare وتقرير بالدارجة',
+              subtitleFr: 'Audit Supabase, Cloudinary et Cloudflare',
+              subtitleEn: 'Read-only health audit & parity monitor',
+              keywords: 'المراقب التقني فحص مراقبة تقني supabase cloudinary cloudflare admin monitor',
+              pillar: 'numbers' as PillarKey,
+              icon: ShieldCheck
+            }
+          ]
+        : []),
       {
         id: 'sec-settings',
         tab: 'settings',
@@ -487,7 +514,7 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
         icon: Settings
       }
     ],
-    [liveMetrics, currencySymbol, currentShift.status, isAr]
+    [liveMetrics, currencySymbol, currentShift.status, isAr, isMonitorAdmin]
   );
 
   const normalizedQuery = normalizeSearchText(searchQuery);

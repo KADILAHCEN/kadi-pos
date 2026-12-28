@@ -1,0 +1,742 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Cloud,
+  Database,
+  FileSearch,
+  Image as ImageIcon,
+  KeyRound,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  XCircle
+} from 'lucide-react';
+import { auth, signInWithGoogleForFirestore } from '../../firebase';
+import { usePos } from '../../context/PosContext';
+import { StickyPageHeader } from '../ui/UnifiedLayout';
+import {
+  loadTechnicalMonitorAuditLogs,
+  recordAuditEvent,
+  type AuditLogEntry
+} from '../../utils/auditLog';
+import {
+  buildAuditSummaryForReport,
+  extractShortCloudinaryLabel,
+  isTechnicalMonitorAdmin,
+  loadLastMonitorReport,
+  runTechnicalMonitorScan,
+  saveLastMonitorReport,
+  TECHNICAL_MONITOR_ADMIN_EMAIL,
+  type MonitorFinding,
+  type MonitorSeverity,
+  type TechnicalMonitorReport
+} from '../../utils/technicalMonitor';
+
+function formatDateTimeAr(iso?: string | null): string {
+  if (!iso) return 'ما دارش فحص مازال';
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return iso;
+  try {
+    return new Intl.DateTimeFormat('ar-MA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    }).format(new Date(parsed));
+  } catch {
+    return new Date(parsed).toISOString();
+  }
+}
+
+function severityMeta(severity: MonitorSeverity) {
+  if (severity === 'red') {
+    return {
+      label: 'خطورة حمراء',
+      sectionTitle: 'عطب دابا (خاصو تدخل)',
+      borderClass: 'border-rose-200 dark:border-rose-800/80',
+      bgClass: 'bg-rose-50/70 dark:bg-rose-950/30',
+      badgeClass: 'bg-rose-600 text-white',
+      textClass: 'text-rose-800 dark:text-rose-200',
+      dotClass: 'bg-rose-600',
+      icon: XCircle
+    };
+  }
+  if (severity === 'yellow') {
+    return {
+      label: 'خطورة صفراء',
+      sectionTitle: 'غادي يتعطب إلا ما تصلحش',
+      borderClass: 'border-amber-200 dark:border-amber-800/80',
+      bgClass: 'bg-amber-50/70 dark:bg-amber-950/30',
+      badgeClass: 'bg-amber-500 text-slate-950',
+      textClass: 'text-amber-900 dark:text-amber-200',
+      dotClass: 'bg-amber-500',
+      icon: AlertTriangle
+    };
+  }
+  return {
+    label: 'حالة خضراء',
+    sectionTitle: 'خدام مزيان',
+    borderClass: 'border-emerald-200 dark:border-emerald-800/80',
+    bgClass: 'bg-emerald-50/70 dark:bg-emerald-950/30',
+    badgeClass: 'bg-emerald-600 text-white',
+    textClass: 'text-emerald-900 dark:text-emerald-200',
+    dotClass: 'bg-emerald-600',
+    icon: CheckCircle2
+  };
+}
+
+function FindingCard({ finding }: { finding: MonitorFinding }) {
+  const meta = severityMeta(finding.severity);
+  const Icon = meta.icon;
+  return (
+    <div className={`rounded-xl border ${meta.borderClass} ${meta.bgClass} p-4 space-y-2.5`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex items-start gap-2.5 min-w-0">
+          <Icon className={`w-5 h-5 shrink-0 mt-0.5 ${meta.textClass}`} />
+          <div className="min-w-0 space-y-1">
+            <h4 className={`text-sm font-black ${meta.textClass}`}>{finding.title}</h4>
+            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              {finding.summary}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {finding.requiresManualAction && (
+            <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-[10px] font-bold">
+              إجراء يدوي بيدك
+            </span>
+          )}
+          <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${meta.badgeClass}`}>
+            {meta.label}
+          </span>
+        </div>
+      </div>
+
+      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 bg-white/70 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 rounded-lg px-3 py-1.5 break-words">
+        {finding.evidence}
+      </div>
+
+      {finding.items && finding.items.length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer font-bold text-slate-700 dark:text-slate-300 select-none">
+            عرض التفاصيل ({finding.items.length})
+          </summary>
+          <ul className="mt-2 space-y-1 max-h-48 overflow-y-auto bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-700/70 rounded-lg p-2.5 text-[11px] text-slate-700 dark:text-slate-300">
+            {finding.items.map((line, idx) => (
+              <li key={`${finding.id}_item_${idx}`} className="font-mono break-words">
+                • {line}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      <p className="text-xs text-slate-800 dark:text-slate-200">
+        <span className="font-black">الإصلاح المقترح:</span> {finding.recommendation}
+      </p>
+    </div>
+  );
+}
+
+const WHATSAPP_STATUS_LABEL: Record<string, { label: string; tone: string }> = {
+  real_configured: { label: 'مضبوط بصيغة صالحة', tone: 'text-emerald-700 dark:text-emerald-300' },
+  empty: { label: 'خاوي', tone: 'text-amber-700 dark:text-amber-300' },
+  placeholder_default: { label: 'رقم افتراضي وهمي', tone: 'text-amber-700 dark:text-amber-300' },
+  invalid: { label: 'صيغة غير صالحة', tone: 'text-rose-700 dark:text-rose-300' }
+};
+
+export function TechnicalMonitorView() {
+  const { settings } = usePos();
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  const [authReady, setAuthReady] = useState<boolean>(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
+  const [report, setReport] = useState<TechnicalMonitorReport | null>(() => loadLastMonitorReport());
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [isLoadingLogs, setIsLoadingLogs] = useState(false);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setFirebaseUser(u);
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
+
+  const isAdmin = useMemo(() => isTechnicalMonitorAdmin(firebaseUser), [firebaseUser]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let active = true;
+    setIsLoadingLogs(true);
+    void loadTechnicalMonitorAuditLogs(30)
+      .then((logs) => {
+        if (active) setAuditLogs(logs);
+      })
+      .finally(() => {
+        if (active) setIsLoadingLogs(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin]);
+
+  const handleAdminSignIn = async () => {
+    setAuthError(null);
+    setIsSigningIn(true);
+    try {
+      await signInWithGoogleForFirestore();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول بحساب المشرف.');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleRunScan = async () => {
+    if (!isAdmin || isScanning) return;
+    setScanError(null);
+    setIsScanning(true);
+    try {
+      const actorEmail = firebaseUser?.email || TECHNICAL_MONITOR_ADMIN_EMAIL;
+      const nextReport = await runTechnicalMonitorScan({
+        settings,
+        scannedBy: actorEmail
+      });
+      setReport(nextReport);
+      saveLastMonitorReport(nextReport);
+
+      const entry = await recordAuditEvent({
+        action: 'technical_monitor_scan',
+        actor: actorEmail,
+        details: buildAuditSummaryForReport(nextReport),
+        syncToCloud: true
+      });
+      setAuditLogs((prev) => [entry, ...prev.filter((x) => x.id !== entry.id)].slice(0, 30));
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'وقع خطأ أثناء الفحص التقني.');
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  const redFindings = useMemo(
+    () => (report ? report.findings.filter((f) => f.severity === 'red') : []),
+    [report]
+  );
+  const yellowFindings = useMemo(
+    () => (report ? report.findings.filter((f) => f.severity === 'yellow') : []),
+    [report]
+  );
+  const greenFindings = useMemo(
+    () => (report ? report.findings.filter((f) => f.severity === 'green') : []),
+    [report]
+  );
+
+  // Strict Admin-Only Gate
+  if (!authReady || !isAdmin) {
+    return (
+      <div className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-8 flex items-center justify-center" dir="rtl">
+        <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 text-center space-y-4 shadow-sm">
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-slate-900 dark:bg-slate-800 text-white flex items-center justify-center">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-black text-slate-900 dark:text-white">
+              المراقب التقني — خاص بالمشرف فقط
+            </h1>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              هاد الصفحة ما كتبانش للزبناء ولا لغير حساب المشرف الموثّق. سجل الدخول بحساب الإدارة باش تفتح الفحص والتقارير.
+            </p>
+          </div>
+          {firebaseUser && !isAdmin && (
+            <div className="text-xs font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl p-3">
+              الحساب الحالي ما عندوش صلاحية الدخول لهاد الصفحة.
+            </div>
+          )}
+          {authError && (
+            <div className="text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl p-3">
+              {authError}
+            </div>
+          )}
+          <button
+            type="button"
+            disabled={isSigningIn}
+            onClick={handleAdminSignIn}
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-black transition-colors"
+          >
+            {isSigningIn ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول بحساب المشرف'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const overallMeta = report ? severityMeta(report.summary.overallStatus) : null;
+
+  return (
+    <div className="flex-1 flex flex-col overflow-hidden bg-slate-50 dark:bg-slate-950" dir="rtl">
+      <StickyPageHeader
+        title="المراقب التقني"
+        subtitle={`المستوى 1: قراءة وفحص فقط · آخر فحص: ${formatDateTimeAr(report?.checkedAtIso)}${report ? ` (${report.durationMs}ms)` : ''}`}
+        subtitleTone={
+          !report
+            ? 'slate'
+            : report.summary.overallStatus === 'red'
+            ? 'red'
+            : report.summary.overallStatus === 'yellow'
+            ? 'amber'
+            : 'green'
+        }
+        isAr={true}
+        bleed={false}
+        rightSlot={
+          <button
+            type="button"
+            onClick={handleRunScan}
+            disabled={isScanning}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center gap-2 transition-colors shrink-0"
+          >
+            <RefreshCw className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
+            <span>{isScanning ? 'جاري الفحص...' : 'فحص دابا'}</span>
+          </button>
+        }
+      />
+
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+        <div className="max-w-6xl mx-auto space-y-6 pb-8">
+          {scanError && (
+            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-3.5 text-xs font-bold text-rose-800 dark:text-rose-200">
+              {scanError}
+            </div>
+          )}
+
+          {/* 3-Level Permissions Banner */}
+          <section className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 p-3.5 space-y-1">
+              <div className="flex items-center gap-2 text-xs font-black text-emerald-800 dark:text-emerald-300">
+                <FileSearch className="w-4 h-4 shrink-0" />
+                <span>المستوى 1 — مفعل دائماً</span>
+              </div>
+              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                القراءة، الفحص، المقارنة، وكتابة التقرير وسجل audit_log فقط. بلا أي تعديل تلقائي.
+              </p>
+            </div>
+            <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 p-3.5 space-y-1">
+              <div className="flex items-center gap-2 text-xs font-black text-amber-900 dark:text-amber-300">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>المستوى 2 — موقوف حالياً</span>
+              </div>
+              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                الإصلاحات الآمنة (بحال إرجاع رابط صورة من D1) معطلة دابا حتى تراجع التقرير وتوافق بإذنك فكل مرة.
+              </p>
+            </div>
+            <div className="rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 p-3.5 space-y-1">
+              <div className="flex items-center gap-2 text-xs font-black text-rose-800 dark:text-rose-300">
+                <Ban className="w-4 h-4 shrink-0" />
+                <span>المستوى 3 — ممنوع نهائياً</span>
+              </div>
+              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                حذف المنتجات، تبديل الأثمنة، مسح الصور، تغيير صلاحيات قاعدة البيانات، أو النشر فـ Cloudflare. هادو ديما بيدك.
+              </p>
+            </div>
+          </section>
+
+          {!report ? (
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center space-y-3">
+              <ShieldCheck className="w-10 h-10 mx-auto text-slate-400" />
+              <h2 className="text-base font-black text-slate-900 dark:text-white">
+                مازال ما دار حتى فحص
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+                اضغط على زر "فحص دابا" باش يفحص Supabase وCloudinary وCloudflare Worker الحي والإعدادات، ويعطيك التقرير بالدارجة.
+              </p>
+              <button
+                type="button"
+                onClick={handleRunScan}
+                disabled={isScanning}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center gap-2"
+              >
+                <RefreshCw className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
+                <span>فحص دابا</span>
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Summary KPIs */}
+              <section className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className={`rounded-xl border p-3.5 ${overallMeta?.borderClass} ${overallMeta?.bgClass}`}>
+                  <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">الحالة العامة</div>
+                  <div className={`text-lg font-black mt-1 ${overallMeta?.textClass}`}>
+                    {overallMeta?.label}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400 mt-1">
+                    🔴 {report.summary.redCount} · 🟡 {report.summary.yellowCount} · 🟢 {report.summary.greenCount}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
+                    <Database className="w-3.5 h-3.5" />
+                    <span>Supabase منشور</span>
+                  </div>
+                  <div className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white mt-1">
+                    {report.supabase.publishedCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                    إجمالي: {report.supabase.totalCount ?? '؟'} · {report.supabase.latencyMs}ms
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
+                    <Cloud className="w-3.5 h-3.5" />
+                    <span>Cloudflare الحي</span>
+                  </div>
+                  <div className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white mt-1">
+                    {report.cloudflare.productCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                    {report.cloudflare.engine} · {report.cloudflare.latencyMs}ms
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>صور Cloudinary</span>
+                  </div>
+                  <div className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white mt-1">
+                    {report.cloudinary.uniqueUrlsChecked}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                    مكسورة: {report.cloudinary.brokenUrls.length} · خاوية: {report.supabase.missingImages.length}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>عمود cost</span>
+                  </div>
+                  <div
+                    className={`text-sm font-black mt-2 ${
+                      report.supabase.anonCanReadCost
+                        ? 'text-rose-700 dark:text-rose-300'
+                        : 'text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {report.supabase.anonCanReadCost === true
+                      ? 'مكشوف عبر anon'
+                      : report.supabase.anonCanReadCost === false
+                      ? 'محمي'
+                      : 'غير معروف'}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Cloudflare: {report.cloudflare.hasCostField ? 'تسريب' : 'خالي'}
+                  </div>
+                </div>
+              </section>
+
+              {/* Live Comparison Table: Supabase vs Cloudflare */}
+              <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                    مقارنة Supabase مع Cloudflare الحي
+                  </h2>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-md text-[11px] font-black ${
+                      report.cloudflare.parity.isExactMatch
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-rose-600 text-white'
+                    }`}
+                  >
+                    {report.cloudflare.parity.isExactMatch ? 'متطابقين 100%' : 'غير متطابقين'}
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-right">
+                    <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300">
+                      <tr>
+                        <th className="px-4 py-2.5 font-bold">العنصر</th>
+                        <th className="px-4 py-2.5 font-bold">Supabase</th>
+                        <th className="px-4 py-2.5 font-bold">Cloudflare الحي</th>
+                        <th className="px-4 py-2.5 font-bold">الحالة</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      <tr>
+                        <td className="px-4 py-2.5 font-bold">عدد المنتجات المنشورة</td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums">{report.supabase.publishedCount}</td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums">{report.cloudflare.productCount}</td>
+                        <td className="px-4 py-2.5 font-bold">
+                          {report.cloudflare.parity.countDelta === 0 ? '✅ متطابق' : `❌ فرق ${report.cloudflare.parity.countDelta}`}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="px-4 py-2.5 font-bold">اختلاف الأسماء</td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums">—</td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums">{report.cloudflare.parity.nameMismatches.length}</td>
+                        <td className="px-4 py-2.5 font-bold">
+                          {report.cloudflare.parity.nameMismatches.length === 0 ? '✅ متطابق' : '❌ كاين فرق'}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="px-4 py-2.5 font-bold">اختلاف الأثمنة</td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums">—</td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums">{report.cloudflare.parity.priceMismatches.length}</td>
+                        <td className="px-4 py-2.5 font-bold">
+                          {report.cloudflare.parity.priceMismatches.length === 0 ? '✅ متطابق' : '❌ كاين فرق'}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="px-4 py-2.5 font-bold">اختلاف روابط الصور</td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums">—</td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums">{report.cloudflare.parity.imageMismatches.length}</td>
+                        <td className="px-4 py-2.5 font-bold">
+                          {report.cloudflare.parity.imageMismatches.length === 0 ? '✅ متطابق' : '⚠️ كاين فرق'}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="px-4 py-2.5 font-bold">Cache-Control</td>
+                        <td className="px-4 py-2.5 font-mono text-[11px]">مباشر</td>
+                        <td className="px-4 py-2.5 font-mono text-[11px]">{report.cloudflare.cacheControl}</td>
+                        <td className="px-4 py-2.5 font-bold">
+                          {/no-store/i.test(report.cloudflare.cacheControl) ? '⚠️ بلا Cache' : '✅ مزيان'}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              {/* Findings grouped by Red / Yellow / Green */}
+              {redFindings.length > 0 && (
+                <section className="space-y-2.5">
+                  <h2 className="text-sm font-black text-rose-800 dark:text-rose-300 flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-600" />
+                    <span>عطب دابا ({redFindings.length})</span>
+                  </h2>
+                  <div className="space-y-2.5">
+                    {redFindings.map((f) => (
+                      <FindingCard key={f.id} finding={f} />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {yellowFindings.length > 0 && (
+                <section className="space-y-2.5">
+                  <h2 className="text-sm font-black text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
+                    <span>غادي يتعطب إلا ما تصلحش ({yellowFindings.length})</span>
+                  </h2>
+                  <div className="space-y-2.5">
+                    {yellowFindings.map((f) => (
+                      <FindingCard key={f.id} finding={f} />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {greenFindings.length > 0 && (
+                <section className="space-y-2.5">
+                  <h2 className="text-sm font-black text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" />
+                    <span>خدام مزيان ({greenFindings.length})</span>
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {greenFindings.map((f) => (
+                      <FindingCard key={f.id} finding={f} />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Settings & Env Presence Matrix (NEVER values!) */}
+              <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+                <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                  فحص الإعدادات ومتغيرات البيئة (بلا عرض القيم)
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2">
+                    <span className="font-bold">رقم واتساب الكتالوج</span>
+                    <span className={`font-black ${WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappCatalogPhoneStatus]?.tone || ''}`}>
+                      {WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappCatalogPhoneStatus]?.label}
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2">
+                    <span className="font-bold">رقم واتساب البيع عن بعد</span>
+                    <span className={`font-black ${WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappBusinessPhoneStatus]?.tone || ''}`}>
+                      {WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappBusinessPhoneStatus]?.label}
+                    </span>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-right">
+                    <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300">
+                      <tr>
+                        <th className="px-3 py-2 font-bold">المتغير</th>
+                        <th className="px-3 py-2 font-bold">المكان</th>
+                        <th className="px-3 py-2 font-bold">الحالة</th>
+                        <th className="px-3 py-2 font-bold">ملاحظة</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {report.settingsAndEnv.envChecks.map((env) => (
+                        <tr key={env.key}>
+                          <td className="px-3 py-2 font-mono">{env.key}</td>
+                          <td className="px-3 py-2">
+                            {env.scope === 'browser_public' ? 'عمومي (المتصفح)' : 'سري (السيرفر فقط)'}
+                          </td>
+                          <td className="px-3 py-2 font-black">
+                            {env.scope === 'server_secret' ? (
+                              <span className="text-emerald-700 dark:text-emerald-300">غير موجود فالمتصفح ✅</span>
+                            ) : env.present ? (
+                              <span className="text-emerald-700 dark:text-emerald-300">موجود</span>
+                            ) : (
+                              <span className="text-rose-700 dark:text-rose-300">ناقص</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-slate-600 dark:text-slate-400">{env.note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              {/* Level 2 Safe Fix Proposals (READ-ONLY PREVIEW IN LEVEL 1!) */}
+              <section className="rounded-2xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/70 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                      مقترحات المستوى 2 (معاينة فقط — ما كتتنفذش تلقائياً)
+                    </h2>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                      هاد الإصلاحات موقوفة حالياً حتى تراجع التقرير وتفعلها بإذن صريح فكل مرة.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[10px] font-black">
+                    {report.level2Proposals.length} مقترح
+                  </span>
+                </div>
+
+                {report.level2Proposals.length === 0 ? (
+                  <p className="text-xs text-slate-500">ما كاين حتى مقترح إصلاح آمن دابا.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {report.level2Proposals.map((prop) => (
+                      <div
+                        key={prop.id}
+                        className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2 text-xs"
+                      >
+                        <div className="font-black text-slate-900 dark:text-white">
+                          {prop.productName} <span className="font-mono text-[10px] text-slate-500">({prop.productId})</span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400">{prop.reason}</p>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 font-mono text-[10px]">
+                          <div className="rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 p-2 break-all">
+                            <div className="font-sans font-bold text-rose-700 dark:text-rose-300 mb-0.5">الحالي (قبل):</div>
+                            {extractShortCloudinaryLabel(prop.currentValue)}
+                          </div>
+                          <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-2 break-all">
+                            <div className="font-sans font-bold text-emerald-700 dark:text-emerald-300 mb-0.5">المقترح من D1 (بعد):</div>
+                            {extractShortCloudinaryLabel(prop.proposedValue)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled
+                            className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 text-[11px] font-bold cursor-not-allowed"
+                          >
+                            موافقة (موقوف — المستوى 1 فقط)
+                          </button>
+                          <button
+                            type="button"
+                            disabled
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 text-[11px] font-bold cursor-not-allowed"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Honest Unverified Scope */}
+              <section className="rounded-2xl bg-slate-100/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+                <h2 className="text-xs font-black text-slate-800 dark:text-slate-200">
+                  شنو ما يقدرش المتصفح يفحصو بوحدو (خاص Worker أو Edge Function Secrets)
+                </h2>
+                <ul className="space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                  {report.unverifiedItems.map((line, idx) => (
+                    <li key={`unv_${idx}`}>• {line}</li>
+                  ))}
+                </ul>
+              </section>
+            </>
+          )}
+
+          {/* Immutable Audit Log */}
+          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                سجل المراقبة (audit_log)
+              </h2>
+              <span className="text-[11px] text-slate-500">
+                {isLoadingLogs ? 'جاري التحميل...' : `${auditLogs.length} سجل`}
+              </span>
+            </div>
+            {auditLogs.length === 0 ? (
+              <p className="p-4 text-xs text-slate-500">ما كاين حتى سجل فحص بعد.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300">
+                    <tr>
+                      <th className="px-4 py-2 font-bold">الوقت</th>
+                      <th className="px-4 py-2 font-bold">العملية</th>
+                      <th className="px-4 py-2 font-bold">شنو تفحص / تصلح</th>
+                      <th className="px-4 py-2 font-bold">الحساب</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {auditLogs.map((log) => (
+                      <tr key={log.id}>
+                        <td className="px-4 py-2 font-mono text-[11px] whitespace-nowrap">
+                          {formatDateTimeAr(log.createdAtIso)}
+                        </td>
+                        <td className="px-4 py-2 font-bold whitespace-nowrap">
+                          {log.action === 'technical_monitor_fix' ? 'إصلاح بموافقة' : 'فحص مستوى 1'}
+                        </td>
+                        <td className="px-4 py-2 font-mono text-[11px] break-words">
+                          {log.details}
+                        </td>
+                        <td className="px-4 py-2 font-mono text-[11px] whitespace-nowrap">
+                          {log.actor}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

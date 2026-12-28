@@ -343,6 +343,7 @@ export interface PosTabDefinition {
     | 'ai_assistant'
     | 'alerts'
     | 'prayer_times'
+    | 'technical_monitor'
     | 'settings';
   labelAr: string;
   labelFr: string;
@@ -353,6 +354,7 @@ export interface PosTabDefinition {
   defaultIcon: TabIconKey;
   defaultColor: TabColorKey;
   showInTopNav?: boolean;
+  adminOnly?: boolean;
 }
 
 export const FOCUSED_CASHIER_TAB_IDS: ReadonlySet<PosTabDefinition['id']> = new Set([
@@ -658,6 +660,19 @@ export const POS_TAB_CATALOG: PosTabDefinition[] = [
     defaultIcon: 'mosque',
     defaultColor: 'emerald',
     showInTopNav: false
+  },
+  {
+    id: 'technical_monitor',
+    labelAr: 'المراقب التقني',
+    labelFr: 'Moniteur Technique',
+    labelEn: 'Technical Monitor',
+    shortLabelAr: 'المراقب التقني',
+    shortLabelFr: 'Moniteur',
+    shortLabelEn: 'Monitor',
+    defaultIcon: 'shield',
+    defaultColor: 'emerald',
+    showInTopNav: false,
+    adminOnly: true
   },
   {
     id: 'settings',

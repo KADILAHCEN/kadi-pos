@@ -223,6 +223,7 @@ export const Navbar = React.memo(() => {
   const navItems = POS_TAB_CATALOG.filter(
     (t) =>
       t.showInTopNav !== false &&
+      t.adminOnly !== true &&
       (!isFocusedCashierMode || FOCUSED_CASHIER_TAB_IDS.has(t.id) || t.id === currentTab)
   );
 

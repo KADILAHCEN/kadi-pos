@@ -468,6 +468,7 @@ export type AppTabId =
   | 'ai_assistant'
   | 'alerts'
   | 'prayer_times'
+  | 'technical_monitor'
   | 'settings';
 
 interface PosContextType {

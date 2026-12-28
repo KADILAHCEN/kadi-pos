@@ -132,6 +132,9 @@ const AlertsView = lazy(() =>
 const PrayerTimesView = lazy(() =>
   import('./components/prayer/PrayerTimesView').then((m) => ({ default: m.PrayerTimesView }))
 );
+const TechnicalMonitorView = lazy(() =>
+  import('./components/admin/TechnicalMonitorView').then((m) => ({ default: m.TechnicalMonitorView }))
+);
 const SettingsView = lazy(() =>
   import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
@@ -860,6 +863,7 @@ const PosMainContent: React.FC = () => {
             {currentTab === 'ai_assistant' && <AiAssistantView />}
             {currentTab === 'alerts' && <AlertsView />}
             {currentTab === 'prayer_times' && <PrayerTimesView />}
+            {currentTab === 'technical_monitor' && <TechnicalMonitorView />}
             {currentTab === 'settings' && <SettingsView />}
           </Suspense>
         )}

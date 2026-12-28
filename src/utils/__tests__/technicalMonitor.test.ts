@@ -1,0 +1,179 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { User } from 'firebase/auth';
+import {
+  buildAuditSummaryForReport,
+  classifyWhatsAppNumberStatus,
+  isTechnicalMonitorAdmin,
+  runTechnicalMonitorScan,
+  TECHNICAL_MONITOR_ADMIN_EMAIL
+} from '../technicalMonitor';
+
+describe('Technical Monitor (المراقب التقني) Level 1', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('strictly restricts admin access to verified kadilahcen@gmail.com account only', () => {
+    expect(isTechnicalMonitorAdmin(null)).toBe(false);
+    expect(
+      isTechnicalMonitorAdmin({
+        email: TECHNICAL_MONITOR_ADMIN_EMAIL,
+        emailVerified: true,
+        isAnonymous: true
+      } as User)
+    ).toBe(false);
+    expect(
+      isTechnicalMonitorAdmin({
+        email: TECHNICAL_MONITOR_ADMIN_EMAIL,
+        emailVerified: false,
+        isAnonymous: false
+      } as User)
+    ).toBe(false);
+    expect(
+      isTechnicalMonitorAdmin({
+        email: 'other@example.com',
+        emailVerified: true,
+        isAnonymous: false
+      } as User)
+    ).toBe(false);
+    expect(
+      isTechnicalMonitorAdmin({
+        email: 'KADILAHCEN@GMAIL.COM',
+        emailVerified: true,
+        isAnonymous: false
+      } as User)
+    ).toBe(true);
+  });
+
+  it('classifies WhatsApp numbers into empty, placeholder_default, invalid, and real_configured', () => {
+    expect(classifyWhatsAppNumberStatus('')).toBe('empty');
+    expect(classifyWhatsAppNumberStatus('   ')).toBe('empty');
+    expect(classifyWhatsAppNumberStatus('+212661234567')).toBe('placeholder_default');
+    expect(classifyWhatsAppNumberStatus('0600000000')).toBe('placeholder_default');
+    expect(classifyWhatsAppNumberStatus('abc123')).toBe('invalid');
+    expect(classifyWhatsAppNumberStatus('0655443322')).toBe('real_configured');
+    expect(classifyWhatsAppNumberStatus('212655443322')).toBe('real_configured');
+  });
+
+  it('runs a strictly read-only Level 1 scan, detects parity/image/cost issues, never leaks secrets, and produces Level 2 preview proposals', async () => {
+    const methodsSeen: string[] = [];
+    const sbRows = [
+      {
+        id: 'p1',
+        name: 'Product One',
+        price: 25,
+        stock: 5,
+        image_url: 'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_002/img_1.jpg',
+        is_published: true
+      },
+      {
+        id: 'p2',
+        name: 'Product Two',
+        price: 30,
+        stock: 4,
+        image_url: 'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_002/img_1.jpg',
+        is_published: true
+      },
+      {
+        id: 'p3',
+        name: 'No Photo Item',
+        price: 0,
+        stock: 2,
+        image_url: null,
+        is_published: true
+      }
+    ];
+
+    const cfRows = [
+      {
+        id: 'p1',
+        name: 'Product One',
+        price: 25,
+        image_url: 'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_005/img_1.jpg'
+      }
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = String(init?.method || 'GET').toUpperCase();
+        methodsSeen.push(method);
+
+        if (url.includes('/rest/v1/kadi_products?select=id&limit=1')) {
+          return new Response(JSON.stringify([{ id: 'p1' }]), {
+            status: 206,
+            headers: { 'Content-Range': '0-0/3' }
+          });
+        }
+        if (url.includes('/rest/v1/kadi_products?select=id,cost')) {
+          return new Response(JSON.stringify([{ id: 'p1', cost: 17 }]), { status: 200 });
+        }
+        if (url.includes('/rest/v1/kadi_products?')) {
+          return new Response(JSON.stringify(sbRows), { status: 200 });
+        }
+        if (url.includes('/rest/v1/store_settings?')) {
+          return new Response(JSON.stringify([{ id: '1', store_name: 'Shop', phone: '06' }]), {
+            status: 206,
+            headers: { 'Content-Range': '0-0/32' }
+          });
+        }
+        if (url.includes('res.cloudinary.com')) {
+          return new Response(null, {
+            status: 200,
+            headers: { 'content-type': 'image/jpeg', 'content-length': '20480' }
+          });
+        }
+        if (url.endsWith('/health')) {
+          return new Response(
+            JSON.stringify({ ok: true, engine: 'd1', d1Bound: true, kvPreserved: true, secretConfigured: true }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/')) {
+          return new Response(JSON.stringify(cfRows), {
+            status: 200,
+            headers: { 'cache-control': 'no-store' }
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      })
+    );
+
+    const report = await runTechnicalMonitorScan({
+      settings: { whatsappCatalogPhone: '', whatsappBusinessPhone: '+212661234567' },
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_secret_never_printed',
+      workerUrl: 'https://worker.test'
+    });
+
+    // Strictly read-only HTTP verbs ONLY
+    expect(methodsSeen.every((m) => m === 'GET' || m === 'HEAD')).toBe(true);
+    expect(report.permissionLevel).toBe(1);
+    expect(report.supabase.publishedCount).toBe(3);
+    expect(report.supabase.totalCount).toBe(3);
+    expect(report.supabase.missingImages).toHaveLength(1);
+    expect(report.supabase.duplicateImages).toHaveLength(1);
+    expect(report.supabase.badPrices).toHaveLength(1);
+    expect(report.supabase.anonCanReadCost).toBe(true);
+    expect(report.supabase.storeSettingsCount).toBe(32);
+    expect(report.supabase.storeSettingsHasWhatsappColumn).toBe(false);
+    expect(report.cloudflare.productCount).toBe(1);
+    expect(report.cloudflare.parity.isExactMatch).toBe(false);
+    expect(report.cloudflare.parity.missingInCloudflare).toHaveLength(2);
+    expect(report.cloudflare.parity.imageMismatches).toHaveLength(1);
+    expect(report.level2Proposals).toHaveLength(1);
+    expect(report.level2Proposals[0].proposedValue).toContain('slot_005/img_1.jpg');
+    expect(report.settingsAndEnv.whatsappBusinessPhoneStatus).toBe('placeholder_default');
+
+    // Verify NO secret value and NO cost number ever appears in the serialized report or audit summary
+    const serialized = JSON.stringify(report);
+    expect(serialized).not.toContain('sb_publishable_secret_never_printed');
+    expect(serialized).not.toContain('"cost":17');
+    const summary = buildAuditSummaryForReport(report);
+    expect(summary.length).toBeLessThanOrEqual(500);
+    expect(summary).toContain('SB=3 CF=1');
+    expect(summary).not.toContain('sb_publishable_secret_never_printed');
+  });
+});
