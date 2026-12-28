@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Ban,
   CheckCircle2,
+  ChevronDown,
   Cloud,
   Database,
   FileSearch,
@@ -95,56 +96,132 @@ function severityMeta(severity: MonitorSeverity) {
   };
 }
 
-function FindingCard({ finding }: { finding: MonitorFinding }) {
+function FindingRow({
+  finding,
+  expanded,
+  onToggle
+}: {
+  finding: MonitorFinding;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
   const meta = severityMeta(finding.severity);
   const Icon = meta.icon;
   return (
-    <div className={`rounded-xl border ${meta.borderClass} ${meta.bgClass} p-4 space-y-2.5`}>
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex items-start gap-2.5 min-w-0">
-          <Icon className={`w-5 h-5 shrink-0 mt-0.5 ${meta.textClass}`} />
-          <div className="min-w-0 space-y-1">
-            <h4 className={`text-sm font-black ${meta.textClass}`}>{finding.title}</h4>
-            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-              {finding.summary}
-            </p>
-          </div>
+    <div
+      className={`rounded-xl border transition-colors ${meta.borderClass} ${
+        expanded ? meta.bgClass : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-start"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${meta.dotClass}`} aria-hidden="true" />
+          <Icon className={`w-4 h-4 shrink-0 ${meta.textClass}`} />
+          <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+            {finding.title}
+          </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {finding.requiresManualAction && (
-            <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-[10px] font-bold">
-              إجراء يدوي بيدك
+            <span className="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-[10px] font-bold">
+              يدوي
             </span>
           )}
           <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${meta.badgeClass}`}>
-            {meta.label}
+            {finding.severity === 'red' ? 'عطب' : finding.severity === 'yellow' ? 'تحذير' : 'مزيان'}
           </span>
+          <ChevronDown
+            className={`w-4 h-4 text-slate-400 transition-transform duration-150 ${
+              expanded ? 'rotate-180' : ''
+            }`}
+          />
         </div>
-      </div>
+      </button>
 
-      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 bg-white/70 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 rounded-lg px-3 py-1.5 break-words">
-        {finding.evidence}
-      </div>
+      {expanded && (
+        <div className="px-4 pb-3.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/60 space-y-2.5">
+          <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+            {finding.summary}
+          </p>
 
-      {finding.items && finding.items.length > 0 && (
-        <details className="text-xs">
-          <summary className="cursor-pointer font-bold text-slate-700 dark:text-slate-300 select-none">
-            عرض التفاصيل ({finding.items.length})
-          </summary>
-          <ul className="mt-2 space-y-1 max-h-48 overflow-y-auto bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-700/70 rounded-lg p-2.5 text-[11px] text-slate-700 dark:text-slate-300">
-            {finding.items.map((line, idx) => (
-              <li key={`${finding.id}_item_${idx}`} className="font-mono break-words">
-                • {line}
-              </li>
-            ))}
-          </ul>
-        </details>
+          <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-700/70 rounded-lg px-3 py-1.5 break-words">
+            {finding.evidence}
+          </div>
+
+          {finding.items && finding.items.length > 0 && (
+            <ul className="space-y-1 max-h-48 overflow-y-auto bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-700/70 rounded-lg p-2.5 text-[11px] text-slate-700 dark:text-slate-300">
+              {finding.items.map((line, idx) => (
+                <li key={`${finding.id}_item_${idx}`} className="font-mono break-words">
+                  • {line}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <p className="text-xs text-slate-800 dark:text-slate-200">
+            <span className="font-black">الإصلاح المقترح:</span> {finding.recommendation}
+          </p>
+        </div>
       )}
-
-      <p className="text-xs text-slate-800 dark:text-slate-200">
-        <span className="font-black">الإصلاح المقترح:</span> {finding.recommendation}
-      </p>
     </div>
+  );
+}
+
+function CollapsibleSection({
+  title,
+  badge,
+  badgeClassName,
+  borderClassName = 'border-slate-200 dark:border-slate-800',
+  defaultOpen = false,
+  children
+}: {
+  title: string;
+  badge?: string;
+  badgeClassName?: string;
+  borderClassName?: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section
+      className={`rounded-2xl bg-white dark:bg-slate-900 border ${borderClassName} overflow-hidden`}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="w-full px-4 py-3 flex items-center justify-between gap-2 text-start hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+      >
+        <h2 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white truncate">
+          {title}
+        </h2>
+        <div className="flex items-center gap-2 shrink-0">
+          {badge && (
+            <span
+              className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                badgeClassName || 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {badge}
+            </span>
+          )}
+          <ChevronDown
+            className={`w-4 h-4 text-slate-400 transition-transform duration-150 ${
+              open ? 'rotate-180' : ''
+            }`}
+          />
+        </div>
+      </button>
+      {open && (
+        <div className="border-t border-slate-200 dark:border-slate-800">{children}</div>
+      )}
+    </section>
   );
 }
 
@@ -169,6 +246,8 @@ export function TechnicalMonitorView() {
   const [scanError, setScanError] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
+  const [severityFilter, setSeverityFilter] = useState<'all' | MonitorSeverity>('all');
+  const [expandedFindingIds, setExpandedFindingIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -256,6 +335,34 @@ export function TechnicalMonitorView() {
     () => (report ? report.findings.filter((f) => f.severity === 'green') : []),
     [report]
   );
+  const orderedFindings = useMemo(
+    () => [...redFindings, ...yellowFindings, ...greenFindings],
+    [redFindings, yellowFindings, greenFindings]
+  );
+  const visibleFindings = useMemo(
+    () =>
+      severityFilter === 'all'
+        ? orderedFindings
+        : orderedFindings.filter((f) => f.severity === severityFilter),
+    [orderedFindings, severityFilter]
+  );
+
+  const toggleFinding = (id: string) => {
+    setExpandedFindingIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const allVisibleExpanded =
+    visibleFindings.length > 0 && visibleFindings.every((f) => Boolean(expandedFindingIds[f.id]));
+
+  const toggleExpandAllVisible = () => {
+    if (allVisibleExpanded) {
+      setExpandedFindingIds({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const f of visibleFindings) next[f.id] = true;
+      setExpandedFindingIds(next);
+    }
+  };
 
   // Strict Admin-Only Gate
   if (!authReady || !isAdmin) {
@@ -360,35 +467,20 @@ export function TechnicalMonitorView() {
             </div>
           )}
 
-          {/* 3-Level Permissions Banner */}
-          <section className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 p-3.5 space-y-1">
-              <div className="flex items-center gap-2 text-xs font-black text-emerald-800 dark:text-emerald-300">
-                <FileSearch className="w-4 h-4 shrink-0" />
-                <span>المستوى 1 — مفعل دائماً</span>
-              </div>
-              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                القراءة، الفحص، المقارنة، وكتابة التقرير وسجل audit_log فقط. بلا أي تعديل تلقائي.
-              </p>
-            </div>
-            <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 p-3.5 space-y-1">
-              <div className="flex items-center gap-2 text-xs font-black text-amber-900 dark:text-amber-300">
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span>المستوى 2 — موقوف حالياً</span>
-              </div>
-              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                الإصلاحات الآمنة (بحال إرجاع رابط صورة من D1) معطلة دابا حتى تراجع التقرير وتوافق بإذنك فكل مرة.
-              </p>
-            </div>
-            <div className="rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 p-3.5 space-y-1">
-              <div className="flex items-center gap-2 text-xs font-black text-rose-800 dark:text-rose-300">
-                <Ban className="w-4 h-4 shrink-0" />
-                <span>المستوى 3 — ممنوع نهائياً</span>
-              </div>
-              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                حذف المنتجات، تبديل الأثمنة، مسح الصور، تغيير صلاحيات قاعدة البيانات، أو النشر فـ Cloudflare. هادو ديما بيدك.
-              </p>
-            </div>
+          {/* Compact 3-Level Permissions Strip */}
+          <section className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300">
+              <FileSearch className="w-3.5 h-3.5 shrink-0" />
+              <span>مستوى 1: فحص فقط</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-300">
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span>مستوى 2: موقوف بإذنك</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 text-rose-800 dark:text-rose-300">
+              <Ban className="w-3.5 h-3.5 shrink-0" />
+              <span>مستوى 3: ممنوع نهائياً</span>
+            </span>
           </section>
 
           {!report ? (
@@ -574,187 +666,283 @@ export function TechnicalMonitorView() {
                 </div>
               </section>
 
-              {/* Findings grouped by Red / Yellow / Green */}
-              {redFindings.length > 0 && (
-                <section className="space-y-2.5">
-                  <h2 className="text-sm font-black text-rose-800 dark:text-rose-300 flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-rose-600" />
-                    <span>عطب دابا ({redFindings.length})</span>
-                  </h2>
-                  <div className="space-y-2.5">
-                    {redFindings.map((f) => (
-                      <FindingCard key={f.id} finding={f} />
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {yellowFindings.length > 0 && (
-                <section className="space-y-2.5">
-                  <h2 className="text-sm font-black text-amber-800 dark:text-amber-300 flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-                    <span>غادي يتعطب إلا ما تصلحش ({yellowFindings.length})</span>
-                  </h2>
-                  <div className="space-y-2.5">
-                    {yellowFindings.map((f) => (
-                      <FindingCard key={f.id} finding={f} />
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {greenFindings.length > 0 && (
-                <section className="space-y-2.5">
-                  <h2 className="text-sm font-black text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" />
-                    <span>خدام مزيان ({greenFindings.length})</span>
-                  </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {greenFindings.map((f) => (
-                      <FindingCard key={f.id} finding={f} />
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {/* Settings & Env Presence Matrix (NEVER values!) */}
-              <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-                <h2 className="text-sm font-black text-slate-900 dark:text-white">
-                  فحص الإعدادات ومتغيرات البيئة (بلا عرض القيم)
-                </h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2">
-                    <span className="font-bold">رقم واتساب الكتالوج</span>
-                    <span className={`font-black ${WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappCatalogPhoneStatus]?.tone || ''}`}>
-                      {WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappCatalogPhoneStatus]?.label}
-                    </span>
-                  </div>
-                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2">
-                    <span className="font-bold">رقم واتساب البيع عن بعد</span>
-                    <span className={`font-black ${WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappBusinessPhoneStatus]?.tone || ''}`}>
-                      {WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappBusinessPhoneStatus]?.label}
-                    </span>
-                  </div>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-right">
-                    <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300">
-                      <tr>
-                        <th className="px-3 py-2 font-bold">المتغير</th>
-                        <th className="px-3 py-2 font-bold">المكان</th>
-                        <th className="px-3 py-2 font-bold">الحالة</th>
-                        <th className="px-3 py-2 font-bold">ملاحظة</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {report.settingsAndEnv.envChecks.map((env) => (
-                        <tr key={env.key}>
-                          <td className="px-3 py-2 font-mono">{env.key}</td>
-                          <td className="px-3 py-2">
-                            {env.scope === 'browser_public' ? 'عمومي (المتصفح)' : 'سري (السيرفر فقط)'}
-                          </td>
-                          <td className="px-3 py-2 font-black">
-                            {env.scope === 'server_secret' ? (
-                              <span className="text-emerald-700 dark:text-emerald-300">غير موجود فالمتصفح ✅</span>
-                            ) : env.present ? (
-                              <span className="text-emerald-700 dark:text-emerald-300">موجود</span>
-                            ) : (
-                              <span className="text-rose-700 dark:text-rose-300">ناقص</span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 text-slate-600 dark:text-slate-400">{env.note}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-
-              {/* Level 2 Safe Fix Proposals (READ-ONLY PREVIEW IN LEVEL 1!) */}
-              <section className="rounded-2xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/70 p-4 space-y-3">
+              {/* Compact Findings List — all checks collapsed by default, expand on click */}
+              <section className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-black text-slate-900 dark:text-white">
-                      مقترحات المستوى 2 (معاينة فقط — ما كتتنفذش تلقائياً)
-                    </h2>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                      هاد الإصلاحات موقوفة حالياً حتى تراجع التقرير وتفعلها بإذن صريح فكل مرة.
-                    </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: `الكل (${orderedFindings.length})` },
+                        { id: 'red', label: `عطب (${redFindings.length})` },
+                        { id: 'yellow', label: `تحذير (${yellowFindings.length})` },
+                        { id: 'green', label: `مزيان (${greenFindings.length})` }
+                      ] as const
+                    ).map((chip) => (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => setSeverityFilter(chip.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                          severityFilter === chip.id
+                            ? chip.id === 'red'
+                              ? 'bg-rose-600 text-white'
+                              : chip.id === 'yellow'
+                              ? 'bg-amber-500 text-slate-950'
+                              : chip.id === 'green'
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
                   </div>
-                  <span className="px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[10px] font-black">
-                    {report.level2Proposals.length} مقترح
-                  </span>
+                  {visibleFindings.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={toggleExpandAllVisible}
+                      className="text-[11px] font-bold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white underline"
+                    >
+                      {allVisibleExpanded ? 'طي الكل' : 'فتح الكل'}
+                    </button>
+                  )}
                 </div>
 
-                {report.level2Proposals.length === 0 ? (
-                  <p className="text-xs text-slate-500">ما كاين حتى مقترح إصلاح آمن دابا.</p>
+                {visibleFindings.length === 0 ? (
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-3 text-xs text-slate-500">
+                    ما كاين حتى فحص فهاد الفئة.
+                  </div>
                 ) : (
-                  <div className="space-y-2">
-                    {report.level2Proposals.map((prop) => (
-                      <div
-                        key={prop.id}
-                        className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2 text-xs"
-                      >
-                        <div className="font-black text-slate-900 dark:text-white">
-                          {prop.productName} <span className="font-mono text-[10px] text-slate-500">({prop.productId})</span>
-                        </div>
-                        <p className="text-[11px] text-slate-600 dark:text-slate-400">{prop.reason}</p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 font-mono text-[10px]">
-                          <div className="rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 p-2 break-all">
-                            <div className="font-sans font-bold text-rose-700 dark:text-rose-300 mb-0.5">الحالي (قبل):</div>
-                            {extractShortCloudinaryLabel(prop.currentValue)}
-                          </div>
-                          <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-2 break-all">
-                            <div className="font-sans font-bold text-emerald-700 dark:text-emerald-300 mb-0.5">المقترح من D1 (بعد):</div>
-                            {extractShortCloudinaryLabel(prop.proposedValue)}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            disabled
-                            className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 text-[11px] font-bold cursor-not-allowed"
-                          >
-                            موافقة (موقوف — المستوى 1 فقط)
-                          </button>
-                          <button
-                            type="button"
-                            disabled
-                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 text-[11px] font-bold cursor-not-allowed"
-                          >
-                            إلغاء
-                          </button>
-                        </div>
-                      </div>
+                  <div className="space-y-1.5">
+                    {visibleFindings.map((f) => (
+                      <FindingRow
+                        key={f.id}
+                        finding={f}
+                        expanded={Boolean(expandedFindingIds[f.id])}
+                        onToggle={() => toggleFinding(f.id)}
+                      />
                     ))}
                   </div>
                 )}
               </section>
 
-              {/* Honest Unverified Scope */}
-              <section className="rounded-2xl bg-slate-100/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-2">
-                <h2 className="text-xs font-black text-slate-800 dark:text-slate-200">
-                  شنو ما يقدرش المتصفح يفحصو بوحدو (خاص Worker أو Edge Function Secrets)
-                </h2>
-                <ul className="space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
-                  {report.unverifiedItems.map((line, idx) => (
-                    <li key={`unv_${idx}`}>• {line}</li>
-                  ))}
-                </ul>
-              </section>
+              {/* Collapsible Secondary Sections (all collapsed by default for a short, clean page) */}
+              <div className="space-y-2">
+                <CollapsibleSection
+                  title="مقارنة Supabase مع Cloudflare الحي"
+                  badge={
+                    report.cloudflare.parity.isExactMatch
+                      ? 'متطابقين 100%'
+                      : `${report.supabase.publishedCount} مقابل ${report.cloudflare.productCount}`
+                  }
+                  badgeClassName={
+                    report.cloudflare.parity.isExactMatch
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-rose-600 text-white'
+                  }
+                >
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-right">
+                      <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300">
+                        <tr>
+                          <th className="px-4 py-2.5 font-bold">العنصر</th>
+                          <th className="px-4 py-2.5 font-bold">Supabase</th>
+                          <th className="px-4 py-2.5 font-bold">Cloudflare الحي</th>
+                          <th className="px-4 py-2.5 font-bold">الحالة</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        <tr>
+                          <td className="px-4 py-2.5 font-bold">عدد المنتجات المنشورة</td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums">{report.supabase.publishedCount}</td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums">{report.cloudflare.productCount}</td>
+                          <td className="px-4 py-2.5 font-bold">
+                            {report.cloudflare.parity.countDelta === 0
+                              ? '✅ متطابق'
+                              : `❌ فرق ${report.cloudflare.parity.countDelta}`}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="px-4 py-2.5 font-bold">اختلاف الأسماء</td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums">—</td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums">{report.cloudflare.parity.nameMismatches.length}</td>
+                          <td className="px-4 py-2.5 font-bold">
+                            {report.cloudflare.parity.nameMismatches.length === 0 ? '✅ متطابق' : '❌ كاين فرق'}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="px-4 py-2.5 font-bold">اختلاف الأثمنة</td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums">—</td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums">{report.cloudflare.parity.priceMismatches.length}</td>
+                          <td className="px-4 py-2.5 font-bold">
+                            {report.cloudflare.parity.priceMismatches.length === 0 ? '✅ متطابق' : '❌ كاين فرق'}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="px-4 py-2.5 font-bold">اختلاف روابط الصور</td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums">—</td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums">{report.cloudflare.parity.imageMismatches.length}</td>
+                          <td className="px-4 py-2.5 font-bold">
+                            {report.cloudflare.parity.imageMismatches.length === 0 ? '✅ متطابق' : '⚠️ كاين فرق'}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="px-4 py-2.5 font-bold">Cache-Control</td>
+                          <td className="px-4 py-2.5 font-mono text-[11px]">مباشر</td>
+                          <td className="px-4 py-2.5 font-mono text-[11px]">{report.cloudflare.cacheControl}</td>
+                          <td className="px-4 py-2.5 font-bold">
+                            {/no-store/i.test(report.cloudflare.cacheControl) ? '⚠️ بلا Cache' : '✅ مزيان'}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </CollapsibleSection>
+
+                <CollapsibleSection
+                  title="فحص الإعدادات ومتغيرات البيئة (بلا عرض القيم)"
+                  badge={
+                    report.settingsAndEnv.envChecks.some(
+                      (e) => e.scope === 'browser_public' && !e.present
+                    )
+                      ? 'كاين ناقص'
+                      : 'موجودة'
+                  }
+                  badgeClassName={
+                    report.settingsAndEnv.envChecks.some(
+                      (e) => e.scope === 'browser_public' && !e.present
+                    )
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                  }
+                >
+                  <div className="p-4 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2">
+                        <span className="font-bold">رقم واتساب الكتالوج</span>
+                        <span className={`font-black ${WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappCatalogPhoneStatus]?.tone || ''}`}>
+                          {WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappCatalogPhoneStatus]?.label}
+                        </span>
+                      </div>
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2">
+                        <span className="font-bold">رقم واتساب البيع عن بعد</span>
+                        <span className={`font-black ${WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappBusinessPhoneStatus]?.tone || ''}`}>
+                          {WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappBusinessPhoneStatus]?.label}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-right">
+                        <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300">
+                          <tr>
+                            <th className="px-3 py-2 font-bold">المتغير</th>
+                            <th className="px-3 py-2 font-bold">المكان</th>
+                            <th className="px-3 py-2 font-bold">الحالة</th>
+                            <th className="px-3 py-2 font-bold">ملاحظة</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {report.settingsAndEnv.envChecks.map((env) => (
+                            <tr key={env.key}>
+                              <td className="px-3 py-2 font-mono">{env.key}</td>
+                              <td className="px-3 py-2">
+                                {env.scope === 'browser_public' ? 'عمومي (المتصفح)' : 'سري (السيرفر فقط)'}
+                              </td>
+                              <td className="px-3 py-2 font-black">
+                                {env.scope === 'server_secret' ? (
+                                  <span className="text-emerald-700 dark:text-emerald-300">غير موجود فالمتصفح ✅</span>
+                                ) : env.present ? (
+                                  <span className="text-emerald-700 dark:text-emerald-300">موجود</span>
+                                ) : (
+                                  <span className="text-rose-700 dark:text-rose-300">ناقص</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-slate-600 dark:text-slate-400">{env.note}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </CollapsibleSection>
+
+                <CollapsibleSection
+                  title="مقترحات المستوى 2 (معاينة فقط)"
+                  badge={`${report.level2Proposals.length} مقترح`}
+                  badgeClassName="bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300"
+                  borderClassName="border-amber-200 dark:border-amber-800/70"
+                >
+                  <div className="p-4 space-y-3">
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                      هاد الإصلاحات موقوفة حالياً حتى تراجع التقرير وتفعلها بإذن صريح فكل مرة.
+                    </p>
+                    {report.level2Proposals.length === 0 ? (
+                      <p className="text-xs text-slate-500">ما كاين حتى مقترح إصلاح آمن دابا.</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {report.level2Proposals.map((prop) => (
+                          <div
+                            key={prop.id}
+                            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2 text-xs"
+                          >
+                            <div className="font-black text-slate-900 dark:text-white">
+                              {prop.productName}{' '}
+                              <span className="font-mono text-[10px] text-slate-500">({prop.productId})</span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400">{prop.reason}</p>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 font-mono text-[10px]">
+                              <div className="rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 p-2 break-all">
+                                <div className="font-sans font-bold text-rose-700 dark:text-rose-300 mb-0.5">الحالي (قبل):</div>
+                                {extractShortCloudinaryLabel(prop.currentValue)}
+                              </div>
+                              <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-2 break-all">
+                                <div className="font-sans font-bold text-emerald-700 dark:text-emerald-300 mb-0.5">المقترح من D1 (بعد):</div>
+                                {extractShortCloudinaryLabel(prop.proposedValue)}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                disabled
+                                className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 text-[11px] font-bold cursor-not-allowed"
+                              >
+                                موافقة (موقوف — المستوى 1 فقط)
+                              </button>
+                              <button
+                                type="button"
+                                disabled
+                                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 text-[11px] font-bold cursor-not-allowed"
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </CollapsibleSection>
+
+                <CollapsibleSection
+                  title="شنو ما يقدرش المتصفح يفحصو بوحدو"
+                  badge={`${report.unverifiedItems.length} عناصر`}
+                >
+                  <ul className="p-4 space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                    {report.unverifiedItems.map((line, idx) => (
+                      <li key={`unv_${idx}`}>• {line}</li>
+                    ))}
+                  </ul>
+                </CollapsibleSection>
+              </div>
             </>
           )}
 
-          {/* Immutable Audit Log */}
-          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-              <h2 className="text-sm font-black text-slate-900 dark:text-white">
-                سجل المراقبة (audit_log)
-              </h2>
-              <span className="text-[11px] text-slate-500">
-                {isLoadingLogs ? 'جاري التحميل...' : `${auditLogs.length} سجل`}
-              </span>
-            </div>
+          {/* Collapsible Immutable Audit Log */}
+          <CollapsibleSection
+            title="سجل المراقبة (audit_log)"
+            badge={isLoadingLogs ? 'جاري التحميل...' : `${auditLogs.length} سجل`}
+          >
             {auditLogs.length === 0 ? (
               <p className="p-4 text-xs text-slate-500">ما كاين حتى سجل فحص بعد.</p>
             ) : (
@@ -789,7 +977,7 @@ export function TechnicalMonitorView() {
                 </table>
               </div>
             )}
-          </section>
+          </CollapsibleSection>
         </div>
       </div>
     </div>
