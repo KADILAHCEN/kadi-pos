@@ -40,6 +40,72 @@ export function normalizeProductImageSrc(src?: string | null): string | undefine
   return resolved ? resolved : undefined;
 }
 
+const DEFAULT_PUBLIC_CLOUDINARY_CLOUD_NAME = 'jrrehjj6';
+
+export function getCloudinaryCloudName(cloudNameOverride?: string): string {
+  if (typeof cloudNameOverride === 'string') {
+    const cleanOverride = cloudNameOverride.trim();
+    if (cleanOverride) return cleanOverride;
+  }
+  const viteEnv =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? (import.meta.env as Record<string, string | undefined>)
+      : undefined;
+  const procEnv =
+    typeof process !== 'undefined' && process?.env ? process.env : undefined;
+  const fromEnv = String(
+    viteEnv?.VITE_CLOUDINARY_CLOUD_NAME ||
+      procEnv?.VITE_CLOUDINARY_CLOUD_NAME ||
+      procEnv?.CLOUDINARY_CLOUD_NAME ||
+      ''
+  ).trim();
+  return fromEnv || DEFAULT_PUBLIC_CLOUDINARY_CLOUD_NAME;
+}
+
+export function isSupabaseStorageUrl(src?: string | null): boolean {
+  if (typeof src !== 'string') return false;
+  return /https?:\/\/[a-z0-9-]+\.supabase\.co\/storage\//i.test(src.trim());
+}
+
+/**
+ * Resolves a product image reference strictly for storefront / cloud rendering (Cloudinary-only):
+ * - Rejects data:image/, blob:, localhost, local /images/ or assets/, legacy defaults, and Supabase Storage URLs.
+ * - Preserves full https://res.cloudinary.com/... URLs as-is (and upgrades http://res.cloudinary.com/ to https://).
+ * - Preserves other valid public http(s):// image URLs (excluding Supabase Storage & localhost).
+ * - Builds https://res.cloudinary.com/<VITE_CLOUDINARY_CLOUD_NAME>/image/upload/<public_id> when given a bare public_id or filename.
+ */
+export function resolveCloudinaryImageUrl(
+  src?: string | null,
+  cloudNameOverride?: string
+): string {
+  if (typeof src !== 'string') return '';
+  const trimmed = src.trim();
+  if (!trimmed) return '';
+
+  if (isLegacyDefaultProductImage(trimmed)) return '';
+  if (/^data:image\//i.test(trimmed) || /^blob:/i.test(trimmed)) return '';
+  if (isSupabaseStorageUrl(trimmed)) return '';
+  if (/^\/?(?:images|assets|src\/assets)\//i.test(trimmed)) return '';
+  if (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(trimmed)) return '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    if (/^http:\/\/res\.cloudinary\.com\//i.test(trimmed)) {
+      return `https://${trimmed.slice('http://'.length)}`;
+    }
+    return trimmed;
+  }
+  if (trimmed.startsWith('/') || trimmed.startsWith('.')) return '';
+  if (/\s/.test(trimmed)) return '';
+
+  // Bare Cloudinary public_id or filename (e.g. "kadi-pos/item.jpg" or "kadi_pos/slot_001/img_1.jpg")
+  const cleanPublicId = trimmed.replace(/^\/+/, '');
+  if (!/^[A-Za-z0-9_./%-]+$/.test(cleanPublicId)) return '';
+  if (cloudNameOverride !== undefined && !cloudNameOverride.trim()) return '';
+
+  const cloudName = getCloudinaryCloudName(cloudNameOverride);
+  if (!cloudName) return '';
+  return `https://res.cloudinary.com/${encodeURIComponent(cloudName)}/image/upload/${cleanPublicId}`;
+}
+
 export function isValidProductImageSrc(src?: string | null) {
   const resolved = resolveProductImageUrl(src);
   if (!resolved) return false;

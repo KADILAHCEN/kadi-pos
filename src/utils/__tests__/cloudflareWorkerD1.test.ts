@@ -368,6 +368,7 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
       ok: true,
       worker: 'souk-publish',
       engine: 'd1',
+      supabaseConfigured: false,
       d1Bound: true,
       kvPreserved: false,
       secretConfigured: true,
@@ -575,5 +576,113 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
     expect('cost' in resList[0]).toBe(false);
     expect('costPrice' in resList[0]).toBe(false);
     expect('cost_price' in resList[0]).toBe(false);
+  });
+
+  it('serves all published products live from Supabase (no 9-item cap, no cost column, short revalidate, null image_url logged) and falls back to D1 on error', async () => {
+    const db = createMockD1Database();
+    const env = {
+      DB: db,
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'sb_publishable_test_key',
+      CLOUDINARY_CLOUD_NAME: 'jrrehjj6',
+      CLE_PUBLICATION: 'secret-cf-test-key'
+    };
+
+    // Seed 1 fallback row in D1 to verify fallback path on Supabase failure
+    await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cle': 'secret-cf-test-key' },
+        body: JSON.stringify([{ id: 'd1-fb-1', name: 'D1 Fallback Item', price: 99, updatedAt: 1000 }])
+      }),
+      env
+    );
+
+    const thirtyRows = Array.from({ length: 30 }, (_, idx) => ({
+      id: `prod-${idx + 1}`,
+      name: idx < 5 ? `No Image ${idx + 1}` : `Product ${idx + 1}`,
+      barcode: `611000${idx + 1}`,
+      price: 10 + idx,
+      stock: 5,
+      category: 'general',
+      unit: 'piece',
+      image_url:
+        idx < 5
+          ? null
+          : `https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/p_${idx + 1}.jpg`,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: `2026-01-02T00:00:${String(30 - idx).padStart(2, '0')}.000Z`,
+      expiry_date: null,
+      is_published: true
+    }));
+
+    const seenUrls: string[] = [];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = typeof input === 'string' ? input : input.toString();
+        seenUrls.push(u);
+        return new Response(JSON.stringify(thirtyRows), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      })
+    );
+
+    const liveRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/', { method: 'GET' }),
+      env
+    );
+    expect(liveRes.status).toBe(200);
+    expect(liveRes.headers.get('X-Data-Source')).toBe('supabase-live');
+    expect(liveRes.headers.get('X-Product-Count')).toBe('30');
+    expect(liveRes.headers.get('Cache-Control')).toContain('s-maxage=10');
+    expect(seenUrls[0]).toContain('/rest/v1/kadi_products?');
+    expect(seenUrls[0]).toContain('is_published=eq.true');
+    expect(seenUrls[0]).not.toMatch(/cost/i);
+
+    const liveItems = (await liveRes.json()) as Array<Record<string, unknown>>;
+    expect(liveItems).toHaveLength(30);
+    expect(liveItems[0]['name']).toBe('No Image 1');
+    expect(liveItems[0]['image_url']).toBe('');
+    expect(liveItems[5]['image_url']).toBe(
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/p_6.jpg'
+    );
+    expect('cost' in liveItems[0]).toBe(false);
+    expect('costPrice' in liveItems[0]).toBe(false);
+    expect('cost_price' in liveItems[0]).toBe(false);
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[souk-publish] Published products with empty/null image_url:',
+      ['No Image 1', 'No Image 2', 'No Image 3', 'No Image 4', 'No Image 5']
+    );
+
+    // /health reports live Supabase engine when configured
+    const healthJson = (await (
+      await handleWorkerRequest(
+        new Request('https://souk-publish.kadilahcen.workers.dev/health', { method: 'GET' }),
+        env
+      )
+    ).json()) as Record<string, unknown>;
+    expect(healthJson['engine']).toBe('supabase-live+d1-fallback');
+    expect(healthJson['supabaseConfigured']).toBe(true);
+
+    // Supabase HTTP 500 falls back cleanly to D1
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('Server Error', { status: 500 }))
+    );
+    const fbRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products', { method: 'GET' }),
+      env
+    );
+    expect(fbRes.status).toBe(200);
+    expect(fbRes.headers.get('X-Data-Source')).toBe('d1-fallback');
+    const fbItems = (await fbRes.json()) as Array<Record<string, unknown>>;
+    expect(fbItems).toHaveLength(1);
+    expect(fbItems[0]['id']).toBe('d1-fb-1');
+
+    warnSpy.mockRestore();
+    vi.unstubAllGlobals();
   });
 });

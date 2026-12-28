@@ -29,13 +29,14 @@ const CORS_HEADERS = {
 
 let schemaEnsured = false;
 
-function jsonResponse(data, status = 200) {
+function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      ...CORS_HEADERS
+      ...CORS_HEADERS,
+      ...extraHeaders
     }
   });
 }
@@ -62,14 +63,28 @@ function isAuthorized(request, env) {
   return Boolean(provided) && provided === expected;
 }
 
-export function sanitizeCloudImageUrl(value) {
+const DEFAULT_CLOUDINARY_CLOUD_NAME = 'jrrehjj6';
+
+export function sanitizeCloudImageUrl(value, cloudNameOverride) {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   if (!trimmed) return '';
   if (/^data:image\//i.test(trimmed) || /^blob:/i.test(trimmed)) return '';
-  if (!/^https?:\/\//i.test(trimmed)) return '';
+  if (/https?:\/\/[a-z0-9-]+\.supabase\.co\/storage\//i.test(trimmed)) return '';
+  if (/^\/?(?:images|assets|src\/assets)\//i.test(trimmed)) return '';
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed)) return '';
-  return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    if (/^http:\/\/res\.cloudinary\.com\//i.test(trimmed)) {
+      return `https://${trimmed.slice('http://'.length)}`;
+    }
+    return trimmed;
+  }
+  if (trimmed.startsWith('/') || trimmed.startsWith('.') || /\s/.test(trimmed)) return '';
+  const cleanPublicId = trimmed.replace(/^\/+/, '');
+  if (!/^[A-Za-z0-9_./%-]+$/.test(cleanPublicId)) return '';
+  const cloudName = String(cloudNameOverride || DEFAULT_CLOUDINARY_CLOUD_NAME).trim();
+  if (!cloudName) return '';
+  return `https://res.cloudinary.com/${encodeURIComponent(cloudName)}/image/upload/${cleanPublicId}`;
 }
 
 function toTimestampMs(item, fallbackMs = Date.now()) {
@@ -119,28 +134,127 @@ function resolveAction(item, routeAction) {
   return 'publish';
 }
 
-function normalizeImages(item) {
+function getWorkerCloudinaryCloudName(env) {
+  return String(
+    env?.CLOUDINARY_CLOUD_NAME ||
+      env?.VITE_CLOUDINARY_CLOUD_NAME ||
+      DEFAULT_CLOUDINARY_CLOUD_NAME
+  ).trim();
+}
+
+const SUPABASE_PUBLIC_SELECT =
+  'id,name,barcode,price,stock,category,unit,image_url,created_at,updated_at,expiry_date,is_published';
+const SUPABASE_PAGE_SIZE = 500;
+const SUPABASE_MAX_PAGES = 20; // safety bound (up to 10,000 published products, never capped at 9)
+
+function getWorkerSupabaseConfig(env) {
+  const rawUrl = String(env?.SUPABASE_URL || env?.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const rawKey = String(env?.SUPABASE_ANON_KEY || env?.VITE_SUPABASE_ANON_KEY || '').trim();
+  if (!rawUrl || !rawKey || !/^https?:\/\//i.test(rawUrl)) return null;
+  return { url: rawUrl, key: rawKey };
+}
+
+function mapSupabaseRowToPublicJson(row, cloudName) {
+  const primaryImg = sanitizeCloudImageUrl(row?.image_url, cloudName);
+  const images = primaryImg ? [primaryImg] : [];
+  const updatedMs =
+    typeof row?.updated_at === 'string' && Number.isFinite(Date.parse(row.updated_at))
+      ? Date.parse(row.updated_at)
+      : 0;
+  return {
+    id: String(row?.id || '').trim(),
+    canonicalId: String(row?.canonical_id || row?.id || '').trim(),
+    canonical_id: String(row?.canonical_id || row?.id || '').trim(),
+    name: String(row?.name || '').trim(),
+    barcode: String(row?.barcode || '').trim(),
+    category: String(row?.category || 'general').trim() || 'general',
+    categoryId: String(row?.category || 'general').trim() || 'general',
+    categoryName: String(row?.category || '').trim(),
+    price: Number(row?.price) || 0,
+    stock: Number(row?.stock) || 0,
+    unitType: String(row?.unit || 'piece').trim() || 'piece',
+    unit: String(row?.unit || 'piece').trim() || 'piece',
+    published: true,
+    is_published: true,
+    deleted: false,
+    imageUrl: primaryImg,
+    image_url: primaryImg,
+    image: primaryImg,
+    images,
+    ...(row?.expiry_date ? { expiryDate: String(row.expiry_date), expiry_date: String(row.expiry_date) } : {}),
+    updatedAt: updatedMs,
+    updated_at: row?.updated_at || '',
+    created_at: row?.created_at || ''
+  };
+}
+
+export async function fetchPublishedProductsLiveFromSupabase(env, cloudName) {
+  const cfg = getWorkerSupabaseConfig(env);
+  if (!cfg) return { ok: false, products: [], error: 'Missing SUPABASE_URL or SUPABASE_ANON_KEY on Worker' };
+
+  const allRows = [];
+  for (let page = 0; page < SUPABASE_MAX_PAGES; page += 1) {
+    const offset = page * SUPABASE_PAGE_SIZE;
+    const endpoint =
+      `${cfg.url}/rest/v1/kadi_products` +
+      `?select=${encodeURIComponent(SUPABASE_PUBLIC_SELECT)}` +
+      `&is_published=eq.true` +
+      `&order=updated_at.desc,id.asc` +
+      `&offset=${offset}&limit=${SUPABASE_PAGE_SIZE}`;
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        apikey: cfg.key,
+        Authorization: `Bearer ${cfg.key}`,
+        Accept: 'application/json'
+      }
+    });
+    if (!res.ok) {
+      return { ok: false, products: [], error: `Supabase HTTP ${res.status}` };
+    }
+    const batch = await res.json();
+    if (!Array.isArray(batch) || batch.length === 0) break;
+    allRows.push(...batch);
+    if (batch.length < SUPABASE_PAGE_SIZE) break;
+  }
+
+  const mapped = allRows
+    .filter((row) => row && row.id && row.is_published !== false)
+    .map((row) => mapSupabaseRowToPublicJson(row, cloudName));
+
+  const missingImgNames = mapped.filter((p) => !p.image_url).map((p) => p.name);
+  if (missingImgNames.length > 0) {
+    console.warn('[souk-publish] Published products with empty/null image_url:', missingImgNames);
+  }
+
+  return { ok: true, products: mapped };
+}
+
+function normalizeImages(item, cloudName) {
   const slot1 =
-    sanitizeCloudImageUrl(item.image_url) ||
-    sanitizeCloudImageUrl(item.imageUrl) ||
-    sanitizeCloudImageUrl(item.image) ||
-    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[0]) : '');
+    sanitizeCloudImageUrl(item.image_url, cloudName) ||
+    sanitizeCloudImageUrl(item.imageUrl, cloudName) ||
+    sanitizeCloudImageUrl(item.image, cloudName) ||
+    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[0], cloudName) : '');
 
   const slot2 =
-    sanitizeCloudImageUrl(item.image_2) ||
-    sanitizeCloudImageUrl(item.imageProduct) ||
-    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[1]) : '');
+    sanitizeCloudImageUrl(item.image_2, cloudName) ||
+    sanitizeCloudImageUrl(item.imageProduct, cloudName) ||
+    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[1], cloudName) : '');
 
   const slot3 =
-    sanitizeCloudImageUrl(item.image_3) ||
-    sanitizeCloudImageUrl(item.imageUsage) ||
-    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[2]) : '');
+    sanitizeCloudImageUrl(item.image_3, cloudName) ||
+    sanitizeCloudImageUrl(item.imageUsage, cloudName) ||
+    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[2], cloudName) : '');
 
   return { slot1, slot2, slot3 };
 }
 
-function mapD1RowToJson(row, includeCost = false) {
-  const images = [row.image_url, row.image_2, row.image_3].filter(
+function mapD1RowToJson(row, includeCost = false, cloudName) {
+  const primaryImg = sanitizeCloudImageUrl(row.image_url, cloudName);
+  const img2 = sanitizeCloudImageUrl(row.image_2, cloudName);
+  const img3 = sanitizeCloudImageUrl(row.image_3, cloudName);
+  const images = [primaryImg, img2, img3].filter(
     (u) => typeof u === 'string' && u.length > 0
   );
   const out = {
@@ -170,12 +284,12 @@ function mapD1RowToJson(row, includeCost = false) {
     published: Boolean(row.is_published),
     is_published: Boolean(row.is_published),
     deleted: Boolean(row.deleted),
-    imageUrl: row.image_url || '',
-    image_url: row.image_url || '',
-    image: row.image_url || '',
+    imageUrl: primaryImg,
+    image_url: primaryImg,
+    image: primaryImg,
     images,
-    ...(row.image_2 ? { imageProduct: row.image_2, image_2: row.image_2 } : {}),
-    ...(row.image_3 ? { imageUsage: row.image_3, image_3: row.image_3 } : {}),
+    ...(img2 ? { imageProduct: img2, image_2: img2 } : {}),
+    ...(img3 ? { imageUsage: img3, image_3: img3 } : {}),
     ...(row.expiry_date ? { expiryDate: row.expiry_date, expiry_date: row.expiry_date } : {}),
     syncVersion: Number(row.sync_version) || 1,
     sync_version: Number(row.sync_version) || 1,
@@ -596,16 +710,25 @@ async function updatePartialProduct(db, item) {
   return { status: 'updated', id, syncVersion, updatedAtMs };
 }
 
-function stripSensitiveLegacyKvProduct(item) {
+function stripSensitiveLegacyKvProduct(item, cloudName) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
   const clean = { ...item };
   delete clean.cost;
   delete clean.costPrice;
   delete clean.cost_price;
+  const resolvedMain =
+    sanitizeCloudImageUrl(clean.image_url, cloudName) ||
+    sanitizeCloudImageUrl(clean.imageUrl, cloudName) ||
+    sanitizeCloudImageUrl(clean.image, cloudName);
+  if (resolvedMain) {
+    clean.image_url = resolvedMain;
+    clean.imageUrl = resolvedMain;
+    clean.image = resolvedMain;
+  }
   return clean;
 }
 
-async function readLegacyKvProducts(kv) {
+async function readLegacyKvProducts(kv, cloudName) {
   if (!kv || typeof kv.get !== 'function') return [];
   try {
     for (const candidateKey of ['products', 'catalog']) {
@@ -618,7 +741,7 @@ async function readLegacyKvProducts(kv) {
         ? raw.items
         : null;
       if (list && list.length > 0) {
-        return list.map(stripSensitiveLegacyKvProduct).filter(Boolean);
+        return list.map((item) => stripSensitiveLegacyKvProduct(item, cloudName)).filter(Boolean);
       }
     }
     if (typeof kv.list === 'function') {
@@ -628,11 +751,11 @@ async function readLegacyKvProducts(kv) {
         const val = await kv.get(entry.name, 'json');
         if (Array.isArray(val)) {
           for (const item of val) {
-            const clean = stripSensitiveLegacyKvProduct(item);
+            const clean = stripSensitiveLegacyKvProduct(item, cloudName);
             if (clean) out.push(clean);
           }
         } else if (val && typeof val === 'object' && val.id) {
-          const clean = stripSensitiveLegacyKvProduct(val);
+          const clean = stripSensitiveLegacyKvProduct(val, cloudName);
           if (clean) out.push(clean);
         }
       }
@@ -673,6 +796,35 @@ export async function handleWorkerRequest(request, env) {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const method = request.method.toUpperCase();
+  const cloudName = getWorkerCloudinaryCloudName(env);
+  const supabaseCfg = getWorkerSupabaseConfig(env);
+
+  // Public storefront read routes: LIVE Supabase mirror FIRST (no 9-item cap, no cost column, short revalidate)
+  if (method === 'GET' && (path === '/' || path === '/products')) {
+    const scopePos = url.searchParams.get('scope') === 'pos' || url.searchParams.get('all') === '1';
+    if (!scopePos && supabaseCfg) {
+      try {
+        const liveRes = await fetchPublishedProductsLiveFromSupabase(env, cloudName);
+        if (liveRes.ok) {
+          return jsonResponse(liveRes.products, 200, {
+            'Cache-Control': 'public, max-age=0, s-maxage=10, stale-while-revalidate=20',
+            'X-Data-Source': 'supabase-live',
+            'X-Product-Count': String(liveRes.products.length)
+          });
+        }
+        console.warn('[souk-publish] Supabase live read failed, falling back to D1:', liveRes.error);
+      } catch (err) {
+        console.warn(
+          '[souk-publish] Supabase live read threw, falling back to D1:',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+  }
+
   if (!env || !env.DB) {
     return jsonResponse(
       { ok: false, error: 'Missing Cloudflare D1 binding `DB` on Worker souk-publish' },
@@ -682,10 +834,6 @@ export async function handleWorkerRequest(request, env) {
 
   const db = env.DB;
   await ensureSchemaReady(db);
-
-  const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
-  const method = request.method.toUpperCase();
 
   // Health endpoint
   if (method === 'GET' && path === '/health') {
@@ -700,7 +848,8 @@ export async function handleWorkerRequest(request, env) {
     return jsonResponse({
       ok: true,
       worker: 'souk-publish',
-      engine: 'd1',
+      engine: supabaseCfg ? 'supabase-live+d1-fallback' : 'd1',
+      supabaseConfigured: Boolean(supabaseCfg),
       d1Bound: true,
       kvPreserved: Boolean(env.PRODUITS),
       secretConfigured: Boolean(getExpectedSecret(env)),
@@ -709,7 +858,7 @@ export async function handleWorkerRequest(request, env) {
     });
   }
 
-  // Public / POS read routes (D1 primary, legacy KV PRODUITS fallback if D1 is empty)
+  // Fallback / POS read routes (D1 primary, legacy KV PRODUITS fallback if D1 is empty)
   if (method === 'GET' && (path === '/' || path === '/products')) {
     const scopePos = url.searchParams.get('scope') === 'pos' || url.searchParams.get('all') === '1';
     if (scopePos && !isAuthorized(request, env)) {
@@ -740,12 +889,16 @@ export async function handleWorkerRequest(request, env) {
 
     const rows = Array.isArray(res?.results) ? res.results : [];
     if (rows.length > 0) {
-      return jsonResponse(rows.map((row) => mapD1RowToJson(row, scopePos)));
+      return jsonResponse(
+        rows.map((row) => mapD1RowToJson(row, scopePos, cloudName)),
+        200,
+        scopePos ? {} : { 'X-Data-Source': 'd1-fallback' }
+      );
     }
     if (!scopePos && env.PRODUITS) {
-      const legacy = await readLegacyKvProducts(env.PRODUITS);
+      const legacy = await readLegacyKvProducts(env.PRODUITS, cloudName);
       if (legacy.length > 0) {
-        return jsonResponse(legacy);
+        return jsonResponse(legacy, 200, { 'X-Data-Source': 'kv-fallback' });
       }
     }
     return jsonResponse([]);

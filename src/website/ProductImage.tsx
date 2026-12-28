@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { optimizeCloudinaryThumbnailUrl } from '../utils/productImages';
+import {
+  optimizeCloudinaryThumbnailUrl,
+  resolveCloudinaryImageUrl
+} from '../utils/productImages';
 
 export const NO_IMAGE_FALLBACK_SRC = '/no-image.png';
 
 export function resolveProductImageSrc(src?: string, hasError = false): string {
-  const clean = (src || '').trim();
-  if (!clean || hasError) {
+  const resolved = resolveCloudinaryImageUrl(src);
+  if (!resolved || hasError) {
     return NO_IMAGE_FALLBACK_SRC;
   }
-  return clean;
+  return resolved;
 }
 
 interface ProductImageProps {
@@ -26,25 +29,47 @@ export const ProductImage: React.FC<ProductImageProps> = ({
   className = '',
   maxWidth = 400
 }) => {
-  const [hasError, setHasError] = useState(false);
   const rawSrc = (src || '').trim();
-  const cleanSrc = rawSrc ? optimizeCloudinaryThumbnailUrl(rawSrc, maxWidth) : '';
+  const resolvedUrl = resolveCloudinaryImageUrl(rawSrc);
+  const optimizedSrc = resolvedUrl ? optimizeCloudinaryThumbnailUrl(resolvedUrl, maxWidth) : '';
+
+  // 0 = try optimized Cloudinary URL, 1 = try raw unmodified Cloudinary URL, 2 = fallback /no-image.png
+  const [stage, setStage] = useState<0 | 1 | 2>(0);
 
   useEffect(() => {
-    setHasError(false);
-  }, [cleanSrc]);
+    setStage(0);
+    if (!resolvedUrl) {
+      console.warn('[ProductImage] Empty or invalid Cloudinary image_url:', {
+        product: alt || '(unnamed)',
+        rawSrc: rawSrc || '(empty)'
+      });
+    }
+  }, [resolvedUrl, rawSrc, alt]);
 
-  const showRealImage = Boolean(cleanSrc) && !hasError;
+  const activeSrc =
+    stage === 0 ? optimizedSrc : stage === 1 && resolvedUrl !== optimizedSrc ? resolvedUrl : '';
 
-  if (showRealImage) {
+  if (activeSrc) {
     return (
       <img
-        src={cleanSrc}
+        src={activeSrc}
         alt={alt}
         referrerPolicy="no-referrer"
-        loading={cleanSrc.startsWith('data:') ? 'eager' : 'lazy'}
+        loading="lazy"
         decoding="async"
-        onError={() => setHasError(true)}
+        onError={() => {
+          console.error('[ProductImage] Failed to load image:', {
+            product: alt || '(unnamed)',
+            rawSrc,
+            failedUrl: activeSrc,
+            stage
+          });
+          if (stage === 0 && resolvedUrl && resolvedUrl !== optimizedSrc) {
+            setStage(1);
+          } else {
+            setStage(2);
+          }
+        }}
         className={`w-full h-full object-cover ${className}`}
       />
     );
@@ -65,4 +90,3 @@ export const ProductImage: React.FC<ProductImageProps> = ({
     </div>
   );
 };
-

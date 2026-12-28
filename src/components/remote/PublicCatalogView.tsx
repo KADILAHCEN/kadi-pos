@@ -35,7 +35,8 @@ import { playSound } from '../../utils/audio';
 import { matchesProductSearch } from '../../utils/searchUtils';
 import {
   getProductGallerySlides,
-  optimizeCloudinaryThumbnailUrl
+  optimizeCloudinaryThumbnailUrl,
+  resolveCloudinaryImageUrl
 } from '../../utils/productImages';
 import {
   filterAndSortBestsellers,
@@ -359,7 +360,7 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       return liveCloudCatalog.products
         .filter((p) => p && p.price != null)
         .map((p) => {
-          const resolvedImg = p.image_url || p.imageUrl || p.image || p.imageBase64;
+          const resolvedImg = resolveCloudinaryImageUrl(p.image_url || p.imageUrl || p.image);
           const extra = p as { expiryDate?: string; expiry_date?: string };
           return {
             id: p.id,
@@ -985,10 +986,10 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                     ('image_url' in prod ? prod.image_url : '') ||
                       ('imageUrl' in prod ? prod.imageUrl : '') ||
                       prod.image ||
-                      ('imageBase64' in prod ? prod.imageBase64 : '') ||
                       ''
                   ).trim();
-                  const imgSrc = rawImgSrc ? optimizeCloudinaryThumbnailUrl(rawImgSrc, 320) : '/no-image.png';
+                  const resolvedImgSrc = resolveCloudinaryImageUrl(rawImgSrc);
+                  const imgSrc = resolvedImgSrc ? optimizeCloudinaryThumbnailUrl(resolvedImgSrc, 320) : '/no-image.png';
                   return (
                     <button
                       key={`best-${prod.id}`}
@@ -1005,7 +1006,15 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                           className="w-full h-full object-cover"
                           onError={(e) => {
                             const target = e.currentTarget;
-                            if (!target.dataset.fallbackApplied) {
+                            console.error('[PublicCatalogView] Failed to load bestseller image:', {
+                              product: prod.name,
+                              rawImgSrc,
+                              failedUrl: target.currentSrc || target.src
+                            });
+                            if (!target.dataset.rawRetryApplied && resolvedImgSrc && target.src !== resolvedImgSrc) {
+                              target.dataset.rawRetryApplied = '1';
+                              target.src = resolvedImgSrc;
+                            } else if (!target.dataset.fallbackApplied) {
                               target.dataset.fallbackApplied = '1';
                               target.src = '/no-image.png';
                             }
@@ -1098,10 +1107,10 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                   ('image_url' in prod ? prod.image_url : '') ||
                     ('imageUrl' in prod ? prod.imageUrl : '') ||
                     prod.image ||
-                    ('imageBase64' in prod ? prod.imageBase64 : '') ||
                     ''
                 ).trim();
-                const imgSrc = rawImgSrc ? optimizeCloudinaryThumbnailUrl(rawImgSrc, 400) : '/no-image.png';
+                const resolvedImgSrc = resolveCloudinaryImageUrl(rawImgSrc);
+                const imgSrc = resolvedImgSrc ? optimizeCloudinaryThumbnailUrl(resolvedImgSrc, 400) : '/no-image.png';
                 const slides = getProductGallerySlides(prod);
 
                 if (isPreview) {
@@ -1122,7 +1131,15 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
                           decoding="async"
                           onError={(e) => {
                             const target = e.currentTarget;
-                            if (!target.dataset.fallbackApplied) {
+                            console.error('[PublicCatalogView] Failed to load product image:', {
+                              product: prod.name,
+                              rawImgSrc,
+                              failedUrl: target.currentSrc || target.src
+                            });
+                            if (!target.dataset.rawRetryApplied && resolvedImgSrc && target.src !== resolvedImgSrc) {
+                              target.dataset.rawRetryApplied = '1';
+                              target.src = resolvedImgSrc;
+                            } else if (!target.dataset.fallbackApplied) {
                               target.dataset.fallbackApplied = '1';
                               target.src = '/no-image.png';
                             }

@@ -6,7 +6,11 @@
 #   2. Copy the printed database_id into [[d1_databases]].database_id below
 #   3. npx wrangler d1 execute kadi_pos_products --remote --file=cloudflare/d1_schema.sql
 #   4. npx wrangler secret put CLE_PUBLICATION   # same secret stored in localStorage['cle_publication']
-#   5. npx wrangler deploy --config cloudflare/wrangler.toml
+#   5. Set live Supabase mirror env vars on the Worker (Settings -> Variables & Secrets):
+#        npx wrangler secret put SUPABASE_URL       # https://bievmhnziumddtwmmgyz.supabase.co
+#        npx wrangler secret put SUPABASE_ANON_KEY  # same anon/publishable key as VITE_SUPABASE_ANON_KEY
+#        npx wrangler secret put CLOUDINARY_CLOUD_NAME  # jrrehjj6
+#   6. npx wrangler deploy --config cloudflare/wrangler.toml
 
 name = "souk-publish"
 main = "worker.js"

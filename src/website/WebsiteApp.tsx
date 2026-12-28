@@ -1068,7 +1068,7 @@ export const WebsiteApp: React.FC = () => {
                       className="relative aspect-[4/3] w-full overflow-hidden bg-stone-100 dark:bg-slate-800 text-right focus:outline-none"
                     >
                       <ProductImage
-                        src={slides[0]?.url || product?.image_url || product?.imageUrl || product?.image || product?.imageBase64}
+                        src={slides[0]?.url || product?.image_url || product?.imageUrl || product?.image}
                         alt={product?.name ?? ''}
                         accentColor={product?.color}
                         className="transition-transform duration-300 group-hover:scale-[1.02]"
@@ -1337,7 +1337,7 @@ export const WebsiteApp: React.FC = () => {
                       className="relative aspect-[4/3] w-full overflow-hidden bg-stone-100 dark:bg-slate-800 text-right focus:outline-none"
                     >
                       <ProductImage
-                        src={slides[0]?.url || product?.image_url || product?.imageUrl || product?.image || product?.imageBase64}
+                        src={slides[0]?.url || product?.image_url || product?.imageUrl || product?.image}
                         alt={product?.name ?? ''}
                         accentColor={product?.color}
                         className="transition-transform duration-300 group-hover:scale-[1.02]"
@@ -1810,7 +1810,7 @@ export const WebsiteApp: React.FC = () => {
                         <div key={item.product.id} className="py-3.5 flex items-center gap-3">
                           <div className="w-16 h-14 rounded-lg overflow-hidden bg-stone-100 dark:bg-slate-800 shrink-0">
                             <ProductImage
-                              src={item?.product?.image_url || item?.product?.imageUrl || item?.product?.image || item?.product?.imageBase64}
+                              src={item?.product?.image_url || item?.product?.imageUrl || item?.product?.image}
                               alt={item?.product?.name ?? ''}
                               maxWidth={160}
                             />

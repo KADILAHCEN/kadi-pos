@@ -32,6 +32,7 @@ import {
   resolveCanonicalProductId,
   resolveProductSyncVersion
 } from '../utils/productSyncMetadata';
+import { resolveCloudinaryImageUrl } from '../utils/productImages';
 
 export const PUBLIC_CATALOG_STORE_ID = 'storefront';
 export const DEFAULT_PUBLIC_CATALOG_ID = 'storefront';
@@ -40,6 +41,7 @@ export const DEFAULT_PUBLIC_CATALOG_ID_EXPORT = DEFAULT_PUBLIC_CATALOG_ID;
 export const WEBSITE_CATALOG_CACHE_KEY = 'kadi_website_last_catalog_v1';
 export const CLOUDFLARE_WORKER_CATALOG_CACHE_KEY = 'kadi_cloudflare_worker_catalog_cache_v1';
 export const WEBSITE_CATALOG_TTL_MS = SUPABASE_PRODUCTS_CACHE_TTL_MS;
+export const CLOUDFLARE_WORKER_CACHE_TTL_MS = 15_000;
 export const WEBSITE_PAGE_SIZE = SUPABASE_PRODUCTS_PAGE_SIZE;
 const CLOUDFLARE_WORKER_READ_TIMEOUT_MS = 6_000;
 
@@ -245,14 +247,14 @@ export function normalizePublicProductId(productId: string): string {
 export function docToStorefrontProduct(id: string, data: Record<string, any> | undefined | null): StorefrontProduct {
   const safeData = data || {};
   const imgUrl = [safeData.imageUrl, safeData.image_url, safeData.image]
-    .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
-    ?.trim() || '';
+    .map((u) => (typeof u === 'string' ? resolveCloudinaryImageUrl(u) : ''))
+    .find(Boolean) || '';
   const imgProduct = [safeData.imageProduct, safeData.image_2]
-    .find((u) => typeof u === 'string' && u.trim())
-    ?.trim() || '';
+    .map((u) => (typeof u === 'string' ? resolveCloudinaryImageUrl(u) : ''))
+    .find(Boolean) || '';
   const imgUsage = [safeData.imageUsage, safeData.image_3]
-    .find((u) => typeof u === 'string' && u.trim())
-    ?.trim() || '';
+    .map((u) => (typeof u === 'string' ? resolveCloudinaryImageUrl(u) : ''))
+    .find(Boolean) || '';
 
   const rawCategoryId = String(safeData.categoryId || safeData.category_id || safeData.category || 'general').trim();
   const resolvedCat = resolveCategoryNames({
@@ -311,10 +313,10 @@ function posProductToStorefrontProduct(
   categoryLookup: Map<string, StorefrontCategory> = buildCategoryLookupMap()
 ): StorefrontProduct {
   const imgUrl = [p.image_url, p.imageUrl, p.image]
-    .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
-    ?.trim() || '';
-  const imgProduct = (p.imageProduct || p.image_2 || '').trim();
-  const imgUsage = (p.imageUsage || p.image_3 || '').trim();
+    .map((u) => (typeof u === 'string' ? resolveCloudinaryImageUrl(u) : ''))
+    .find(Boolean) || '';
+  const imgProduct = resolveCloudinaryImageUrl(p.imageProduct || p.image_2);
+  const imgUsage = resolveCloudinaryImageUrl(p.imageUsage || p.image_3);
   const extraProd = p as Product & {
     categoryName?: string;
     categoryNameFr?: string;
@@ -388,7 +390,7 @@ function getCachedCloudflareWorkerCatalog(): CloudflareWorkerCachePayload | null
     if (!parsed || !Array.isArray(parsed.products) || typeof parsed.fetchedAt !== 'number') {
       return null;
     }
-    if (Date.now() - parsed.fetchedAt >= WEBSITE_CATALOG_TTL_MS) return null;
+    if (Date.now() - parsed.fetchedAt >= CLOUDFLARE_WORKER_CACHE_TTL_MS) return null;
     if (parsed.products.length === 0) return null;
     return parsed as CloudflareWorkerCachePayload;
   } catch {
@@ -509,6 +511,13 @@ export async function fetchWebsiteCatalogFromCloudflareWorker(options?: {
     }
 
     const deduped = deduplicateProductsByCanonicalIdentity(normalized);
+    const missingImgItems = deduped.filter((p) => !resolveCloudinaryImageUrl(p.image_url || p.imageUrl || p.image));
+    if (missingImgItems.length > 0) {
+      console.warn(
+        '[CloudflareWorker] Products missing valid Cloudinary image_url (showing no-image):',
+        { count: missingImgItems.length, names: missingImgItems.map((p) => p.name) }
+      );
+    }
     recordCloudflareOperation({
       type: 'read',
       bytes: byteLen,
@@ -647,10 +656,34 @@ export async function fetchPublishedWebsitePage(options?: {
     });
 
     if (workerRes.ok && workerRes.products.length > 0) {
+      let hydratedWorkerProducts = workerRes.products;
+      const hasMissingWorkerImage = hydratedWorkerProducts.some(
+        (p) => !resolveCloudinaryImageUrl(p.image_url || p.imageUrl || p.image)
+      );
+      if (hasMissingWorkerImage) {
+        const supaFallback = await fetchPublishedProductsFromSupabase({
+          forceRefresh: options?.forceRefresh
+        }).catch(() => null);
+        if (supaFallback?.success && supaFallback.products.length > 0) {
+          const imgById = new Map<string, string>();
+          for (const sp of supaFallback.products) {
+            const supaImg = resolveCloudinaryImageUrl(sp.image_url || sp.imageUrl || sp.image);
+            if (supaImg) imgById.set(sp.id, supaImg);
+          }
+          hydratedWorkerProducts = hydratedWorkerProducts.map((wp) => {
+            const existing = resolveCloudinaryImageUrl(wp.image_url || wp.imageUrl || wp.image);
+            if (existing) return wp;
+            const rescued = imgById.get(wp.id);
+            if (!rescued) return wp;
+            return { ...wp, image_url: rescued, imageUrl: rescued, image: rescued };
+          });
+        }
+      }
+
       const startIdx = page * pageSize;
       const endIdx = startIdx + pageSize;
-      const pageProducts = workerRes.products.slice(startIdx, endIdx);
-      const hasMore = endIdx < workerRes.products.length;
+      const pageProducts = hydratedWorkerProducts.slice(startIdx, endIdx);
+      const hasMore = endIdx < hydratedWorkerProducts.length;
 
       let catalog: StorefrontCatalog | null = null;
       if (page === 0) {

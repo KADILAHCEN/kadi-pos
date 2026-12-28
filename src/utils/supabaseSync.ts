@@ -25,6 +25,7 @@ import {
 } from './imageUtils';
 import {
   getProductAdditionalImageRecords,
+  resolveCloudinaryImageUrl,
   resolveProductImageUrl
 } from './productImages';
 import { isCategoryIdPlaceholder, resolveCategoryNames } from './categoryNames';
@@ -531,9 +532,8 @@ function buildStoreSettingsSelectString(): string {
 // 10-Minute LocalStorage Cache & Cloudinary-Only Helpers (Egress Reduction)
 // =========================================================================
 export function toCloudinaryOnlyImageUrl(src?: string | null): string | null {
-  const clean = typeof src === 'string' ? src.trim() : '';
-  if (!clean || clean.startsWith('data:image/')) return null;
-  return /^https?:\/\//i.test(clean) ? clean : null;
+  const resolved = resolveCloudinaryImageUrl(src);
+  return resolved ? resolved : null;
 }
 
 function stripBase64ForCache(product: Product): Product {
