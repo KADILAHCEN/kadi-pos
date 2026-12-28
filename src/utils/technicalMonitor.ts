@@ -14,8 +14,13 @@
 import type { User } from 'firebase/auth';
 import type { StoreSettings } from '../types';
 import { CLOUDFLARE_PUBLISH_WORKER_URL } from './cloudflarePublish';
-import { getSupabaseConfig } from './supabaseSync';
+import {
+  isSupabaseEnabled,
+  SUPABASE_PRODUCTS_TABLE
+} from './supabaseSync';
 import { normalizeWhatsAppCatalogPhone } from './whatsappCatalog';
+
+const BLOCKED_SUPABASE_PROJECT_RE = /asockx[a-z0-9]*/i;
 
 export const TECHNICAL_MONITOR_ADMIN_EMAIL = 'kadilahcen@gmail.com';
 export const TECHNICAL_MONITOR_LAST_REPORT_KEY = 'kadi_technical_monitor_last_report_v1';
@@ -113,7 +118,16 @@ export interface TechnicalMonitorReport {
   };
   supabase: {
     reachable: boolean;
+    fetchStatus: 'ok' | 'empty_zero' | 'error' | 'missing_env';
+    syncToggleEnabled: boolean;
+    table: string;
+    filter: string;
     error?: string;
+    errorHttpStatus?: number;
+    errorCode?: string;
+    errorMessage?: string;
+    errorHint?: string;
+    rlsBlocked?: boolean;
     totalCount: number | null;
     publishedCount: number;
     latencyMs: number;
@@ -271,28 +285,147 @@ export function classifyWhatsAppNumberStatus(raw?: string | null): WhatsAppField
   return 'real_configured';
 }
 
-function readBrowserEnvPresence(key: string): boolean {
+function readRawBrowserOrProcEnv(key: string): string {
   try {
     const metaEnv = (import.meta as unknown as { env?: Record<string, unknown> })?.env;
-    const raw = metaEnv?.[key];
-    return typeof raw === 'string' && raw.trim().length > 0;
+    const rawMeta = metaEnv?.[key];
+    if (typeof rawMeta === 'string' && rawMeta.trim().length > 0) {
+      return rawMeta.trim();
+    }
   } catch {
-    return false;
+    // ignore
   }
+  try {
+    if (typeof process !== 'undefined' && process?.env) {
+      const rawProc = process.env[key];
+      if (typeof rawProc === 'string' && rawProc.trim().length > 0) {
+        return rawProc.trim();
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function readBrowserEnvPresence(key: string): boolean {
+  return Boolean(readRawBrowserOrProcEnv(key));
+}
+
+export function readRawSupabaseEnvConfig(): {
+  url: string;
+  key: string;
+  blockedProject: boolean;
+  syncToggleEnabled: boolean;
+} {
+  const rawUrl = readRawBrowserOrProcEnv('VITE_SUPABASE_URL');
+  const rawKey = readRawBrowserOrProcEnv('VITE_SUPABASE_ANON_KEY');
+  const blockedProject = BLOCKED_SUPABASE_PROJECT_RE.test(rawUrl);
+  return {
+    url: rawUrl && /^https?:\/\//i.test(rawUrl) && !blockedProject ? rawUrl.replace(/\/+$/, '') : '',
+    key: blockedProject ? '' : rawKey,
+    blockedProject,
+    syncToggleEnabled: isSupabaseEnabled()
+  };
+}
+
+function redactPotentialSecrets(text: string): string {
+  return String(text || '')
+    .replace(/sb_[a-zA-Z0-9_-]+/g, '[redacted]')
+    .replace(/eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+/g, '[redacted]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .slice(0, 260);
+}
+
+async function parseSupabaseErrorResponse(call: {
+  status: number;
+  res: Response | null;
+  error?: string;
+}): Promise<{
+  summary: string;
+  httpStatus: number;
+  code?: string;
+  message: string;
+  hint?: string;
+  rlsBlocked: boolean;
+}> {
+  const httpStatus = call.status || 0;
+  let code: string | undefined;
+  let message = call.error ? redactPotentialSecrets(call.error) : '';
+  let hint: string | undefined;
+
+  if (call.res) {
+    try {
+      const rawText = await call.res.text();
+      if (rawText) {
+        try {
+          const parsed = JSON.parse(rawText) as {
+            code?: unknown;
+            message?: unknown;
+            hint?: unknown;
+            details?: unknown;
+            error_description?: unknown;
+            error?: unknown;
+          };
+          if (typeof parsed.code === 'string' && parsed.code.trim()) code = parsed.code.trim();
+          const msgCandidate =
+            (typeof parsed.message === 'string' && parsed.message.trim()) ||
+            (typeof parsed.error_description === 'string' && parsed.error_description.trim()) ||
+            (typeof parsed.error === 'string' && parsed.error.trim()) ||
+            (typeof parsed.details === 'string' && parsed.details.trim()) ||
+            '';
+          if (msgCandidate) message = redactPotentialSecrets(msgCandidate);
+          if (typeof parsed.hint === 'string' && parsed.hint.trim()) {
+            hint = redactPotentialSecrets(parsed.hint.trim());
+          }
+        } catch {
+          message = redactPotentialSecrets(rawText.slice(0, 200));
+        }
+      }
+    } catch {
+      // keep existing message
+    }
+  }
+
+  if (!message) {
+    message = httpStatus === 0 ? 'فشل الاتصال بالشبكة أو CORS أو Timeout' : `HTTP ${httpStatus}`;
+  }
+
+  const rlsBlocked =
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    code === '42501' ||
+    /row-level security|permission denied|insufficient_privilege|not authorized|invalid api key/i.test(
+      `${code || ''} ${message}`
+    );
+
+  const parts = [`HTTP ${httpStatus || 'ERR'}`];
+  if (code) parts.push(`code=${code}`);
+  parts.push(`message=${message}`);
+  if (hint) parts.push(`hint=${hint}`);
+
+  return {
+    summary: parts.join(' · '),
+    httpStatus,
+    code,
+    message,
+    hint,
+    rlsBlocked
+  };
 }
 
 function buildEnvChecks(): MonitorEnvCheck[] {
-  const supabaseCfg = getSupabaseConfig();
+  const rawSb = readRawSupabaseEnvConfig();
   return [
     {
       key: 'VITE_SUPABASE_URL',
-      present: readBrowserEnvPresence('VITE_SUPABASE_URL') || Boolean(supabaseCfg.url),
+      present: Boolean(rawSb.url),
       scope: 'browser_public',
       note: 'رابط Supabase العام (بلا مفتاح سري).'
     },
     {
       key: 'VITE_SUPABASE_ANON_KEY',
-      present: readBrowserEnvPresence('VITE_SUPABASE_ANON_KEY') || Boolean(supabaseCfg.key),
+      present: Boolean(rawSb.key),
       scope: 'browser_public',
       note: 'مفتاح anon/publishable العمومي فقط.'
     },
@@ -416,15 +549,25 @@ export async function runTechnicalMonitorScan(options: {
   const workerBaseUrl = String(options.workerUrl || CLOUDFLARE_PUBLISH_WORKER_URL)
     .trim()
     .replace(/\/+$/, '');
-  const sbCfg = getSupabaseConfig();
-  const sbUrl = String(options.supabaseUrl ?? sbCfg.url ?? '')
+  // Read Supabase env directly so Level 1 monitoring NEVER reports "missing env"
+  // just because the app's sync toggle (`isSupabaseEnabled()`) happens to be OFF.
+  const rawSbCfg = readRawSupabaseEnvConfig();
+  const sbUrl = String(options.supabaseUrl ?? rawSbCfg.url ?? '')
     .trim()
     .replace(/\/+$/, '');
-  const sbAnonKey = String(options.supabaseAnonKey ?? sbCfg.key ?? '').trim();
+  const sbAnonKey = String(options.supabaseAnonKey ?? rawSbCfg.key ?? '').trim();
+  const sbSyncToggleEnabled = rawSbCfg.syncToggleEnabled;
+  const sbFilter = 'is_published=eq.true';
 
   // 1) Read-only Supabase audit
   let sbReachable = false;
+  let sbFetchStatus: 'ok' | 'empty_zero' | 'error' | 'missing_env' = 'missing_env';
   let sbError: string | undefined;
+  let sbErrorHttpStatus: number | undefined;
+  let sbErrorCode: string | undefined;
+  let sbErrorMessage: string | undefined;
+  let sbErrorHint: string | undefined;
+  let sbRlsBlocked = false;
   let sbTotalCount: number | null = null;
   let sbLatencyMs = 0;
   let sbRows: RawSupabaseRow[] = [];
@@ -440,7 +583,7 @@ export async function runTechnicalMonitorScan(options: {
     };
 
     const countCall = await timedFetch(
-      `${sbUrl}/rest/v1/kadi_products?select=id&limit=1`,
+      `${sbUrl}/rest/v1/${SUPABASE_PRODUCTS_TABLE}?select=id&limit=1`,
       { headers: { ...sbHeaders, Prefer: 'count=exact' } }
     );
     if (countCall.ok && countCall.headers) {
@@ -457,35 +600,67 @@ export async function runTechnicalMonitorScan(options: {
     for (let page = 0; page < SUPABASE_MAX_PAGES; page += 1) {
       const offset = page * SUPABASE_PAGE_SIZE;
       const endpoint =
-        `${sbUrl}/rest/v1/kadi_products` +
+        `${sbUrl}/rest/v1/${SUPABASE_PRODUCTS_TABLE}` +
         `?select=${encodeURIComponent(SUPABASE_SCAN_SELECT)}` +
-        `&is_published=eq.true` +
+        `&${sbFilter}` +
         `&order=updated_at.desc,id.asc` +
         `&offset=${offset}&limit=${SUPABASE_PAGE_SIZE}`;
       const call = await timedFetch(endpoint, { headers: sbHeaders });
       if (!call.ok || !call.res) {
-        sbError = call.error || `Supabase HTTP ${call.status}`;
+        const parsedErr = await parseSupabaseErrorResponse(call);
+        sbError = parsedErr.summary;
+        sbErrorHttpStatus = parsedErr.httpStatus;
+        sbErrorCode = parsedErr.code;
+        sbErrorMessage = parsedErr.message;
+        sbErrorHint = parsedErr.hint;
+        sbRlsBlocked = parsedErr.rlsBlocked;
         failedPage = true;
         break;
       }
-      const batch = (await call.res.json()) as unknown;
-      if (!Array.isArray(batch)) {
-        sbError = 'Supabase returned invalid JSON list';
+      try {
+        const batch = (await call.res.json()) as unknown;
+        if (!Array.isArray(batch)) {
+          sbError = `HTTP ${call.status} · code=INVALID_JSON · message=Supabase returned non-array JSON`;
+          sbErrorHttpStatus = call.status;
+          sbErrorCode = 'INVALID_JSON';
+          sbErrorMessage = 'Supabase returned non-array JSON';
+          failedPage = true;
+          break;
+        }
+        sbRows = sbRows.concat(batch as RawSupabaseRow[]);
+        if (batch.length < SUPABASE_PAGE_SIZE) break;
+      } catch (parseErr) {
+        sbError = `HTTP ${call.status} · code=JSON_PARSE_ERROR · message=${redactPotentialSecrets(
+          parseErr instanceof Error ? parseErr.message : String(parseErr)
+        )}`;
+        sbErrorHttpStatus = call.status;
+        sbErrorCode = 'JSON_PARSE_ERROR';
+        sbErrorMessage = parseErr instanceof Error ? parseErr.message : String(parseErr);
         failedPage = true;
         break;
       }
-      sbRows = sbRows.concat(batch as RawSupabaseRow[]);
-      if (batch.length < SUPABASE_PAGE_SIZE) break;
     }
     sbLatencyMs = Date.now() - tPub;
     sbReachable = !failedPage;
+    sbFetchStatus = failedPage ? 'error' : sbRows.length > 0 ? 'ok' : 'empty_zero';
 
     // Security probe: check ONLY whether anon can query `cost` column (never store/log the value!)
     const costProbe = await timedFetch(
-      `${sbUrl}/rest/v1/kadi_products?select=id,cost&is_published=eq.true&limit=1`,
+      `${sbUrl}/rest/v1/${SUPABASE_PRODUCTS_TABLE}?select=id,cost&${sbFilter}&limit=1`,
       { headers: sbHeaders }
     );
-    anonCanReadCost = costProbe.status === 200 || costProbe.status === 206;
+    if (costProbe.status === 200 || costProbe.status === 206) {
+      try {
+        const costRows = costProbe.res ? await costProbe.res.json() : null;
+        anonCanReadCost = Array.isArray(costRows);
+      } catch {
+        anonCanReadCost = false;
+      }
+    } else if (costProbe.status > 0) {
+      anonCanReadCost = false;
+    } else {
+      anonCanReadCost = null;
+    }
 
     // Settings probe: count & column check only
     const settingsProbe = await timedFetch(
@@ -506,7 +681,10 @@ export async function runTechnicalMonitorScan(options: {
       }
     }
   } else {
-    sbError = 'VITE_SUPABASE_URL أو VITE_SUPABASE_ANON_KEY ناقص.';
+    sbFetchStatus = 'missing_env';
+    sbError = rawSbCfg.blockedProject
+      ? 'الرابط مضبوط على مشروع قديم محظور (blocked project ref).'
+      : 'VITE_SUPABASE_URL أو VITE_SUPABASE_ANON_KEY غير موجود فعلياً فـ متغيرات البيئة.';
   }
 
   // Analyze Supabase published rows
@@ -700,15 +878,48 @@ export async function runTechnicalMonitorScan(options: {
   // 5) Compose Darija findings with Red / Yellow / Green severity
   const findings: MonitorFinding[] = [];
 
-  if (!sbReachable) {
+  if (sbFetchStatus === 'missing_env') {
     findings.push({
-      id: 'sb_unreachable',
+      id: 'sb_missing_env',
       severity: 'red',
       area: 'supabase',
-      title: 'Supabase ما كيجاوبش دابا',
-      summary: 'تعذر جلب المنتجات المنشورة من Supabase.',
-      evidence: sbError || 'خطأ في الاتصال',
-      recommendation: 'تحقق من الإنترنت ومن متغيرات البيئة VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY.'
+      title: 'إعدادات Supabase ناقصة فعلياً فالمتصفح',
+      summary: 'المراقب ما لقى لا VITE_SUPABASE_URL لا VITE_SUPABASE_ANON_KEY فهاد البناء.',
+      evidence: sbError || 'missing env',
+      recommendation: 'زيد VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY فـ البيئة وعاود البناء.',
+      requiresManualAction: true
+    });
+  } else if (sbFetchStatus === 'error') {
+    findings.push({
+      id: sbRlsBlocked ? 'sb_rls_blocked' : 'sb_request_error',
+      severity: 'red',
+      area: 'supabase',
+      title: sbRlsBlocked
+        ? 'RLS أو صلاحية anon كترفض قراءة المنتجات المنشورة من Supabase'
+        : 'طلب Supabase فشل بخطأ حقيقي (المتغيرات موجودة)',
+      summary: sbRlsBlocked
+        ? `الجدول ${SUPABASE_PRODUCTS_TABLE} بالشرط ${sbFilter} رفض طلب anon.`
+        : `الجدول ${SUPABASE_PRODUCTS_TABLE} بالشرط ${sbFilter} رجع خطأ.`,
+      evidence: sbError || 'خطأ في الطلب',
+      recommendation: sbRlsBlocked
+        ? 'راجع سياسة SELECT لـ anon على جدول kadi_products (is_published = true) في Supabase SQL.'
+        : 'راجع رمز الخطأ والرسالة أعلاه (status/code/message). المتغيرات موجودة، ما تعاودش تقول ناقصة.',
+      requiresManualAction: true
+    });
+  } else if (sbFetchStatus === 'empty_zero') {
+    findings.push({
+      id: 'sb_empty_zero',
+      severity: 'yellow',
+      area: 'supabase',
+      title: 'طلب Supabase نجح ولكن رجّع 0 منتج منشور',
+      summary:
+        sbTotalCount && sbTotalCount > 0
+          ? `لقينا ${sbTotalCount} صف فـ ${SUPABASE_PRODUCTS_TABLE} ولكن 0 عندو ${sbFilter}.`
+          : `الجدول ${SUPABASE_PRODUCTS_TABLE} رجع [] مع HTTP 200 — يا إما 0 منتج منشور يا إما RLS كيخبي الصفوف على anon.`,
+      evidence: `table=${SUPABASE_PRODUCTS_TABLE} · filter=${sbFilter} · total=${sbTotalCount ?? '0/مخفي'} · ${sbLatencyMs}ms`,
+      recommendation:
+        'تحقق من عمود is_published ومن سياسة RLS SELECT على anon. المتغيرات موجودة والطلب نجح.',
+      requiresManualAction: true
     });
   } else {
     findings.push({
@@ -716,9 +927,22 @@ export async function runTechnicalMonitorScan(options: {
       severity: 'green',
       area: 'supabase',
       title: 'Supabase خدام مزيان',
-      summary: `جلب ${sbRows.length} منتج منشور بنجاح (من أصل ${sbTotalCount ?? '؟'}).`,
+      summary: `جلب ${sbRows.length} منتج منشور بنجاح (من أصل ${sbTotalCount ?? '؟'}) من ${SUPABASE_PRODUCTS_TABLE} (${sbFilter}).`,
       evidence: `زمن الاستجابة: ${sbLatencyMs}ms`,
       recommendation: 'ما خاص حتى تدخل.'
+    });
+  }
+
+  if (!sbSyncToggleEnabled && sbUrl && sbAnonKey) {
+    findings.push({
+      id: 'sb_sync_toggle_off',
+      severity: 'yellow',
+      area: 'settings',
+      title: 'مفتاح المزامنة مع Supabase مطفي فإعدادات التطبيق',
+      summary:
+        'متغيرات البيئة موجودة والمراقب فحص Supabase مباشرة بنجاح، ولكن مزامنة التطبيق (supabaseEnabled) مطفية محلياً.',
+      evidence: 'supabaseEnabled = false في localStorage',
+      recommendation: 'إلا بغيتي المزامنة التلقائية بين التطبيق وSupabase، فعّلها من الإعدادات.'
     });
   }
 
@@ -1019,7 +1243,16 @@ export async function runTechnicalMonitorScan(options: {
     summary: { overallStatus, redCount, yellowCount, greenCount },
     supabase: {
       reachable: sbReachable,
+      fetchStatus: sbFetchStatus,
+      syncToggleEnabled: sbSyncToggleEnabled,
+      table: SUPABASE_PRODUCTS_TABLE,
+      filter: sbFilter,
       ...(sbError ? { error: sbError } : {}),
+      ...(sbErrorHttpStatus !== undefined ? { errorHttpStatus: sbErrorHttpStatus } : {}),
+      ...(sbErrorCode ? { errorCode: sbErrorCode } : {}),
+      ...(sbErrorMessage ? { errorMessage: sbErrorMessage } : {}),
+      ...(sbErrorHint ? { errorHint: sbErrorHint } : {}),
+      ...(sbRlsBlocked ? { rlsBlocked: true } : {}),
       totalCount: sbTotalCount,
       publishedCount: sbRows.length,
       latencyMs: sbLatencyMs,

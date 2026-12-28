@@ -204,4 +204,89 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
     expect(summary).toContain('SB=3 CF=1');
     expect(summary).not.toContain('sb_publishable_secret_never_printed');
   });
+
+  it('distinguishes real Supabase error (HTTP/code/message + RLS) from empty_zero and ok, and never leaks keys', async () => {
+    // Case A: HTTP 403 RLS error with secret accidentally echoed in body
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/rest/v1/kadi_products?select=id&limit=1')) {
+          return new Response(JSON.stringify({ code: '42501', message: 'permission denied' }), {
+            status: 403
+          });
+        }
+        if (url.includes('/rest/v1/kadi_products?')) {
+          return new Response(
+            JSON.stringify({
+              code: '42501',
+              message: 'permission denied for table kadi_products with sb_publishable_SHOULD_REDACT',
+              hint: 'grant select to anon'
+            }),
+            { status: 403 }
+          );
+        }
+        if (url.endsWith('/health')) {
+          return new Response(JSON.stringify({ ok: true, engine: 'd1' }), { status: 200 });
+        }
+        if (url.endsWith('/')) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        return new Response('Not Found', { status: 404 });
+      })
+    );
+
+    const errReport = await runTechnicalMonitorScan({
+      settings: {},
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_SHOULD_REDACT',
+      workerUrl: 'https://worker.test'
+    });
+    expect(errReport.supabase.fetchStatus).toBe('error');
+    expect(errReport.supabase.rlsBlocked).toBe(true);
+    expect(errReport.supabase.errorHttpStatus).toBe(403);
+    expect(errReport.supabase.errorCode).toBe('42501');
+    expect(errReport.supabase.error).toContain('HTTP 403');
+    expect(errReport.supabase.error).toContain('code=42501');
+    expect(errReport.supabase.error).not.toContain('sb_publishable_SHOULD_REDACT');
+    expect(errReport.findings.some((f) => f.id === 'sb_rls_blocked')).toBe(true);
+    expect(errReport.findings.some((f) => f.id === 'sb_missing_env')).toBe(false);
+
+    // Case B: HTTP 200 returning empty array -> empty_zero (NOT error, NOT missing_env)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/rest/v1/kadi_products?select=id&limit=1')) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Range': '*/0' }
+          });
+        }
+        if (url.includes('/rest/v1/kadi_products?')) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.endsWith('/health')) {
+          return new Response(JSON.stringify({ ok: true, engine: 'd1' }), { status: 200 });
+        }
+        if (url.endsWith('/')) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        return new Response('Not Found', { status: 404 });
+      })
+    );
+
+    const zeroReport = await runTechnicalMonitorScan({
+      settings: {},
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test'
+    });
+    expect(zeroReport.supabase.fetchStatus).toBe('empty_zero');
+    expect(zeroReport.supabase.reachable).toBe(true);
+    expect(zeroReport.findings.some((f) => f.id === 'sb_empty_zero')).toBe(true);
+    expect(zeroReport.findings.some((f) => f.id === 'sb_missing_env')).toBe(false);
+  });
 });

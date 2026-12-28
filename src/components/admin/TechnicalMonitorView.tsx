@@ -435,6 +435,21 @@ export function TechnicalMonitorView() {
                   <div className="text-[11px] text-slate-500 font-mono tabular-nums">
                     إجمالي: {report.supabase.totalCount ?? '؟'} · {report.supabase.latencyMs}ms
                   </div>
+                  {report.supabase.fetchStatus && report.supabase.fetchStatus !== 'ok' && (
+                    <div
+                      className={`mt-1 text-[10px] font-bold ${
+                        report.supabase.fetchStatus === 'empty_zero'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {report.supabase.fetchStatus === 'empty_zero'
+                        ? 'نجح ورجع 0'
+                        : report.supabase.fetchStatus === 'missing_env'
+                        ? 'متغيرات ناقصة'
+                        : `خطأ${report.supabase.errorHttpStatus ? ` HTTP ${report.supabase.errorHttpStatus}` : ''}`}
+                    </div>
+                  )}
                 </div>
 
                 <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5">
