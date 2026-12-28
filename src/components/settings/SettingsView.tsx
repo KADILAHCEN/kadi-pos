@@ -98,8 +98,15 @@ import {
   isSupabaseEnabled,
   setSupabaseEnabled,
   getPendingSyncStats,
+  getPendingSyncInspectionList,
+  comparePendingItemsWithSupabaseReadOnly,
+  discardPendingSyncItem,
+  discardPendingSyncIds,
+  discardAllPendingSyncItems,
   getSupabaseLastSyncedAt,
   fetchSupabaseProductCountsAudit,
+  type PendingSyncComparisonResult,
+  type PendingSyncInspectionEntry,
   type SupabaseProductCountsAudit
 } from '../../utils/supabaseSync';
 import {
@@ -341,6 +348,14 @@ export const SettingsView: React.FC = () => {
 
   const [supabaseEnabled, setSupabaseEnabledState] = useState<boolean>(() => isSupabaseEnabled());
   const [pendingSyncStats, setPendingSyncStats] = useState(() => getPendingSyncStats());
+  const [pendingInspectionList, setPendingInspectionList] = useState<PendingSyncInspectionEntry[]>(() =>
+    getPendingSyncInspectionList(products)
+  );
+  const [pendingComparisons, setPendingComparisons] = useState<
+    Record<string, PendingSyncComparisonResult>
+  >({});
+  const [isComparingPending, setIsComparingPending] = useState(false);
+  const [pendingCompareError, setPendingCompareError] = useState<string | null>(null);
   const [cloudflareEnabled, setCloudflareEnabledState] = useState<boolean>(() => isCloudflareEnabled());
   const [cfPendingStats, setCfPendingStats] = useState(() => getCloudflarePendingStats());
   const [cfUsageSummary, setCfUsageSummary] = useState(() => getCloudflareUsageSummary());
@@ -419,14 +434,19 @@ export const SettingsView: React.FC = () => {
     });
     void refreshLocalCatalogAudit();
     setPendingSyncStats(getPendingSyncStats());
+    setPendingInspectionList(getPendingSyncInspectionList(products));
     setCfPendingStats(getCloudflarePendingStats());
     setCfUsageSummary(getCloudflareUsageSummary());
+    const refreshPendingState = () => {
+      setPendingSyncStats(getPendingSyncStats());
+      setPendingInspectionList(getPendingSyncInspectionList(products));
+    };
     const onEnabledChange = (e: Event) => {
       const custom = e as CustomEvent<{ enabled: boolean }>;
       if (typeof custom.detail?.enabled === 'boolean') {
         setSupabaseEnabledState(custom.detail.enabled);
       }
-      setPendingSyncStats(getPendingSyncStats());
+      refreshPendingState();
     };
     const onCloudflareChanged = () => {
       setCloudflareEnabledState(isCloudflareEnabled());
@@ -435,24 +455,27 @@ export const SettingsView: React.FC = () => {
     };
     const onCatalogUpdated = () => {
       void getOfflineCatalogStorageStats(products, categories).then(setOfflineCatalogStats);
+      refreshPendingState();
     };
     window.addEventListener('kadi:supabase-enabled-changed', onEnabledChange);
+    window.addEventListener('kadi:pending-sync-changed', refreshPendingState);
     window.addEventListener(CLOUDFLARE_ENABLED_CHANGED_EVENT, onCloudflareChanged);
     window.addEventListener(CLOUDFLARE_STATE_CHANGED_EVENT, onCloudflareChanged);
     window.addEventListener('kadi:offline-catalog-updated', onCatalogUpdated);
     const interval = window.setInterval(() => {
-      setPendingSyncStats(getPendingSyncStats());
+      refreshPendingState();
       setCfPendingStats(getCloudflarePendingStats());
       setCfUsageSummary(getCloudflareUsageSummary());
     }, 4000);
     return () => {
       window.removeEventListener('kadi:supabase-enabled-changed', onEnabledChange);
+      window.removeEventListener('kadi:pending-sync-changed', refreshPendingState);
       window.removeEventListener(CLOUDFLARE_ENABLED_CHANGED_EVENT, onCloudflareChanged);
       window.removeEventListener(CLOUDFLARE_STATE_CHANGED_EVENT, onCloudflareChanged);
       window.removeEventListener('kadi:offline-catalog-updated', onCatalogUpdated);
       window.clearInterval(interval);
     };
-  }, []);
+  }, [products]);
 
   // Reactive real DB stats update whenever a product or category is added/edited/deleted
   useEffect(() => {
@@ -5072,9 +5095,14 @@ export const SettingsView: React.FC = () => {
                     setSupabaseEnabledState(next);
                     if (next) {
                       setImportError(null);
-                      setImportSuccess(isAr ? 'تم تفعيل مزامنة Supabase — جاري رفع التغييرات...' : 'Supabase sync turned ON — syncing...');
+                      setImportSuccess(
+                        isAr
+                          ? 'تم تفعيل المزامنة الآمنة — جاري السحب من Supabase أولاً ومقارنة التواريخ بلا حذف...'
+                          : 'Safe Supabase sync turned ON — pulling first and comparing timestamps...'
+                      );
                       const res = await syncSupabaseNow();
                       setPendingSyncStats(getPendingSyncStats());
+                      setPendingInspectionList(getPendingSyncInspectionList(products));
                       if (res.success) {
                         setImportSuccess(res.message);
                         setTimeout(() => setImportSuccess(null), 6000);
@@ -5153,6 +5181,263 @@ export const SettingsView: React.FC = () => {
                       ? `Supabase موقف، ${pendingSyncStats.count} تغيير ما ترفعش لأكثر من يومين!`
                       : `Supabase paused, ${pendingSyncStats.count} changes unsynced for >2 days!`}
                   </span>
+                </div>
+              )}
+
+              {/* لوحة فحص ومقارنة التغييرات في الانتظار قبل التفعيل (قراءة فقط) */}
+              {(pendingSyncStats.count > 0 || pendingInspectionList.length > 0) && (
+                <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          {isAr
+                            ? `تفاصيل التغييرات في الانتظار (${pendingInspectionList.length})`
+                            : `Pending Sync Inspector (${pendingInspectionList.length})`}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isAr
+                          ? 'فحص ومقارنة مع Supabase قراءة فقط — حتى عند إيقاف المزامنة (OFF)، وبلا دفع أو حذف لأي بيانات قديمة.'
+                          : 'Read-only inspection against Supabase even while sync is OFF. No stale overwrite or remote delete.'}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isComparingPending || pendingInspectionList.length === 0}
+                        onClick={async () => {
+                          if (isComparingPending || pendingInspectionList.length === 0) return;
+                          setIsComparingPending(true);
+                          setPendingCompareError(null);
+                          try {
+                            const list = getPendingSyncInspectionList(products);
+                            setPendingInspectionList(list);
+                            const cmpRes = await comparePendingItemsWithSupabaseReadOnly(list);
+                            setPendingComparisons(cmpRes.results);
+                            if (!cmpRes.ok && cmpRes.error) {
+                              setPendingCompareError(cmpRes.error);
+                            }
+                          } finally {
+                            setIsComparingPending(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-black bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white flex items-center gap-1.5"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isComparingPending ? 'animate-spin' : ''}`} />
+                        <span>
+                          {isComparingPending
+                            ? isAr
+                              ? 'جاري المقارنة...'
+                              : 'Comparing...'
+                            : isAr
+                            ? 'فحص مقارنة مع Supabase (قراءة فقط)'
+                            : 'Compare with Supabase (Read-Only)'}
+                        </span>
+                      </button>
+
+                      {Object.values(pendingComparisons).some(
+                        (c) =>
+                          c.status === 'older_local' ||
+                          c.status === 'equal' ||
+                          c.status === 'remote_deleted'
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const staleIds = Object.values(pendingComparisons)
+                              .filter(
+                                (c) =>
+                                  c.status === 'older_local' ||
+                                  c.status === 'equal' ||
+                                  c.status === 'remote_deleted'
+                              )
+                              .map((c) => c.id);
+                            setPendingSyncStats(discardPendingSyncIds(staleIds));
+                            setPendingInspectionList(getPendingSyncInspectionList(products));
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-black bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
+                        >
+                          {isAr ? 'تجاهل الأقدم والمطابق فقط' : 'Discard Older/Equal'}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingSyncStats(discardAllPendingSyncItems());
+                          setPendingInspectionList([]);
+                          setPendingComparisons({});
+                          setPendingCompareError(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                        title={
+                          isAr
+                            ? 'يمسح قائمة الانتظار فقط ولا يمسح أي منتج من الهاتف أو Supabase'
+                            : 'Clears pending retry list only; never deletes products'
+                        }
+                      >
+                        {isAr ? 'مسح قائمة الانتظار فقط' : 'Clear Queue Only'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {pendingCompareError && (
+                    <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-200">
+                      {pendingCompareError}
+                    </div>
+                  )}
+
+                  <div className="space-y-2 max-h-72 overflow-y-auto">
+                    {pendingInspectionList.map((entry) => {
+                      const cmp = pendingComparisons[entry.id];
+                      const statusBadge = cmp
+                        ? cmp.status === 'older_local'
+                          ? {
+                              label: isAr
+                                ? 'أقدم من Supabase (محمي: لن يتم دفعه)'
+                                : 'Older than Supabase (Protected)',
+                              cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
+                            }
+                          : cmp.status === 'equal'
+                          ? {
+                              label: isAr ? 'مطابق لـ Supabase' : 'Matches Supabase',
+                              cls: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                            }
+                          : cmp.status === 'newer_local'
+                          ? {
+                              label: isAr ? 'أحدث محلياً' : 'Newer locally',
+                              cls: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200'
+                            }
+                          : cmp.status === 'remote_deleted'
+                          ? {
+                              label: isAr ? 'محذوف في Supabase' : 'Deleted in Supabase',
+                              cls: 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200'
+                            }
+                          : cmp.status === 'new_local_only'
+                          ? {
+                              label: isAr ? 'منتج جديد محلياً فقط' : 'New local only',
+                              cls: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200'
+                            }
+                          : {
+                              label: isAr ? 'تاريخ غير محدد' : 'Unknown timestamp',
+                              cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200'
+                            }
+                        : null;
+
+                      return (
+                        <div
+                          key={entry.id}
+                          className="p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-start justify-between gap-2 text-[11px]"
+                        >
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-black text-slate-900 dark:text-white truncate">
+                                {entry.name}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                                {entry.id}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                                {entry.localSource === 'pending_ids_only'
+                                  ? isAr
+                                    ? 'معرّف انتظار فقط'
+                                    : 'Pending ID only'
+                                  : entry.localSource === 'both'
+                                  ? 'pending_sync + ID'
+                                  : 'pending_sync'}
+                              </span>
+                              {statusBadge && (
+                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-black ${statusBadge.cls}`}>
+                                  {statusBadge.label}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300">
+                              {entry.price !== undefined && (
+                                <span>
+                                  {isAr ? 'محلي:' : 'Local:'} <b>{entry.price} DH</b>
+                                </span>
+                              )}
+                              {entry.stock !== undefined && (
+                                <span>
+                                  {isAr ? 'المخزون:' : 'Stock:'} <b>{entry.stock}</b>
+                                </span>
+                              )}
+                              {entry.published !== undefined && (
+                                <span>
+                                  {entry.published
+                                    ? isAr
+                                      ? 'منشور'
+                                      : 'Published'
+                                    : isAr
+                                    ? 'غير منشور'
+                                    : 'Hidden'}
+                                </span>
+                              )}
+                              {entry.localUpdatedAtIso && (
+                                <span className="font-mono text-[10px] text-slate-400">
+                                  {new Date(entry.localUpdatedAtIso).toLocaleString('ar-MA')}
+                                </span>
+                              )}
+                            </div>
+
+                            {entry.changedFields.length > 0 && (
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {isAr ? 'الحقول المعدلة:' : 'Changed fields:'}{' '}
+                                <span className="font-mono">{entry.changedFields.join(', ')}</span>
+                              </div>
+                            )}
+
+                            {cmp && cmp.remoteExists && (
+                              <div className="text-[10px] text-indigo-700 dark:text-indigo-300 flex flex-wrap items-center gap-2">
+                                <span>
+                                  {isAr ? 'في Supabase:' : 'In Supabase:'}{' '}
+                                  {cmp.remotePrice !== undefined ? `${cmp.remotePrice} DH` : '—'}
+                                  {cmp.remoteStock !== undefined ? ` · مخزون ${cmp.remoteStock}` : ''}
+                                </span>
+                                {cmp.remoteUpdatedAtIso && (
+                                  <span className="font-mono">
+                                    ({new Date(cmp.remoteUpdatedAtIso).toLocaleString('ar-MA')})
+                                  </span>
+                                )}
+                                {cmp.differences.length > 0 && (
+                                  <span className="font-bold">
+                                    {isAr ? 'الفرق:' : 'Diff:'} {cmp.differences.join(' · ')}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPendingSyncStats(discardPendingSyncItem(entry.id));
+                              setPendingInspectionList(getPendingSyncInspectionList(products));
+                              setPendingComparisons((prev) => {
+                                const next = { ...prev };
+                                delete next[entry.id];
+                                return next;
+                              });
+                            }}
+                            className="px-2 py-1 rounded-md text-[10px] font-bold bg-slate-100 hover:bg-rose-100 dark:bg-slate-800 dark:hover:bg-rose-950 text-slate-700 hover:text-rose-700 dark:text-slate-300 dark:hover:text-rose-200 flex items-center gap-1 shrink-0"
+                            title={
+                              isAr
+                                ? 'إزالة من قائمة الانتظار فقط بدون حذف المنتج'
+                                : 'Remove from pending queue only'
+                            }
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{isAr ? 'تجاهل' : 'Discard'}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>

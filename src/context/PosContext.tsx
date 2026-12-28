@@ -134,6 +134,7 @@ import {
   enqueueSupabasePendingSyncIds,
   fetchProductsFromSupabase,
   flushPendingSyncQueue,
+  getPendingSyncStats,
   isSupabaseAutoSyncEnabled,
   isSupabaseConfigured,
   loadPendingSyncQueue,
@@ -419,6 +420,7 @@ export interface SupabaseSyncReport {
   remoteActiveCount: number | null;
   hiddenDeletedCount: number;
   hiddenDeletedNames: DeletedProductNameEntry[];
+  skippedStaleCount?: number;
   localTombstonesCount: number;
   localTombstonesNames: DeletedProductNameEntry[];
   imageDownloadStats?: {
@@ -12543,6 +12545,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           const beforeLocalCount = res.beforeLocalCount ?? currentProds.filter((p) => !isSyntheticOrDemoProduct(p)).length;
           const afterLocalCount = res.afterLocalCount ?? nextHydrated.length;
 
+          const skippedStaleCount = res.skippedStaleCount ?? 0;
           const report: SupabaseSyncReport = {
             syncMode: res.syncMode || (options?.fullSync ? 'full' : 'delta'),
             syncedAt: res.syncedAt,
@@ -12555,10 +12558,19 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             remoteActiveCount: res.remoteActiveCount ?? null,
             hiddenDeletedCount: hiddenDeletedNames.length,
             hiddenDeletedNames,
+            ...(skippedStaleCount > 0 ? { skippedStaleCount } : {}),
             localTombstonesCount: remainingLocalDeletedNames.length,
             localTombstonesNames: remainingLocalDeletedNames,
             ...(imageDownloadStats ? { imageDownloadStats } : {})
           };
+
+          const nextPendingCount = getPendingSyncStats().count;
+          setPendingProductSyncCount(nextPendingCount);
+          setHasPendingLocalChanges(
+            nextPendingCount > 0 ||
+              getPendingScannedInvoicesCount() > 0 ||
+              Boolean(getPendingCloudSyncFlag())
+          );
 
           if (res.success) {
             const modeLabel = res.syncMode === 'delta' ? 'Delta' : 'كاملة';
@@ -12566,7 +12578,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               imageDownloadStats && imageDownloadStats.downloadedCount > 0
                 ? ` · ${imageDownloadStats.downloadedCount} صورة`
                 : '';
-            const summary = `تمت المزامنة (${modeLabel}): كانت ${beforeLocalCount} ← نزلت ${newlyAddedCount} جديدة · تحدثت ${updatedCount} · المجموع ${afterLocalCount}${imgNote}`;
+            const staleNote =
+              skippedStaleCount > 0
+                ? ` · تخطي ${skippedStaleCount} أقدم (بقيت نسخة Supabase الأحدث)`
+                : '';
+            const summary = `تمت المزامنة (${modeLabel}): كانت ${beforeLocalCount} ← نزلت ${newlyAddedCount} جديدة · تحدثت ${updatedCount} · المجموع ${afterLocalCount}${staleNote}${imgNote}`;
             setSupabaseSyncState({
               configured: true,
               isSyncing: false,
@@ -12644,7 +12660,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     pushMultipleProductsToFirestorePrimaryRef.current = async (
       prods: Product[]
     ): Promise<{ cloudSynced: boolean; savedCount: number; error?: string }> => {
-      return await pushProductsBatchToSupabase(prods);
+      return await pushProductsBatchToSupabase(prods, { guardAgainstNewerRemote: true });
     };
   }, []);
 
@@ -12668,9 +12684,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return () => clearTimeout(t);
   }, [cloudSyncingNow]);
 
-  // Exponential backoff automatic retry on failed Supabase or queued product writes
+  // Exponential backoff automatic retry: strictly pull-first + timestamp-guarded, never pushes while OFF or auto-sync disabled
   useEffect(() => {
-    const isAuthed = isSupabaseConfigured();
+    const isAuthed = isSupabaseConfigured() && isSupabaseAutoSyncEnabled();
     const needsRetry = Boolean(cloudSyncError || pendingProductSyncCount > 0 || hasPendingLocalChanges);
     if (!isOnline || !isAuthed || !needsRetry) {
       if (!needsRetry) {
@@ -12683,24 +12699,24 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const delayMs = delaysMs[Math.min(syncRetryAttemptRef.current, delaysMs.length - 1)];
 
     const timer = setTimeout(() => {
-      if (!isSupabaseEnabled()) return;
+      if (!isSupabaseEnabled() || !isSupabaseAutoSyncEnabled()) return;
       syncRetryAttemptRef.current = Math.min(syncRetryAttemptRef.current + 1, delaysMs.length - 1);
       void (async () => {
         const queuedIds = loadSupabasePendingSyncIds();
-        if (queuedIds.length > 0) {
-          const queuedProducts = latestProductsRef.current.filter((p) => queuedIds.includes(p.id));
-          if (queuedProducts.length > 0) {
-            await pushProductsBatchToSupabase(queuedProducts);
-          } else {
-            queuedIds.forEach((pid) => clearSupabasePendingSyncId(pid));
-            setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
+        const pendingQueueIds = new Set(loadPendingSyncQueue().map((item) => item.id));
+        const localIds = new Set(latestProductsRef.current.map((p) => p.id));
+        for (const pid of queuedIds) {
+          if (!localIds.has(pid) && !pendingQueueIds.has(pid)) {
+            clearSupabasePendingSyncId(pid);
           }
         }
         const stillPending =
           loadPendingSyncQueue().length > 0 || loadSupabasePendingSyncIds().length > 0;
-        if (stillPending && isSupabaseAutoSyncEnabled()) {
-          void syncSupabaseNow({ silent: true });
+        if (stillPending) {
+          await syncSupabaseNow({ silent: true });
         }
+        const remainingCount = getPendingSyncStats().count;
+        setPendingProductSyncCount(remainingCount);
       })();
     }, delayMs);
 
@@ -13207,14 +13223,26 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     };
 
+    const handlePendingSyncChanged = () => {
+      const remainingCount = getPendingSyncStats().count;
+      setPendingProductSyncCount(remainingCount);
+      setHasPendingLocalChanges(
+        remainingCount > 0 ||
+          getPendingScannedInvoicesCount() > 0 ||
+          Boolean(getPendingCloudSyncFlag())
+      );
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener(CLOUDFLARE_ENABLED_CHANGED_EVENT, handleCloudflareToggle);
+    window.addEventListener('kadi:pending-sync-changed', handlePendingSyncChanged);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener(CLOUDFLARE_ENABLED_CHANGED_EVENT, handleCloudflareToggle);
+      window.removeEventListener('kadi:pending-sync-changed', handlePendingSyncChanged);
     };
   }, [productsHydrated, syncPendingOfflineSales, syncSupabaseNow]);
 

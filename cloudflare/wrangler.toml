@@ -15,6 +15,14 @@
 name = "souk-publish"
 main = "worker.js"
 compatibility_date = "2025-01-01"
+# Prevent `wrangler deploy` from deleting dashboard-configured vars (such as SUPABASE_ANON_KEY)
+keep_vars = true
+
+[vars]
+CLOUDINARY_CLOUD_NAME = "jrrehjj6"
+SUPABASE_URL = "https://bievmhnziumddtwmmgyz.supabase.co"
+# Keep SUPABASE_ANON_KEY and CLE_PUBLICATION configured in Cloudflare Dashboard
+# (Settings -> Variables & Secrets); do NOT commit keys into wrangler.toml.
 
 [[d1_databases]]
 binding = "DB"
