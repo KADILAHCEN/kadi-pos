@@ -364,17 +364,20 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
         env
       )
     ).json()) as Record<string, unknown>;
-    expect(healthJson).toEqual({
+    expect(healthJson).toMatchObject({
       ok: true,
       worker: 'souk-publish',
       engine: 'd1',
       supabaseConfigured: false,
+      cloudinaryConfigured: true,
       d1Bound: true,
       kvPreserved: false,
       secretConfigured: true,
       totalCount: 1,
       publishedCount: 0
     });
+    expect(typeof healthJson['version']).toBe('string');
+    expect(String(healthJson['version']).length).toBeGreaterThan(0);
   });
 
   it('recognizes CLE-PUBLICTION secret and preserves/mirrors PRODUITS KV cleanly alongside D1 DB', async () => {
@@ -684,5 +687,71 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
 
     warnSpy.mockRestore();
     vi.unstubAllGlobals();
+  });
+
+  it('enforces CLE_PUBLICATION -> CLE-PUBLICTION -> CLE secret priority, trims both sides of x-cle, and serves /health with version even without D1 binding', async () => {
+    const db = createMockD1Database();
+
+    // 1) When both CLE_PUBLICATION and CLE-PUBLICTION exist, CLE_PUBLICATION wins and trims whitespace on both sides
+    const bothEnv = {
+      DB: db,
+      CLE_PUBLICATION: '  primary-secret  ',
+      'CLE-PUBLICTION': 'legacy-secret',
+      CLE: 'short-secret'
+    };
+    const oldRejected = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cle': 'legacy-secret' },
+        body: JSON.stringify([{ id: 'p-prio', name: 'P', price: 10 }])
+      }),
+      bothEnv
+    );
+    expect(oldRejected.status).toBe(403);
+
+    const trimmedAccepted = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cle': '  primary-secret\n' },
+        body: JSON.stringify([{ id: 'p-prio', name: 'P', price: 10, updatedAt: 1000 }])
+      }),
+      bothEnv
+    );
+    expect(trimmedAccepted.status).toBe(200);
+    const pubJson = (await trimmedAccepted.json()) as Record<string, unknown>;
+    expect(pubJson['worker']).toBe('souk-publish');
+    expect(typeof pubJson['version']).toBe('string');
+
+    // 2) Falls back to env.CLE when others are absent
+    const cleOnlyRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cle': ' fallback-cle ' },
+        body: JSON.stringify([{ id: 'p-cle', name: 'P2', price: 20, updatedAt: 2000 }])
+      }),
+      { DB: db, CLE: ' fallback-cle ' }
+    );
+    expect(cleOnlyRes.status).toBe(200);
+
+    // 3) /health returns 200 with worker, version, and engine=supabase-live even if D1 binding is absent
+    const noDbHealth = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/health', { method: 'GET' }),
+      {
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_ANON_KEY: 'sb_publishable_test',
+        CLOUDINARY_CLOUD_NAME: 'jrrehjj6',
+        CLE_PUBLICATION: 'primary-secret'
+      }
+    );
+    expect(noDbHealth.status).toBe(200);
+    expect(noDbHealth.headers.get('X-Worker-Name')).toBe('souk-publish');
+    expect(noDbHealth.headers.get('X-Worker-Engine')).toBe('supabase-live');
+    const noDbJson = (await noDbHealth.json()) as Record<string, unknown>;
+    expect(noDbJson['ok']).toBe(true);
+    expect(noDbJson['engine']).toBe('supabase-live');
+    expect(noDbJson['d1Bound']).toBe(false);
+    expect(noDbJson['supabaseConfigured']).toBe(true);
+    expect(noDbJson['cloudinaryConfigured']).toBe(true);
+    expect(noDbJson['secretConfigured']).toBe(true);
   });
 });

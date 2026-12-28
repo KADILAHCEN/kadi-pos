@@ -153,8 +153,11 @@ export interface TechnicalMonitorReport {
     reachable: boolean;
     error?: string;
     healthOk: boolean | null;
+    workerName: string;
+    workerVersion: string;
     engine: string;
     supabaseConfigured: boolean | null;
+    cloudinaryConfigured: boolean | null;
     d1Bound: boolean | null;
     kvPreserved: boolean | null;
     secretConfigured: boolean | null;
@@ -431,7 +434,9 @@ function buildEnvChecks(): MonitorEnvCheck[] {
     },
     {
       key: 'VITE_CLOUDINARY_CLOUD_NAME',
-      present: readBrowserEnvPresence('VITE_CLOUDINARY_CLOUD_NAME'),
+      present:
+        readBrowserEnvPresence('VITE_CLOUDINARY_CLOUD_NAME') ||
+        readBrowserEnvPresence('CLOUDINARY_CLOUD_NAME'),
       scope: 'browser_public',
       note: 'اسم حساب Cloudinary لعرض الصور.'
     },
@@ -748,9 +753,12 @@ export async function runTechnicalMonitorScan(options: {
   // 3) Read-only Cloudflare Worker Live checks
   const healthCall = await timedFetch(`${workerBaseUrl}/health`);
   let healthJson: Record<string, unknown> | null = null;
-  if (healthCall.ok && healthCall.res) {
+  if (healthCall.res) {
     try {
-      healthJson = (await healthCall.res.json()) as Record<string, unknown>;
+      const parsedHealth = (await healthCall.res.json()) as unknown;
+      if (parsedHealth && typeof parsedHealth === 'object' && !Array.isArray(parsedHealth)) {
+        healthJson = parsedHealth as Record<string, unknown>;
+      }
     } catch {
       healthJson = null;
     }
@@ -780,8 +788,30 @@ export async function runTechnicalMonitorScan(options: {
     (item) => item && ('cost' in item || 'costPrice' in item || 'cost_price' in item)
   );
   const cfCacheControl = cfRootCall.headers?.get('cache-control') || 'none';
-  const cfXDataSource = cfRootCall.headers?.get('x-data-source') || 'none';
-  const cfEngine = typeof healthJson?.engine === 'string' ? healthJson.engine : 'unknown';
+  const cfXDataSource =
+    cfRootCall.headers?.get('x-data-source') ||
+    healthCall.headers?.get('x-data-source') ||
+    'none';
+  const cfWorkerName =
+    (typeof healthJson?.worker === 'string' && healthJson.worker.trim()) ||
+    healthCall.headers?.get('x-worker-name')?.trim() ||
+    cfRootCall.headers?.get('x-worker-name')?.trim() ||
+    'souk-publish';
+  const cfWorkerVersion =
+    (typeof healthJson?.version === 'string' && healthJson.version.trim()) ||
+    healthCall.headers?.get('x-worker-version')?.trim() ||
+    cfRootCall.headers?.get('x-worker-version')?.trim() ||
+    '';
+  const cfEngine =
+    (typeof healthJson?.engine === 'string' && healthJson.engine.trim()) ||
+    healthCall.headers?.get('x-worker-engine')?.trim() ||
+    cfRootCall.headers?.get('x-worker-engine')?.trim() ||
+    (cfXDataSource !== 'none' ? cfXDataSource : '') ||
+    (cfReachable ? 'legacy-kv-or-d1' : 'unreachable');
+  const cfSupabaseConfigured =
+    typeof healthJson?.supabaseConfigured === 'boolean' ? healthJson.supabaseConfigured : null;
+  const cfCloudinaryConfigured =
+    typeof healthJson?.cloudinaryConfigured === 'boolean' ? healthJson.cloudinaryConfigured : null;
 
   // Parity comparison Supabase vs Cloudflare live
   const sbMap = new Map(sbRows.map((r) => [String(r.id || '').trim(), r]));
@@ -946,6 +976,8 @@ export async function runTechnicalMonitorScan(options: {
     });
   }
 
+  const cfEngineBanner = `${cfWorkerName}${cfWorkerVersion ? ` v${cfWorkerVersion}` : ''} · Engine: ${cfEngine}`;
+
   if (!cfReachable) {
     findings.push({
       id: 'cf_unreachable',
@@ -953,11 +985,22 @@ export async function runTechnicalMonitorScan(options: {
       area: 'cloudflare',
       title: 'Cloudflare Worker ما كيجاوبش',
       summary: 'الرابط الحي ديال Worker ما رجعش قائمة المنتجات.',
-      evidence: cfError || 'HTTP error',
+      evidence: `${cfEngineBanner} · ${cfError || 'HTTP error'}`,
       recommendation: 'تحقق من حالة Worker souk-publish في Cloudflare Dashboard.',
       requiresManualAction: true
     });
   } else if (!isExactMatch) {
+    const missingWorkerConfig: string[] = [];
+    if (cfSupabaseConfigured === false) missingWorkerConfig.push('SUPABASE_URL', 'SUPABASE_ANON_KEY');
+    if (cfCloudinaryConfigured === false) missingWorkerConfig.push('CLOUDINARY_CLOUD_NAME');
+    if (healthJson && healthJson.secretConfigured === false) missingWorkerConfig.push('CLE_PUBLICATION');
+    const parityRec =
+      missingWorkerConfig.length > 0
+        ? `الـ Worker ناقصينو هاد المتغيرات فـ Cloudflare Dashboard: ${missingWorkerConfig.join(', ')}. زيدهم وعاود Deploy.`
+        : !healthCall.ok || !cfWorkerVersion || cfEngine === 'legacy-kv-or-d1'
+        ? 'النسخة الحية ديال cloudflare/worker.js فـ Cloudflare مازال ما تحدّثاتش — عاود Deploy للنسخة الجديدة وتأكد من CLE_PUBLICATION.'
+        : 'الـ Worker واصل ومتوصل، ولكن كاين فرق فالمنتجات المنشورة أو الصور — جرب إعادة النشر أو راجع مقترحات المستوى 2.';
+
     findings.push({
       id: 'cf_parity_mismatch',
       severity: 'red',
@@ -967,9 +1010,8 @@ export async function runTechnicalMonitorScan(options: {
         missingInCloudflare.length > 0
           ? `${missingInCloudflare.length} منتج منشور ما كيبانش عند Cloudflare.`
           : 'كاين فرق فالأثمنة أو الأسماء أو الصور بين المصدرين.',
-      evidence: `Engine: ${cfEngine} · فرق العدد: ${sbRows.length - cfRows.length} · صور مختلفة: ${imageMismatches.length} · أثمنة مختلفة: ${priceMismatches.length}`,
-      recommendation:
-        'إلا كان Engine باقي d1، خاصك تعاود تنشر cloudflare/worker.js وتزيد SUPABASE_URL و SUPABASE_ANON_KEY و CLOUDINARY_CLOUD_NAME فـ Worker Secrets. قبل Deploy راجع روابط D1 فمقترحات المستوى 2.',
+      evidence: `${cfEngineBanner} · فرق العدد: ${sbRows.length - cfRows.length} · صور مختلفة: ${imageMismatches.length} · أثمنة مختلفة: ${priceMismatches.length}`,
+      recommendation: parityRec,
       requiresManualAction: true,
       items: missingInCloudflare.slice(0, 25).map((p) => p.name)
     });
@@ -980,7 +1022,7 @@ export async function runTechnicalMonitorScan(options: {
       area: 'cloudflare',
       title: 'Cloudflare متطابق 100% مع Supabase',
       summary: `نفس ${cfRows.length} منتج بنفس الأسماء والأثمنة وروابط الصور.`,
-      evidence: `Engine: ${cfEngine} · X-Data-Source: ${cfXDataSource} · ${cfRootCall.latencyMs}ms`,
+      evidence: `${cfEngineBanner} · X-Data-Source: ${cfXDataSource} · ${cfRootCall.latencyMs}ms`,
       recommendation: 'مزيان، خليه كيف ما هو.'
     });
   }
@@ -1278,9 +1320,11 @@ export async function runTechnicalMonitorScan(options: {
       reachable: cfReachable,
       ...(cfError ? { error: cfError } : {}),
       healthOk: typeof healthJson?.ok === 'boolean' ? healthJson.ok : null,
+      workerName: cfWorkerName,
+      workerVersion: cfWorkerVersion,
       engine: cfEngine,
-      supabaseConfigured:
-        typeof healthJson?.supabaseConfigured === 'boolean' ? healthJson.supabaseConfigured : null,
+      supabaseConfigured: cfSupabaseConfigured,
+      cloudinaryConfigured: cfCloudinaryConfigured,
       d1Bound: typeof healthJson?.d1Bound === 'boolean' ? healthJson.d1Bound : null,
       kvPreserved: typeof healthJson?.kvPreserved === 'boolean' ? healthJson.kvPreserved : null,
       secretConfigured:

@@ -20,10 +20,15 @@
  *   - Canonical deduplication by `canonical_id`
  */
 
+export const WORKER_NAME = 'souk-publish';
+export const WORKER_VERSION = '2026.12.28-2';
+
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, x-cle, X-Cle',
+  'Access-Control-Allow-Headers': 'Content-Type, x-cle',
+  'Access-Control-Expose-Headers':
+    'X-Worker-Name, X-Worker-Version, X-Worker-Engine, X-Data-Source, X-Product-Count',
   'Access-Control-Max-Age': '86400'
 };
 
@@ -35,6 +40,8 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      'X-Worker-Name': WORKER_NAME,
+      'X-Worker-Version': WORKER_VERSION,
       ...CORS_HEADERS,
       ...extraHeaders
     }
@@ -42,24 +49,20 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
 }
 
 function getExpectedSecret(env) {
-  return String(
-    (env &&
-      (env['CLE-PUBLICTION'] ||
-        env['CLE-PUBLICATION'] ||
-        env.CLE_PUBLICTION ||
-        env.CLE_PUBLICATION ||
-        env.PUBLISH_KEY ||
-        env.X_CLE)) ||
-      ''
-  ).trim();
+  if (!env) return '';
+  const candidates = [env.CLE_PUBLICATION, env['CLE-PUBLICTION'], env.CLE];
+  for (const val of candidates) {
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return '';
 }
 
 function isAuthorized(request, env) {
   const expected = getExpectedSecret(env);
   if (!expected) return false;
-  const provided = String(
-    request.headers.get('x-cle') || request.headers.get('X-Cle') || ''
-  ).trim();
+  const provided = String(request.headers.get('x-cle') || '').trim();
   return Boolean(provided) && provided === expected;
 }
 
@@ -370,7 +373,7 @@ async function checkConflictAndDedupeCanonical(db, id, canonicalId, updatedAtMs,
   return { skipConflict: false, currentRow: exactRow };
 }
 
-async function upsertPublishProduct(db, item) {
+async function upsertPublishProduct(db, item, cloudName) {
   const id = String(item?.id || '').trim();
   if (!id) return { status: 'ignored', reason: 'missing_id' };
 
@@ -390,7 +393,7 @@ async function upsertPublishProduct(db, item) {
     return { status: 'skipped_conflict', id };
   }
 
-  const { slot1, slot2, slot3 } = normalizeImages(item);
+  const { slot1, slot2, slot3 } = normalizeImages(item, cloudName);
   const name = String(item.name || '').trim() || id;
   const nameEn = String(item.nameEn ?? item.name_en ?? '').trim();
   const sku = String(item.sku ?? '').trim();
@@ -497,7 +500,7 @@ async function upsertPublishProduct(db, item) {
   return { status: 'published', id, syncVersion, updatedAtMs };
 }
 
-async function unpublishProduct(db, item) {
+async function unpublishProduct(db, item, cloudName) {
   const id = String(item?.id || '').trim();
   if (!id) return { status: 'ignored', reason: 'missing_id' };
 
@@ -545,20 +548,24 @@ async function unpublishProduct(db, item) {
   }
 
   // Row did not exist yet in D1; create a hidden tombstone record so older syncs cannot re-expose it
-  await upsertPublishProduct(db, {
-    ...item,
-    id,
-    canonical_id: canonicalId,
-    name: item.name || id,
-    published: false,
-    is_published: false,
-    updatedAt: updatedAtMs,
-    syncVersion
-  });
+  await upsertPublishProduct(
+    db,
+    {
+      ...item,
+      id,
+      canonical_id: canonicalId,
+      name: item.name || id,
+      published: false,
+      is_published: false,
+      updatedAt: updatedAtMs,
+      syncVersion
+    },
+    cloudName
+  );
   return { status: 'unpublished', id, syncVersion, updatedAtMs };
 }
 
-async function updatePartialProduct(db, item) {
+async function updatePartialProduct(db, item, cloudName) {
   const id = String(item?.id || '').trim();
   if (!id) return { status: 'ignored', reason: 'missing_id' };
 
@@ -579,7 +586,7 @@ async function updatePartialProduct(db, item) {
   }
 
   if (!conflict.currentRow) {
-    return upsertPublishProduct(db, item);
+    return upsertPublishProduct(db, item, cloudName);
   }
 
   const sets = [
@@ -675,22 +682,24 @@ async function updatePartialProduct(db, item) {
   }
   if ('image_url' in item || 'imageUrl' in item || 'image' in item || 'images' in item) {
     const img1 =
-      sanitizeCloudImageUrl(item.image_url) ||
-      sanitizeCloudImageUrl(item.imageUrl) ||
-      sanitizeCloudImageUrl(item.image) ||
-      (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[0]) : '');
+      sanitizeCloudImageUrl(item.image_url, cloudName) ||
+      sanitizeCloudImageUrl(item.imageUrl, cloudName) ||
+      sanitizeCloudImageUrl(item.image, cloudName) ||
+      (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[0], cloudName) : '');
     sets.push('image_url = ?');
     values.push(img1);
   }
   if ('image_2' in item || 'imageProduct' in item) {
     const img2 =
-      sanitizeCloudImageUrl(item.image_2) || sanitizeCloudImageUrl(item.imageProduct);
+      sanitizeCloudImageUrl(item.image_2, cloudName) ||
+      sanitizeCloudImageUrl(item.imageProduct, cloudName);
     sets.push('image_2 = ?');
     values.push(img2);
   }
   if ('image_3' in item || 'imageUsage' in item) {
     const img3 =
-      sanitizeCloudImageUrl(item.image_3) || sanitizeCloudImageUrl(item.imageUsage);
+      sanitizeCloudImageUrl(item.image_3, cloudName) ||
+      sanitizeCloudImageUrl(item.imageUsage, cloudName);
     sets.push('image_3 = ?');
     values.push(img3);
   }
@@ -767,7 +776,7 @@ async function readLegacyKvProducts(kv, cloudName) {
   return [];
 }
 
-async function mirrorD1PublishedToKvSafely(db, kv) {
+async function mirrorD1PublishedToKvSafely(db, kv, cloudName) {
   if (!kv || typeof kv.put !== 'function') return;
   try {
     const res = await db
@@ -784,7 +793,7 @@ async function mirrorD1PublishedToKvSafely(db, kv) {
       )
       .all();
     const rows = Array.isArray(res?.results) ? res.results : [];
-    const payload = rows.map((row) => mapD1RowToJson(row, false));
+    const payload = rows.map((row) => mapD1RowToJson(row, false, cloudName));
     await kv.put('products', JSON.stringify(payload));
   } catch {
     // Preserve D1 success even if KV free-tier write limit is reached
@@ -800,7 +809,59 @@ export async function handleWorkerRequest(request, env) {
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const method = request.method.toUpperCase();
   const cloudName = getWorkerCloudinaryCloudName(env);
+  const explicitCloudNameConfigured = Boolean(
+    String((env && (env.CLOUDINARY_CLOUD_NAME || env.VITE_CLOUDINARY_CLOUD_NAME)) || '').trim()
+  );
   const supabaseCfg = getWorkerSupabaseConfig(env);
+  const hasDb = Boolean(env && env.DB);
+  const engineName = supabaseCfg
+    ? hasDb
+      ? 'supabase-live+d1-fallback'
+      : 'supabase-live'
+    : hasDb
+    ? 'd1'
+    : 'kv-legacy';
+
+  // Health endpoint (works with or without D1 binding so Engine/Version never turn into unknown)
+  if (method === 'GET' && path === '/health') {
+    let totalCount = 0;
+    let publishedCount = 0;
+    if (hasDb) {
+      try {
+        await ensureSchemaReady(env.DB);
+        const counts = await env.DB
+          .prepare(
+            `SELECT
+               COUNT(*) AS totalCount,
+               SUM(CASE WHEN is_published = 1 AND deleted = 0 THEN 1 ELSE 0 END) AS publishedCount
+             FROM kadi_products`
+          )
+          .first();
+        totalCount = Number(counts?.totalCount) || 0;
+        publishedCount = Number(counts?.publishedCount) || 0;
+      } catch {
+        // Keep health endpoint healthy even if D1 counts fail
+      }
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        worker: WORKER_NAME,
+        version: WORKER_VERSION,
+        engine: engineName,
+        supabaseConfigured: Boolean(supabaseCfg),
+        cloudinaryConfigured: explicitCloudNameConfigured || Boolean(cloudName),
+        cloudinaryCloudName: cloudName,
+        d1Bound: hasDb,
+        kvPreserved: Boolean(env && env.PRODUITS),
+        secretConfigured: Boolean(getExpectedSecret(env)),
+        totalCount,
+        publishedCount
+      },
+      200,
+      { 'X-Worker-Engine': engineName }
+    );
+  }
 
   // Public storefront read routes: LIVE Supabase mirror FIRST (no 9-item cap, no cost column, short revalidate)
   if (method === 'GET' && (path === '/' || path === '/products')) {
@@ -812,6 +873,7 @@ export async function handleWorkerRequest(request, env) {
           return jsonResponse(liveRes.products, 200, {
             'Cache-Control': 'public, max-age=0, s-maxage=10, stale-while-revalidate=20',
             'X-Data-Source': 'supabase-live',
+            'X-Worker-Engine': engineName,
             'X-Product-Count': String(liveRes.products.length)
           });
         }
@@ -823,46 +885,38 @@ export async function handleWorkerRequest(request, env) {
         );
       }
     }
+
+    if (!hasDb && !scopePos && env && env.PRODUITS) {
+      const legacy = await readLegacyKvProducts(env.PRODUITS, cloudName);
+      return jsonResponse(legacy, 200, {
+        'X-Data-Source': 'kv-fallback',
+        'X-Worker-Engine': engineName
+      });
+    }
   }
 
-  if (!env || !env.DB) {
+  if (!hasDb) {
     return jsonResponse(
-      { ok: false, error: 'Missing Cloudflare D1 binding `DB` on Worker souk-publish' },
-      500
+      {
+        ok: false,
+        worker: WORKER_NAME,
+        version: WORKER_VERSION,
+        engine: engineName,
+        error: 'Missing Cloudflare D1 binding `DB` on Worker souk-publish'
+      },
+      500,
+      { 'X-Worker-Engine': engineName }
     );
   }
 
   const db = env.DB;
   await ensureSchemaReady(db);
 
-  // Health endpoint
-  if (method === 'GET' && path === '/health') {
-    const counts = await db
-      .prepare(
-        `SELECT
-           COUNT(*) AS totalCount,
-           SUM(CASE WHEN is_published = 1 AND deleted = 0 THEN 1 ELSE 0 END) AS publishedCount
-         FROM kadi_products`
-      )
-      .first();
-    return jsonResponse({
-      ok: true,
-      worker: 'souk-publish',
-      engine: supabaseCfg ? 'supabase-live+d1-fallback' : 'd1',
-      supabaseConfigured: Boolean(supabaseCfg),
-      d1Bound: true,
-      kvPreserved: Boolean(env.PRODUITS),
-      secretConfigured: Boolean(getExpectedSecret(env)),
-      totalCount: Number(counts?.totalCount) || 0,
-      publishedCount: Number(counts?.publishedCount) || 0
-    });
-  }
-
   // Fallback / POS read routes (D1 primary, legacy KV PRODUITS fallback if D1 is empty)
   if (method === 'GET' && (path === '/' || path === '/products')) {
     const scopePos = url.searchParams.get('scope') === 'pos' || url.searchParams.get('all') === '1';
     if (scopePos && !isAuthorized(request, env)) {
-      return jsonResponse({ ok: false, error: 'Clé incorrecte' }, 403);
+      return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Clé incorrecte' }, 403);
     }
 
     const res = scopePos
@@ -892,21 +946,26 @@ export async function handleWorkerRequest(request, env) {
       return jsonResponse(
         rows.map((row) => mapD1RowToJson(row, scopePos, cloudName)),
         200,
-        scopePos ? {} : { 'X-Data-Source': 'd1-fallback' }
+        scopePos
+          ? { 'X-Worker-Engine': engineName }
+          : { 'X-Data-Source': 'd1-fallback', 'X-Worker-Engine': engineName }
       );
     }
     if (!scopePos && env.PRODUITS) {
       const legacy = await readLegacyKvProducts(env.PRODUITS, cloudName);
       if (legacy.length > 0) {
-        return jsonResponse(legacy, 200, { 'X-Data-Source': 'kv-fallback' });
+        return jsonResponse(legacy, 200, {
+          'X-Data-Source': 'kv-fallback',
+          'X-Worker-Engine': engineName
+        });
       }
     }
-    return jsonResponse([]);
+    return jsonResponse([], 200, { 'X-Worker-Engine': engineName });
   }
 
   // Protected write routes (Publish / Unpublish / Update)
   if (!isAuthorized(request, env)) {
-    return jsonResponse({ ok: false, error: 'Clé incorrecte' }, 403);
+    return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Clé incorrecte' }, 403);
   }
 
   let routeAction = null;
@@ -925,14 +984,14 @@ export async function handleWorkerRequest(request, env) {
     routeAction = 'update';
     routeProductId = decodeURIComponent(path.slice('/products/'.length));
   } else if (method !== 'POST' || path !== '/') {
-    return jsonResponse({ ok: false, error: 'Route not found' }, 404);
+    return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Route not found' }, 404);
   }
 
   let parsedBody;
   try {
     parsedBody = await request.json();
   } catch {
-    return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+    return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Invalid JSON body' }, 400);
   }
 
   const rawItems = Array.isArray(parsedBody)
@@ -946,7 +1005,7 @@ export async function handleWorkerRequest(request, env) {
     : [];
 
   if (rawItems.length === 0) {
-    return jsonResponse({ ok: false, error: 'Empty payload' }, 400);
+    return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Empty payload' }, 400);
   }
 
   const results = [];
@@ -955,28 +1014,33 @@ export async function handleWorkerRequest(request, env) {
     const item = routeProductId && !rawItem.id ? { ...rawItem, id: routeProductId } : rawItem;
     const action = resolveAction(item, routeAction);
     if (action === 'unpublish') {
-      results.push(await unpublishProduct(db, item));
+      results.push(await unpublishProduct(db, item, cloudName));
     } else if (action === 'update') {
-      results.push(await updatePartialProduct(db, item));
+      results.push(await updatePartialProduct(db, item, cloudName));
     } else {
-      results.push(await upsertPublishProduct(db, item));
+      results.push(await upsertPublishProduct(db, item, cloudName));
     }
   }
 
   if (env.PRODUITS) {
-    await mirrorD1PublishedToKvSafely(db, env.PRODUITS);
+    await mirrorD1PublishedToKvSafely(db, env.PRODUITS, cloudName);
   }
 
   const skippedCount = results.filter((r) => r.status === 'skipped_conflict').length;
-  return jsonResponse({
-    ok: true,
-    engine: 'd1',
-    worker: 'souk-publish',
-    kvPreserved: Boolean(env.PRODUITS),
-    processedCount: results.length,
-    skippedConflictCount: skippedCount,
-    results
-  });
+  return jsonResponse(
+    {
+      ok: true,
+      worker: WORKER_NAME,
+      version: WORKER_VERSION,
+      engine: 'd1',
+      kvPreserved: Boolean(env.PRODUITS),
+      processedCount: results.length,
+      skippedConflictCount: skippedCount,
+      results
+    },
+    200,
+    { 'X-Worker-Engine': engineName }
+  );
 }
 
 export function resetWorkerSchemaCacheForTests() {

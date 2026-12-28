@@ -289,4 +289,44 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
     expect(zeroReport.findings.some((f) => f.id === 'sb_empty_zero')).toBe(true);
     expect(zeroReport.findings.some((f) => f.id === 'sb_missing_env')).toBe(false);
   });
+
+  it('resolves Cloudflare engine and worker version from /health JSON or response headers without returning unknown', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/rest/v1/')) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.endsWith('/health')) {
+          return new Response('Not Found', {
+            status: 404,
+            headers: {
+              'X-Worker-Name': 'souk-publish',
+              'X-Worker-Version': '2026.12.28-2',
+              'X-Worker-Engine': 'supabase-live'
+            }
+          });
+        }
+        if (url.endsWith('/')) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'X-Data-Source': 'supabase-live' }
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      })
+    );
+
+    const report = await runTechnicalMonitorScan({
+      settings: {},
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test'
+    });
+    expect(report.cloudflare.workerName).toBe('souk-publish');
+    expect(report.cloudflare.workerVersion).toBe('2026.12.28-2');
+    expect(report.cloudflare.engine).toBe('supabase-live');
+  });
 });

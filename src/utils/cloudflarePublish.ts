@@ -26,10 +26,10 @@ export const CLOUDFLARE_PUBLISH_KEY_STORAGE = 'cle_publication';
 export function getStoredPublishKey(): string {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage.getItem(CLOUDFLARE_PUBLISH_KEY_STORAGE) || '';
+      return (window.localStorage.getItem(CLOUDFLARE_PUBLISH_KEY_STORAGE) || '').trim();
     }
     if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem(CLOUDFLARE_PUBLISH_KEY_STORAGE) || '';
+      return (localStorage.getItem(CLOUDFLARE_PUBLISH_KEY_STORAGE) || '').trim();
     }
   } catch {
     // ignore storage access errors
@@ -38,13 +38,14 @@ export function getStoredPublishKey(): string {
 }
 
 export function saveStoredPublishKey(key: string): void {
+  const cleaned = String(key || '').trim();
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(CLOUDFLARE_PUBLISH_KEY_STORAGE, key);
+      window.localStorage.setItem(CLOUDFLARE_PUBLISH_KEY_STORAGE, cleaned);
       return;
     }
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(CLOUDFLARE_PUBLISH_KEY_STORAGE, key);
+      localStorage.setItem(CLOUDFLARE_PUBLISH_KEY_STORAGE, cleaned);
     }
   } catch {
     // ignore storage access errors
@@ -633,8 +634,9 @@ export async function publishProductsToCloudflareWorker(
   secretKeyOverride?: string,
   options?: CloudflarePublishOptions
 ): Promise<CloudflarePublishResult> {
-  const secretKey =
-    secretKeyOverride !== undefined ? secretKeyOverride : getStoredPublishKey();
+  const secretKey = String(
+    secretKeyOverride !== undefined ? secretKeyOverride : getStoredPublishKey()
+  ).trim();
 
   const { assignedSlotsByProductId, nextFreeSlots } = allocatePublishSlotsForBatch({
     targetProducts: products,
@@ -727,7 +729,7 @@ export async function publishProductsToCloudflareWorker(
       body: bodyStr
     });
 
-    if (response.status === 403) {
+    if (response.status === 401 || response.status === 403) {
       recordCloudflareOperation({
         type: 'publish',
         bytes: bytesSent,
@@ -736,7 +738,7 @@ export async function publishProductsToCloudflareWorker(
       });
       return {
         ok: false,
-        status: 403,
+        status: response.status,
         message: 'Clé incorrecte',
         succeededCount: 0,
         failedCount: products.length,

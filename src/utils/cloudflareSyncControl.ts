@@ -437,6 +437,7 @@ export async function sendCloudflareWorkerRequest(params: {
   operationType?: 'publish' | 'unpublish' | 'update' | 'batch';
 }): Promise<{ ok: boolean; status: number; error?: string; bytesSent: number }> {
   const { action, payloads, secretKey } = params;
+  const cleanSecretKey = String(secretKey || '').trim();
   const opType =
     params.operationType ||
     (action === 'unpublish' ? 'unpublish' : action === 'update' ? 'update' : payloads.length === 1 ? 'publish' : 'batch');
@@ -451,7 +452,7 @@ export async function sendCloudflareWorkerRequest(params: {
       method,
       headers: {
         'Content-Type': 'application/json',
-        'x-cle': secretKey
+        'x-cle': cleanSecretKey
       },
       body: bodyStr
     });
@@ -466,14 +467,14 @@ export async function sendCloudflareWorkerRequest(params: {
       res = await attempt(CLOUDFLARE_PUBLISH_WORKER_URL, 'POST');
     }
 
-    if (res.status === 403) {
+    if (res.status === 401 || res.status === 403) {
       recordCloudflareOperation({
         type: opType,
         bytes: bytesSent,
         writeCount: 0,
         error: 'Clé incorrecte'
       });
-      return { ok: false, status: 403, error: 'Clé incorrecte', bytesSent };
+      return { ok: false, status: res.status, error: 'Clé incorrecte', bytesSent };
     }
 
     if (!res.ok) {

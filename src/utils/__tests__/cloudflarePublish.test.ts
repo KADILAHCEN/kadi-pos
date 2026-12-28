@@ -450,4 +450,26 @@ describe('Cloudflare Worker publication & Cloudinary publishSlot system', () => 
     expect(result.failedCount).toBe(2);
     expect(getFreePublishSlots()).toEqual([8]);
   });
+
+  it('trims whitespace on x-cle header and handles HTTP 401 as "Clé incorrecte"', async () => {
+    saveStoredPublishKey('  my-trimmed-key\n ');
+    expect(getStoredPublishKey()).toBe('my-trimmed-key');
+
+    const products = [makeProduct('401-1', 'Produit 401')];
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('Unauthorized', { status: 401 }));
+
+    const result = await publishProductsToCloudflareWorker(products, '  override-key  ', {
+      categories: SAMPLE_CATEGORIES
+    });
+
+    expect(fetchSpy.mock.calls[0][1]?.headers).toEqual({
+      'Content-Type': 'application/json',
+      'x-cle': 'override-key'
+    });
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe(401);
+    expect(result.message).toBe('Clé incorrecte');
+  });
 });
