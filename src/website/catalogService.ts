@@ -728,20 +728,26 @@ export async function fetchPublishedWebsitePage(options?: {
           }
         }
 
-        // Only pull lightweight 1-row store profile if Worker response didn't carry store header
-        let st: { store_name?: string; address?: string; phone?: string; cover_image_url?: string; logo_url?: string } | null = null;
-        if (!workerRes.storeName) {
-          const settingsRes = await fetchStoreSettingsFromSupabase({ forceRefresh: options?.forceRefresh }).catch(
-            () => null
-          );
-          st = settingsRes && settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
-        }
+        // Always read lightweight 1-row store profile so live whatsapp_catalog_phone stays synced without redeploying
+        let st: {
+          store_name?: string;
+          address?: string;
+          phone?: string;
+          whatsapp_catalog_phone?: string;
+          cover_image_url?: string;
+          logo_url?: string;
+        } | null = null;
+        const settingsRes = await fetchStoreSettingsFromSupabase({ forceRefresh: options?.forceRefresh }).catch(
+          () => null
+        );
+        st = settingsRes && settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
 
         catalog = {
           catalogId,
           storeName: workerRes.storeName || st?.store_name || 'متجر Kadi POS',
           storeAddress: workerRes.storeAddress || st?.address || '',
           storePhone: workerRes.storePhone || st?.phone || '',
+          whatsappCatalogPhone: st?.whatsapp_catalog_phone || '',
           cover_image_url: workerRes.cover_image_url || st?.cover_image_url || '',
           logo_url: workerRes.logo_url || st?.logo_url || '',
           storeImage:
@@ -837,6 +843,7 @@ export async function fetchPublishedWebsitePage(options?: {
             storeName: st?.store_name || 'متجر Kadi POS',
             storeAddress: st?.address || '',
             storePhone: st?.phone || '',
+            whatsappCatalogPhone: st?.whatsapp_catalog_phone || '',
             cover_image_url: st?.cover_image_url || '',
             logo_url: st?.logo_url || '',
             storeImage: st?.cover_image_url || st?.logo_url || '',
@@ -934,19 +941,25 @@ export async function fetchPublicStorefrontCatalog(
         }
       }
 
-      let st: { store_name?: string; address?: string; phone?: string; cover_image_url?: string; logo_url?: string } | null = null;
-      if (!workerRes.storeName) {
-        const settingsRes = await fetchStoreSettingsFromSupabase({ forceRefresh: options?.forceRefresh }).catch(
-          () => null
-        );
-        st = settingsRes && settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
-      }
+      let st: {
+        store_name?: string;
+        address?: string;
+        phone?: string;
+        whatsapp_catalog_phone?: string;
+        cover_image_url?: string;
+        logo_url?: string;
+      } | null = null;
+      const settingsRes = await fetchStoreSettingsFromSupabase({ forceRefresh: options?.forceRefresh }).catch(
+        () => null
+      );
+      st = settingsRes && settingsRes.success && settingsRes.settings ? settingsRes.settings : null;
 
       return {
         catalogId,
         storeName: workerRes.storeName || st?.store_name || 'متجر Kadi POS',
         storeAddress: workerRes.storeAddress || st?.address || '',
         storePhone: workerRes.storePhone || st?.phone || '',
+        whatsappCatalogPhone: st?.whatsapp_catalog_phone || '',
         cover_image_url: workerRes.cover_image_url || st?.cover_image_url || '',
         logo_url: workerRes.logo_url || st?.logo_url || '',
         storeImage:
@@ -1039,6 +1052,7 @@ export async function fetchPublicStorefrontCatalog(
       storeName: st?.store_name || 'متجر Kadi POS',
       storeAddress: st?.address || '',
       storePhone: st?.phone || '',
+      whatsappCatalogPhone: st?.whatsapp_catalog_phone || '',
       cover_image_url: st?.cover_image_url || '',
       logo_url: st?.logo_url || '',
       storeImage: st?.cover_image_url || st?.logo_url || '',

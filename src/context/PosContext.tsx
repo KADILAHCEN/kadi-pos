@@ -13460,6 +13460,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const remoteNisabType = res.settings.nisab_type;
       const remoteGoldPrice = res.settings.gold_price;
       const remoteSilverPrice = res.settings.silver_price;
+      const remoteWaCatalog = (res.settings.whatsapp_catalog_phone || '').trim();
       const remoteUpdatedMs = res.settings.updated_at ? Date.parse(String(res.settings.updated_at)) : 0;
 
       setSettings((prev) => {
@@ -13467,6 +13468,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const remoteIsNewer = Number.isFinite(remoteUpdatedMs) && remoteUpdatedMs > localUpdatedMs;
         const patch: Partial<StoreSettings> = {};
 
+        if (remoteWaCatalog && (!prev.whatsappCatalogPhone?.trim() || remoteIsNewer)) {
+          if (prev.whatsappCatalogPhone !== remoteWaCatalog) {
+            patch.whatsappCatalogPhone = remoteWaCatalog;
+          }
+        }
         if ((remoteHijri || remoteDate) && (!(prev.zakatHawlStartHijri && prev.zakatHawlStartDate) || remoteIsNewer)) {
           if (remoteHijri && prev.zakatHawlStartHijri !== remoteHijri) patch.zakatHawlStartHijri = remoteHijri;
           if (remoteDate && prev.zakatHawlStartDate !== remoteDate) patch.zakatHawlStartDate = remoteDate;

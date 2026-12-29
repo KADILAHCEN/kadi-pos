@@ -4,6 +4,7 @@ import {
   Check,
   Cloud,
   MapPin,
+  MessageCircle,
   Minus,
   Moon,
   Phone,
@@ -58,6 +59,10 @@ import {
   isCategoryIdPlaceholder,
   resolveCategoryNames
 } from '../utils/categoryNames';
+import {
+  buildWhatsAppCatalogUrl,
+  normalizeWhatsAppCatalogPhone
+} from '../utils/whatsappCatalog';
 import { deduplicateProductsByCanonicalIdentity } from '../utils/productSyncMetadata';
 
 type SortOrder = 'default' | 'price_asc' | 'price_desc';
@@ -831,13 +836,20 @@ export const WebsiteApp: React.FC = () => {
     }
   };
 
+  const normalizedCatalogWaPhone = useMemo(
+    () => normalizeWhatsAppCatalogPhone(catalog?.whatsappCatalogPhone),
+    [catalog?.whatsappCatalogPhone]
+  );
+
+  const whatsappCatalogShareHref = useMemo(() => {
+    return normalizedCatalogWaPhone ? buildWhatsAppCatalogUrl(normalizedCatalogWaPhone) : '';
+  }, [normalizedCatalogWaPhone]);
+
   const whatsappOrderHref = useMemo(() => {
-    const rawPhone = (catalog?.storePhone || '').replace(/[^0-9]/g, '');
-    if (!rawPhone || cart.length === 0) return null;
-    const normalizedPhone = rawPhone.startsWith('0') ? `212${rawPhone.slice(1)}` : rawPhone;
+    if (!normalizedCatalogWaPhone || cart.length === 0) return null;
     const text = encodeURIComponent(buildOrderText());
-    return `https://wa.me/${normalizedPhone}?text=${text}`;
-  }, [catalog?.storePhone, cart, customerName, customerPhone, customerAddress, storeName, currency, cartTotal]);
+    return `https://wa.me/${normalizedCatalogWaPhone}?text=${text}`;
+  }, [normalizedCatalogWaPhone, cart, customerName, customerPhone, customerAddress, storeName, currency, cartTotal]);
 
 
 
@@ -985,6 +997,17 @@ export const WebsiteApp: React.FC = () => {
                 >
                   تصفح المنتجات
                 </a>
+                {whatsappCatalogShareHref && (
+                  <a
+                    href={whatsappCatalogShareHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span>مشاركة الكتالوج عبر واتساب</span>
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleRefreshCatalog()}
@@ -1071,6 +1094,7 @@ export const WebsiteApp: React.FC = () => {
                         src={slides[0]?.url || product?.image_url || product?.imageUrl || product?.image}
                         alt={product?.name ?? ''}
                         accentColor={product?.color}
+                        maxWidth={800}
                         className="transition-transform duration-300 group-hover:scale-[1.02]"
                       />
                       <span className="absolute top-2 start-2 px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-bold flex items-center gap-1 shadow-xs">
@@ -1340,6 +1364,7 @@ export const WebsiteApp: React.FC = () => {
                         src={slides[0]?.url || product?.image_url || product?.imageUrl || product?.image}
                         alt={product?.name ?? ''}
                         accentColor={product?.color}
+                        maxWidth={800}
                         className="transition-transform duration-300 group-hover:scale-[1.02]"
                       />
                       {slides.length > 1 && (
@@ -1476,6 +1501,17 @@ export const WebsiteApp: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-3">
+            {whatsappCatalogShareHref && (
+              <a
+                href={whatsappCatalogShareHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>مشاركة الكتالوج</span>
+              </a>
+            )}
             <button
               type="button"
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}

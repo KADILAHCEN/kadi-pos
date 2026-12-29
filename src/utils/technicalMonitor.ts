@@ -1202,14 +1202,14 @@ export async function runTechnicalMonitorScan(options: {
     });
   }
 
-  if (heavyUrls.length > 0 || slowUrls.length > 0) {
+  if (heavyUrls.length > 0) {
     findings.push({
       id: 'cld_perf',
       severity: 'yellow',
       area: 'cloudinary',
-      title: 'كاين صور ثقيلة أو بطيئة شوية',
-      summary: `${heavyUrls.length} صورة فوق 400KB و${slowUrls.length} صورة فوق 1.5 ثانية.`,
-      evidence: `أكبر حجم: ${maxSizeKB}KB`,
+      title: 'كاين صور ثقيلة فوق 400KB',
+      summary: `${heavyUrls.length} صورة فوق 400KB (أكبر حجم: ${maxSizeKB}KB).`,
+      evidence: `أكبر حجم: ${maxSizeKB}KB${slowUrls.length > 0 ? ` · ${slowUrls.length} صورة خدات وقت بسبب الإنترنت` : ''}`,
       recommendation: 'يستحسن ضغط الصور أو استعمال تحويلات Cloudinary (`f_auto,q_auto`).'
     });
   }

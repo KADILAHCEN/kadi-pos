@@ -55,6 +55,7 @@ export interface StorefrontCatalog {
   storeName: string;
   storeAddress?: string;
   storePhone?: string;
+  whatsappCatalogPhone?: string;
   storeImage?: string;
   cover_image_url?: string;
   logo_url?: string;

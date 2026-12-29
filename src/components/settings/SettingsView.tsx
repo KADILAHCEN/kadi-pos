@@ -94,6 +94,7 @@ import {
   resolveEffectiveAiThemeId
 } from '../../utils/aiAssistantTheme';
 import {
+  pushStoreSettingsToSupabase,
   pushZakatNisabToSupabase,
   isSupabaseEnabled,
   setSupabaseEnabled,
@@ -502,6 +503,10 @@ export const SettingsView: React.FC = () => {
   const [whatsappCatalogPhone, setWhatsappCatalogPhone] = useState(
     settings.whatsappCatalogPhone || ''
   );
+  const [waCatalogSyncNote, setWaCatalogSyncNote] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [address, setAddress] = useState(settings.address);
   const [publicAppUrl, setPublicAppUrl] = useState(() => {
     const raw = settings.publicAppUrl?.trim() || '';
@@ -965,6 +970,37 @@ export const SettingsView: React.FC = () => {
       whatsappBusinessPhone: whatsappBusinessPhone.trim(),
       whatsappCatalogPhone: whatsappCatalogPhone.trim(),
       publicAppUrl: publicAppUrl.trim() || OFFICIAL_APP_URL
+    });
+
+    const cleanWaRaw = whatsappCatalogPhone.trim();
+    const normalizedWa = normalizeWhatsAppCatalogPhone(cleanWaRaw);
+    const waToSave = cleanWaRaw ? (normalizedWa || cleanWaRaw) : '';
+
+    void pushStoreSettingsToSupabase({
+      whatsappCatalogPhone: waToSave
+    }).then((res) => {
+      if (!res.success) {
+        setWaCatalogSyncNote({
+          ok: false,
+          text: isAr
+            ? `تحفظ محلياً فقط — فشل التزامن مع store_settings: ${res.error || 'خطأ'}`
+            : `Saved locally only — Supabase sync failed: ${res.error || 'error'}`
+        });
+      } else if (res.settings?.whatsapp_catalog_phone === undefined && waToSave) {
+        setWaCatalogSyncNote({
+          ok: false,
+          text: isAr
+            ? 'تحفظ محلياً فقط — عمود whatsapp_catalog_phone مازال ناقص فـ store_settings.'
+            : 'Saved locally only — column whatsapp_catalog_phone missing in store_settings.'
+        });
+      } else {
+        setWaCatalogSyncNote({
+          ok: true,
+          text: isAr
+            ? 'تم حفظ ومزامنة رقم واتساب الكتالوج فـ Supabase بنجاح.'
+            : 'Catalog WhatsApp number synced to Supabase.'
+        });
+      }
     });
 
     void pushZakatNisabToSupabase({
@@ -1523,17 +1559,31 @@ export const SettingsView: React.FC = () => {
                 className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
               >
                 <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                <span>{isAr ? 'رقم واتساب المحل (اختياري)' : 'Store WhatsApp Number (optional)'}</span>
+                <span>{isAr ? 'رقم واتساب الكتالوج' : 'Catalog WhatsApp Number'}</span>
               </label>
               <input
                 id="whatsapp-catalog-phone-input"
                 type="tel"
                 dir="ltr"
                 value={whatsappCatalogPhone}
-                onChange={(e) => setWhatsappCatalogPhone(e.target.value)}
-                placeholder="212612345678"
+                onChange={(e) => {
+                  setWhatsappCatalogPhone(e.target.value);
+                  setWaCatalogSyncNote(null);
+                }}
+                placeholder="2126XXXXXXXX"
                 className="w-full px-3.5 py-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
               />
+              {waCatalogSyncNote && (
+                <p
+                  className={`mt-1 text-[11px] font-semibold ${
+                    waCatalogSyncNote.ok
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {waCatalogSyncNote.text}
+                </p>
+              )}
               {(() => {
                 const raw = whatsappCatalogPhone.trim();
                 const normalized = normalizeWhatsAppCatalogPhone(raw);
@@ -1542,8 +1592,8 @@ export const SettingsView: React.FC = () => {
                   return (
                     <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                       {isAr
-                        ? 'اختياري: يستعمل فقط في صفحة كتالوج واتساب لعرض رابط الكتالوج ومشاركته. إذا بقي فارغاً لن يظهر أي رابط أو زر واتساب.'
-                        : 'Optional: used only on the WhatsApp Catalog page to show and share the catalog link.'}
+                        ? 'كيتزامن مباشرة مع store_settings في Supabase، وكيستعملو الموقع في زر الطلب عبر واتساب ومشاركة الكتالوج. إذا بقي خاوي كيبقى الزر مخبي.'
+                        : 'Synced directly to Supabase store_settings and used by the storefront for WhatsApp order & catalog share buttons.'}
                     </p>
                   );
                 }
@@ -1551,8 +1601,8 @@ export const SettingsView: React.FC = () => {
                   return (
                     <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
                       {isAr
-                        ? 'صيغة الرقم غير صالحة. أدخل رقماً دولياً بالأرقام فقط دون + أو مسافات (مثال: 212612345678 أو 0612345678).'
-                        : 'Invalid number format. Use international digits without + or spaces (e.g. 212612345678).'}
+                        ? 'صيغة الرقم غير صالحة. أدخل رقماً دولياً بالأرقام فقط دون + أو مسافات (مثال: 2126XXXXXXXX أو 06XXXXXXXX).'
+                        : 'Invalid number format. Use international digits without + or spaces.'}
                     </p>
                   );
                 }

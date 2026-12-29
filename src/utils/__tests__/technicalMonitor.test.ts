@@ -453,4 +453,66 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
     expect(report.cloudflare.parity.imageMismatches).toHaveLength(1);
     expect(report.cloudflare.parity.imageMismatches[0].id).toBe('p-real-diff');
   });
+
+  it('does not warn on slow (<400KB) images and clears all three warnings when whatsapp_catalog_phone column and number are configured', async () => {
+    const validImg = 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/p-1/img_1.jpg';
+    const sbRows = [
+      { id: 'p-1', name: 'Item 1', price: 20, stock: 5, image_url: validImg, is_published: true }
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (init?.method === 'HEAD') {
+          return new Response(null, {
+            status: 200,
+            headers: { 'content-length': String(40 * 1024), 'content-type': 'image/jpeg' }
+          });
+        }
+        if (url.includes('/rest/v1/kadi_products?select=id&limit=1')) {
+          return new Response(JSON.stringify([{ id: 'p-1' }]), {
+            status: 200,
+            headers: { 'Content-Range': '0-0/1' }
+          });
+        }
+        if (url.includes('/rest/v1/kadi_products?')) {
+          return new Response(JSON.stringify(sbRows), { status: 200 });
+        }
+        if (url.includes('/rest/v1/store_settings')) {
+          return new Response(
+            JSON.stringify([{ id: 11, store_name: 'Shop', whatsapp_catalog_phone: '212611223344' }]),
+            { status: 200, headers: { 'Content-Range': '0-0/1' } }
+          );
+        }
+        if (url.endsWith('/health')) {
+          return new Response(JSON.stringify({ ok: true, engine: 'supabase-live', version: '2026.12.29-3' }), {
+            status: 200
+          });
+        }
+        if (url.includes('/products?scope=pos')) {
+          return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403 });
+        }
+        if (url.endsWith('/')) {
+          return new Response(JSON.stringify(sbRows), { status: 200 });
+        }
+        return new Response('ok', { status: 200 });
+      })
+    );
+
+    const report = await runTechnicalMonitorScan({
+      settings: { whatsappCatalogPhone: '212611223344' },
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test'
+    });
+
+    expect(report.cloudinary.heavyUrls).toHaveLength(0);
+    expect(report.findings.some((f) => f.id === 'cld_perf')).toBe(false);
+    expect(report.findings.some((f) => f.id === 'wa_empty')).toBe(false);
+    expect(report.findings.some((f) => f.id === 'sb_settings_no_wa_col')).toBe(false);
+    expect(report.findings.some((f) => f.id === 'wa_ok' && f.severity === 'green')).toBe(true);
+    expect(report.supabase.storeSettingsHasWhatsappColumn).toBe(true);
+  });
 });

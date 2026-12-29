@@ -84,7 +84,7 @@ export const ProductGalleryViewer: React.FC<ProductGalleryViewerProps> = ({
           src={activeSlide?.url || ''}
           alt={activeSlide ? `${alt} - ${isAr ? activeSlide.labelAr : activeSlide.labelFr}` : alt}
           accentColor={accentColor}
-          maxWidth={maxWidth}
+          maxWidth={safeIndex === 0 ? maxWidth : 400}
         />
 
         {onClose && (
@@ -156,7 +156,7 @@ export const ProductGalleryViewer: React.FC<ProductGalleryViewerProps> = ({
                   <ProductImage
                     src={slide.url}
                     alt={`${alt} - ${roleTitle}`}
-                    maxWidth={200}
+                    maxWidth={400}
                     className="group-hover:scale-105 transition-transform duration-200"
                   />
                 </div>

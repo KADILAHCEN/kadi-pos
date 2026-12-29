@@ -75,6 +75,7 @@ interface SupabasePagedQuery<TResult = unknown> extends PromiseLike<TResult> {
 export interface SupabaseStoreSettings {
   store_name?: string;
   phone?: string;
+  whatsapp_catalog_phone?: string;
   address?: string;
   cover_image_url?: string;
   logo_url?: string;
@@ -132,6 +133,7 @@ export const SUPABASE_STORE_SETTINGS_COLUMNS = [
   'id',
   'store_name',
   'phone',
+  'whatsapp_catalog_phone',
   'address',
   'cover_image_url',
   'logo_url',
@@ -5153,6 +5155,9 @@ export async function fetchStoreSettingsFromSupabase(options?: {
     const parsed: SupabaseStoreSettings = {
       store_name: String(row.store_name ?? row.storeName ?? row.name ?? '').trim(),
       phone: String(row.phone ?? row.storePhone ?? row.whatsappBusinessPhone ?? '').trim(),
+      whatsapp_catalog_phone: String(
+        row.whatsapp_catalog_phone ?? row.whatsappCatalogPhone ?? ''
+      ).trim(),
       address: String(row.address ?? row.storeAddress ?? '').trim(),
       cover_image_url: String(row.cover_image_url ?? row.coverImageUrl ?? row.website_image ?? row.websiteImage ?? '').trim(),
       logo_url: String(row.logo_url ?? row.logoUrl ?? row.store_logo ?? row.storeLogo ?? '').trim(),
@@ -5238,12 +5243,17 @@ export async function pushStoreSettingsToSupabase(
   const hasStoreNameField = settingsInput.storeName !== undefined;
   const hasPhoneField =
     settingsInput.phone !== undefined || settingsInput.whatsappBusinessPhone !== undefined;
+  const hasWhatsappCatalogPhoneField = settingsInput.whatsappCatalogPhone !== undefined;
   const hasAddressField = settingsInput.address !== undefined;
   const hasHawlHijriField = settingsInput.zakatHawlStartHijri !== undefined;
   const hasHawlDateField = settingsInput.zakatHawlStartDate !== undefined;
   const hasNisabTypeField = settingsInput.zakatNisabType !== undefined;
   const hasGoldPriceField = settingsInput.goldPricePerGram !== undefined;
   const hasSilverPriceField = settingsInput.silverPricePerGram !== undefined;
+
+  if (hasWhatsappCatalogPhoneField) {
+    cachedDisallowedSettingsCols.delete('whatsapp_catalog_phone');
+  }
 
   const rawCover = settingsInput.cover_image_url || settingsInput.websiteImage || '';
   const rawLogo = settingsInput.logo_url || settingsInput.storeLogo || '';
@@ -5302,6 +5312,10 @@ export async function pushStoreSettingsToSupabase(
         logo_url: resolvedLogo
       };
 
+      if (hasWhatsappCatalogPhoneField) {
+        const rawWa = String(settingsInput.whatsappCatalogPhone || '').trim();
+        baseRow.whatsapp_catalog_phone = rawWa;
+      }
       if (hasHawlHijriField) {
         baseRow.hawl_start_hijri = String(settingsInput.zakatHawlStartHijri || '').trim();
       }
@@ -5362,6 +5376,9 @@ export async function pushStoreSettingsToSupabase(
         const savedSettings: SupabaseStoreSettings = {
           store_name: String(payloadRow.store_name ?? ''),
           phone: String(payloadRow.phone ?? ''),
+          ...(payloadRow.whatsapp_catalog_phone !== undefined
+            ? { whatsapp_catalog_phone: String(payloadRow.whatsapp_catalog_phone) }
+            : {}),
           address: String(payloadRow.address ?? ''),
           cover_image_url: String(payloadRow.cover_image_url ?? ''),
           logo_url: String(payloadRow.logo_url ?? ''),
