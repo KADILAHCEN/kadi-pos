@@ -1922,46 +1922,36 @@ export function mergeLocalAndSupabaseProducts(params: {
       const resolvedLocalImgUrl = resolveProductImageUrl(localProd.image_url || localProd.imageUrl || localProd.image);
       const resolvedWinnerImgUrl = resolveProductImageUrl(winner.image_url || winner.imageUrl || winner.image);
 
-      const mergedHttpImg = remoteWon
-        ? isHttpImageUrl(resolvedRemImgUrl)
-          ? resolvedRemImgUrl
-          : undefined
-        : (isHttpImageUrl(resolvedWinnerImgUrl) ? resolvedWinnerImgUrl : undefined) ||
-          (isHttpImageUrl(resolvedLocalImgUrl) ? resolvedLocalImgUrl : undefined) ||
-          (isHttpImageUrl(resolvedRemImgUrl) ? resolvedRemImgUrl : undefined);
+      const mergedHttpImg =
+        (isHttpImageUrl(resolvedLocalImgUrl) ? resolvedLocalImgUrl : undefined) ||
+        (isHttpImageUrl(resolvedWinnerImgUrl) ? resolvedWinnerImgUrl : undefined) ||
+        (isHttpImageUrl(resolvedRemImgUrl) ? resolvedRemImgUrl : undefined);
 
-      const mergedInlineImg = remoteWon
-        ? (isInlineBase64Image(remProd.image) ? remProd.image : undefined) ||
-          (isInlineBase64Image(localProd.image) ? localProd.image : undefined)
-        : (isInlineBase64Image(winner.image) ? winner.image : undefined) ||
-          (isInlineBase64Image(localProd.image) ? localProd.image : undefined) ||
-          (isInlineBase64Image(remProd.image) ? remProd.image : undefined);
+      const mergedInlineImg =
+        (isInlineBase64Image(localProd.image) ? localProd.image : undefined) ||
+        (isInlineBase64Image(winner.image) ? winner.image : undefined) ||
+        (isInlineBase64Image(remProd.image) ? remProd.image : undefined);
 
-      const mergedImg = remoteWon
-        ? mergedHttpImg ||
-          mergedInlineImg ||
-          resolveProductImageUrl(remProd.image) ||
-          resolvedLocalImgUrl ||
-          resolveProductImageUrl(localProd.image)
-        : mergedInlineImg ||
-          mergedHttpImg ||
-          resolveProductImageUrl(winner.image) ||
-          resolveProductImageUrl(localProd.image) ||
-          resolveProductImageUrl(remProd.image);
+      // Absolute image preservation: local/existing image wins if present, preventing remote null/empty overwrite
+      const mergedImg =
+        resolvedLocalImgUrl ||
+        resolvedWinnerImgUrl ||
+        resolvedRemImgUrl ||
+        mergedHttpImg ||
+        mergedInlineImg ||
+        resolveProductImageUrl(localProd.image) ||
+        resolveProductImageUrl(winner.image) ||
+        resolveProductImageUrl(remProd.image);
 
       const winnerImg2 = resolveProductImageUrl(winner.imageProduct ?? winner.image_2);
       const localImg2 = resolveProductImageUrl(localProd.imageProduct ?? localProd.image_2);
       const remImg2 = resolveProductImageUrl(remProd.imageProduct ?? remProd.image_2);
-      const mergedImg2 = remoteWon
-        ? winnerImg2 || remImg2 || localImg2
-        : winnerImg2 || (localProdTs >= remProdTs ? localImg2 || remImg2 : remImg2 || localImg2);
+      const mergedImg2 = localImg2 || winnerImg2 || remImg2;
 
       const winnerImg3 = resolveProductImageUrl(winner.imageUsage ?? winner.image_3);
       const localImg3 = resolveProductImageUrl(localProd.imageUsage ?? localProd.image_3);
       const remImg3 = resolveProductImageUrl(remProd.imageUsage ?? remProd.image_3);
-      const mergedImg3 = remoteWon
-        ? winnerImg3 || remImg3 || localImg3
-        : winnerImg3 || (localProdTs >= remProdTs ? localImg3 || remImg3 : remImg3 || localImg3);
+      const mergedImg3 = localImg3 || winnerImg3 || remImg3;
 
       const normalizeExtras = (arr?: string[]) =>
         Array.isArray(arr)
@@ -1970,21 +1960,7 @@ export function mergeLocalAndSupabaseProducts(params: {
       const localExtras = normalizeExtras(localProd.additionalImages);
       const remExtras = normalizeExtras(remProd.additionalImages);
       const winnerExtras = normalizeExtras(winner.additionalImages);
-      const mergedExtras = remoteWon
-        ? winnerExtras.length > 0
-          ? winnerExtras
-          : remExtras.length > 0
-          ? remExtras
-          : localExtras
-        : winnerExtras.length > 0
-        ? winnerExtras
-        : localProdTs >= remProdTs
-        ? localExtras.length > 0
-          ? localExtras
-          : remExtras
-        : remExtras.length > 0
-        ? remExtras
-        : localExtras;
+      const mergedExtras = Array.from(new Set([...localExtras, ...winnerExtras, ...remExtras]));
 
       const mergedCatName = remoteWon
         ? (!isCategoryIdPlaceholder(remProd.categoryName, remProd.categoryId) ? remProd.categoryName : undefined) ||
