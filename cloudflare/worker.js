@@ -1,6 +1,6 @@
 /**
  * Cloudflare Worker (`souk-publish`) backed by Cloudflare D1 (`env.DB`)
- * Version: 2026.12.28-4
+ * Version: 2026.12.29-2
  *
  * Endpoints:
  *   GET    /health                   -> Worker + D1 health and product counts
@@ -9,6 +9,8 @@
  *   POST   /products/publish         -> Publish / upsert product batch to D1
  *   POST   /products/unpublish       -> Unpublish / hide product(s) in D1 (`is_published = 0`)
  *   POST   /products/hide            -> Alias for /products/unpublish
+ *   POST   /products/delete          -> Delete / hide product(s) in D1 (`is_published = 0, deleted = 1`)
+ *   DELETE /products/:id             -> Delete / hide single :id in D1 (`is_published = 0, deleted = 1`)
  *   PATCH  /products                 -> Partial/delta column update(s) in D1
  *   PATCH  /products/:id             -> Partial/delta column update for single :id in D1
  *   POST   /products/update          -> Partial/delta column update(s) in D1
@@ -16,6 +18,7 @@
  *
  * Rules enforced in D1 & readers:
  *   - Identical catalog schema to Supabase `kadi_products`
+ *   - Enriches live Supabase reads with `image_2`, `image_3`, and full `images[]` from `kadi_product_images`
  *   - Cloudinary / HTTPS image URLs ONLY (rejects `data:image/`, `blob:`, and slot URLs like `kadi_pos/slot_*`)
  *   - Strips shared/duplicate images across products (no image sharing or cross-product assignment)
  *   - Last-Write-Wins conflict resolution by `(updated_at_ms, sync_version)`
@@ -23,7 +26,7 @@
  */
 
 export const WORKER_NAME = 'souk-publish';
-export const WORKER_VERSION = '2026.12.28-4';
+export const WORKER_VERSION = '2026.12.29-2';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -78,8 +81,8 @@ export function sanitizeCloudImageUrl(value, cloudNameOverride) {
   if (/https?:\/\/[a-z0-9-]+\.supabase\.co\/storage\//i.test(trimmed)) return '';
   if (/^\/?(?:images|assets|src\/assets)\//i.test(trimmed)) return '';
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed)) return '';
-  // Reject slot image URLs containing kadi_pos/slot_ followed by a number
-  if (/kadi_pos\/slot_\d+/i.test(trimmed) || /slot_\d+/i.test(trimmed)) {
+  // Reject slot image URLs containing kadi_pos/slot_ followed by a number or publish_slot
+  if (/kadi_pos\/slot_\d+/i.test(trimmed) || /slot_\d+/i.test(trimmed) || /publish_slot/i.test(trimmed)) {
     return '';
   }
   if (/https?:\/\//i.test(trimmed)) {
@@ -91,7 +94,7 @@ export function sanitizeCloudImageUrl(value, cloudNameOverride) {
   if (trimmed.startsWith('/') || trimmed.startsWith('.') || /\s/.test(trimmed)) return '';
   const cleanPublicId = trimmed.replace(/^\/+/, '');
   if (!/^[A-Za-z0-9_./%-]+$/.test(cleanPublicId)) return '';
-  if (/kadi_pos\/slot_\d+/i.test(cleanPublicId) || /slot_\d+/i.test(cleanPublicId)) {
+  if (/kadi_pos\/slot_\d+/i.test(cleanPublicId) || /slot_\d+/i.test(cleanPublicId) || /publish_slot/i.test(cleanPublicId)) {
     return '';
   }
   const cloudName = String(cloudNameOverride || DEFAULT_CLOUDINARY_CLOUD_NAME).trim();
@@ -109,11 +112,6 @@ function sanitizeAndDedupProductImages(products, cloudName) {
     copy.image_url = mainImg;
     copy.imageUrl = mainImg;
     copy.image = mainImg;
-    if (Array.isArray(copy.images)) {
-      copy.images = copy.images.map((img) => sanitizeCloudImageUrl(img, cloudName)).filter(Boolean);
-    } else {
-      copy.images = mainImg ? [mainImg] : [];
-    }
     const img2 = sanitizeCloudImageUrl(copy.image_2 || copy.imageProduct, cloudName);
     if (img2) {
       copy.image_2 = img2;
@@ -130,13 +128,31 @@ function sanitizeAndDedupProductImages(products, cloudName) {
       delete copy.image_3;
       delete copy.imageUsage;
     }
+    const extras = Array.isArray(copy.additionalImages)
+      ? copy.additionalImages.map((img) => sanitizeCloudImageUrl(img, cloudName)).filter(Boolean)
+      : [];
+    const existingList = Array.isArray(copy.images)
+      ? copy.images.map((img) => sanitizeCloudImageUrl(img, cloudName)).filter(Boolean)
+      : [];
+    const mergedGallery = [];
+    for (const candidate of [mainImg, img2, img3, ...extras, ...existingList]) {
+      if (candidate && !mergedGallery.includes(candidate)) {
+        mergedGallery.push(candidate);
+      }
+    }
+    copy.images = mergedGallery;
+    if (extras.length > 0) {
+      copy.additionalImages = extras.filter((u, i, arr) => arr.indexOf(u) === i);
+    }
     return copy;
   });
 
   // Track image URL occurrences across products to detect shared/duplicate images
   const urlCountMap = new Map();
   for (const p of cleaned) {
-    const urls = new Set([p.image_url, ...(Array.isArray(p.images) ? p.images : [])].filter(Boolean));
+    const urls = new Set(
+      [p.image_url, p.image_2, p.image_3, ...(Array.isArray(p.images) ? p.images : [])].filter(Boolean)
+    );
     for (const u of urls) {
       urlCountMap.set(u, (urlCountMap.get(u) || 0) + 1);
     }
@@ -150,15 +166,22 @@ function sanitizeAndDedupProductImages(products, cloudName) {
       copy.image_url = '';
       copy.imageUrl = '';
       copy.image = '';
-      copy.images = [];
     }
     if (copy.image_2 && urlCountMap.get(copy.image_2) > 1) {
-      copy.image_2 = '';
+      delete copy.image_2;
       delete copy.imageProduct;
     }
     if (copy.image_3 && urlCountMap.get(copy.image_3) > 1) {
-      copy.image_3 = '';
+      delete copy.image_3;
       delete copy.imageUsage;
+    }
+    if (Array.isArray(copy.images)) {
+      copy.images = copy.images.filter((u) => u && urlCountMap.get(u) === 1);
+    }
+    if (Array.isArray(copy.additionalImages)) {
+      const nextExtras = copy.additionalImages.filter((u) => u && urlCountMap.get(u) === 1);
+      if (nextExtras.length > 0) copy.additionalImages = nextExtras;
+      else delete copy.additionalImages;
     }
     return copy;
   });
@@ -203,8 +226,10 @@ function toCanonicalId(item) {
 function resolveAction(item, routeAction) {
   if (routeAction) return routeAction;
   const raw = String(item?.action || '').trim().toLowerCase();
+  if (raw === 'delete') return 'delete';
   if (raw === 'unpublish' || raw === 'hide') return 'unpublish';
   if (raw === 'update' || raw === 'patch') return 'update';
+  if (item?.deleted === true || item?.deleted === 1) return 'delete';
   if (item?.published === false || item?.is_published === false || item?.is_published === 0) {
     if (!item?.name && item?.price == null) return 'unpublish';
   }
@@ -281,6 +306,131 @@ function mapSupabaseRowToPosJson(row, cloudName) {
   };
 }
 
+const SUPABASE_IMAGES_CHUNK_SIZE = 100;
+
+async function fetchProductImagesFromSupabase(cfg, productIds, cloudName) {
+  if (!cfg || !Array.isArray(productIds) || productIds.length === 0) return [];
+  const cleanIds = Array.from(
+    new Set(productIds.map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  if (cleanIds.length === 0) return [];
+
+  const allRows = [];
+  const queryModes = [
+    'select=product_id,image_url,sort_order,slot&order=sort_order.asc',
+    'select=product_id,image_url,position,created_at&order=position.asc,created_at.asc',
+    'select=product_id,image_url,created_at&order=created_at.asc'
+  ];
+
+  for (let i = 0; i < cleanIds.length; i += SUPABASE_IMAGES_CHUNK_SIZE) {
+    const chunk = cleanIds.slice(i, i + SUPABASE_IMAGES_CHUNK_SIZE);
+    const filterList = chunk.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
+    const filterSuffix = `&product_id=in.(${encodeURIComponent(filterList)})`;
+
+    for (let m = 0; m < queryModes.length; m += 1) {
+      const endpoint = `${cfg.url}/rest/v1/kadi_product_images?${queryModes[m]}${filterSuffix}`;
+      try {
+        const res = await fetch(endpoint, {
+          method: 'GET',
+          headers: {
+            apikey: cfg.key,
+            Authorization: `Bearer ${cfg.key}`,
+            Accept: 'application/json'
+          }
+        });
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          const isMissingCol =
+            /does not exist|could not find the .* column|PGRST204|42703/i.test(errText);
+          if (isMissingCol && m < queryModes.length - 1) {
+            continue;
+          }
+          break;
+        }
+        const batch = await res.json().catch(() => []);
+        if (!Array.isArray(batch)) break;
+        for (let idx = 0; idx < batch.length; idx += 1) {
+          const r = batch[idx];
+          const pid = String(r?.product_id || '').trim();
+          const imgUrl = sanitizeCloudImageUrl(r?.image_url, cloudName);
+          if (!pid || !imgUrl) continue;
+          const rawOrder = r?.sort_order ?? r?.position;
+          const numericOrder = Number(rawOrder);
+          allRows.push({
+            product_id: pid,
+            image_url: imgUrl,
+            sort_order: Number.isFinite(numericOrder) ? numericOrder : idx + 1,
+            slot: typeof r?.slot === 'string' ? r.slot.trim().toLowerCase() : ''
+          });
+        }
+        break;
+      } catch {
+        break;
+      }
+    }
+  }
+
+  return allRows;
+}
+
+function attachSupabaseProductImages(products, imageRows) {
+  if (!Array.isArray(products) || products.length === 0) return products;
+  if (!Array.isArray(imageRows) || imageRows.length === 0) return products;
+
+  const byProduct = new Map();
+  for (const row of imageRows) {
+    const pid = row.product_id;
+    if (!pid || !row.image_url) continue;
+    const list = byProduct.get(pid);
+    if (list) list.push(row);
+    else byProduct.set(pid, [row]);
+  }
+
+  return products.map((prod) => {
+    const rows = byProduct.get(prod.id);
+    if (!rows || rows.length === 0) return prod;
+
+    const sorted = [...rows].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+    const primaryImg = prod.image_url || '';
+    let img2 = prod.image_2 || prod.imageProduct || '';
+    let img3 = prod.image_3 || prod.imageUsage || '';
+    const extras = [];
+
+    for (const row of sorted) {
+      const url = row.image_url;
+      if (!url || url === primaryImg) continue;
+      if (row.slot === 'product' || row.slot === 'slot_2' || row.slot === 'img_2') {
+        img2 = url;
+      } else if (row.slot === 'usage' || row.slot === 'slot_3' || row.slot === 'img_3') {
+        img3 = url;
+      } else if (row.slot === 'extra') {
+        if (url !== img2 && url !== img3 && !extras.includes(url)) extras.push(url);
+      } else if (!img2) {
+        img2 = url;
+      } else if (!img3 && url !== img2) {
+        img3 = url;
+      } else if (url !== img2 && url !== img3 && !extras.includes(url)) {
+        extras.push(url);
+      }
+    }
+
+    const images = [];
+    for (const candidate of [primaryImg, img2, img3, ...extras]) {
+      if (candidate && !images.includes(candidate)) {
+        images.push(candidate);
+      }
+    }
+
+    return {
+      ...prod,
+      ...(img2 ? { image_2: img2, imageProduct: img2 } : {}),
+      ...(img3 ? { image_3: img3, imageUsage: img3 } : {}),
+      ...(extras.length > 0 ? { additionalImages: extras } : {}),
+      images
+    };
+  });
+}
+
 export async function fetchPublishedProductsLiveFromSupabase(env, cloudName) {
   const cfg = getWorkerSupabaseConfig(env);
   if (!cfg) return { ok: false, products: [], error: 'Missing SUPABASE_URL or SUPABASE_ANON_KEY on Worker' };
@@ -315,7 +465,13 @@ export async function fetchPublishedProductsLiveFromSupabase(env, cloudName) {
     .filter((row) => row && row.id && row.is_published !== false)
     .map((row) => mapSupabaseRowToPublicJson(row, cloudName));
 
-  const deduped = sanitizeAndDedupProductImages(mapped, cloudName);
+  const extraImageRows = await fetchProductImagesFromSupabase(
+    cfg,
+    mapped.map((p) => p.id),
+    cloudName
+  );
+  const enriched = attachSupabaseProductImages(mapped, extraImageRows);
+  const deduped = sanitizeAndDedupProductImages(enriched, cloudName);
 
   const missingImgNames = deduped.filter((p) => !p.image_url).map((p) => p.name);
   if (missingImgNames.length > 0) {
@@ -358,7 +514,13 @@ export async function fetchPosProductsLiveFromSupabase(env, cloudName) {
     .filter((row) => row && row.id && row.id !== '__store_metadata__' && row.deleted !== true)
     .map((row) => mapSupabaseRowToPosJson(row, cloudName));
 
-  const deduped = sanitizeAndDedupProductImages(mapped, cloudName);
+  const extraImageRows = await fetchProductImagesFromSupabase(
+    cfg,
+    mapped.map((p) => p.id),
+    cloudName
+  );
+  const enriched = attachSupabaseProductImages(mapped, extraImageRows);
+  const deduped = sanitizeAndDedupProductImages(enriched, cloudName);
 
   return { ok: true, products: deduped };
 }
@@ -529,7 +691,9 @@ async function upsertPublishProduct(db, item, cloudName) {
   const soldCount = Math.max(0, Math.floor(Number(item.sold_count ?? item.soldCount) || 0));
   const isBestseller = toBoolInt(item.is_bestseller ?? item.isBestseller, 0);
   const isPublished =
-    item.published === false || item.is_published === false || item.is_published === 0 ? 0 : 1;
+    slot1 && item.published !== false && item.is_published !== false && item.is_published !== 0
+      ? 1
+      : 0;
   const deleted = toBoolInt(item.deleted, 0);
   const expiryDate = item.expiry_date ?? item.expiryDate ?? null;
   const createdAt = String(item.created_at || updatedAtIso);
@@ -637,11 +801,17 @@ async function unpublishProduct(db, item, cloudName) {
     return { status: 'skipped_conflict', id };
   }
 
+  const shouldDelete =
+    item?.deleted === true ||
+    item?.deleted === 1 ||
+    String(item?.action || '').trim().toLowerCase() === 'delete';
+
   if (conflict.currentRow) {
     await db
       .prepare(
         `UPDATE kadi_products
          SET is_published = 0,
+             deleted = CASE WHEN ? = 1 THEN 1 ELSE deleted END,
              canonical_id = CASE WHEN ? != '' THEN ? ELSE canonical_id END,
              sync_version = ?,
              updated_at = ?,
@@ -650,6 +820,7 @@ async function unpublishProduct(db, item, cloudName) {
            AND (updated_at_ms < ? OR (updated_at_ms = ? AND sync_version <= ?))`
       )
       .bind(
+        shouldDelete ? 1 : 0,
         canonicalId,
         canonicalId,
         syncVersion,
@@ -661,7 +832,7 @@ async function unpublishProduct(db, item, cloudName) {
         syncVersion
       )
       .run();
-    return { status: 'unpublished', id, syncVersion, updatedAtMs };
+    return { status: shouldDelete ? 'deleted' : 'unpublished', id, syncVersion, updatedAtMs };
   }
 
   await upsertPublishProduct(
@@ -673,12 +844,13 @@ async function unpublishProduct(db, item, cloudName) {
       name: item.name || id,
       published: false,
       is_published: false,
+      deleted: shouldDelete ? true : Boolean(item.deleted),
       updatedAt: updatedAtMs,
       syncVersion
     },
     cloudName
   );
-  return { status: 'unpublished', id, syncVersion, updatedAtMs };
+  return { status: shouldDelete ? 'deleted' : 'unpublished', id, syncVersion, updatedAtMs };
 }
 
 async function updatePartialProduct(db, item, cloudName) {
@@ -1138,6 +1310,11 @@ export async function handleWorkerRequest(request, env) {
     routeAction = 'publish';
   } else if (method === 'POST' && (path === '/products/unpublish' || path === '/products/hide')) {
     routeAction = 'unpublish';
+  } else if (method === 'POST' && path === '/products/delete') {
+    routeAction = 'delete';
+  } else if (method === 'DELETE' && path.startsWith('/products/')) {
+    routeAction = 'delete';
+    routeProductId = decodeURIComponent(path.slice('/products/'.length));
   } else if (
     (method === 'POST' && path === '/products/update') ||
     (method === 'PATCH' && (path === '/products' || path === '/products/update' || path === '/'))
@@ -1150,11 +1327,20 @@ export async function handleWorkerRequest(request, env) {
     return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Route not found' }, 404);
   }
 
-  let parsedBody;
-  try {
-    parsedBody = await request.json();
-  } catch {
-    return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Invalid JSON body' }, 400);
+  let parsedBody = null;
+  if (method === 'DELETE' && routeProductId) {
+    try {
+      const txt = await request.text();
+      parsedBody = txt.trim() ? JSON.parse(txt) : { id: routeProductId, deleted: true, action: 'delete' };
+    } catch {
+      parsedBody = { id: routeProductId, deleted: true, action: 'delete' };
+    }
+  } else {
+    try {
+      parsedBody = await request.json();
+    } catch {
+      return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Invalid JSON body' }, 400);
+    }
   }
 
   const rawItems = Array.isArray(parsedBody)
@@ -1179,7 +1365,9 @@ export async function handleWorkerRequest(request, env) {
     if (!rawItem || typeof rawItem !== 'object') continue;
     const item = routeProductId && !rawItem.id ? { ...rawItem, id: routeProductId } : rawItem;
     const action = resolveAction(item, routeAction);
-    if (action === 'unpublish') {
+    if (action === 'delete') {
+      results.push(await unpublishProduct(db, { ...item, deleted: true, action: 'delete' }, cloudName));
+    } else if (action === 'unpublish') {
       results.push(await unpublishProduct(db, item, cloudName));
     } else if (action === 'update') {
       results.push(await updatePartialProduct(db, item, cloudName));

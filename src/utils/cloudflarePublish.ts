@@ -1,11 +1,14 @@
 import type { Category, Product } from '../types';
 import { resolveCategoryNames } from './categoryNames';
 import { loadLocalImageDataUrlFromDirectoryData } from './capacitorProductImageFilesystem';
-import { uploadProductImageToCloudinary } from './cloudinaryUpload';
+import {
+  extractCloudinaryPublicIdFromUrl,
+  isForbiddenSlotImageUrl,
+  sanitizeCloudinaryPublicId,
+  uploadProductImageToCloudinary
+} from './cloudinaryUpload';
 import {
   allocatePublishSlotsForBatch,
-  doesUrlMatchSlotImage,
-  formatPublishSlotPublicId,
   saveFreePublishSlots
 } from './publishSlots';
 import { removeImageRetryItem, upsertImageRetryItem } from './imageRetryQueue';
@@ -103,7 +106,9 @@ function isPublicHttpImageUrl(value?: string | null): boolean {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (!/^https?:\/\//i.test(trimmed)) return false;
-  return !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed);
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed)) return false;
+  if (isForbiddenSlotImageUrl(trimmed)) return false;
+  return true;
 }
 
 function isLocalUploadImageSource(value?: string | null): boolean {
@@ -171,16 +176,21 @@ async function resolveSingleSlotToCloudinaryUrl(params: {
 }> {
   const existingPublic = pickFirstMatching(params.publicCandidates, isPublicHttpImageUrl);
   const localSource = pickFirstMatching(params.localCandidates, isLocalUploadImageSource);
-  const expectedPublicId = formatPublishSlotPublicId(params.publishSlot, params.imageIndex);
-  const alreadyMatchesExactSlot = doesUrlMatchSlotImage(
-    existingPublic,
-    params.publishSlot,
-    params.imageIndex
+  const expectedPublicId = sanitizeCloudinaryPublicId(
+    params.product.barcode,
+    params.product.id,
+    `img_${params.imageIndex}`
+  );
+  const extractedExistingId = existingPublic
+    ? extractCloudinaryPublicIdFromUrl(existingPublic)
+    : '';
+  const alreadyMatchesExactId = Boolean(
+    expectedPublicId && extractedExistingId && extractedExistingId === expectedPublicId
   );
 
-  // 1. Upload local source (data:image / blob:) if forced or not yet uploaded to this exact slot public_id
+  // 1. Upload local source (data:image / blob:) FIRST and wait for secure_url
   const shouldUploadLocal =
-    Boolean(localSource) && (Boolean(params.forceUploadLocal) || !alreadyMatchesExactSlot);
+    Boolean(localSource) && (Boolean(params.forceUploadLocal) || !alreadyMatchesExactId);
 
   if (shouldUploadLocal) {
     const uploaded = await uploadProductImageToCloudinary({
@@ -188,7 +198,7 @@ async function resolveSingleSlotToCloudinaryUrl(params: {
       barcode: params.product.barcode,
       productId: params.product.id,
       previousImageUrl: params.previousImageUrl || existingPublic || undefined,
-      slotSuffix: params.slotSuffix,
+      slotSuffix: `img_${params.imageIndex}`,
       exactPublicId: expectedPublicId,
       overwrite: true,
       invalidate: true,
@@ -196,26 +206,27 @@ async function resolveSingleSlotToCloudinaryUrl(params: {
       uploadPresetOverride: params.cloudinaryConfig?.uploadPresetOverride,
       folderOverride: params.cloudinaryConfig?.folderOverride
     });
-    if (!isPublicHttpImageUrl(uploaded.image_url)) {
-      throw new Error(`لم يتم إرجاع رابط Cloudinary صالح (${params.slotSuffix})`);
+    const returnedUrl = String(uploaded?.image_url || '').trim();
+    if (!isPublicHttpImageUrl(returnedUrl)) {
+      throw new Error(`لم يتم إرجاع رابط Cloudinary صالح بدون slot_ (img_${params.imageIndex})`);
     }
-    return { url: uploaded.image_url.trim(), uploadedNow: true };
+    return { url: returnedUrl, uploadedNow: true };
   }
 
-  // 2. If already uploaded to kadi_pos/slot_XXX/img_N and not forced, reuse URL without re-uploading
-  if (alreadyMatchesExactSlot && existingPublic && !params.forceUploadLocal) {
+  // 2. If already uploaded to kadi_pos/{productId}/img_N and not forced, reuse URL without re-uploading
+  if (alreadyMatchesExactId && existingPublic && !params.forceUploadLocal) {
     return { url: existingPublic, uploadedNow: false };
   }
 
-  // 3. Check local Directory.Data file before fetching any existing remote URL
-  if (params.tryDirectoryDataFallback && params.product.localImagePath) {
+  // 3. Check local Directory.Data file when no valid non-slot public HTTPS URL exists (or forced)
+  if (params.tryDirectoryDataFallback && params.product.localImagePath && (!existingPublic || params.forceUploadLocal)) {
     const fromFs = await loadLocalImageDataUrlFromDirectoryData(params.product.localImagePath);
     if (fromFs) {
       const uploaded = await uploadProductImageToCloudinary({
         fileOrDataUrl: fromFs,
         barcode: params.product.barcode,
         productId: params.product.id,
-        slotSuffix: params.slotSuffix,
+        slotSuffix: `img_${params.imageIndex}`,
         exactPublicId: expectedPublicId,
         overwrite: true,
         invalidate: true,
@@ -223,35 +234,20 @@ async function resolveSingleSlotToCloudinaryUrl(params: {
         uploadPresetOverride: params.cloudinaryConfig?.uploadPresetOverride,
         folderOverride: params.cloudinaryConfig?.folderOverride
       });
-      if (!isPublicHttpImageUrl(uploaded.image_url)) {
-        throw new Error(`لم يتم إرجاع رابط Cloudinary صالح (${params.slotSuffix})`);
+      const returnedUrl = String(uploaded?.image_url || '').trim();
+      if (!isPublicHttpImageUrl(returnedUrl)) {
+        throw new Error(`لم يتم إرجاع رابط Cloudinary صالح بدون slot_ (img_${params.imageIndex})`);
       }
-      return { url: uploaded.image_url.trim(), uploadedNow: true };
+      return { url: returnedUrl, uploadedNow: true };
     }
     if (!existingPublic) {
-      throw new Error(`تعذر قراءة الصورة المحلية من ذاكرة الهاتف (${params.slotSuffix})`);
+      throw new Error(`تعذر قراءة الصورة المحلية من ذاكرة الهاتف (img_${params.imageIndex})`);
     }
   }
 
-  // 4. Re-upload any existing unslotted or differently-slotted HTTP URL to kadi_pos/slot_XXX/img_N
+  // 4. Reuse existing valid non-slot public HTTPS URL directly (never re-fetch external URL unnecessarily)
   if (existingPublic) {
-    const uploaded = await uploadProductImageToCloudinary({
-      fileOrDataUrl: existingPublic,
-      barcode: params.product.barcode,
-      productId: params.product.id,
-      previousImageUrl: existingPublic,
-      slotSuffix: params.slotSuffix,
-      exactPublicId: expectedPublicId,
-      overwrite: true,
-      invalidate: true,
-      cloudNameOverride: params.cloudinaryConfig?.cloudNameOverride,
-      uploadPresetOverride: params.cloudinaryConfig?.uploadPresetOverride,
-      folderOverride: params.cloudinaryConfig?.folderOverride
-    });
-    if (!isPublicHttpImageUrl(uploaded.image_url)) {
-      throw new Error(`لم يتم إرجاع رابط Cloudinary صالح (${params.slotSuffix})`);
-    }
-    return { url: uploaded.image_url.trim(), uploadedNow: true };
+    return { url: existingPublic, uploadedNow: false };
   }
 
   return { url: '', uploadedNow: false };
@@ -284,10 +280,10 @@ export async function prepareProductForCloudflarePublish(
   let failedSlotForRetry: 'slot_1' | 'slot_2' | 'slot_3' | undefined;
   let firstPreviousPublic = '';
 
-  // 1. Upload / resolve slot_1 -> kadi_pos/slot_XXX/img_1 FIRST (non-blocking on failure)
+  // 1. Upload / resolve primary image -> kadi_pos/{productId}/img_1 FIRST (STRICT: stops publish on failure!)
   let slot1Url = '';
   const slot1PublicCandidates = [product.imageUrl, product.image_url, product.image];
-  const slot1LocalCandidates = [product.image, product.imageBase64];
+  const slot1LocalCandidates = [product.image, product.imageBase64, product.imageUrl, product.image_url];
   const slot1ExistingPublic = pickFirstMatching(slot1PublicCandidates, isPublicHttpImageUrl);
   const slot1LocalSource = pickFirstMatching(slot1LocalCandidates, isLocalUploadImageSource);
   firstPreviousPublic = slot1ExistingPublic;
@@ -305,24 +301,43 @@ export async function prepareProductForCloudflarePublish(
       cloudinaryConfig: options?.cloudinaryConfig
     });
     slot1Url = slot1Res.url;
-    if (slot1Res.uploadedNow && slot1Url) {
+    if (slot1Url) {
       localImagePatch.image = slot1Url;
       localImagePatch.imageUrl = slot1Url;
       localImagePatch.image_url = slot1Url;
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'تعذر رفع الصورة';
-    // Keep old public image URL if available; otherwise publish without image
-    slot1Url = slot1ExistingPublic || '';
     failedLocalSourceForRetry = slot1LocalSource || undefined;
     failedSlotForRetry = 'slot_1';
-    imageWarnings.push({
+    upsertImageRetryItem({
       productId: product.id,
       productName: productLabel,
-      slotSuffix: 'slot_1',
-      keptPreviousImage: Boolean(slot1ExistingPublic),
-      reason: detail
+      barcode: product.barcode,
+      reason: detail,
+      cloudName: options?.cloudinaryConfig?.cloudNameOverride,
+      uploadPreset: options?.cloudinaryConfig?.uploadPresetOverride,
+      previousImageUrl: firstPreviousPublic || undefined,
+      localImageSource: failedLocalSourceForRetry,
+      slotSuffix: 'slot_1'
     });
+    throw new Error(`فشل رفع صورة "${productLabel}" إلى Cloudinary: ${detail}. تم إيقاف نشر المنتج بدون صورة.`);
+  }
+
+  if (!slot1Url || !isPublicHttpImageUrl(slot1Url)) {
+    const reason = 'المنتج ليس لديه رابط صورة Cloudinary صالح (بدون slot_)';
+    upsertImageRetryItem({
+      productId: product.id,
+      productName: productLabel,
+      barcode: product.barcode,
+      reason,
+      cloudName: options?.cloudinaryConfig?.cloudNameOverride,
+      uploadPreset: options?.cloudinaryConfig?.uploadPresetOverride,
+      previousImageUrl: firstPreviousPublic || undefined,
+      localImageSource: slot1LocalSource || undefined,
+      slotSuffix: 'slot_1'
+    });
+    throw new Error(`لا يمكن نشر "${productLabel}" بدون صورة صالحة.`);
   }
 
   // 2. Upload / resolve slot_2 -> kadi_pos/slot_XXX/img_2 SECOND (non-blocking on failure)
@@ -426,38 +441,28 @@ export async function prepareProductForCloudflarePublish(
 
   const orderedImages: string[] = [];
   for (const url of [slot1Url, slot2Url, slot3Url]) {
-    if (url && !orderedImages.includes(url)) {
+    if (url && isPublicHttpImageUrl(url) && !orderedImages.includes(url)) {
       orderedImages.push(url);
     }
   }
-  const firstImageUrl = orderedImages[0] || '';
-  const preservedLocalImage =
-    (product.image && isLocalUploadImageSource(product.image) ? product.image : undefined) ||
-    product.image_url ||
-    product.imageUrl ||
-    product.image ||
-    '';
-  const effectiveImageUrl = firstImageUrl || preservedLocalImage;
+  const effectiveImageUrl = orderedImages[0] || '';
+  if (!effectiveImageUrl || !isPublicHttpImageUrl(effectiveImageUrl)) {
+    throw new Error(`لا يمكن نشر "${productLabel}" بدون صورة صالحة.`);
+  }
 
-  const preservedSlot2 = slot2Url || product.imageProduct || product.image_2 || '';
-  const preservedSlot3 = slot3Url || product.imageUsage || product.image_3 || '';
-  const preservedExtras =
-    orderedImages.length > 1
-      ? orderedImages.slice(1)
-      : Array.isArray(product.additionalImages) && product.additionalImages.length > 0
-      ? product.additionalImages
-      : [];
+  const preservedSlot2 = slot2Url && isPublicHttpImageUrl(slot2Url) ? slot2Url : '';
+  const preservedSlot3 = slot3Url && isPublicHttpImageUrl(slot3Url) ? slot3Url : '';
 
   const exactCategory = resolveExactProductCategoryName(product, options?.categories);
 
   const clean: Record<string, unknown> = { ...product };
 
-  // Strip ALL data:image / blob base64 values anywhere on the payload except main if local
+  // Strip ALL data:image / blob base64 values anywhere on the payload
   delete clean.imageBase64;
   delete clean.additionalImages;
   for (const key of Object.keys(clean)) {
     const val = clean[key];
-    if (typeof val === 'string' && isLocalUploadImageSource(val) && key !== 'image') {
+    if (typeof val === 'string' && isLocalUploadImageSource(val)) {
       delete clean[key];
     }
   }
@@ -544,6 +549,7 @@ export async function retrySingleProductImageUpload(params: {
 
   const slotSuffix = params.slotSuffix || 'slot_1';
   const imageIndex: 1 | 2 | 3 = slotSuffix === 'slot_2' ? 2 : slotSuffix === 'slot_3' ? 3 : 1;
+  const targetPublicId = sanitizeCloudinaryPublicId(product.barcode, product.id, `img_${imageIndex}`);
 
   if (!source) {
     // Try Capacitor local FS fallback if present
@@ -569,8 +575,8 @@ export async function retrySingleProductImageUpload(params: {
         fileOrDataUrl: fromFs,
         barcode: product.barcode,
         productId: product.id,
-        slotSuffix,
-        exactPublicId: formatPublishSlotPublicId(slot, imageIndex),
+        slotSuffix: `img_${imageIndex}`,
+        exactPublicId: targetPublicId,
         overwrite: true,
         invalidate: true,
         previousImageUrl: params.previousImageUrl,
@@ -601,8 +607,8 @@ export async function retrySingleProductImageUpload(params: {
       fileOrDataUrl: source,
       barcode: product.barcode,
       productId: product.id,
-      slotSuffix,
-      exactPublicId: formatPublishSlotPublicId(slot, imageIndex),
+      slotSuffix: `img_${imageIndex}`,
+      exactPublicId: targetPublicId,
       overwrite: true,
       invalidate: true,
       previousImageUrl: params.previousImageUrl,

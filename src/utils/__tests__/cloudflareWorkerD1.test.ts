@@ -129,11 +129,12 @@ function createMockD1Database() {
           }
 
           if (cleanSql.startsWith('UPDATE kadi_products SET is_published = 0')) {
-            const canonical = String(args[0] || '');
-            const syncVersion = Number(args[2]) || 1;
-            const updatedAt = String(args[3]);
-            const updatedAtMs = Number(args[4]) || 0;
-            const id = String(args[5]);
+            const shouldDelete = Number(args[0]) === 1;
+            const canonical = String(args[1] || '');
+            const syncVersion = Number(args[3]) || 1;
+            const updatedAt = String(args[4]);
+            const updatedAtMs = Number(args[5]) || 0;
+            const id = String(args[6]);
             const cur = rows.get(id);
             if (
               cur &&
@@ -143,6 +144,7 @@ function createMockD1Database() {
               rows.set(id, {
                 ...cur,
                 is_published: 0,
+                deleted: shouldDelete ? 1 : cur.deleted,
                 canonical_id: canonical || cur.canonical_id,
                 sync_version: syncVersion,
                 updated_at: updatedAt,
@@ -280,6 +282,32 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
     expect(stored?.low_stock_threshold).toBe(4);
     expect(stored?.image_url).toBe(''); // kadi_pos/slot_001 rejected!
     expect(stored?.image_2).toBe(''); // data:image stripped!
+    expect(stored?.is_published).toBe(0); // never published without valid image!
+
+    // Re-publish with valid non-slot Cloudinary URL -> now is_published=1 and visible publicly without `cost`
+    await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cle': 'secret-cf-test-key' },
+        body: JSON.stringify([
+          {
+            id: 'p-1',
+            canonicalId: 'barcode:61110001',
+            name: 'فرماج هولاند',
+            price: 45,
+            cost: 32,
+            stock: 15,
+            lowStockThreshold: 4,
+            categoryId: 'cat-dairy',
+            categoryName: 'أجبان',
+            imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/p-1/img_1.jpg',
+            updatedAt: 10001,
+            syncVersion: 3
+          }
+        ])
+      }),
+      env
+    );
 
     // 3) Public GET / omits `cost` wholesale price, while GET /products?scope=pos includes `cost`
     const publicRes = await handleWorkerRequest(
@@ -357,6 +385,19 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
       )
     ).json()) as Array<Record<string, unknown>>;
     expect(publicAfterHide).toHaveLength(0);
+
+    // 6b) Delete via POST /products/delete marks deleted=1 and is_published=0 cleanly
+    const delRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cle': 'secret-cf-test-key' },
+        body: JSON.stringify([{ id: 'p-1', updatedAt: 16000, syncVersion: 5 }])
+      }),
+      env
+    );
+    expect(delRes.status).toBe(200);
+    expect(db.rows.get('p-1')?.is_published).toBe(0);
+    expect(db.rows.get('p-1')?.deleted).toBe(1);
 
     // 7) Health check reports D1 engine, KV status & counts
     const healthJson = (await (
@@ -592,12 +633,20 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
       CLE_PUBLICATION: 'secret-cf-test-key'
     };
 
-    // Seed 1 fallback row in D1 to verify fallback path on Supabase failure
+    // Seed 1 fallback row in D1 with a valid non-slot image URL to verify fallback path on Supabase failure
     await handleWorkerRequest(
       new Request('https://souk-publish.kadilahcen.workers.dev/products/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-cle': 'secret-cf-test-key' },
-        body: JSON.stringify([{ id: 'd1-fb-1', name: 'D1 Fallback Item', price: 99, updatedAt: 1000 }])
+        body: JSON.stringify([
+          {
+            id: 'd1-fb-1',
+            name: 'D1 Fallback Item',
+            price: 99,
+            imageUrl: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/d1-fb-1/img_1.jpg',
+            updatedAt: 1000
+          }
+        ])
       }),
       env
     );
@@ -627,6 +676,46 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
       vi.fn(async (input: RequestInfo | URL) => {
         const u = typeof input === 'string' ? input : input.toString();
         seenUrls.push(u);
+        if (u.includes('/rest/v1/kadi_product_images?')) {
+          return new Response(
+            JSON.stringify([
+              {
+                product_id: 'prod-6',
+                image_url: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/prod-6/img_2.jpg',
+                sort_order: 2,
+                slot: 'product'
+              },
+              {
+                product_id: 'prod-6',
+                image_url: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/prod-6/img_3.jpg',
+                sort_order: 3,
+                slot: 'usage'
+              },
+              {
+                product_id: 'prod-6',
+                image_url: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/slot_009/img_2.jpg',
+                sort_order: 4,
+                slot: 'extra'
+              },
+              {
+                product_id: 'prod-7',
+                image_url: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/shared/dup.jpg',
+                sort_order: 2,
+                slot: 'product'
+              },
+              {
+                product_id: 'prod-8',
+                image_url: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/shared/dup.jpg',
+                sort_order: 2,
+                slot: 'product'
+              }
+            ]),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' }
+            }
+          );
+        }
         return new Response(JSON.stringify(thirtyRows), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
@@ -645,6 +734,7 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
     expect(seenUrls[0]).toContain('/rest/v1/kadi_products?');
     expect(seenUrls[0]).toContain('is_published=eq.true');
     expect(seenUrls[0]).not.toMatch(/cost/i);
+    expect(seenUrls.some((u) => u.includes('/rest/v1/kadi_product_images?'))).toBe(true);
 
     const liveItems = (await liveRes.json()) as Array<Record<string, unknown>>;
     expect(liveItems).toHaveLength(30);
@@ -653,6 +743,26 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
     expect(liveItems[5]['image_url']).toBe(
       'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/p_6.jpg'
     );
+    expect(liveItems[5]['image_2']).toBe(
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/prod-6/img_2.jpg'
+    );
+    expect(liveItems[5]['imageProduct']).toBe(
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/prod-6/img_2.jpg'
+    );
+    expect(liveItems[5]['image_3']).toBe(
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/prod-6/img_3.jpg'
+    );
+    expect(liveItems[5]['imageUsage']).toBe(
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/prod-6/img_3.jpg'
+    );
+    expect(liveItems[5]['images']).toEqual([
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/p_6.jpg',
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/prod-6/img_2.jpg',
+      'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/prod-6/img_3.jpg'
+    ]);
+    // Shared secondary image stripped across prod-7 and prod-8
+    expect(liveItems[6]['image_2']).toBeUndefined();
+    expect(liveItems[7]['image_2']).toBeUndefined();
     expect('cost' in liveItems[0]).toBe(false);
     expect('costPrice' in liveItems[0]).toBe(false);
     expect('cost_price' in liveItems[0]).toBe(false);

@@ -96,6 +96,13 @@ export function sanitizeCloudinaryPublicId(
   return `kadi_pos/${cleanId}/${imgName}`;
 }
 
+export function isForbiddenSlotImageUrl(value?: string | null): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return /(?:kadi_pos\/)?slot_\d+|publish_slot/i.test(trimmed);
+}
+
 export function resolveCloudinaryFilename(
   barcode?: string,
   productId?: string,
@@ -266,6 +273,7 @@ export async function fetchCloudinaryConfig(force = false): Promise<CloudinaryPu
 export async function deleteCloudinaryProductImage(params: {
   barcode?: string;
   productId: string;
+  slotSuffix?: string;
   previousImageUrl?: string;
   cloudNameOverride?: string;
   folderOverride?: string;
@@ -273,9 +281,14 @@ export async function deleteCloudinaryProductImage(params: {
   if (typeof window === 'undefined') return false;
   const envCfg = getEnvCloudinaryConfig();
   const folder = sanitizeCloudinaryFolder(params.folderOverride || envCfg.folder);
+  const extracted =
+    params.previousImageUrl && !isForbiddenSlotImageUrl(params.previousImageUrl)
+      ? extractCloudinaryPublicIdFromUrl(params.previousImageUrl)
+      : undefined;
   const publicId =
-    extractCloudinaryPublicIdFromUrl(params.previousImageUrl) ||
-    `${folder}/${sanitizeCloudinaryPublicId(params.barcode, params.productId)}`;
+    extracted && !isForbiddenSlotImageUrl(extracted)
+      ? extracted
+      : sanitizeCloudinaryPublicId(params.barcode, params.productId, params.slotSuffix || 'img_1');
 
   try {
     const res = await fetch('/api/cloudinary/delete', {
@@ -415,11 +428,12 @@ export async function uploadProductImageToCloudinary(
   const folder = envStatus.folder;
   const uploadPreset = envStatus.uploadPreset;
   const effectiveCloudName = envStatus.cloudName;
-  const cleanExactPublicId = String(params.exactPublicId || '')
+  const rawExactPublicId = String(params.exactPublicId || '')
     .trim()
     .replace(/^\/+|\/+$/g, '')
     .replace(/\.(png|jpe?g|webp|gif)$/i, '')
     .replace(/[^a-zA-Z0-9_/-]/g, '');
+  const cleanExactPublicId = isForbiddenSlotImageUrl(rawExactPublicId) ? '' : rawExactPublicId;
   const hasExactPublicId = cleanExactPublicId.length > 0;
   const publicId = hasExactPublicId
     ? cleanExactPublicId

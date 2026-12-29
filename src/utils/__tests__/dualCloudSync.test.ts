@@ -165,9 +165,9 @@ describe('Dual Supabase + Cloudflare harmonious integration', () => {
     expect(getCloudflarePendingStats().count).toBe(0);
   });
 
-  it('2) uploads image ONCE to Cloudinary and sends the identical HTTPS image_url + canonical metadata to BOTH Supabase & Cloudflare', async () => {
+  it('2) uploads image ONCE to Cloudinary with kadi_pos/{productId}/img_1 (no slot_) and sends the identical HTTPS image_url + canonical metadata to BOTH Supabase & Cloudflare', async () => {
     const sharedCloudinaryUrl =
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_001/img_1.jpg';
+      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/p-single-img/img_1.jpg';
 
     const cloudinarySpy = vi
       .spyOn(cloudinaryUpload, 'uploadProductImageToCloudinary')
@@ -175,9 +175,9 @@ describe('Dual Supabase + Cloudflare harmonious integration', () => {
         ok: true,
         image_url: sharedCloudinaryUrl,
         previewDataUrl: '',
-        public_id: 'kadi_pos/slot_001/img_1',
+        public_id: 'kadi_pos/p-single-img/img_1',
         fileName: 'img_1.jpg',
-        folder: 'kadi_pos/slot_001',
+        folder: 'kadi_pos/p-single-img',
         width: 800,
         height: 800,
         byteLength: 1024,
@@ -214,8 +214,10 @@ describe('Dual Supabase + Cloudflare harmonious integration', () => {
       allProducts: [prod]
     });
 
-    // Uploaded ONCE only!
+    // Uploaded ONCE only to kadi_pos/{productId}/img_1 (no slot_)!
     expect(cloudinarySpy).toHaveBeenCalledTimes(1);
+    expect(cloudinarySpy.mock.calls[0][0].exactPublicId).toBe('kadi_pos/p-single-img/img_1');
+    expect(cloudinarySpy.mock.calls[0][0].exactPublicId).not.toContain('slot_');
     expect(res.anyOk).toBe(true);
     expect(res.allEnabledOk).toBe(true);
     expect(res.sharedImageUrl).toBe(sharedCloudinaryUrl);
@@ -228,6 +230,7 @@ describe('Dual Supabase + Cloudflare harmonious integration', () => {
     expect(supabaseBody!['image_url']).toBe(sharedCloudinaryUrl);
     expect(cloudflareBody![0]['image_url']).toBe(sharedCloudinaryUrl);
     expect(cloudflareBody![0]['imageUrl']).toBe(sharedCloudinaryUrl);
+    expect(cloudflareBody![0]['images']).toEqual([sharedCloudinaryUrl]);
     expect(JSON.stringify(supabaseBody)).not.toContain('data:image');
     expect(JSON.stringify(cloudflareBody)).not.toContain('data:image');
 
@@ -235,6 +238,31 @@ describe('Dual Supabase + Cloudflare harmonious integration', () => {
     expect(cloudflareBody![0]['canonicalId']).toBe(resolveCanonicalProductId(res.products[0]));
     expect(cloudflareBody![0]['syncVersion']).toBe(res.products[0].syncVersion);
     expect(getCloudflareUsageSummary().writesToday).toBe(1);
+  });
+
+  it('2b) stops publishing product when Cloudinary upload fails and never sends empty image_url to Supabase or Cloudflare', async () => {
+    vi.spyOn(cloudinaryUpload, 'uploadProductImageToCloudinary').mockRejectedValue(
+      new Error('Cloudinary network error')
+    );
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const prod = makeProduct('p-fa-shaving', {
+      name: 'كريم للحلاقة فا',
+      image: 'data:image/jpeg;base64,FA_LOCAL_PHOTO'
+    });
+
+    const res = await publishProductsUnified([prod], {
+      categories: SAMPLE_CATEGORIES,
+      allProducts: [prod]
+    });
+
+    expect(res.anyOk).toBe(false);
+    expect(res.products).toHaveLength(0);
+    expect(res.failedProducts).toHaveLength(1);
+    expect(res.failedProducts?.[0]?.id).toBe('p-fa-shaving');
+    expect(res.failedProducts?.[0]?.reason).toContain('Cloudinary network error');
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('3) stays resilient: Cloudflare completes publish/unpublish/price-update while Supabase is OFF (preserving 31 queued items), then catches up in batches of <=25 when back ON', async () => {
@@ -567,5 +595,37 @@ describe('Dual Supabase + Cloudflare harmonious integration', () => {
     for (const item of existing31) {
       expect(remainingIdSet.has(item.id)).toBe(true);
     }
+  });
+
+  it('8) unpublishProductUnified with skipSupabase + mode:delete removes from Cloudflare without Supabase upsert race', async () => {
+    const calledUrls: Array<{ url: string; body: unknown }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      calledUrls.push({
+        url,
+        body: init?.body ? JSON.parse(String(init.body)) : null
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const deletedProd = makeProduct('tgacher-1', {
+      name: 'تقاشر',
+      published: true,
+      is_published: true
+    });
+
+    const res = await unpublishProductUnified(deletedProd, {
+      categories: SAMPLE_CATEGORIES,
+      skipSupabase: true,
+      mode: 'delete'
+    });
+
+    expect(res.cloudflare.ok).toBe(true);
+    expect(calledUrls.some((c) => c.url.includes('/rest/v1/kadi_products'))).toBe(false);
+    const cfCall = calledUrls.find((c) => c.url.includes('/products/unpublish'));
+    expect(cfCall).toBeDefined();
+    const cfPayload = (cfCall!.body as Array<Record<string, unknown>>)[0];
+    expect(cfPayload['deleted']).toBe(true);
+    expect(cfPayload['is_published']).toBe(false);
   });
 });

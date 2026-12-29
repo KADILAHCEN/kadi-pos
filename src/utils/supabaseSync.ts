@@ -37,11 +37,12 @@ import {
 } from './bestsellers';
 import {
   getCloudinaryEnvStatus,
+  isForbiddenSlotImageUrl,
+  sanitizeCloudinaryPublicId,
   uploadAnyProductImageSafe,
   uploadProductImageToCloudinary
 } from './cloudinaryUpload';
 import { recordSupabaseOperationBytes } from './supabaseUsageGuard';
-import { doesLocalProductHaveImage } from './localSearchTools';
 import { loadLocalImageDataUrlFromDirectoryData } from './capacitorProductImageFilesystem';
 import {
   resolveCanonicalProductId,
@@ -1576,8 +1577,12 @@ export function mapProductToSupabaseRow(
     return outMeta;
   }
 
-  const hasImg = doesLocalProductHaveImage(product).hasImage;
-  const isPublished = hasImg && Boolean(product.is_published ?? product.published ?? false);
+  const cleanResolvedImage =
+    resolvedImage && /^https?:\/\//i.test(resolvedImage) && !isForbiddenSlotImageUrl(resolvedImage)
+      ? resolvedImage
+      : null;
+  const hasValidCloudImage = Boolean(cleanResolvedImage);
+  const isPublished = hasValidCloudImage && Boolean(product.is_published ?? product.published ?? false);
 
   const row: Record<string, unknown> = {
     id: String(product.id || '').trim(),
@@ -1605,12 +1610,12 @@ export function mapProductToSupabaseRow(
     row.is_bestseller = isProductManualBestseller(product);
   }
 
-  // Keep image_url and image synchronized (Cloudinary HTTPS URLs only; never Base64)
+  // Keep image_url and image synchronized (Cloudinary HTTPS URLs only; never Base64 or slot_)
   if (!disallowed.has('image_url')) {
-    row.image_url = resolvedImage;
+    row.image_url = cleanResolvedImage;
   }
   if (!disallowed.has('image')) {
-    row.image = resolvedImage;
+    row.image = cleanResolvedImage;
   }
   const resolvedImage2 = toCloudinaryOnlyImageUrl(
     resolveProductImageUrl(product.imageProduct ?? product.image_2)
@@ -2151,8 +2156,8 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
     ? product.additionalImages.filter((u): u is string => typeof u === 'string' && Boolean(u.trim()))
     : [];
   const [resolvedSlot2, resolvedSlot3, resolvedExtrasRaw] = await Promise.all([
-    resolveCloudinarySecondarySlot(product, product.imageProduct ?? product.image_2, 'slot_2'),
-    resolveCloudinarySecondarySlot(product, product.imageUsage ?? product.image_3, 'slot_3'),
+    resolveCloudinarySecondarySlot(product, product.imageProduct ?? product.image_2, 'img_2'),
+    resolveCloudinarySecondarySlot(product, product.imageUsage ?? product.image_3, 'img_3'),
     Promise.all(
       rawExtras.map((extraUrl, idx) =>
         resolveCloudinarySecondarySlot(product, extraUrl, `extra_${idx + 4}`)
@@ -2195,13 +2200,17 @@ async function resolveCloudinaryImageForProduct(product: Product): Promise<Produ
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
   if (isOnline && getCloudinaryEnvStatus().isReady) {
     try {
+      const targetPublicId = sanitizeCloudinaryPublicId(product.barcode, product.id, 'img_1');
       const uploaded = await uploadProductImageToCloudinary({
         fileOrDataUrl: rawLocal,
         barcode: product.barcode,
         productId: product.id,
-        slotSuffix: 'slot_1'
+        slotSuffix: 'img_1',
+        exactPublicId: targetPublicId,
+        overwrite: true,
+        invalidate: true
       });
-      if (uploaded?.image_url) {
+      if (uploaded?.image_url && !isForbiddenSlotImageUrl(uploaded.image_url)) {
         return {
           ...product,
           ...secondaryPatch,
@@ -3021,7 +3030,7 @@ export async function uploadEditedProductImageAndWait(params: {
           fileOrDataUrl: sourceInput,
           barcode: params.barcode,
           productId: params.productId,
-          slotSuffix: 'slot_1',
+          slotSuffix: 'img_1',
           previousImageUrl: cleanPrev || undefined
         });
         if (safeRes.cloudUrl && isHttpImageUrl(safeRes.cloudUrl)) {
@@ -3040,7 +3049,7 @@ export async function uploadEditedProductImageAndWait(params: {
           fileOrDataUrl: sourceInput,
           barcode: params.barcode,
           productId: params.productId,
-          slotSuffix: 'slot_1',
+          slotSuffix: 'img_1',
           previousImageUrl: cleanPrev || undefined
         });
         if (uploaded?.image_url) {
@@ -3321,10 +3330,10 @@ export async function saveProductEditDirectToSupabase(params: {
           pendingFile: params.pendingFile
         }),
         resolvedLocalImg2 && isInlineBase64Image(resolvedLocalImg2)
-          ? resolveCloudinarySecondarySlot(prod, resolvedLocalImg2, 'slot_2')
+          ? resolveCloudinarySecondarySlot(prod, resolvedLocalImg2, 'img_2')
           : Promise.resolve(resolvedLocalImg2 || undefined),
         resolvedLocalImg3 && isInlineBase64Image(resolvedLocalImg3)
-          ? resolveCloudinarySecondarySlot(prod, resolvedLocalImg3, 'slot_3')
+          ? resolveCloudinarySecondarySlot(prod, resolvedLocalImg3, 'img_3')
           : Promise.resolve(resolvedLocalImg3 || undefined),
         resolvedLocalExtras
           ? Promise.all(
@@ -4191,6 +4200,10 @@ export async function pushDeletedProductToSupabase(
   const cleanId = String(snapshot?.id || '').trim();
   if (!cleanId) return { success: true };
 
+  removePendingSyncItem(cleanId);
+  clearSupabasePendingSyncId(cleanId);
+  removeCachedSupabaseProductIds([cleanId]);
+
   if (!isSupabaseEnabled()) {
     return { success: false, error: 'مزامنة Supabase متوقفة (OFF)' };
   }
@@ -4211,11 +4224,25 @@ export async function pushDeletedProductToSupabase(
       .eq('id', cleanId);
 
     if (error) {
-      return { success: false, error: formatSupabaseSyncError(error.message || error.code, true) };
+      // Fallback: if hard DELETE is blocked by RLS, ensure the deleted product is unpublished immediately
+      const fallbackRes = await client
+        .from(SUPABASE_PRODUCTS_TABLE)
+        .update({
+          is_published: false,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', cleanId);
+      if (fallbackRes.error) {
+        return { success: false, error: formatSupabaseSyncError(error.message || error.code, true) };
+      }
+      void deleteProductAdditionalImagesFromSupabase([cleanId]);
+      invalidateSupabaseProductsCache();
+      return { success: true };
     }
 
     clearSupabasePendingSyncId(cleanId);
     removeCachedSupabaseProductIds([cleanId]);
+    invalidateSupabaseProductsCache();
     void deleteProductAdditionalImagesFromSupabase([cleanId]);
     return { success: true };
   } catch (err) {

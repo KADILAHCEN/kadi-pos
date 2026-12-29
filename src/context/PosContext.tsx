@@ -144,6 +144,7 @@ import {
   pushDeletedProductToSupabase,
   pushProductsBatchToSupabase,
   pushSingleProductToSupabase,
+  removePendingSyncItem,
   fetchStoreSettingsFromSupabase,
   setSupabaseAutoSyncEnabled,
   isSupabaseProductsCacheExpired,
@@ -5033,7 +5034,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const deleteProduct = (id: string) => {
-    const target = latestProductsRef.current.find((p) => p.id === id);
+    const target =
+      latestProductsRef.current.find((p) => p.id === id) ||
+      liveWebsiteProductsRef.current.find((p) => p.id === id);
     const deletedAt = Date.now();
     recordDeletedProductTombstone(id, target?.barcode);
     const tombstoneSnapshot: DeletedProductSnapshot = {
@@ -5066,17 +5069,51 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setLiveWebsiteProducts(remainingLiveWeb);
     setPublishedWebProductIds(remainingLiveWeb.map((p) => p.id));
 
+    // Purge any pending sync queue items BEFORE dispatching remote deletes so nothing resurrects this product
+    removePendingSyncItem(id);
+    clearSupabasePendingSyncId(id);
+    setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
+
     if (target) {
       void markProductSoftDeletedInSqlite(target, deletedAt);
-      void unpublishProductUnified(target);
-      const imgToClean = target.image || target.image_url || target.imageUrl || target.imageProduct || target.image_2;
-      if (imgToClean) {
-        void deleteCloudinaryProductImage({
-          productId: target.id,
-          barcode: target.barcode,
-          previousImageUrl: imgToClean
-        });
+      if (isValidPublishSlot(target.publishSlot)) {
+        releasePublishSlot(target.publishSlot);
       }
+      // Skip Supabase upsert in unpublishProductUnified to prevent racing with pushDeletedProductToSupabase (.delete)
+      void unpublishProductUnified(target, { skipSupabase: true, mode: 'delete' });
+      const slotEntries: Array<{ slotSuffix: string; url?: string }> = [
+        { slotSuffix: 'img_1', url: target.image_url || target.imageUrl || target.image },
+        { slotSuffix: 'img_2', url: target.image_2 || target.imageProduct },
+        { slotSuffix: 'img_3', url: target.image_3 || target.imageUsage }
+      ];
+      for (const entry of slotEntries) {
+        if (entry.url || entry.slotSuffix === 'img_1') {
+          void deleteCloudinaryProductImage({
+            productId: target.id,
+            barcode: target.barcode,
+            slotSuffix: entry.slotSuffix,
+            previousImageUrl: entry.url
+          });
+        }
+      }
+    } else {
+      // Even if absent locally, send delete tombstone to Cloudflare so published ghosts like deleted items are removed
+      void unpublishProductUnified(
+        {
+          id,
+          name: id,
+          barcode: '',
+          price: 0,
+          stock: 0,
+          categoryId: 'general',
+          unitType: 'piece',
+          published: false,
+          is_published: false,
+          deleted: true,
+          updatedAt: deletedAt
+        } as Product,
+        { skipSupabase: true, mode: 'delete' }
+      );
     }
     void deleteProductImageFilesystem(id, 'product');
     void enqueueSyncQueueRowToSqlite({
@@ -5087,8 +5124,6 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       payload_json: JSON.stringify(tombstoneSnapshot)
     });
     void pushDeletedProductToSupabase(tombstoneSnapshot);
-    clearSupabasePendingSyncId(id);
-    setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
     void invalidateCloudflareWorkerCatalogCache();
   };
 
@@ -14186,24 +14221,28 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       allProducts: sourceProducts
     });
 
-    if (dualRes.products.length > 0) {
-      const resolvedById = new Map(dualRes.products.map((p) => [p.id, p]));
-      const syncedLocalList = nextLocalProducts.map((p) => {
-        const resolved = resolvedById.get(p.id);
-        if (!resolved) return p;
-        const localInline = isInlineDataImageUrl(p.image) ? p.image : undefined;
-        const resolvedImg = resolved.image || resolved.image_url || resolved.imageUrl || '';
+    const succeededProducts = dualRes.products;
+    const failedProducts = dualRes.failedProducts || [];
+    const failedIds = new Set(failedProducts.map((f) => f.id));
+    const resolvedById = new Map(succeededProducts.map((p) => [p.id, p]));
+
+    const syncedLocalList = nextLocalProducts.map((p) => {
+      const resolved = resolvedById.get(p.id);
+      if (resolved) {
+        const resolvedImg = resolved.image_url || resolved.imageUrl || resolved.image || '';
+        const hasHttpsImg = Boolean(resolvedImg && /^https?:\/\//i.test(resolvedImg));
         const resolvedImg2 = resolved.imageProduct || resolved.image_2 || '';
         const resolvedImg3 = resolved.imageUsage || resolved.image_3 || '';
-        const resolvedExtras = Array.isArray(resolved.additionalImages) && resolved.additionalImages.length > 0
-          ? resolved.additionalImages
-          : undefined;
+        const resolvedExtras =
+          Array.isArray(resolved.additionalImages) && resolved.additionalImages.length > 0
+            ? resolved.additionalImages
+            : undefined;
 
         return {
           ...p,
           ...resolved,
-          image: localInline || resolvedImg || p.image || '',
-          ...(resolvedImg && /^https?:\/\//i.test(resolvedImg)
+          image: hasHttpsImg ? resolvedImg : resolvedImg || p.image || '',
+          ...(hasHttpsImg
             ? { imageUrl: resolvedImg, image_url: resolvedImg }
             : p.image_url || p.imageUrl
             ? { imageUrl: p.imageUrl || p.image_url, image_url: p.image_url || p.imageUrl }
@@ -14216,38 +14255,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             ? { additionalImages: resolvedExtras || p.additionalImages }
             : {})
         };
-      });
-      for (let i = 0; i < productsToPublish.length; i += 1) {
-        const resolved = resolvedById.get(productsToPublish[i].id);
-        const orig = productsToPublish[i];
-        if (resolved) {
-          const localInline = isInlineDataImageUrl(orig.image) ? orig.image : undefined;
-          const resolvedImg = resolved.image || resolved.image_url || resolved.imageUrl || '';
-          const resolvedImg2 = resolved.imageProduct || resolved.image_2 || '';
-          const resolvedImg3 = resolved.imageUsage || resolved.image_3 || '';
-          const resolvedExtras = Array.isArray(resolved.additionalImages) && resolved.additionalImages.length > 0
-            ? resolved.additionalImages
-            : undefined;
-
-          productsToPublish[i] = {
-            ...orig,
-            ...resolved,
-            image: localInline || resolvedImg || orig.image || '',
-            ...(resolvedImg && /^https?:\/\//i.test(resolvedImg)
-              ? { imageUrl: resolvedImg, image_url: resolvedImg }
-              : orig.image_url || orig.imageUrl
-              ? { imageUrl: orig.imageUrl || orig.image_url, image_url: orig.image_url || orig.imageUrl }
-              : {}),
-            imageProduct: resolvedImg2 || orig.imageProduct || orig.image_2 || '',
-            image_2: resolvedImg2 || orig.image_2 || orig.imageProduct || '',
-            imageUsage: resolvedImg3 || orig.imageUsage || orig.image_3 || '',
-            image_3: resolvedImg3 || orig.image_3 || orig.imageUsage || '',
-            ...(resolvedExtras || (orig.additionalImages && orig.additionalImages.length > 0)
-              ? { additionalImages: resolvedExtras || orig.additionalImages }
-              : {})
-          };
-        }
       }
+      if (failedIds.has(p.id)) {
+        return {
+          ...p,
+          published: false,
+          is_published: false
+        };
+      }
+      return p;
+    });
+
+    if (succeededProducts.length > 0 || failedProducts.length > 0) {
       skipNextSupabaseAutoPushRef.current = true;
       persistProductsNow(syncedLocalList);
       setProducts(syncedLocalList);
@@ -14260,9 +14279,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setPendingProductSyncCount(pendingCount);
     setHasPendingLocalChanges(pendingCount > 0 || Boolean(getPendingCloudSyncFlag()));
 
-    const cloudSynced = dualRes.anyOk;
+    const failedSummary =
+      failedProducts.length > 0
+        ? failedProducts.map((f) => `${f.name}: ${f.reason}`).join(' · ')
+        : '';
+
+    const cloudSynced = dualRes.anyOk && succeededProducts.length > 0;
     if (!cloudSynced) {
       const errParts = [
+        failedSummary || undefined,
         dualRes.supabase.enabled ? dualRes.supabase.error : undefined,
         dualRes.cloudflare.enabled ? dualRes.cloudflare.error : undefined
       ].filter(Boolean);
@@ -14278,10 +14303,18 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const mergedById = new Map<string, Product>();
     for (const p of liveWebsiteProductsRef.current) {
-      mergedById.set(p.id, p);
+      if (!failedIds.has(p.id)) {
+        mergedById.set(p.id, p);
+      }
     }
-    for (const p of productsToPublish) {
-      mergedById.set(p.id, p);
+    for (const resolved of succeededProducts) {
+      const resolvedImg = resolved.image_url || resolved.imageUrl || resolved.image || '';
+      const hasHttpsImg = Boolean(resolvedImg && /^https?:\/\//i.test(resolvedImg));
+      mergedById.set(resolved.id, {
+        ...resolved,
+        image: hasHttpsImg ? resolvedImg : resolved.image || '',
+        ...(hasHttpsImg ? { imageUrl: resolvedImg, image_url: resolvedImg } : {})
+      });
     }
     const nextLiveList = Array.from(mergedById.values()).filter((p) =>
       Boolean(p.is_published ?? p.published)
@@ -14296,7 +14329,8 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return {
       count: nextLiveList.length,
       cloudSynced: true,
-      catalogId: DEFAULT_PUBLIC_CATALOG_ID
+      catalogId: DEFAULT_PUBLIC_CATALOG_ID,
+      ...(failedSummary ? { error: failedSummary } : {})
     };
   };
 

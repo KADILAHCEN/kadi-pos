@@ -1016,21 +1016,25 @@ export const ScanPublishView: React.FC = () => {
       refreshImageRetryQueue();
 
       const cfInvalidKey = dualRes.cloudflare.enabled && dualRes.cloudflare.status === 403;
-      if (cfInvalidKey || !dualRes.anyOk) {
+      const singleFailedReason = dualRes.failedProducts?.[0]?.reason;
+      if (cfInvalidKey || !dualRes.anyOk || dualRes.products.length === 0) {
         playSound('error');
         const failMsg = cfInvalidKey
           ? 'Clé incorrecte'
-          : dualRes.cloudflare.error || dualRes.supabase.error || 'فشل النشر السحابي';
+          : singleFailedReason ||
+            dualRes.cloudflare.error ||
+            dualRes.supabase.error ||
+            'فشل النشر السحابي';
         setPublishResultStatus({
           ok: false,
           message: failMsg,
-          canRetryImage: dualRes.cloudflare.status === 0
+          canRetryImage: Boolean(singleFailedReason) || dualRes.cloudflare.status === 0
         });
         showToast(failMsg, false);
         return;
       }
 
-      const resolvedProduct = dualRes.products[0] || candidateProduct;
+      const resolvedProduct = dualRes.products[0];
       const resolvedPrimaryUrl =
         resolvedProduct.image_url || resolvedProduct.imageUrl || '';
 
@@ -1415,7 +1419,9 @@ export const ScanPublishView: React.FC = () => {
       });
       refreshImageRetryQueue();
       const cfInvalidKey = dualRes.cloudflare.enabled && dualRes.cloudflare.status === 403;
-      if (!cfInvalidKey && dualRes.anyOk) {
+      const failedCount = dualRes.failedProducts?.length || 0;
+      const publishedIds = dualRes.products.map((p) => p.id);
+      if (!cfInvalidKey && dualRes.anyOk && publishedIds.length > 0) {
         for (const resolved of dualRes.products) {
           const patch: Partial<Product> = {
             published: true,
@@ -1432,7 +1438,7 @@ export const ScanPublishView: React.FC = () => {
           updateProduct(resolved.id, patch, { skipAutoCloudPush: true });
         }
         invalidateCloudflareWorkerCatalogCache();
-        markPublishedLocally(targetProducts.map((p) => p.id));
+        markPublishedLocally(publishedIds);
         const supaStatus = dualRes.supabase.ok
           ? 'Supabase ✓'
           : dualRes.supabase.queued
@@ -1443,17 +1449,30 @@ export const ScanPublishView: React.FC = () => {
           : dualRes.cloudflare.queued
           ? 'Cloudflare (في الانتظار)'
           : 'Cloudflare ✗';
+        const failNote =
+          failedCount > 0
+            ? isAr
+              ? ` · توقف ${failedCount} بسبب الصورة`
+              : ` · ${failedCount} skipped (image)`
+            : '';
         const summaryMsg = isAr
-          ? `تم نشر ${targetProducts.length} منتج · ${cfStatus} · ${supaStatus}`
-          : `Published ${targetProducts.length} items · ${cfStatus} · ${supaStatus}`;
+          ? `تم نشر ${publishedIds.length} منتج${failNote} · ${cfStatus} · ${supaStatus}`
+          : `Published ${publishedIds.length} items${failNote} · ${cfStatus} · ${supaStatus}`;
         playSound('beep');
-        setCloudflarePublishStatus({ ok: true, message: summaryMsg });
-        showToast(summaryMsg, true);
+        setCloudflarePublishStatus({ ok: failedCount === 0, message: summaryMsg });
+        showToast(summaryMsg, failedCount === 0);
       } else {
         playSound('error');
+        const failedReason =
+          dualRes.failedProducts && dualRes.failedProducts.length > 0
+            ? dualRes.failedProducts.map((f) => `${f.name}: ${f.reason}`).slice(0, 3).join(' · ')
+            : '';
         const msg = cfInvalidKey
           ? 'Clé incorrecte'
-          : dualRes.cloudflare.error || dualRes.supabase.error || `نجح: 0 · فشل: ${targetProducts.length}`;
+          : failedReason ||
+            dualRes.cloudflare.error ||
+            dualRes.supabase.error ||
+            `نجح: 0 · فشل: ${targetProducts.length}`;
         setCloudflarePublishStatus({ ok: false, message: msg });
         showToast(msg, false);
       }

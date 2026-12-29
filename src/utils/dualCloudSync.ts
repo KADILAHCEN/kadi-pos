@@ -38,9 +38,11 @@ import {
 } from './supabaseSync';
 import { resolveCategoryNames } from './categoryNames';
 import { getProductSoldCount, isProductManualBestseller } from './bestsellers';
-import { doesUrlMatchSlotImage } from './publishSlots';
 import { doesLocalProductHaveImage } from './localSearchTools';
-import { deleteCloudinaryProductImage, uploadAnyProductImageSafe, enforceCloudinaryJpg800Transform } from './cloudinaryUpload';
+import {
+  deleteCloudinaryProductImage,
+  isForbiddenSlotImageUrl
+} from './cloudinaryUpload';
 
 export interface TargetSyncOutcome {
   attempted: boolean;
@@ -53,6 +55,7 @@ export interface TargetSyncOutcome {
 
 export interface DualSyncBatchResult {
   products: Product[];
+  failedProducts?: Array<{ id: string; name: string; reason: string }>;
   supabase: TargetSyncOutcome;
   cloudflare: TargetSyncOutcome;
   anyOk: boolean;
@@ -172,45 +175,63 @@ export async function resolveProductImagesOnceForAllTargets(
     throw new Error(`المنتج "${product.name || product.id}" ليس لديه صورة. لا يمكن النشر بدون صورة.`);
   }
 
-  const existingMain = extractCloudinaryOnlyUrl(
+  const rawExistingMain = extractCloudinaryOnlyUrl(
     product.image_url || product.imageUrl || product.image
   );
+  const existingMain =
+    rawExistingMain && !isForbiddenSlotImageUrl(rawExistingMain) ? rawExistingMain : '';
   const hasLocal =
     isLocalDataOrBlobUrl(product.image) ||
     isLocalDataOrBlobUrl(product.imageBase64) ||
     isLocalDataOrBlobUrl(product.imageUrl) ||
     isLocalDataOrBlobUrl(product.image_url);
+  const hasLocal2 = isLocalDataOrBlobUrl(product.imageProduct ?? product.image_2);
+  const hasLocal3 = isLocalDataOrBlobUrl(product.imageUsage ?? product.image_3);
 
-  if (!hasLocal && !options?.forceUploadSlot1 && existingMain && isManagedCloudinaryOrHttpUrl(existingMain)) {
+  if (
+    !hasLocal &&
+    !hasLocal2 &&
+    !hasLocal3 &&
+    !options?.forceUploadSlot1 &&
+    existingMain &&
+    isManagedCloudinaryOrHttpUrl(existingMain)
+  ) {
     const cleanMain = existingMain;
+    const raw2 = extractCloudinaryOnlyUrl(product.imageProduct || product.image_2);
+    const clean2 = raw2 && !isForbiddenSlotImageUrl(raw2) ? raw2 : '';
+    const raw3 = extractCloudinaryOnlyUrl(product.imageUsage || product.image_3);
+    const clean3 = raw3 && !isForbiddenSlotImageUrl(raw3) ? raw3 : '';
     const merged: Product = {
       ...product,
       image: cleanMain,
       imageUrl: cleanMain,
       image_url: cleanMain,
-      images: product.images || [cleanMain]
+      ...(clean2 ? { imageProduct: clean2, image_2: clean2 } : {}),
+      ...(clean3 ? { imageUsage: clean3, image_3: clean3 } : {})
     };
     return {
       product: merged,
       localImagePatch: {
         image: cleanMain,
         imageUrl: cleanMain,
-        image_url: cleanMain
+        image_url: cleanMain,
+        ...(clean2 ? { imageProduct: clean2, image_2: clean2 } : {}),
+        ...(clean3 ? { imageUsage: clean3, image_3: clean3 } : {})
       }
     };
   }
 
-  const { prepared, localImagePatch, imageWarnings } = await prepareProductForCloudflarePublish(product, {
+  const { prepared, localImagePatch } = await prepareProductForCloudflarePublish(product, {
     categories: options?.categories,
     allProducts: options?.allProducts,
     cloudinaryConfig: options?.cloudinaryConfig,
     forceUploadSlot1: options?.forceUploadSlot1
   });
 
-  const finalUrl = prepared.imageUrl || localImagePatch?.image || localImagePatch?.image_url;
-  if (!finalUrl || isLocalDataOrBlobUrl(finalUrl) || (imageWarnings && imageWarnings.some(w => w.slotSuffix === 'slot_1'))) {
-    const errReason = imageWarnings?.[0]?.reason || 'تعذر رفع الصورة إلى Cloudinary';
-    throw new Error(`فشل رفع صورة المنتج "${product.name || product.id}" إلى Cloudinary: ${errReason}. لا يمكن النشر بدون صورة.`);
+  const rawFinalUrl = prepared.imageUrl || localImagePatch?.image || localImagePatch?.image_url || '';
+  const finalUrl = !isForbiddenSlotImageUrl(rawFinalUrl) ? rawFinalUrl.trim() : '';
+  if (!finalUrl || isLocalDataOrBlobUrl(finalUrl) || !/^https?:\/\//i.test(finalUrl)) {
+    throw new Error(`فشل رفع صورة المنتج "${product.name || product.id}" إلى Cloudinary. لا يمكن النشر بدون صورة صالحة.`);
   }
 
   const merged: Product = {
@@ -220,11 +241,10 @@ export async function resolveProductImagesOnceForAllTargets(
     image: finalUrl,
     imageUrl: finalUrl,
     image_url: finalUrl,
-    images: prepared.images || [finalUrl],
-    ...(typeof prepared.imageProduct === 'string' && prepared.imageProduct
+    ...(typeof prepared.imageProduct === 'string' && prepared.imageProduct && !isForbiddenSlotImageUrl(prepared.imageProduct)
       ? { imageProduct: prepared.imageProduct, image_2: prepared.imageProduct }
       : {}),
-    ...(typeof prepared.imageUsage === 'string' && prepared.imageUsage
+    ...(typeof prepared.imageUsage === 'string' && prepared.imageUsage && !isForbiddenSlotImageUrl(prepared.imageUsage)
       ? { imageUsage: prepared.imageUsage, image_3: prepared.imageUsage }
       : {})
   };
@@ -265,11 +285,18 @@ export async function publishProductsUnified(
     };
   }
 
-  // 1) Resolve Cloudinary URLs ONCE and stamp identical (canonicalId, syncVersion, updatedAt)
+  // 1) Resolve Cloudinary URLs ONCE (kadi_pos/{productId}/img_1) and stamp identical metadata
   const resolvedProducts: Product[] = [];
+  const failedProducts: Array<{ id: string; name: string; reason: string }> = [];
   for (const prod of products) {
+    const prodName = String(prod.name || prod.id).trim();
     const imgCheck = doesLocalProductHaveImage(prod as unknown as Record<string, unknown>);
     if (!imgCheck.hasImage) {
+      failedProducts.push({
+        id: prod.id,
+        name: prodName,
+        reason: 'المنتج ليس لديه صورة — لا يمكن نشره بدون صورة'
+      });
       void unpublishProductUnified(prod, { categories: options?.categories, secretKeyOverride: options?.secretKeyOverride });
       void deleteCloudinaryProductImage({
         productId: prod.id,
@@ -279,47 +306,55 @@ export async function publishProductsUnified(
       continue;
     }
 
-    const stampedBase = stampProductForDualSync(
-      {
-        ...prod,
+    try {
+      const stampedBase = stampProductForDualSync(
+        {
+          ...prod,
+          published: true,
+          is_published: true
+        },
+        prod
+      );
+      const { product: withCloudinary } = await resolveProductImagesOnceForAllTargets(
+        stampedBase,
+        {
+          categories: options?.categories,
+          allProducts: options?.allProducts,
+          cloudinaryConfig: options?.cloudinaryConfig,
+          forceUploadSlot1: options?.forceUploadSlot1
+        }
+      );
+
+      const finalUrl = String(withCloudinary.image_url || withCloudinary.imageUrl || '').trim();
+      if (!finalUrl || !/^https?:\/\//i.test(finalUrl) || isForbiddenSlotImageUrl(finalUrl)) {
+        throw new Error('لم يتم إرجاع رابط صورة Cloudinary صالح (بدون slot_)');
+      }
+
+      resolvedProducts.push({
+        ...withCloudinary,
+        image: finalUrl,
+        imageUrl: finalUrl,
+        image_url: finalUrl,
         published: true,
         is_published: true
-      },
-      prod
-    );
-    const { product: withCloudinary } = await resolveProductImagesOnceForAllTargets(
-      stampedBase,
-      {
-        categories: options?.categories,
-        allProducts: options?.allProducts,
-        cloudinaryConfig: options?.cloudinaryConfig,
-        forceUploadSlot1: options?.forceUploadSlot1
-      }
-    );
-
-    const finalImgCheck = doesLocalProductHaveImage(withCloudinary as unknown as Record<string, unknown>);
-    if (!finalImgCheck.hasImage) {
-      void unpublishProductUnified(prod, { categories: options?.categories, secretKeyOverride: options?.secretKeyOverride });
-      void deleteCloudinaryProductImage({
-        productId: prod.id,
-        barcode: prod.barcode,
-        previousImageUrl: withCloudinary.image || withCloudinary.image_url || withCloudinary.imageUrl
       });
-      continue;
+    } catch (err) {
+      const reason =
+        err instanceof Error && err.message
+          ? err.message
+          : `فشل رفع صورة المنتج "${prodName}" إلى Cloudinary`;
+      failedProducts.push({ id: prod.id, name: prodName, reason });
     }
-
-    resolvedProducts.push({
-      ...withCloudinary,
-      published: true,
-      is_published: true
-    });
   }
 
   if (resolvedProducts.length === 0) {
+    const firstReason =
+      failedProducts[0]?.reason || 'لا يمكن نشر منتج بدون صورة صالحة';
     return {
       products: [],
-      supabase: { attempted: false, ok: true, queued: false, enabled: isSupabaseEnabled(), error: 'لا يمكن نشر منتج بدون صورة' },
-      cloudflare: { attempted: false, ok: true, queued: false, enabled: isCloudflareEnabled(), error: 'لا يمكن نشر منتج بدون صورة' },
+      failedProducts,
+      supabase: { attempted: false, ok: false, queued: false, enabled: isSupabaseEnabled(), error: firstReason },
+      cloudflare: { attempted: false, ok: false, queued: false, enabled: isCloudflareEnabled(), error: firstReason },
       anyOk: false,
       allEnabledOk: false
     };
@@ -473,6 +508,7 @@ export async function publishProductsUnified(
 
   return {
     products: resolvedProducts,
+    ...(failedProducts.length > 0 ? { failedProducts } : {}),
     supabase: supabaseOutcome,
     cloudflare: cloudflareOutcome,
     anyOk,
@@ -490,13 +526,17 @@ export async function unpublishProductUnified(
   options?: {
     categories?: Category[];
     secretKeyOverride?: string;
+    skipSupabase?: boolean;
+    mode?: 'unpublish' | 'delete';
   }
 ): Promise<DualSyncSingleResult> {
+  const isDeleteMode = options?.mode === 'delete';
   const hiddenProd = stampProductForDualSync(
     {
       ...product,
       published: false,
-      is_published: false
+      is_published: false,
+      ...(isDeleteMode ? { deleted: true } : {})
     },
     product
   );
@@ -506,6 +546,14 @@ export async function unpublishProductUnified(
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
 
   const supabaseTask = (async (): Promise<TargetSyncOutcome> => {
+    if (options?.skipSupabase) {
+      return {
+        attempted: false,
+        ok: true,
+        queued: false,
+        enabled: supabaseEnabled
+      };
+    }
     const patch: Partial<Product> = { published: false, is_published: false };
     if (!supabaseEnabled || !isOnline) {
       enqueuePendingSyncItem(
@@ -542,9 +590,18 @@ export async function unpublishProductUnified(
     const pendingChange = buildCloudflarePendingChangeFromProduct({
       product: hiddenProd,
       action: 'unpublish',
-      changedFields: ['published', 'is_published'],
+      changedFields: isDeleteMode ? ['published', 'is_published', 'deleted'] : ['published', 'is_published'],
       categories: options?.categories
     });
+    if (isDeleteMode) {
+      pendingChange.payload = {
+        ...pendingChange.payload,
+        deleted: true,
+        published: false,
+        is_published: false,
+        action: 'unpublish'
+      };
+    }
 
     if (!cloudflareEnabled || !isOnline) {
       enqueueCloudflarePendingChange(pendingChange);

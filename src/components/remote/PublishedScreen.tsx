@@ -395,7 +395,9 @@ export function PublishedScreen({
       });
       setImageRetryQueue(getImageRetryQueue());
       const cfInvalidKey = dualRes.cloudflare.enabled && dualRes.cloudflare.status === 403;
-      if (!cfInvalidKey && dualRes.anyOk) {
+      const failedCount = dualRes.failedProducts?.length || 0;
+      const syncedCount = dualRes.products.length;
+      if (!cfInvalidKey && dualRes.anyOk && syncedCount > 0) {
         for (const resolved of dualRes.products) {
           if (!productsById.has(resolved.id)) continue;
           updateProduct(
@@ -426,19 +428,32 @@ export function PublishedScreen({
           : dualRes.supabase.queued
           ? 'Supabase (في الانتظار)'
           : 'Supabase ✗';
+        const failNote =
+          failedCount > 0
+            ? isAr
+              ? ` · توقف ${failedCount} بسبب الصورة`
+              : ` · ${failedCount} skipped (image)`
+            : '';
         playSound('beep');
         notify(
           isAr
-            ? `تمت مزامنة ${publishedProductsList.length} منتج · ${cfStatus} · ${supaStatus}`
-            : `Synced ${publishedProductsList.length} products · ${cfStatus} · ${supaStatus}`,
-          true
+            ? `تمت مزامنة ${syncedCount} منتج${failNote} · ${cfStatus} · ${supaStatus}`
+            : `Synced ${syncedCount} products${failNote} · ${cfStatus} · ${supaStatus}`,
+          failedCount === 0
         );
       } else {
         playSound('error');
+        const failedReason =
+          dualRes.failedProducts && dualRes.failedProducts.length > 0
+            ? dualRes.failedProducts.map((f) => `${f.name}: ${f.reason}`).slice(0, 3).join(' · ')
+            : '';
         notify(
           cfInvalidKey
             ? 'Clé incorrecte'
-            : dualRes.cloudflare.error || dualRes.supabase.error || `نجح: 0 · فشل: ${publishedProductsList.length}`,
+            : failedReason ||
+                dualRes.cloudflare.error ||
+                dualRes.supabase.error ||
+                `نجح: 0 · فشل: ${publishedProductsList.length}`,
           false
         );
       }
