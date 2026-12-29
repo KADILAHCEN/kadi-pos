@@ -9,7 +9,8 @@ export type AuditActionType =
   | 'credit_cleared'
   | 'security_change'
   | 'technical_monitor_scan'
-  | 'technical_monitor_fix';
+  | 'technical_monitor_fix'
+  | 'technical_monitor_event';
 
 export interface AuditLogEntry {
   id: string;
@@ -39,11 +40,24 @@ export function loadLocalAuditLogs(): AuditLogEntry[] {
   }
 }
 
-export async function loadTechnicalMonitorAuditLogs(maxEntries = 30): Promise<AuditLogEntry[]> {
+export async function loadTechnicalMonitorAuditLogs(
+  maxEntries = 30,
+  options?: { includeNormalEvents?: boolean; onlyNormalEvents?: boolean }
+): Promise<AuditLogEntry[]> {
+  const matchesAction = (action?: string): boolean => {
+    if (options?.onlyNormalEvents) return action === 'technical_monitor_event';
+    if (options?.includeNormalEvents) {
+      return (
+        action === 'technical_monitor_scan' ||
+        action === 'technical_monitor_fix' ||
+        action === 'technical_monitor_event'
+      );
+    }
+    return action === 'technical_monitor_scan' || action === 'technical_monitor_fix';
+  };
+
   const localMonitorLogs = loadLocalAuditLogs().filter(
-    (entry) =>
-      entry &&
-      (entry.action === 'technical_monitor_scan' || entry.action === 'technical_monitor_fix')
+    (entry) => entry && matchesAction(entry.action)
   );
 
   const byId = new Map<string, AuditLogEntry>();
@@ -68,10 +82,7 @@ export async function loadTechnicalMonitorAuditLogs(maxEntries = 30): Promise<Au
           details?: string;
           createdAt?: { toDate?: () => Date } | string;
         };
-        if (
-          data?.action !== 'technical_monitor_scan' &&
-          data?.action !== 'technical_monitor_fix'
-        ) {
+        if (!matchesAction(data?.action)) {
           return;
         }
         const id = String(data.id || docSnap.id);
@@ -83,7 +94,7 @@ export async function loadTechnicalMonitorAuditLogs(maxEntries = 30): Promise<Au
         }
         byId.set(id, {
           id,
-          action: data.action,
+          action: data.action as AuditActionType,
           actor: String(data.actor || '').slice(0, 160),
           details: String(data.details || '').slice(0, 500),
           createdAtIso: createdAtIso || new Date().toISOString()

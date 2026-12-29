@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -11,9 +11,11 @@ import {
   Image as ImageIcon,
   KeyRound,
   Lock,
+  PauseCircle,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  WifiOff,
   XCircle
 } from 'lucide-react';
 import { auth, signInWithGoogleForFirestore } from '../../firebase';
@@ -62,7 +64,7 @@ function formatDateTimeAr(iso?: string | null): string {
 function severityMeta(severity: MonitorSeverity) {
   if (severity === 'red') {
     return {
-      label: 'خطورة حمراء',
+      label: 'عطب حقيقي',
       sectionTitle: 'عطب دابا (خاصو تدخل)',
       borderClass: 'border-rose-200 dark:border-rose-800/80',
       bgClass: 'bg-rose-50/70 dark:bg-rose-950/30',
@@ -74,8 +76,8 @@ function severityMeta(severity: MonitorSeverity) {
   }
   if (severity === 'yellow') {
     return {
-      label: 'خطورة صفراء',
-      sectionTitle: 'غادي يتعطب إلا ما تصلحش',
+      label: 'ملاحظة',
+      sectionTitle: 'ملاحظات اختيارية',
       borderClass: 'border-amber-200 dark:border-amber-800/80',
       bgClass: 'bg-amber-50/70 dark:bg-amber-950/30',
       badgeClass: 'bg-amber-500 text-slate-950',
@@ -84,8 +86,20 @@ function severityMeta(severity: MonitorSeverity) {
       icon: AlertTriangle
     };
   }
+  if (severity === 'gray') {
+    return {
+      label: 'ماشي عطب',
+      sectionTitle: 'حالة عادية (الفحص ما كملش)',
+      borderClass: 'border-slate-300 dark:border-slate-700',
+      bgClass: 'bg-slate-100/90 dark:bg-slate-800/60',
+      badgeClass: 'bg-slate-500 text-white',
+      textClass: 'text-slate-800 dark:text-slate-200',
+      dotClass: 'bg-slate-500',
+      icon: WifiOff
+    };
+  }
   return {
-    label: 'حالة خضراء',
+    label: 'خدام مزيان',
     sectionTitle: 'خدام مزيان',
     borderClass: 'border-emerald-200 dark:border-emerald-800/80',
     bgClass: 'bg-emerald-50/70 dark:bg-emerald-950/30',
@@ -133,7 +147,13 @@ function FindingRow({
             </span>
           )}
           <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${meta.badgeClass}`}>
-            {finding.severity === 'red' ? 'عطب' : finding.severity === 'yellow' ? 'تحذير' : 'مزيان'}
+            {finding.severity === 'red'
+              ? 'عطب'
+              : finding.severity === 'yellow'
+              ? 'ملاحظة'
+              : finding.severity === 'gray'
+              ? 'عادي'
+              : 'مزيان'}
           </span>
           <ChevronDown
             className={`w-4 h-4 text-slate-400 transition-transform duration-150 ${
@@ -233,7 +253,7 @@ const WHATSAPP_STATUS_LABEL: Record<string, { label: string; tone: string }> = {
 };
 
 export function TechnicalMonitorView() {
-  const { settings } = usePos();
+  const { settings, cloudSyncEnabled, isOnline } = usePos();
   const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
   const [monitorSessionTick, setMonitorSessionTick] = useState(0);
   const [showPinUnlockModal, setShowPinUnlockModal] = useState(false);
@@ -245,9 +265,18 @@ export function TechnicalMonitorView() {
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [normalEventLogs, setNormalEventLogs] = useState<AuditLogEntry[]>([]);
+  const [activeLogTab, setActiveLogTab] = useState<'faults' | 'events'>('faults');
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
   const [severityFilter, setSeverityFilter] = useState<'all' | MonitorSeverity>('all');
   const [expandedFindingIds, setExpandedFindingIds] = useState<Record<string, boolean>>({});
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+
+  const isScanningRef = useRef(false);
+  const prevOnlineRef = useRef<boolean>(isOnline);
+  const prevSyncEnabledRef = useRef<boolean>(cloudSyncEnabled);
+  const awaitingRecoveryRef = useRef<boolean>(false);
+  const recoveryFiredForCurrentStateRef = useRef<boolean>(false);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -272,9 +301,15 @@ export function TechnicalMonitorView() {
     if (!isAdmin) return;
     let active = true;
     setIsLoadingLogs(true);
-    void loadTechnicalMonitorAuditLogs(30)
-      .then((logs) => {
-        if (active) setAuditLogs(logs);
+    void Promise.all([
+      loadTechnicalMonitorAuditLogs(30, { onlyNormalEvents: false }),
+      loadTechnicalMonitorAuditLogs(30, { onlyNormalEvents: true })
+    ])
+      .then(([faults, events]) => {
+        if (active) {
+          setAuditLogs(faults);
+          setNormalEventLogs(events);
+        }
       })
       .finally(() => {
         if (active) setIsLoadingLogs(false);
@@ -296,32 +331,102 @@ export function TechnicalMonitorView() {
     }
   };
 
-  const handleRunScan = async () => {
-    if (!isAdmin || isScanning) return;
-    setScanError(null);
-    setIsScanning(true);
-    try {
-      const actorEmail = firebaseUser?.email || 'manager_pin_session';
-      const nextReport = await runTechnicalMonitorScan({
-        settings,
-        scannedBy: actorEmail
-      });
-      setReport(nextReport);
-      saveLastMonitorReport(nextReport);
+  const handleRunScan = useCallback(
+    async (opts?: { isRecoveryScan?: boolean }) => {
+      if (!isAdmin || isScanningRef.current) return;
+      isScanningRef.current = true;
+      setScanError(null);
+      if (!opts?.isRecoveryScan) {
+        setRecoveryNotice(null);
+      }
+      setIsScanning(true);
+      try {
+        const actorEmail = firebaseUser?.email || 'manager_pin_session';
+        const effectiveOnlineNow =
+          typeof navigator !== 'undefined' ? navigator.onLine !== false && isOnline : isOnline;
+        const nextReport = await runTechnicalMonitorScan({
+          settings,
+          scannedBy: actorEmail,
+          isOnline: effectiveOnlineNow,
+          syncEnabled: cloudSyncEnabled,
+          isRecoveryScan: Boolean(opts?.isRecoveryScan)
+        });
+        setReport(nextReport);
+        saveLastMonitorReport(nextReport);
 
-      const entry = await recordAuditEvent({
-        action: 'technical_monitor_scan',
-        actor: actorEmail,
-        details: buildAuditSummaryForReport(nextReport),
-        syncToCloud: true
-      });
-      setAuditLogs((prev) => [entry, ...prev.filter((x) => x.id !== entry.id)].slice(0, 30));
-    } catch (err) {
-      setScanError(err instanceof Error ? err.message : 'وقع خطأ أثناء الفحص التقني.');
-    } finally {
-      setIsScanning(false);
+        const isRealLoggableScan = nextReport.diagnostic?.shouldRecordInFaultLog !== false;
+        if (!isRealLoggableScan) {
+          awaitingRecoveryRef.current = true;
+          recoveryFiredForCurrentStateRef.current = false;
+          setRecoveryNotice(null);
+          const eventEntry = await recordAuditEvent({
+            action: 'technical_monitor_event',
+            actor: actorEmail,
+            details: buildAuditSummaryForReport(nextReport),
+            syncToCloud: false
+          });
+          setNormalEventLogs((prev) =>
+            [eventEntry, ...prev.filter((x) => x.id !== eventEntry.id)].slice(0, 30)
+          );
+        } else {
+          if (opts?.isRecoveryScan && nextReport.summary.redCount === 0) {
+            setRecoveryNotice('رجع الاتصال، كلشي خدام');
+            awaitingRecoveryRef.current = false;
+            const recEntry = await recordAuditEvent({
+              action: 'technical_monitor_event',
+              actor: actorEmail,
+              details: 'حدث عادي | رجع الاتصال، كلشي خدام',
+              syncToCloud: false
+            });
+            setNormalEventLogs((prev) =>
+              [recEntry, ...prev.filter((x) => x.id !== recEntry.id)].slice(0, 30)
+            );
+          } else if (opts?.isRecoveryScan) {
+            awaitingRecoveryRef.current = false;
+          }
+
+          const entry = await recordAuditEvent({
+            action: 'technical_monitor_scan',
+            actor: actorEmail,
+            details: buildAuditSummaryForReport(nextReport),
+            syncToCloud: true
+          });
+          setAuditLogs((prev) => [entry, ...prev.filter((x) => x.id !== entry.id)].slice(0, 30));
+        }
+      } catch (err) {
+        setScanError(err instanceof Error ? err.message : 'وقع خطأ أثناء الفحص التقني.');
+      } finally {
+        isScanningRef.current = false;
+        setIsScanning(false);
+      }
+    },
+    [cloudSyncEnabled, firebaseUser?.email, isAdmin, isOnline, settings]
+  );
+
+  // Auto re-check ONCE when internet returns OR when sync is turned back ON
+  useEffect(() => {
+    const cameOnline = !prevOnlineRef.current && isOnline;
+    const syncTurnedOn = !prevSyncEnabledRef.current && cloudSyncEnabled;
+    const wentOffline = prevOnlineRef.current && !isOnline;
+    const syncTurnedOff = prevSyncEnabledRef.current && !cloudSyncEnabled;
+
+    prevOnlineRef.current = isOnline;
+    prevSyncEnabledRef.current = cloudSyncEnabled;
+
+    if (wentOffline || syncTurnedOff) {
+      awaitingRecoveryRef.current = true;
+      recoveryFiredForCurrentStateRef.current = false;
+      setRecoveryNotice(null);
+      return;
     }
-  };
+
+    if (!isAdmin) return;
+    if ((cameOnline || syncTurnedOn) && !recoveryFiredForCurrentStateRef.current) {
+      // If both were off and only one came back, still run once so the message accurately reflects the remaining blocker!
+      recoveryFiredForCurrentStateRef.current = true;
+      void handleRunScan({ isRecoveryScan: true });
+    }
+  }, [cloudSyncEnabled, handleRunScan, isAdmin, isOnline]);
 
   const redFindings = useMemo(
     () => (report ? report.findings.filter((f) => f.severity === 'red') : []),
@@ -335,9 +440,13 @@ export function TechnicalMonitorView() {
     () => (report ? report.findings.filter((f) => f.severity === 'green') : []),
     [report]
   );
+  const grayFindings = useMemo(
+    () => (report ? report.findings.filter((f) => f.severity === 'gray') : []),
+    [report]
+  );
   const orderedFindings = useMemo(
-    () => [...redFindings, ...yellowFindings, ...greenFindings],
-    [redFindings, yellowFindings, greenFindings]
+    () => [...grayFindings, ...redFindings, ...yellowFindings, ...greenFindings],
+    [grayFindings, redFindings, yellowFindings, greenFindings]
   );
   const visibleFindings = useMemo(
     () =>
@@ -427,6 +536,8 @@ export function TechnicalMonitorView() {
         subtitleTone={
           !report
             ? 'slate'
+            : report.summary.overallStatus === 'gray'
+            ? 'slate'
             : report.summary.overallStatus === 'red'
             ? 'red'
             : report.summary.overallStatus === 'yellow'
@@ -448,7 +559,7 @@ export function TechnicalMonitorView() {
             )}
             <button
               type="button"
-              onClick={handleRunScan}
+              onClick={() => void handleRunScan()}
               disabled={isScanning}
               className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center gap-2 transition-colors shrink-0"
             >
@@ -494,7 +605,7 @@ export function TechnicalMonitorView() {
               </p>
               <button
                 type="button"
-                onClick={handleRunScan}
+                onClick={() => void handleRunScan()}
                 disabled={isScanning}
                 className="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center gap-2"
               >
@@ -504,6 +615,90 @@ export function TechnicalMonitorView() {
             </div>
           ) : (
             <>
+              {/* Exact Diagnostic Banner (clearly separates offline / sync_off / both / real fault / recovery) */}
+              {(() => {
+                const diag = report.diagnostic;
+                const liveBlocker =
+                  !cloudSyncEnabled && !isOnline
+                    ? {
+                        state: 'sync_off_and_offline' as const,
+                        severity: 'gray' as const,
+                        message: 'المزامنة موقفة من عندك، والإنترنت مقطوعة',
+                        detail: 'شعل المزامنة ورجع الإنترنت باش يعاود الفحص بوحدو. هاد الحالة ماشي عطب.'
+                      }
+                    : !cloudSyncEnabled
+                    ? {
+                        state: 'sync_off' as const,
+                        severity: 'gray' as const,
+                        message: 'المزامنة متوقفة من عندك، شعلها باش نفحص',
+                        detail: 'المساعد التقني ما كيفحصش أصلاً والمزامنة موقفة من عندك. هاد الحالة ماشي عطب.'
+                      }
+                    : !isOnline
+                    ? {
+                        state: 'offline' as const,
+                        severity: 'gray' as const,
+                        message: 'الإنترنت متوقفة عن التطبيق، الفحص ما كملش',
+                        detail: 'وضع الطيران أو ما كاين لا واي فاي لا بيانات. هاد الحالة ماشي عطب.'
+                      }
+                    : null;
+
+                const activeBanner = liveBlocker
+                  ? { ...liveBlocker, isRealFault: false }
+                  : recoveryNotice
+                  ? {
+                      state: 'healthy' as const,
+                      severity: 'green' as const,
+                      message: recoveryNotice,
+                      detail: 'تعاود الفحص تلقائياً بعد رجوع الاتصال أو تشغيل المزامنة، والخدمات خدامة مزيان.',
+                      isRealFault: false
+                    }
+                  : diag;
+
+                if (!activeBanner) return null;
+                const bannerMeta = severityMeta(activeBanner.severity);
+                const BannerIcon =
+                  activeBanner.state === 'sync_off'
+                    ? PauseCircle
+                    : activeBanner.state === 'offline' || activeBanner.state === 'sync_off_and_offline'
+                    ? WifiOff
+                    : bannerMeta.icon;
+
+                return (
+                  <section
+                    className={`rounded-2xl border p-4 sm:p-5 flex items-start gap-3.5 ${bannerMeta.borderClass} ${bannerMeta.bgClass}`}
+                  >
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        activeBanner.severity === 'gray'
+                          ? 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                          : activeBanner.severity === 'red'
+                          ? 'bg-rose-600 text-white'
+                          : activeBanner.severity === 'yellow'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-emerald-600 text-white'
+                      }`}
+                    >
+                      <BannerIcon className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className={`text-sm sm:text-base font-black ${bannerMeta.textClass}`}>
+                          {activeBanner.message}
+                        </h2>
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${bannerMeta.badgeClass}`}>
+                          {bannerMeta.label}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                        {activeBanner.detail}
+                      </p>
+                    </div>
+                  </section>
+                );
+              })()}
+
+              {report.diagnostic?.scanCompleted !== false && (
+                <>
               {/* Summary KPIs */}
               <section className="grid grid-cols-2 lg:grid-cols-5 gap-3">
                 <div className={`rounded-xl border p-3.5 ${overallMeta?.borderClass} ${overallMeta?.bgClass}`}>
@@ -941,35 +1136,73 @@ export function TechnicalMonitorView() {
                   </ul>
                 </CollapsibleSection>
               </div>
+              </>
+              )}
             </>
           )}
 
-          {/* Collapsible Immutable Audit Log */}
+          {/* Collapsible Immutable Audit Log (strictly separated: Faults/Scans vs Normal Events) */}
           <CollapsibleSection
-            title="سجل المراقبة (audit_log)"
-            badge={isLoadingLogs ? 'جاري التحميل...' : `${auditLogs.length} سجل`}
+            title="سجل المراقبة والأحداث"
+            badge={
+              isLoadingLogs
+                ? 'جاري التحميل...'
+                : `${auditLogs.length} فحص/عطب · ${normalEventLogs.length} حدث عادي`
+            }
           >
-            {auditLogs.length === 0 ? (
-              <p className="p-4 text-xs text-slate-500">ما كاين حتى سجل فحص بعد.</p>
+            <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveLogTab('faults')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  activeLogTab === 'faults'
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                سجل الأعطاب والفحوصات ({auditLogs.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveLogTab('events')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  activeLogTab === 'events'
+                    ? 'bg-slate-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                الأحداث العادية ({normalEventLogs.length})
+              </button>
+            </div>
+            {(activeLogTab === 'faults' ? auditLogs : normalEventLogs).length === 0 ? (
+              <p className="p-4 text-xs text-slate-500">
+                {activeLogTab === 'faults'
+                  ? 'ما كاين حتى عطب أو فحص مسجل بعد (الحالات الوهمية ما كتدخلش هنا).'
+                  : 'ما كاين حتى حدث عادي مسجل بعد (انقطاع الإنترنت أو إيقاف المزامنة أو رجوع الاتصال).'}
+              </p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-right">
                   <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300">
                     <tr>
                       <th className="px-4 py-2 font-bold">الوقت</th>
-                      <th className="px-4 py-2 font-bold">العملية</th>
-                      <th className="px-4 py-2 font-bold">شنو تفحص / تصلح</th>
+                      <th className="px-4 py-2 font-bold">النوع</th>
+                      <th className="px-4 py-2 font-bold">التفاصيل</th>
                       <th className="px-4 py-2 font-bold">الحساب</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {auditLogs.map((log) => (
+                    {(activeLogTab === 'faults' ? auditLogs : normalEventLogs).map((log) => (
                       <tr key={log.id}>
                         <td className="px-4 py-2 font-mono text-[11px] whitespace-nowrap">
                           {formatDateTimeAr(log.createdAtIso)}
                         </td>
                         <td className="px-4 py-2 font-bold whitespace-nowrap">
-                          {log.action === 'technical_monitor_fix' ? 'إصلاح بموافقة' : 'فحص مستوى 1'}
+                          {log.action === 'technical_monitor_fix'
+                            ? 'إصلاح بموافقة'
+                            : log.action === 'technical_monitor_event'
+                            ? 'حدث عادي'
+                            : 'فحص مستوى 1'}
                         </td>
                         <td className="px-4 py-2 font-mono text-[11px] break-words">
                           {log.details}

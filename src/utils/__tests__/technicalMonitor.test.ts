@@ -515,4 +515,186 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
     expect(report.findings.some((f) => f.id === 'wa_ok' && f.severity === 'green')).toBe(true);
     expect(report.supabase.storeSettingsHasWhatsappColumn).toBe(true);
   });
+
+  it('distinguishes offline, sync_off, both together, all Failed to fetch, real HTTP 401/500 faults, and recovery message', async () => {
+    const fetchSpy = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    // 1) Sync off alone -> zero fetches, gray, non-fault
+    const syncOff = await runTechnicalMonitorScan({
+      settings: {},
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test',
+      isOnline: true,
+      syncEnabled: false
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(syncOff.diagnostic.state).toBe('sync_off');
+    expect(syncOff.diagnostic.severity).toBe('gray');
+    expect(syncOff.diagnostic.message).toBe('المزامنة متوقفة من عندك، شعلها باش نفحص');
+    expect(syncOff.diagnostic.isRealFault).toBe(false);
+    expect(syncOff.diagnostic.shouldRecordInFaultLog).toBe(false);
+    expect(buildAuditSummaryForReport(syncOff)).toContain('حدث عادي');
+
+    // 2) Offline alone -> zero fetches, gray, non-fault
+    const offline = await runTechnicalMonitorScan({
+      settings: {},
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test',
+      isOnline: false,
+      syncEnabled: true
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(offline.diagnostic.state).toBe('offline');
+    expect(offline.diagnostic.severity).toBe('gray');
+    expect(offline.diagnostic.message).toBe('الإنترنت متوقفة عن التطبيق، الفحص ما كملش');
+    expect(offline.diagnostic.isRealFault).toBe(false);
+    expect(offline.diagnostic.shouldRecordInFaultLog).toBe(false);
+
+    // 3) Both off together -> exact combined order, zero fetches
+    const bothOff = await runTechnicalMonitorScan({
+      settings: {},
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test',
+      isOnline: false,
+      syncEnabled: false
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(bothOff.diagnostic.state).toBe('sync_off_and_offline');
+    expect(bothOff.diagnostic.severity).toBe('gray');
+    expect(bothOff.diagnostic.message).toBe('المزامنة موقفة من عندك، والإنترنت مقطوعة');
+    expect(bothOff.diagnostic.isRealFault).toBe(false);
+    expect(bothOff.diagnostic.shouldRecordInFaultLog).toBe(false);
+
+    // 4) navigator.onLine true, but ALL services throw Failed to fetch -> offline (gray, NOT fault)
+    const allFailed = await runTechnicalMonitorScan({
+      settings: {},
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test',
+      isOnline: true,
+      syncEnabled: true
+    });
+    expect(fetchSpy).toHaveBeenCalled();
+    expect(allFailed.diagnostic.state).toBe('offline');
+    expect(allFailed.diagnostic.severity).toBe('gray');
+    expect(allFailed.diagnostic.message).toBe('الإنترنت متوقفة عن التطبيق، الفحص ما كملش');
+    expect(allFailed.diagnostic.isRealFault).toBe(false);
+    expect(allFailed.diagnostic.shouldRecordInFaultLog).toBe(false);
+
+    // 5) Real HTTP fault (401 on Supabase while Worker returns 200) -> RED, names service + code
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/rest/v1/kadi_products')) {
+          return new Response(JSON.stringify({ message: 'Invalid API key' }), { status: 401 });
+        }
+        if (url.endsWith('/health')) {
+          return new Response(JSON.stringify({ ok: true, engine: 'supabase-live', version: '2026.12.29-3' }), {
+            status: 200
+          });
+        }
+        if (url.includes('/products?scope=pos')) {
+          return new Response('forbidden', { status: 403 });
+        }
+        if (url.endsWith('/')) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        return new Response('ok', { status: 200 });
+      })
+    );
+    const realFault = await runTechnicalMonitorScan({
+      settings: {},
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test',
+      isOnline: true,
+      syncEnabled: true
+    });
+    expect(realFault.diagnostic.state).toBe('service_error');
+    expect(realFault.diagnostic.severity).toBe('red');
+    expect(realFault.diagnostic.isRealFault).toBe(true);
+    expect(realFault.diagnostic.shouldRecordInFaultLog).toBe(true);
+    expect(realFault.diagnostic.message).toContain('Supabase (HTTP 401)');
+
+    // 6) Recovery scan when healthy -> exact recovery message
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (init?.method === 'HEAD') {
+          return new Response(null, {
+            status: 200,
+            headers: { 'content-length': '20000', 'content-type': 'image/jpeg' }
+          });
+        }
+        if (url.includes('/rest/v1/kadi_products')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'p1',
+                name: 'Item',
+                price: 20,
+                stock: 5,
+                image_url: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/p1/img_1.jpg',
+                is_published: true
+              }
+            ]),
+            { status: 200, headers: { 'Content-Range': '0-0/1' } }
+          );
+        }
+        if (url.includes('/rest/v1/store_settings')) {
+          return new Response(
+            JSON.stringify([{ id: 1, whatsapp_catalog_phone: '212611223344' }]),
+            { status: 200, headers: { 'Content-Range': '0-0/1' } }
+          );
+        }
+        if (url.endsWith('/health')) {
+          return new Response(JSON.stringify({ ok: true, engine: 'supabase-live', version: '2026.12.29-3' }), {
+            status: 200
+          });
+        }
+        if (url.includes('/products?scope=pos')) {
+          return new Response('forbidden', { status: 403 });
+        }
+        if (url.endsWith('/')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'p1',
+                name: 'Item',
+                price: 20,
+                image_url: 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi_pos/p1/img_1.jpg'
+              }
+            ]),
+            { status: 200, headers: { 'cache-control': 'public, max-age=10' } }
+          );
+        }
+        return new Response('ok', { status: 200 });
+      })
+    );
+    const recovered = await runTechnicalMonitorScan({
+      settings: { whatsappCatalogPhone: '212611223344' },
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test',
+      isOnline: true,
+      syncEnabled: true,
+      isRecoveryScan: true
+    });
+    expect(recovered.diagnostic.state).toBe('healthy');
+    expect(recovered.diagnostic.message).toBe('رجع الاتصال، كلشي خدام');
+  });
 });

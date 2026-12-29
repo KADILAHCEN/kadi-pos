@@ -41,7 +41,24 @@ const KNOWN_PLACEHOLDER_WHATSAPP_DIGITS = new Set([
   '212500000000'
 ]);
 
-export type MonitorSeverity = 'red' | 'yellow' | 'green';
+export type MonitorSeverity = 'red' | 'yellow' | 'green' | 'gray';
+
+export type MonitorDiagnosticState =
+  | 'sync_off_and_offline'
+  | 'sync_off'
+  | 'offline'
+  | 'service_error'
+  | 'healthy';
+
+export interface MonitorDiagnosticBanner {
+  state: MonitorDiagnosticState;
+  severity: MonitorSeverity;
+  message: string;
+  detail: string;
+  isRealFault: boolean;
+  shouldRecordInFaultLog: boolean;
+  scanCompleted: boolean;
+}
 
 export interface MonitorProductRef {
   id: string;
@@ -112,11 +129,13 @@ export interface TechnicalMonitorReport {
   scannedBy: string;
   durationMs: number;
   permissionLevel: 1;
+  diagnostic: MonitorDiagnosticBanner;
   summary: {
     overallStatus: MonitorSeverity;
     redCount: number;
     yellowCount: number;
     greenCount: number;
+    grayCount: number;
   };
   supabase: {
     reachable: boolean;
@@ -555,27 +574,220 @@ interface RawWorkerRow {
   [key: string]: unknown;
 }
 
+function buildSkippedMonitorReport(params: {
+  state: 'sync_off_and_offline' | 'sync_off' | 'offline';
+  startedAt: number;
+  checkedAtIso: string;
+  scannedBy: string;
+  syncToggleEnabled: boolean;
+  workerName?: string;
+  workerVersion?: string;
+  settings: Partial<StoreSettings>;
+  detailOverride?: string;
+}): TechnicalMonitorReport {
+  const { state, startedAt, checkedAtIso, scannedBy, syncToggleEnabled, settings, detailOverride } = params;
+  const message =
+    state === 'sync_off_and_offline'
+      ? 'المزامنة موقفة من عندك، والإنترنت مقطوعة'
+      : state === 'sync_off'
+      ? 'المزامنة متوقفة من عندك، شعلها باش نفحص'
+      : 'الإنترنت متوقفة عن التطبيق، الفحص ما كملش';
+
+  const defaultDetail =
+    state === 'sync_off_and_offline'
+      ? 'الفحص ما تدارش حيث المزامنة موقفة من التطبيق والإنترنت مقطوعة. شعل المزامنة ورجع الاتصال باش نعاود الفحص بوحدي. هاد الحالة ماشي عطب.'
+      : state === 'sync_off'
+      ? 'ما درنا حتى طلب للإنترنت حيث المزامنة موقفة من عندك. شعلها من الإعدادات وغادي نعاود الفحص بوحدي. هاد الحالة ماشي عطب.'
+      : 'وضع الطيران أو ما كاين لا واي فاي لا بيانات (أو Failed to fetch على كل الخدمات). هاد الحالة ماشي عطب، ومنين ترجع الإنترنت غادي نعاود الفحص بوحدي.';
+
+  const findingId =
+    state === 'sync_off_and_offline'
+      ? 'diag_sync_off_and_offline'
+      : state === 'sync_off'
+      ? 'diag_sync_off'
+      : 'diag_offline';
+
+  const findings: MonitorFinding[] = [
+    {
+      id: findingId,
+      severity: 'gray',
+      area: state === 'offline' ? 'supabase' : 'settings',
+      title: message,
+      summary: detailOverride || defaultDetail,
+      evidence:
+        state === 'sync_off_and_offline'
+          ? 'syncEnabled = false · online = false (صفر طلبات شبكة)'
+          : state === 'sync_off'
+          ? 'syncEnabled = false (الفحص موقوف عمداً — صفر طلبات شبكة)'
+          : 'online = false / Failed to fetch على جميع الخدمات (ماشي عطب)',
+      recommendation:
+        state === 'sync_off_and_offline'
+          ? 'رجع الإنترنت وشعل المزامنة من الإعدادات، وغادي يتعاود الفحص تلقائياً مرة وحدة.'
+          : state === 'sync_off'
+          ? 'شعل المزامنة من الإعدادات باش يبدأ الفحص.'
+          : 'شعل الواي فاي أو البيانات (أو طفي وضع الطيران) وغادي يتعاود الفحص تلقائياً مرة وحدة.'
+    }
+  ];
+
+  const diagnostic: MonitorDiagnosticBanner = {
+    state,
+    severity: 'gray',
+    message,
+    detail: detailOverride || defaultDetail,
+    isRealFault: false,
+    shouldRecordInFaultLog: false,
+    scanCompleted: false
+  };
+
+  return {
+    checkedAtIso,
+    scannedBy,
+    durationMs: Date.now() - startedAt,
+    permissionLevel: 1,
+    diagnostic,
+    summary: {
+      overallStatus: 'gray',
+      redCount: 0,
+      yellowCount: 0,
+      greenCount: 0,
+      grayCount: 1
+    },
+    supabase: {
+      reachable: false,
+      fetchStatus: 'error',
+      syncToggleEnabled,
+      table: SUPABASE_PRODUCTS_TABLE,
+      filter: 'is_published=eq.true',
+      totalCount: null,
+      publishedCount: 0,
+      latencyMs: 0,
+      missingImages: [],
+      duplicateImages: [],
+      badPrices: [],
+      emptyNames: [],
+      outOfStock: [],
+      nonCloudinaryUrls: [],
+      anonCanReadCost: null,
+      storeSettingsCount: null,
+      storeSettingsHasWhatsappColumn: null
+    },
+    cloudinary: {
+      uniqueUrlsChecked: 0,
+      brokenUrls: [],
+      slowUrls: [],
+      heavyUrls: [],
+      avgLatencyMs: 0,
+      maxSizeKB: 0
+    },
+    cloudflare: {
+      reachable: false,
+      healthOk: null,
+      workerName: params.workerName || 'souk-publish',
+      workerVersion: params.workerVersion || '',
+      engine: state === 'sync_off' ? 'skipped_sync_off' : 'offline',
+      supabaseConfigured: null,
+      cloudinaryConfigured: null,
+      d1Bound: null,
+      kvPreserved: null,
+      secretConfigured: null,
+      productCount: 0,
+      latencyMs: 0,
+      cacheControl: 'none',
+      xDataSource: 'none',
+      hasCostField: false,
+      posGuardProtected: null,
+      parity: {
+        isExactMatch: false,
+        countDelta: 0,
+        missingInCloudflare: [],
+        extraInCloudflare: [],
+        nameMismatches: [],
+        priceMismatches: [],
+        imageMismatches: []
+      }
+    },
+    settingsAndEnv: {
+      whatsappCatalogPhoneStatus: classifyWhatsAppNumberStatus(settings.whatsappCatalogPhone),
+      whatsappBusinessPhoneStatus: classifyWhatsAppNumberStatus(settings.whatsappBusinessPhone),
+      envChecks: buildEnvChecks()
+    },
+    findings,
+    level2Proposals: [],
+    unverifiedItems: []
+  };
+}
+
+export function isLikelyNetworkFailureError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /failed to fetch|networkerror|network request failed|load failed|err_internet_disconnected|err_name_not_resolved|err_network|aborterror|timeout/i.test(
+    msg
+  );
+}
+
 export async function runTechnicalMonitorScan(options: {
   settings: Partial<StoreSettings>;
   scannedBy: string;
   workerUrl?: string;
   supabaseUrl?: string;
   supabaseAnonKey?: string;
+  isOnline?: boolean;
+  syncEnabled?: boolean;
+  isRecoveryScan?: boolean;
 }): Promise<TechnicalMonitorReport> {
   const startedAt = Date.now();
   const checkedAtIso = new Date(startedAt).toISOString();
   const workerBaseUrl = String(options.workerUrl || CLOUDFLARE_PUBLISH_WORKER_URL)
     .trim()
     .replace(/\/+$/, '');
-  // Read Supabase env directly so Level 1 monitoring NEVER reports "missing env"
-  // just because the app's sync toggle (`isSupabaseEnabled()`) happens to be OFF.
   const rawSbCfg = readRawSupabaseEnvConfig();
   const sbUrl = String(options.supabaseUrl ?? rawSbCfg.url ?? '')
     .trim()
     .replace(/\/+$/, '');
   const sbAnonKey = String(options.supabaseAnonKey ?? rawSbCfg.key ?? '').trim();
-  const sbSyncToggleEnabled = rawSbCfg.syncToggleEnabled;
+  const sbSyncToggleEnabled =
+    typeof options.syncEnabled === 'boolean' ? options.syncEnabled : rawSbCfg.syncToggleEnabled;
+  const effectiveOnline =
+    typeof options.isOnline === 'boolean'
+      ? options.isOnline
+      : typeof navigator === 'undefined'
+      ? true
+      : navigator.onLine !== false;
   const sbFilter = 'is_published=eq.true';
+
+  // Pre-flight state check BEFORE making ANY network request:
+  // 1) Both sync off + offline
+  if (!sbSyncToggleEnabled && !effectiveOnline) {
+    return buildSkippedMonitorReport({
+      state: 'sync_off_and_offline',
+      startedAt,
+      checkedAtIso,
+      scannedBy: options.scannedBy,
+      syncToggleEnabled: false,
+      settings: options.settings
+    });
+  }
+  // 2) Sync manually turned off -> NEVER run network scan while sync is off
+  if (!sbSyncToggleEnabled) {
+    return buildSkippedMonitorReport({
+      state: 'sync_off',
+      startedAt,
+      checkedAtIso,
+      scannedBy: options.scannedBy,
+      syncToggleEnabled: false,
+      settings: options.settings
+    });
+  }
+  // 3) Device/browser offline -> skip network scan and show gray non-fault notice
+  if (!effectiveOnline) {
+    return buildSkippedMonitorReport({
+      state: 'offline',
+      startedAt,
+      checkedAtIso,
+      scannedBy: options.scannedBy,
+      syncToggleEnabled: true,
+      settings: options.settings
+    });
+  }
 
   // 1) Read-only Supabase audit
   let sbReachable = false;
@@ -804,6 +1016,31 @@ export async function runTechnicalMonitorScan(options: {
 
   // Verify Worker ?scope=pos guard without x-cle (read-only unauthenticated check)
   const cfPosGuardCall = await timedFetch(`${workerBaseUrl}/products?scope=pos`);
+
+  // If navigator.onLine claimed true (e.g. Wi-Fi with no internet / airplane mode lag)
+  // and EVERY external service failed with status=0 (Failed to fetch / timeout / network error),
+  // classify as offline (gray, NOT a red fault).
+  const sbHadNetworkError =
+    Boolean(sbUrl && sbAnonKey) && !sbReachable && (sbErrorHttpStatus === 0 || sbErrorHttpStatus === undefined);
+  const cfHadNetworkError =
+    !cfReachable && healthCall.status === 0 && cfRootCall.status === 0 && cfPosGuardCall.status === 0;
+  const anyServiceRespondedHttp =
+    (Boolean(sbUrl && sbAnonKey) && (sbReachable || (sbErrorHttpStatus ?? 0) > 0)) ||
+    cfReachable ||
+    healthCall.status > 0 ||
+    cfRootCall.status > 0 ||
+    cfPosGuardCall.status > 0 ||
+    imgChecks.some((c) => c.status > 0);
+  if (!anyServiceRespondedHttp && (sbHadNetworkError || cfHadNetworkError)) {
+    return buildSkippedMonitorReport({
+      state: 'offline',
+      startedAt,
+      checkedAtIso,
+      scannedBy: options.scannedBy,
+      syncToggleEnabled: sbSyncToggleEnabled,
+      settings: options.settings
+    });
+  }
   let cfPosGuardProtected: boolean | null = null;
   let cfPosUnauthLeaksCost = false;
   if (cfPosGuardCall.status === 401 || cfPosGuardCall.status === 403) {
@@ -1342,7 +1579,64 @@ export async function runTechnicalMonitorScan(options: {
   const redCount = findings.filter((f) => f.severity === 'red').length;
   const yellowCount = findings.filter((f) => f.severity === 'yellow').length;
   const greenCount = findings.filter((f) => f.severity === 'green').length;
+  const grayCount = findings.filter((f) => f.severity === 'gray').length;
   const overallStatus: MonitorSeverity = redCount > 0 ? 'red' : yellowCount > 0 ? 'yellow' : 'green';
+
+  // Build explicit service-fault diagnostic banner (naming exact service + HTTP status code)
+  const namedServiceFaults: string[] = [];
+  if (sbFetchStatus === 'error') {
+    const codeLabel = sbErrorHttpStatus && sbErrorHttpStatus > 0 ? `HTTP ${sbErrorHttpStatus}` : 'خطأ شبكة';
+    namedServiceFaults.push(`Supabase (${codeLabel})`);
+  } else if (sbFetchStatus === 'missing_env') {
+    namedServiceFaults.push('Supabase (إعدادات ناقصة)');
+  }
+  if (!cfReachable) {
+    const codeLabel = cfRootCall.status > 0 ? `HTTP ${cfRootCall.status}` : 'خطأ شبكة';
+    namedServiceFaults.push(`Cloudflare Worker (${codeLabel})`);
+  }
+  if (brokenUrls.length > 0) {
+    const uniqueCodes = Array.from(
+      new Set(brokenUrls.map((b) => (b.status > 0 ? `HTTP ${b.status}` : 'خطأ شبكة')))
+    ).join('/');
+    namedServiceFaults.push(`Cloudinary (${uniqueCodes} · ${brokenUrls.length} صورة)`);
+  }
+
+  const diagnostic: MonitorDiagnosticBanner =
+    namedServiceFaults.length > 0
+      ? {
+          state: 'service_error',
+          severity: 'red',
+          message: `عطب حقيقي في: ${namedServiceFaults.join(' · ')}`,
+          detail: 'الإنترنت خدامة والمزامنة شاعلة، ولكن الخدمة المذكورة جاوبات بخطأ حقيقي.',
+          isRealFault: true,
+          shouldRecordInFaultLog: true,
+          scanCompleted: true
+        }
+      : redCount > 0
+      ? {
+          state: 'service_error',
+          severity: 'red',
+          message: `لقينا ${redCount} عطب حقيقي فنتائج الفحص`,
+          detail: 'الإنترنت خدامة والمزامنة شاعلة — راجع البنود الحمراء تحت باش تعرف السبب الدقيق.',
+          isRealFault: true,
+          shouldRecordInFaultLog: true,
+          scanCompleted: true
+        }
+      : {
+          state: 'healthy',
+          severity: yellowCount > 0 ? 'yellow' : 'green',
+          message: options.isRecoveryScan
+            ? 'رجع الاتصال، كلشي خدام'
+            : yellowCount > 0
+            ? `الفحص كمل بلا أعطاب (${yellowCount} ملاحظة اختيارية)`
+            : 'كلشي خدام مزيان',
+          detail: options.isRecoveryScan
+            ? 'تعاود الفحص تلقائياً بعد رجوع الإنترنت أو تشغيل المزامنة، والخدمات كتجاوب بنجاح.'
+            : 'جميع الخدمات المتصلة (Supabase وCloudinary وCloudflare) جاوبات بنجاح.',
+          isRealFault: false,
+          shouldRecordInFaultLog: true,
+          scanCompleted: true
+        };
 
   const unverifiedItems = [
     'متغيرات البيئة داخل لوحة Cloudflare Pages وWorker Secrets (خاص فحصها من Dashboard أو عبر Edge Function).',
@@ -1355,7 +1649,8 @@ export async function runTechnicalMonitorScan(options: {
     scannedBy: options.scannedBy,
     durationMs: Date.now() - startedAt,
     permissionLevel: 1,
-    summary: { overallStatus, redCount, yellowCount, greenCount },
+    diagnostic,
+    summary: { overallStatus, redCount, yellowCount, greenCount, grayCount },
     supabase: {
       reachable: sbReachable,
       fetchStatus: sbFetchStatus,
@@ -1430,6 +1725,9 @@ export async function runTechnicalMonitorScan(options: {
 }
 
 export function buildAuditSummaryForReport(report: TechnicalMonitorReport): string {
+  if (report.diagnostic && !report.diagnostic.shouldRecordInFaultLog) {
+    return `حدث عادي | ${report.diagnostic.message}`.slice(0, 500);
+  }
   const raw =
     `فحص مستوى 1 | SB=${report.supabase.publishedCount} CF=${report.cloudflare.productCount} | ` +
     `R=${report.summary.redCount} Y=${report.summary.yellowCount} G=${report.summary.greenCount} | ` +

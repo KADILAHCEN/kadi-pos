@@ -14,7 +14,10 @@ import {
   showPrayerNotification,
   subscribePrayerSettings
 } from '../../utils/adhanAudio';
-import { syncNativeAdhanNotifications } from '../../utils/adhanNativeScheduler';
+import {
+  stopNativeAdhanPlayback,
+  syncNativeAdhanNotifications
+} from '../../utils/adhanNativeScheduler';
 import { getSefrouPrayerSchedule, type PrayerKey } from '../../utils/prayerTimes';
 
 interface ActiveAlertBanner {
@@ -63,6 +66,7 @@ export const AdhanGlobalScheduler: React.FC = () => {
     settings.preAlertEnabled,
     settings.regularVoice,
     settings.fajrVoice,
+    settings.volume,
     settings.hijriOffsetDays
   ]);
 
@@ -173,6 +177,7 @@ export const AdhanGlobalScheduler: React.FC = () => {
 
   const handleStopAdhan = () => {
     adhanPlayer.stop();
+    void stopNativeAdhanPlayback();
     setBanner((prev) => (prev ? { ...prev, dismissed: true } : null));
   };
 

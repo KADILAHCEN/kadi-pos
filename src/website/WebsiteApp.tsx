@@ -18,8 +18,10 @@ import {
   Trash2,
   X,
   Bot,
-  Images
+  Images,
+  WifiOff
 } from 'lucide-react';
+import { isLikelyNetworkFailureError } from '../utils/technicalMonitor';
 import { AiAssistantView } from '../components/ai/AiAssistantView';
 import heroDisplayImg from '../assets/images/hero_storefront_display_1796573053298.jpg';
 import {
@@ -156,6 +158,10 @@ export const WebsiteApp: React.FC = () => {
   );
   const [loading, setLoading] = useState(() => !loadSavedWebsiteCatalog(requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isOfflineError, setIsOfflineError] = useState<boolean>(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [publishNotice, setPublishNotice] = useState<string | null>(null);
 
@@ -257,6 +263,14 @@ export const WebsiteApp: React.FC = () => {
         setLoading(true);
       }
       setErrorMessage(null);
+      setIsOfflineError(false);
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setIsOnline(false);
+        setIsOfflineError(true);
+        setLoading(false);
+        return;
+      }
 
       try {
         const pageRes = await fetchPublishedWebsitePage({
@@ -291,16 +305,26 @@ export const WebsiteApp: React.FC = () => {
         setLoading(false);
       } catch (err) {
         if (!active) return;
+        const offlineNow =
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          isLikelyNetworkFailureError(err);
         if (saved) {
           setCatalog(saved);
+          if (offlineNow) setIsOfflineError(true);
           setLoading(false);
           return;
         }
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : 'تعذر قراءة المنتجات من المتجر الإلكتروني. تأكد من الاتصال بالإنترنت.'
-        );
+        if (offlineNow) {
+          setIsOfflineError(true);
+          setErrorMessage(null);
+        } else {
+          setIsOfflineError(false);
+          setErrorMessage(
+            err instanceof Error
+              ? err.message
+              : 'تعذر قراءة المنتجات من المتجر الإلكتروني.'
+          );
+        }
         setLoading(false);
       }
     };
@@ -342,6 +366,13 @@ export const WebsiteApp: React.FC = () => {
   const handleRefreshCatalog = useCallback(async () => {
     setRefreshing(true);
     setErrorMessage(null);
+    setIsOfflineError(false);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setIsOnline(false);
+      setIsOfflineError(true);
+      setRefreshing(false);
+      return;
+    }
     const catalogId = requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID;
     try {
       const pageRes = await fetchPublishedWebsitePage({
@@ -369,13 +400,45 @@ export const WebsiteApp: React.FC = () => {
         window.setTimeout(() => setPublishNotice(null), 4000);
       }
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'تعذر تحديث المنتجات من المتجر الإلكتروني'
-      );
+      const offlineNow =
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        isLikelyNetworkFailureError(err);
+      if (offlineNow) {
+        setIsOfflineError(true);
+        setErrorMessage(null);
+      } else {
+        setIsOfflineError(false);
+        setErrorMessage(
+          err instanceof Error ? err.message : 'تعذر تحديث المنتجات من المتجر الإلكتروني'
+        );
+      }
     } finally {
       setRefreshing(false);
     }
   }, [requestedStoreId]);
+
+  const wasOfflineRef = useRef<boolean>(false);
+  useEffect(() => {
+    const onOffline = () => {
+      setIsOnline(false);
+      wasOfflineRef.current = true;
+      setIsOfflineError(true);
+      setErrorMessage(null);
+    };
+    const onOnline = () => {
+      setIsOnline(true);
+      if (wasOfflineRef.current) {
+        wasOfflineRef.current = false;
+        void handleRefreshCatalog();
+      }
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [handleRefreshCatalog]);
 
   const resolvedCategoryMap = useMemo(() => {
     const map = new Map<
@@ -1294,10 +1357,35 @@ export const WebsiteApp: React.FC = () => {
             </button>
           </div>
 
-          {/* Error State */}
-          {errorMessage && (
+          {/* Neutral Offline State (NOT a fault) */}
+          {(!isOnline || isOfflineError) && (
+            <div className="mb-8 p-4 rounded-xl border border-stone-300 dark:border-slate-700 bg-stone-100 dark:bg-slate-800/70 text-stone-800 dark:text-slate-200 text-sm flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <WifiOff className="w-5 h-5 text-stone-500 dark:text-slate-400 shrink-0" />
+                <div className="min-w-0">
+                  <p className="font-bold">لا يوجد اتصال</p>
+                  <p className="text-xs opacity-80">
+                    {catalog && catalog.products.length > 0
+                      ? 'أنت غير متصل حالياً — يتم عرض آخر المنتجات المحفوظة.'
+                      : 'تحقق من الإنترنت وسيتم تحديث المتجر تلقائياً عند عودة الاتصال.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleRefreshCatalog()}
+                disabled={refreshing}
+                className="px-3 py-1.5 rounded-lg bg-stone-200 dark:bg-slate-700 hover:bg-stone-300 dark:hover:bg-slate-600 text-xs font-bold shrink-0"
+              >
+                إعادة المحاولة
+              </button>
+            </div>
+          )}
+
+          {/* Real Server Error State (only when online and server returned an actual fault) */}
+          {isOnline && !isOfflineError && errorMessage && (
             <div className="mb-8 p-5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 text-sm">
-              <p className="font-bold mb-1">حدث مشكل أثناء قراءة البيانات من Supabase</p>
+              <p className="font-bold mb-1">حدث مشكل أثناء قراءة البيانات من المتجر</p>
               <p className="text-xs opacity-90 break-words">{errorMessage}</p>
             </div>
           )}
@@ -1320,16 +1408,24 @@ export const WebsiteApp: React.FC = () => {
               ))}
             </div>
           ) : !catalog || catalog.products.length === 0 ? (
-            /* Empty State */
+            /* Empty / Offline State */
             <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 sm:p-12 text-center max-w-2xl mx-auto">
-              <div className="w-14 h-14 mx-auto mb-4 rounded-xl bg-stone-100 dark:bg-slate-800 flex items-center justify-center text-emerald-700 dark:text-emerald-400">
-                <Cloud className="w-7 h-7" />
+              <div className="w-14 h-14 mx-auto mb-4 rounded-xl bg-stone-100 dark:bg-slate-800 flex items-center justify-center text-stone-500 dark:text-slate-400">
+                {!isOnline || isOfflineError ? (
+                  <WifiOff className="w-7 h-7" />
+                ) : (
+                  <Cloud className="w-7 h-7 text-emerald-700 dark:text-emerald-400" />
+                )}
               </div>
               <h3 className="text-xl font-bold text-stone-900 dark:text-white mb-2">
-                لا توجد منتجات منشورة في المتجر بعد
+                {!isOnline || isOfflineError
+                  ? 'لا يوجد اتصال'
+                  : 'لا توجد منتجات منشورة في المتجر بعد'}
               </h3>
               <p className="text-sm text-stone-600 dark:text-slate-400 leading-relaxed mb-6">
-                لم يتم العثور على منتجات منشورة بعد. أضف منتجات في تطبيق Kadi POS واضغط على نشر أو تحديث المنتجات عند الاتصال بالإنترنت.
+                {!isOnline || isOfflineError
+                  ? 'تأكد من تشغيل الواي فاي أو بيانات الهاتف، وغادي يبان المتجر بوحدو منين يرجع الاتصال.'
+                  : 'لم يتم العثور على منتجات منشورة بعد. أضف منتجات في تطبيق Kadi POS واضغط على نشر أو تحديث المنتجات عند الاتصال بالإنترنت.'}
               </p>
               <button
                 type="button"

@@ -37,6 +37,10 @@ import {
 } from '../../utils/adhanAudio';
 import {
   ensureNativeAdhanChannelAndPermission,
+  getNativeAdhanBackgroundStatus,
+  type NativeAdhanBackgroundStatus,
+  openNativeBatteryOptimizationSettings,
+  openNativeExactAlarmSettings,
   syncNativeAdhanNotifications
 } from '../../utils/adhanNativeScheduler';
 
@@ -51,6 +55,7 @@ export const PrayerTimesView: React.FC = () => {
     if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
     return Notification.permission;
   });
+  const [nativeBgStatus, setNativeBgStatus] = useState<NativeAdhanBackgroundStatus | null>(null);
   const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
   const [showCalcDetails, setShowCalcDetails] = useState(false);
 
@@ -67,9 +72,15 @@ export const PrayerTimesView: React.FC = () => {
   useEffect(() => {
     const unsubSettings = subscribePrayerSettings(setSettings);
     const unsubPlayer = adhanPlayer.subscribe(setPlayback);
+    const refreshBgStatus = () => {
+      void getNativeAdhanBackgroundStatus().then(setNativeBgStatus);
+    };
+    refreshBgStatus();
+    window.addEventListener('focus', refreshBgStatus);
     return () => {
       unsubSettings();
       unsubPlayer();
+      window.removeEventListener('focus', refreshBgStatus);
     };
   }, []);
 
@@ -659,6 +670,50 @@ export const PrayerTimesView: React.FC = () => {
               )}
             </div>
           )}
+
+          {/* Native Android Background Adhan Readiness (plays even when app is killed/locked) */}
+          {nativeBgStatus?.isNativeAndroid && (
+            <div className="px-3.5 py-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-2.5">
+              <div className="text-xs font-black text-emerald-900 dark:text-emerald-200">
+                تشغيل الأذان حتى والتطبيق مغلق (APK · منبّه حقيقي)
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-700 dark:text-slate-200">
+                  {nativeBgStatus.exactAlarmAllowed
+                    ? '✅ المنبّه الدقيق مفعّل (يأذن في الوقت بالضبط)'
+                    : '⚠️ فعّل المنبّه الدقيق باش يأذن والتطبيق مغلق'}
+                </span>
+                {!nativeBgStatus.exactAlarmAllowed && (
+                  <button
+                    type="button"
+                    onClick={() => void openNativeExactAlarmSettings()}
+                    className="min-h-[36px] px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+                  >
+                    تفعيل المنبّه الدقيق
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-700 dark:text-slate-200">
+                  {nativeBgStatus.batteryOptimizationIgnored
+                    ? '✅ مستثنى من توفير البطارية (ما كيتقتلش فالخلفية)'
+                    : '⚠️ استثنِ التطبيق من توفير البطارية باش ما يوقفش الأذان'}
+                </span>
+                {!nativeBgStatus.batteryOptimizationIgnored && (
+                  <button
+                    type="button"
+                    onClick={() => void openNativeBatteryOptimizationSettings()}
+                    className="min-h-[36px] px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black"
+                  >
+                    إيقاف التقييد
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-emerald-800/90 dark:text-emerald-200/80">
+                كيتبرمج الأذان لـ 7 أيام لقدّام ويعاود يتبرمج تلقائياً بعد إعادة تشغيل التيليفون.
+              </p>
+            </div>
+          )}
         </section>
 
         {/* Voice Selector 1: Regular Prayers (Dhuhr, Asr, Maghrib, Isha) */}
@@ -738,7 +793,9 @@ export const PrayerTimesView: React.FC = () => {
           )}
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            ملاحظة: في المتصفح (الويب) يشتغل الأذان الكامل تلقائياً ما دام التطبيق مفتوحاً أو في الخلفية؛ أما عند إغلاق التطبيق كلياً فإشعارات المتصفح لا تستطيع تشغيل ملف MP3 كامل تلقائياً دون نسخة الهاتف الأصلية (APK) بمنبّه محلي.
+            {nativeBgStatus?.isNativeAndroid
+              ? 'فنسخة الهاتف (APK) الأذان الكامل خدام حتى إلا سدّيتي التطبيق أو قفلتي الشاشة أو طفيتي الإنترنت، وكيتجدد تلقائياً بعد إعادة التشغيل.'
+              : 'ملاحظة مهمة: المتصفح العادي (الويب) كيمنع تشغيل صوت MP3 تلقائياً إلا سدّيتي الصفحة بالكامل؛ أما في نسخة الهاتف (APK) زدنا منبّه محلي حقيقي كيأذن بالأذان الكامل حتى والتطبيق مغلق والشاشة مطفية.'}
           </p>
         </section>
       </div>
