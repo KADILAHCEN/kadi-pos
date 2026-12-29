@@ -66,6 +66,7 @@ import { generateZatcaTlvBase64 } from '../utils/zatca';
 import { computeNextSoldCount } from '../utils/bestsellers';
 import { enqueuePriceLabelProducts } from '../utils/priceLabelQueue';
 import { clearOpenInvoiceTimer, syncOpenInvoiceTimer } from '../utils/openInvoiceTimer';
+import { deleteCloudinaryProductImage } from '../utils/cloudinaryUpload';
 import {
   saveProductsToIndexedDB,
   migrateLegacyProductsIntoProductsDB,
@@ -5067,6 +5068,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (target) {
       void markProductSoftDeletedInSqlite(target, deletedAt);
+      void unpublishProductUnified(target);
+      const imgToClean = target.image || target.image_url || target.imageUrl || target.imageProduct || target.image_2;
+      if (imgToClean) {
+        void deleteCloudinaryProductImage({
+          productId: target.id,
+          barcode: target.barcode,
+          previousImageUrl: imgToClean
+        });
+      }
     }
     void deleteProductImageFilesystem(id, 'product');
     void enqueueSyncQueueRowToSqlite({
@@ -5079,6 +5089,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     void pushDeletedProductToSupabase(tombstoneSnapshot);
     clearSupabasePendingSyncId(id);
     setPendingProductSyncCount(loadSupabasePendingSyncIds().length);
+    void invalidateCloudflareWorkerCatalogCache();
   };
 
   const purgeDemoProducts = async (): Promise<{ removedCount: number; remainingCount: number }> => {
