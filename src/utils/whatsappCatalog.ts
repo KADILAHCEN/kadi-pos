@@ -46,6 +46,51 @@ export function buildWhatsAppCatalogUrl(raw?: string | null): string {
   return digits ? `https://wa.me/c/${digits}` : '';
 }
 
+export interface WhatsAppCatalogPhoneSavePreparation {
+  ok: boolean;
+  raw: string;
+  normalized: string;
+  catalogUrl: string;
+  isCleared: boolean;
+  error?: string;
+}
+
+export function prepareWhatsAppCatalogPhoneForSave(
+  raw?: string | null
+): WhatsAppCatalogPhoneSavePreparation {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) {
+    return {
+      ok: true,
+      raw: '',
+      normalized: '',
+      catalogUrl: '',
+      isCleared: true
+    };
+  }
+
+  const normalized = normalizeWhatsAppCatalogPhone(trimmed);
+  if (!normalized) {
+    return {
+      ok: false,
+      raw: trimmed,
+      normalized: '',
+      catalogUrl: '',
+      isCleared: false,
+      error:
+        'صيغة الرقم غير صالحة. أدخل رقماً دولياً بالأرقام فقط دون + أو مسافات (مثال: 2126XXXXXXXX أو 06XXXXXXXX).'
+    };
+  }
+
+  return {
+    ok: true,
+    raw: trimmed,
+    normalized,
+    catalogUrl: `https://wa.me/c/${normalized}`,
+    isCleared: false
+  };
+}
+
 export interface WhatsAppCatalogProductItem {
   id: string;
   name: string;

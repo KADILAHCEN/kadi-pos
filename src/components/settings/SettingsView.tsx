@@ -51,12 +51,16 @@ import {
   SlidersHorizontal,
   PackageCheck,
   Database,
-  MessageCircle
+  MessageCircle,
+  Loader2,
+  Save,
+  X
 } from 'lucide-react';
 import { OFFICIAL_APP_URL, buildQrImageUrl, openExternalLinkSafely } from '../../utils/remoteCatalog';
 import {
   buildWhatsAppCatalogUrl,
-  normalizeWhatsAppCatalogPhone
+  normalizeWhatsAppCatalogPhone,
+  prepareWhatsAppCatalogPhoneForSave
 } from '../../utils/whatsappCatalog';
 import {
   compressImageFile,
@@ -254,6 +258,11 @@ export const SettingsView: React.FC = () => {
       if (sessionStorage.getItem('kadi_settings_subtab') === 'devices') {
         return 'devices';
       }
+      const requestedPage = sessionStorage.getItem('kadi_settings_open_page');
+      if (requestedPage === 'store') {
+        sessionStorage.removeItem('kadi_settings_open_page');
+        return 'store';
+      }
     } catch {
       // ignore
     }
@@ -293,16 +302,27 @@ export const SettingsView: React.FC = () => {
         // ignore
       }
     };
+    const handleOpenStoreWhatsappSettings = () => {
+      setSettingsPage('store');
+      setIsEditingWaCatalogPhone(true);
+      try {
+        sessionStorage.removeItem('kadi_settings_open_page');
+      } catch {
+        // ignore
+      }
+    };
     const handleAiThemeChanged = () => {
       const prefs = loadAiAssistantThemePrefs();
       setAiThemeLabel(AI_ASSISTANT_THEMES[resolveEffectiveAiThemeId(prefs)].nameAr);
     };
     window.addEventListener('kadi:open-connected-devices', handleOpenDevices);
     window.addEventListener(OPEN_AI_THEME_SETTINGS_EVENT, handleOpenAiThemeSettings);
+    window.addEventListener('kadi:open-store-whatsapp-settings', handleOpenStoreWhatsappSettings);
     window.addEventListener(AI_ASSISTANT_THEME_EVENT, handleAiThemeChanged);
     return () => {
       window.removeEventListener('kadi:open-connected-devices', handleOpenDevices);
       window.removeEventListener(OPEN_AI_THEME_SETTINGS_EVENT, handleOpenAiThemeSettings);
+      window.removeEventListener('kadi:open-store-whatsapp-settings', handleOpenStoreWhatsappSettings);
       window.removeEventListener(AI_ASSISTANT_THEME_EVENT, handleAiThemeChanged);
     };
   }, []);
@@ -503,6 +523,10 @@ export const SettingsView: React.FC = () => {
   const [whatsappCatalogPhone, setWhatsappCatalogPhone] = useState(
     settings.whatsappCatalogPhone || ''
   );
+  const [isEditingWaCatalogPhone, setIsEditingWaCatalogPhone] = useState<boolean>(
+    () => !String(settings.whatsappCatalogPhone || '').trim()
+  );
+  const [isSavingWaCatalogPhone, setIsSavingWaCatalogPhone] = useState(false);
   const [waCatalogSyncNote, setWaCatalogSyncNote] = useState<{
     ok: boolean;
     text: string;
@@ -1022,6 +1046,60 @@ export const SettingsView: React.FC = () => {
 
     setSavedToast(true);
     setTimeout(() => setSavedToast(false), 2500);
+  };
+
+  const handleQuickSaveWaCatalogPhone = async () => {
+    const prepared = prepareWhatsAppCatalogPhoneForSave(whatsappCatalogPhone);
+    if (!prepared.ok) {
+      setWaCatalogSyncNote({
+        ok: false,
+        text: isAr
+          ? prepared.error || 'صيغة الرقم غير صالحة.'
+          : 'Invalid WhatsApp phone format.'
+      });
+      return;
+    }
+
+    setIsSavingWaCatalogPhone(true);
+    setWaCatalogSyncNote(null);
+    try {
+      setWhatsappCatalogPhone(prepared.normalized);
+      updateSettings({ whatsappCatalogPhone: prepared.normalized });
+
+      const res = await pushStoreSettingsToSupabase({
+        whatsappCatalogPhone: prepared.normalized
+      });
+
+      if (!res.success) {
+        setWaCatalogSyncNote({
+          ok: false,
+          text: isAr
+            ? `تحفظ محلياً فقط — فشل التزامن مع store_settings: ${res.error || 'خطأ'}`
+            : `Saved locally only — Supabase sync failed: ${res.error || 'error'}`
+        });
+      } else if (res.settings?.whatsapp_catalog_phone === undefined && prepared.normalized) {
+        setWaCatalogSyncNote({
+          ok: false,
+          text: isAr
+            ? 'تحفظ محلياً فقط — عمود whatsapp_catalog_phone مازال ناقص فـ store_settings.'
+            : 'Saved locally only — column whatsapp_catalog_phone missing in store_settings.'
+        });
+      } else {
+        setIsEditingWaCatalogPhone(prepared.isCleared);
+        setWaCatalogSyncNote({
+          ok: true,
+          text: prepared.isCleared
+            ? isAr
+              ? 'تم مسح رقم واتساب الكتالوج ومزامنته مع Supabase.'
+              : 'Catalog WhatsApp number cleared and synced to Supabase.'
+            : isAr
+            ? 'تم تعديل وحفظ رقم واتساب الكتالوج ومزامنته مع Supabase بنجاح.'
+            : 'Catalog WhatsApp number updated and synced to Supabase.'
+        });
+      }
+    } finally {
+      setIsSavingWaCatalogPhone(false);
+    }
   };
 
   const handleAddNewUser = (e: React.FormEvent) => {
@@ -1554,25 +1632,103 @@ export const SettingsView: React.FC = () => {
               />
             </div>
             <div className="md:col-span-2">
-              <label
-                htmlFor="whatsapp-catalog-phone-input"
-                className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
-              >
-                <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                <span>{isAr ? 'رقم واتساب الكتالوج' : 'Catalog WhatsApp Number'}</span>
-              </label>
-              <input
-                id="whatsapp-catalog-phone-input"
-                type="tel"
-                dir="ltr"
-                value={whatsappCatalogPhone}
-                onChange={(e) => {
-                  setWhatsappCatalogPhone(e.target.value);
-                  setWaCatalogSyncNote(null);
-                }}
-                placeholder="2126XXXXXXXX"
-                className="w-full px-3.5 py-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-              />
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label
+                  htmlFor="whatsapp-catalog-phone-input"
+                  className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>{isAr ? 'رقم واتساب الكتالوج' : 'Catalog WhatsApp Number'}</span>
+                </label>
+                {!isEditingWaCatalogPhone && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingWaCatalogPhone(true);
+                      setWaCatalogSyncNote(null);
+                    }}
+                    data-testid="settings-edit-whatsapp-phone-btn"
+                    className="px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-[11px] font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>{isAr ? 'تعديل رقم الواتساب' : 'Edit WhatsApp Number'}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="whatsapp-catalog-phone-input"
+                  type="tel"
+                  dir="ltr"
+                  readOnly={!isEditingWaCatalogPhone}
+                  value={whatsappCatalogPhone}
+                  onChange={(e) => {
+                    setWhatsappCatalogPhone(e.target.value);
+                    setWaCatalogSyncNote(null);
+                  }}
+                  placeholder="2126XXXXXXXX"
+                  className={`flex-1 px-3.5 py-2.5 text-xs font-mono border rounded-xl text-slate-900 dark:text-white ${
+                    isEditingWaCatalogPhone
+                      ? 'bg-slate-50 dark:bg-slate-800 border-emerald-300 dark:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/40'
+                      : 'bg-slate-100/80 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                />
+                {isEditingWaCatalogPhone ? (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleQuickSaveWaCatalogPhone()}
+                      disabled={isSavingWaCatalogPhone}
+                      data-testid="settings-save-whatsapp-phone-btn"
+                      className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      {isSavingWaCatalogPhone ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Save className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isSavingWaCatalogPhone
+                          ? isAr
+                            ? 'جاري الحفظ...'
+                            : 'Saving...'
+                          : isAr
+                          ? 'حفظ ومزامنة'
+                          : 'Save & Sync'}
+                      </span>
+                    </button>
+                    {Boolean(String(settings.whatsappCatalogPhone || '').trim()) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWhatsappCatalogPhone(settings.whatsappCatalogPhone || '');
+                          setIsEditingWaCatalogPhone(false);
+                          setWaCatalogSyncNote(null);
+                        }}
+                        disabled={isSavingWaCatalogPhone}
+                        className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'إلغاء' : 'Cancel'}</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingWaCatalogPhone(true);
+                      setWaCatalogSyncNote(null);
+                    }}
+                    className="sm:hidden px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'تعديل رقم الواتساب' : 'Edit WhatsApp Number'}</span>
+                  </button>
+                )}
+              </div>
+
               {waCatalogSyncNote && (
                 <p
                   className={`mt-1 text-[11px] font-semibold ${

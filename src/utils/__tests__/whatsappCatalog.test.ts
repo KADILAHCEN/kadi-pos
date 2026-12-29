@@ -7,6 +7,7 @@ import {
   isValidWhatsAppCatalogPhone,
   loadWhatsAppAddedIds,
   normalizeWhatsAppCatalogPhone,
+  prepareWhatsAppCatalogPhoneForSave,
   toggleWhatsAppAddedId,
   WHATSAPP_CATALOG_ADDED_STORAGE_KEY
 } from '../whatsappCatalog';
@@ -67,6 +68,29 @@ describe('whatsappCatalog phone validation and URL building', () => {
     expect(buildWhatsAppCatalogUrl('invalid')).toBe('');
     expect(buildWhatsAppCatalogUrl('+212 612 345 678')).toBe('https://wa.me/c/212612345678');
     expect(buildWhatsAppCatalogUrl('0612345678')).toBe('https://wa.me/c/212612345678');
+  });
+
+  it('prepares phone edits safely for saving and clearing', () => {
+    expect(prepareWhatsAppCatalogPhoneForSave('  0612-34-56-78 ')).toEqual({
+      ok: true,
+      raw: '0612-34-56-78',
+      normalized: '212612345678',
+      catalogUrl: 'https://wa.me/c/212612345678',
+      isCleared: false
+    });
+
+    expect(prepareWhatsAppCatalogPhoneForSave('   ')).toEqual({
+      ok: true,
+      raw: '',
+      normalized: '',
+      catalogUrl: '',
+      isCleared: true
+    });
+
+    const invalid = prepareWhatsAppCatalogPhoneForSave('abc-123');
+    expect(invalid.ok).toBe(false);
+    expect(invalid.normalized).toBe('');
+    expect(invalid.error).toBeTruthy();
   });
 });
 

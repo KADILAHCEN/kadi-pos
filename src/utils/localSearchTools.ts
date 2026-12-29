@@ -1077,13 +1077,15 @@ export function searchProductsLocal(
     source?: string;
     imageVault?: Record<string, ProductsDBImageEntry>;
     defaultLimit?: number;
+    maxLimit?: number;
   }
 ): LocalSearchProductsResult {
   const source = options?.source || 'LocalAppDB:kadi_db.products';
   const imageVault = options?.imageVault;
   const limitRaw = Number(args.limit);
   const defaultLimit = options?.defaultLimit ?? 50;
-  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(200, Math.floor(limitRaw)) : defaultLimit;
+  const maxLimit = options?.maxLimit && options.maxLimit > 0 ? options.maxLimit : 200;
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(maxLimit, Math.floor(limitRaw)) : defaultLimit;
 
   const categoriesById = new Map<string, string>();
   for (const rawCat of categories || []) {
@@ -1297,14 +1299,14 @@ export async function searchProductsLocalFromKadiDB(
   fallbackProducts: Product[],
   categories: Category[],
   args: LocalSearchProductsArgs = {},
-  options?: { defaultLimit?: number }
+  options?: { defaultLimit?: number; maxLimit?: number }
 ): Promise<LocalSearchProductsResult> {
   if (typeof window === 'undefined' || !window.indexedDB) {
     return searchProductsLocal(
       fallbackProducts as Array<Partial<Product> & Record<string, unknown>>,
       categories as Array<Partial<Category> & Record<string, unknown>>,
       args,
-      { source: 'LocalAppDB:memory', defaultLimit: options?.defaultLimit }
+      { source: 'LocalAppDB:memory', defaultLimit: options?.defaultLimit, maxLimit: options?.maxLimit }
     );
   }
 
@@ -1324,7 +1326,8 @@ export async function searchProductsLocalFromKadiDB(
       {
         source: useDb ? 'LocalAppDB:kadi_db.products' : 'LocalAppDB:memory',
         imageVault,
-        defaultLimit: options?.defaultLimit
+        defaultLimit: options?.defaultLimit,
+        maxLimit: options?.maxLimit
       }
     );
   } catch {
@@ -1332,7 +1335,7 @@ export async function searchProductsLocalFromKadiDB(
       fallbackProducts as Array<Partial<Product> & Record<string, unknown>>,
       categories as Array<Partial<Category> & Record<string, unknown>>,
       args,
-      { source: 'LocalAppDB:memory', defaultLimit: options?.defaultLimit }
+      { source: 'LocalAppDB:memory', defaultLimit: options?.defaultLimit, maxLimit: options?.maxLimit }
     );
   }
 }

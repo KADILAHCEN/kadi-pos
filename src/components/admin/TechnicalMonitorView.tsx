@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Cloud,
   Database,
+  Edit3,
   FileSearch,
   Image as ImageIcon,
   KeyRound,
@@ -253,7 +254,7 @@ const WHATSAPP_STATUS_LABEL: Record<string, { label: string; tone: string }> = {
 };
 
 export function TechnicalMonitorView() {
-  const { settings, cloudSyncEnabled, isOnline } = usePos();
+  const { settings, cloudSyncEnabled, isOnline, setCurrentTab } = usePos();
   const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
   const [monitorSessionTick, setMonitorSessionTick] = useState(0);
   const [showPinUnlockModal, setShowPinUnlockModal] = useState(false);
@@ -1022,9 +1023,28 @@ export function TechnicalMonitorView() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                       <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2">
                         <span className="font-bold">رقم واتساب الكتالوج</span>
-                        <span className={`font-black ${WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappCatalogPhoneStatus]?.tone || ''}`}>
-                          {WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappCatalogPhoneStatus]?.label}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className={`font-black ${WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappCatalogPhoneStatus]?.tone || ''}`}>
+                            {WHATSAPP_STATUS_LABEL[report.settingsAndEnv.whatsappCatalogPhoneStatus]?.label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                sessionStorage.setItem('kadi_settings_open_page', 'store');
+                              } catch {
+                                // ignore
+                              }
+                              setCurrentTab('settings');
+                              window.dispatchEvent(new CustomEvent('kadi:open-store-whatsapp-settings'));
+                            }}
+                            data-testid="monitor-edit-whatsapp-btn"
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            <span>تعديل رقم الواتساب</span>
+                          </button>
+                        </div>
                       </div>
                       <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2">
                         <span className="font-bold">رقم واتساب البيع عن بعد</span>

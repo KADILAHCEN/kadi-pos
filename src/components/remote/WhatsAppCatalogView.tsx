@@ -5,11 +5,14 @@ import {
   Circle,
   Copy,
   Download,
+  Edit3,
   Eye,
   EyeOff,
   FolderOpen,
   ImageOff,
+  Loader2,
   MessageCircle,
+  Save,
   Search,
   Share2,
   X
@@ -23,11 +26,14 @@ import {
   formatWhatsAppProductCopyText,
   groupPublishedProductsForWhatsApp,
   loadWhatsAppAddedIds,
+  normalizeWhatsAppCatalogPhone,
+  prepareWhatsAppCatalogPhoneForSave,
   saveOrShareProductImageToDevice,
   shareWhatsAppCatalogLink,
   toggleWhatsAppAddedId,
   type WhatsAppCatalogProductItem
 } from '../../utils/whatsappCatalog';
+import { pushStoreSettingsToSupabase } from '../../utils/supabaseSync';
 
 export function WhatsAppCatalogView() {
   const {
@@ -35,6 +41,7 @@ export function WhatsAppCatalogView() {
     categories,
     publishedWebProductIds,
     settings,
+    updateSettings,
     currencySymbol,
     language
   } = usePos();
@@ -47,6 +54,10 @@ export function WhatsAppCatalogView() {
   const [savingImageId, setSavingImageId] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Set<string>>(() => new Set());
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
+  const [isEditingPhone, setIsEditingPhone] = useState(false);
+  const [phoneDraft, setPhoneDraft] = useState(settings.whatsappCatalogPhone || '');
+  const [isSavingPhone, setIsSavingPhone] = useState(false);
+  const [phoneEditError, setPhoneEditError] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
 
@@ -163,6 +174,70 @@ export function WhatsAppCatalogView() {
     showToast(res.message, res.ok ? 'success' : 'error');
   };
 
+  const handleOpenPhoneEditor = () => {
+    setPhoneDraft(settings.whatsappCatalogPhone || '');
+    setPhoneEditError(null);
+    setIsEditingPhone(true);
+  };
+
+  const handleCancelPhoneEditor = () => {
+    setIsEditingPhone(false);
+    setPhoneDraft(settings.whatsappCatalogPhone || '');
+    setPhoneEditError(null);
+  };
+
+  const handleSaveCatalogPhone = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const prepared = prepareWhatsAppCatalogPhoneForSave(phoneDraft);
+    if (!prepared.ok) {
+      setPhoneEditError(
+        isAr
+          ? prepared.error || 'صيغة الرقم غير صالحة.'
+          : 'Invalid phone format. Use international digits such as 2126XXXXXXXX.'
+      );
+      return;
+    }
+
+    setIsSavingPhone(true);
+    setPhoneEditError(null);
+    try {
+      updateSettings({ whatsappCatalogPhone: prepared.normalized });
+      const syncRes = await pushStoreSettingsToSupabase({
+        whatsappCatalogPhone: prepared.normalized
+      });
+      setIsEditingPhone(false);
+
+      if (!syncRes.success) {
+        showToast(
+          isAr
+            ? `تم الحفظ محلياً فقط — تعذر التزامن مع Supabase: ${syncRes.error || 'خطأ'}`
+            : `Saved locally only — Supabase sync failed`,
+          'error'
+        );
+      } else if (syncRes.settings?.whatsapp_catalog_phone === undefined && prepared.normalized) {
+        showToast(
+          isAr
+            ? 'تحفظ محلياً فقط — عمود whatsapp_catalog_phone ناقص فـ store_settings.'
+            : 'Saved locally — missing whatsapp_catalog_phone column.',
+          'error'
+        );
+      } else {
+        showToast(
+          prepared.isCleared
+            ? isAr
+              ? 'تم مسح رقم واتساب الكتالوج ومزامنة التغيير مع الموقع.'
+              : 'Catalog WhatsApp number cleared and synced.'
+            : isAr
+            ? 'تم تعديل وحفظ رقم الواتساب ومزامنته مع الموقع.'
+            : 'WhatsApp number updated and synced.',
+          'success'
+        );
+      }
+    } finally {
+      setIsSavingPhone(false);
+    }
+  };
+
   return (
     <div
       dir={isAr ? 'rtl' : 'ltr'}
@@ -207,8 +282,101 @@ export function WhatsAppCatalogView() {
           </p>
         </section>
 
-        {/* Catalog Link Card — STRICTLY hidden when store WhatsApp number is empty or invalid */}
-        {catalogUrl && (
+        {/* Catalog Link Card & Dedicated Edit WhatsApp Number Control */}
+        {isEditingPhone ? (
+          <form
+            onSubmit={handleSaveCatalogPhone}
+            data-testid="whatsapp-catalog-phone-editor"
+            className="rounded-3xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 p-4 sm:p-5 space-y-3 shadow-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-800 dark:text-emerald-300">
+                <Edit3 className="w-4 h-4 shrink-0" />
+                <span>{isAr ? 'تعديل رقم واتساب الكتالوج' : 'Edit Catalog WhatsApp Number'}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelPhoneEditor}
+                disabled={isSavingPhone}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label={isAr ? 'إلغاء' : 'Cancel'}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="tel"
+                dir="ltr"
+                value={phoneDraft}
+                onChange={(e) => {
+                  setPhoneDraft(e.target.value);
+                  setPhoneEditError(null);
+                }}
+                placeholder="2126XXXXXXXX / 06XXXXXXXX"
+                className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                autoFocus
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="submit"
+                  disabled={isSavingPhone}
+                  data-testid="save-whatsapp-catalog-phone-btn"
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  {isSavingPhone ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isSavingPhone ? (isAr ? 'جاري الحفظ...' : 'Saving...') : (isAr ? 'حفظ ومزامنة' : 'Save & Sync')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelPhoneEditor}
+                  disabled={isSavingPhone}
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {isAr ? 'إلغاء' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+
+            {phoneEditError ? (
+              <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                {phoneEditError}
+              </p>
+            ) : (() => {
+              const normalizedPreview = normalizeWhatsAppCatalogPhone(phoneDraft);
+              const urlPreview = buildWhatsAppCatalogUrl(phoneDraft);
+              if (!phoneDraft.trim()) {
+                return (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {isAr
+                      ? 'إلى خليتيه خاوي وحفظتي، كيتخبا زر واتساب في الموقع.'
+                      : 'Saving an empty value hides the WhatsApp button on the storefront.'}
+                  </p>
+                );
+              }
+              if (!normalizedPreview) {
+                return (
+                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                    {isAr
+                      ? 'مثال صحيح: 2126XXXXXXXX أو 06XXXXXXXX'
+                      : 'Valid example: 2126XXXXXXXX or 06XXXXXXXX'}
+                  </p>
+                );
+              }
+              return (
+                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 flex flex-wrap items-center gap-1.5">
+                  <span>{isAr ? 'الرابط لي غيتستعمل:' : 'Preview link:'}</span>
+                  <span dir="ltr" className="font-mono break-all">{urlPreview}</span>
+                </p>
+              );
+            })()}
+          </form>
+        ) : catalogUrl ? (
           <section
             data-testid="whatsapp-catalog-link-card"
             className="rounded-3xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -229,7 +397,17 @@ export function WhatsAppCatalogView() {
               </a>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleOpenPhoneEditor}
+                data-testid="edit-whatsapp-catalog-phone-btn"
+                className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-xs font-extrabold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>{isAr ? 'تعديل رقم الواتساب' : 'Edit WhatsApp Number'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={handleCopyCatalogUrl}
@@ -252,6 +430,32 @@ export function WhatsAppCatalogView() {
                 <span>{isAr ? 'مشاركة' : 'Share'}</span>
               </button>
             </div>
+          </section>
+        ) : (
+          <section
+            data-testid="whatsapp-catalog-missing-phone-card"
+            className="rounded-3xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="text-xs font-extrabold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                <MessageCircle className="w-4 h-4 shrink-0 text-amber-600" />
+                <span>{isAr ? 'رقم واتساب الكتالوج ما زال ما متسجلش' : 'No Catalog WhatsApp Number Set'}</span>
+              </div>
+              <p className="text-xs text-amber-800/90 dark:text-amber-300/90">
+                {isAr
+                  ? 'زيد رقم الواتساب باش يبان زر الطلب ومشاركة الكتالوج في الموقع ويتزامن مع store_settings.'
+                  : 'Add your store WhatsApp number to enable catalog sharing and website WhatsApp ordering.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleOpenPhoneEditor}
+              data-testid="edit-whatsapp-catalog-phone-btn"
+              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>{isAr ? 'إضافة / تعديل رقم الواتساب' : 'Add / Edit WhatsApp Number'}</span>
+            </button>
           </section>
         )}
 
