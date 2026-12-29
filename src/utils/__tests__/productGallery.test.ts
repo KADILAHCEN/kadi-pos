@@ -51,14 +51,14 @@ describe('Multi-Photo Product Gallery (Box, Product Alone, Usage/Worn)', () => {
     expect(slides[0].url).toBe('https://res.cloudinary.com/demo/image/upload/v1/shared.jpg');
   });
 
-  it('generates distinct Cloudinary public_ids per slotSuffix so slot 2 and slot 3 never overwrite slot 1', () => {
+  it('generates distinct Cloudinary public_ids per slotSuffix as kadi_pos/{productId}/img_1, img_2, img_3 without slot_ or publish_slot', () => {
     const boxId = sanitizeCloudinaryPublicId('6281234567890', 'prod-1', 'box');
     const productId = sanitizeCloudinaryPublicId('6281234567890', 'prod-1', 'product');
     const usageId = sanitizeCloudinaryPublicId('6281234567890', 'prod-1', 'usage');
 
-    expect(boxId).toMatch(/^6281234567890-\d{8}-\d{4}$/);
-    expect(productId).toMatch(/^6281234567890-product-\d{8}-\d{4}$/);
-    expect(usageId).toMatch(/^6281234567890-usage-\d{8}-\d{4}$/);
+    expect(boxId).toBe('kadi_pos/prod-1/img_1');
+    expect(productId).toBe('kadi_pos/prod-1/img_2');
+    expect(usageId).toBe('kadi_pos/prod-1/img_3');
     expect(new Set([boxId, productId, usageId]).size).toBe(3);
   });
 

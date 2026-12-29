@@ -69,40 +69,31 @@ export function sanitizeCloudinaryPublicId(
   productId?: string,
   slotSuffix?: string
 ): string {
-  const cleanSlot = String(slotSuffix || '')
+  const cleanId = String(productId || barcode || 'product')
     .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '');
+    .replace(/[^a-zA-Z0-9_-]/g, '') || 'product';
 
-  const cleanBarcode = String(barcode || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '');
-  const cleanId = String(productId || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '');
-
-  // Explicit slot keys (slot_1, slot_2, slot_3, extra_4+, category_thumb) ALWAYS get a unique
-  // `product_id + slot_N + timestamp` public_id so different slots can never collide or overwrite.
-  if (/^(slot_\d+|extra_\d+|category_thumb)$/i.test(cleanSlot)) {
-    clientCloudinarySeq = (clientCloudinarySeq + 1) % 10000;
-    const baseKey = cleanId || cleanBarcode || 'product';
-    const uniqueTs = `${Date.now()}_${clientCloudinarySeq}`;
-    return `${baseKey}_${cleanSlot.toLowerCase()}_${uniqueTs}`.slice(0, 110);
+  const cleanSlot = String(slotSuffix || 'slot_1').trim().toLowerCase();
+  let imgName = 'img_1';
+  if (
+    cleanSlot === 'slot_2' ||
+    cleanSlot === 'img_2' ||
+    cleanSlot === 'imageproduct' ||
+    cleanSlot === 'product' ||
+    cleanSlot === 'secondary'
+  ) {
+    imgName = 'img_2';
+  } else if (
+    cleanSlot === 'slot_3' ||
+    cleanSlot === 'img_3' ||
+    cleanSlot === 'imageusage' ||
+    cleanSlot === 'usage' ||
+    cleanSlot === 'tertiary'
+  ) {
+    imgName = 'img_3';
   }
 
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  const timeStamp = `${yyyy}${mm}${dd}-${hh}${min}`;
-
-  const slotPart = cleanSlot && cleanSlot !== 'box' ? `-${cleanSlot}` : '';
-
-  if (cleanBarcode.length > 0) {
-    return `${cleanBarcode}${slotPart}-${timeStamp}`.slice(0, 110);
-  }
-  return `${cleanId || 'product'}${slotPart}-${timeStamp}`.slice(0, 110);
+  return `kadi_pos/${cleanId}/${imgName}`;
 }
 
 export function resolveCloudinaryFilename(
@@ -464,7 +455,7 @@ export async function uploadProductImageToCloudinary(
           invalidate: shouldInvalidate,
           previousPublicId,
           cloudNameOverride: effectiveCloudName,
-          folderOverride: folder
+          folderOverride: publicId.startsWith('kadi_pos/') ? '' : folder
         })
       });
 
@@ -504,12 +495,12 @@ export async function uploadProductImageToCloudinary(
     const unsignedRes = await uploadViaUnsignedPreset({
       cloudName: effectiveCloudName,
       uploadPreset,
-      folder,
+      folder: publicId.startsWith('kadi_pos/') ? '' : folder,
       publicId,
       fileName,
       blob: prepared.blob,
       includePublicId: true,
-      omitFolder: hasExactPublicId,
+      omitFolder: publicId.startsWith('kadi_pos/') ? true : hasExactPublicId,
       overwrite: shouldOverwrite,
       invalidate: shouldInvalidate
     });

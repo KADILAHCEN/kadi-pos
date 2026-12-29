@@ -221,13 +221,16 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
     resetWorkerSchemaCacheForTests();
   });
 
-  it('rejects data:image/ & blob: URLs while preserving valid Cloudinary HTTPS URLs', () => {
+  it('rejects data:image/, blob:, and kadi_pos/slot_ URLs while preserving valid non-slot Cloudinary HTTPS URLs', () => {
     expect(sanitizeCloudImageUrl('data:image/jpeg;base64,ABC')).toBe('');
     expect(sanitizeCloudImageUrl('blob:https://kadi.ma/1234')).toBe('');
     expect(sanitizeCloudImageUrl('http://localhost:3000/img.png')).toBe('');
     expect(
       sanitizeCloudImageUrl('https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_001/img_1.jpg')
-    ).toBe('https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_001/img_1.jpg');
+    ).toBe('');
+    expect(
+      sanitizeCloudImageUrl('https://res.cloudinary.com/demo/image/upload/v1/products/tea.jpg')
+    ).toBe('https://res.cloudinary.com/demo/image/upload/v1/products/tea.jpg');
   });
 
   it('handles publish, partial update, unpublish, LWW conflict guard, Cloudinary-only images, and POS vs public reads on D1', async () => {
@@ -245,7 +248,7 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
     );
     expect(unauthRes.status).toBe(403);
 
-    // 2) Publish single product via POST /products/publish with base64 injection attempt on image_2
+    // 2) Publish single product via POST /products/publish with slot image rejection and base64 injection attempt on image_2
     const pubRes = await handleWorkerRequest(
       new Request('https://souk-publish.kadilahcen.workers.dev/products/publish', {
         method: 'POST',
@@ -275,9 +278,7 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
     expect(stored).toBeDefined();
     expect(stored?.cost).toBe(32);
     expect(stored?.low_stock_threshold).toBe(4);
-    expect(stored?.image_url).toBe(
-      'https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_001/img_1.jpg'
-    );
+    expect(stored?.image_url).toBe(''); // kadi_pos/slot_001 rejected!
     expect(stored?.image_2).toBe(''); // data:image stripped!
 
     // 3) Public GET / omits `cost` wholesale price, while GET /products?scope=pos includes `cost`

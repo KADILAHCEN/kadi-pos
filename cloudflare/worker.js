@@ -1,5 +1,6 @@
 /**
  * Cloudflare Worker (`souk-publish`) backed by Cloudflare D1 (`env.DB`)
+ * Version: 2026.12.28-4
  *
  * Endpoints:
  *   GET    /health                   -> Worker + D1 health and product counts
@@ -13,15 +14,16 @@
  *   POST   /products/update          -> Partial/delta column update(s) in D1
  *   POST   /                         -> Backward-compatible unified route (dispatches publish/unpublish/update by item.action)
  *
- * Rules enforced in D1:
+ * Rules enforced in D1 & readers:
  *   - Identical catalog schema to Supabase `kadi_products`
- *   - Cloudinary / HTTPS image URLs ONLY (rejects/strips `data:image/` & `blob:`)
+ *   - Cloudinary / HTTPS image URLs ONLY (rejects `data:image/`, `blob:`, and slot URLs like `kadi_pos/slot_*`)
+ *   - Strips shared/duplicate images across products (no image sharing or cross-product assignment)
  *   - Last-Write-Wins conflict resolution by `(updated_at_ms, sync_version)`
  *   - Canonical deduplication by `canonical_id`
  */
 
 export const WORKER_NAME = 'souk-publish';
-export const WORKER_VERSION = '2026.12.28-3';
+export const WORKER_VERSION = '2026.12.28-4';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -76,7 +78,11 @@ export function sanitizeCloudImageUrl(value, cloudNameOverride) {
   if (/https?:\/\/[a-z0-9-]+\.supabase\.co\/storage\//i.test(trimmed)) return '';
   if (/^\/?(?:images|assets|src\/assets)\//i.test(trimmed)) return '';
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed)) return '';
-  if (/^https?:\/\//i.test(trimmed)) {
+  // Reject slot image URLs containing kadi_pos/slot_ followed by a number
+  if (/kadi_pos\/slot_\d+/i.test(trimmed) || /slot_\d+/i.test(trimmed)) {
+    return '';
+  }
+  if (/https?:\/\//i.test(trimmed)) {
     if (/^http:\/\/res\.cloudinary\.com\//i.test(trimmed)) {
       return `https://${trimmed.slice('http://'.length)}`;
     }
@@ -85,9 +91,77 @@ export function sanitizeCloudImageUrl(value, cloudNameOverride) {
   if (trimmed.startsWith('/') || trimmed.startsWith('.') || /\s/.test(trimmed)) return '';
   const cleanPublicId = trimmed.replace(/^\/+/, '');
   if (!/^[A-Za-z0-9_./%-]+$/.test(cleanPublicId)) return '';
+  if (/kadi_pos\/slot_\d+/i.test(cleanPublicId) || /slot_\d+/i.test(cleanPublicId)) {
+    return '';
+  }
   const cloudName = String(cloudNameOverride || DEFAULT_CLOUDINARY_CLOUD_NAME).trim();
   if (!cloudName) return '';
   return `https://res.cloudinary.com/${encodeURIComponent(cloudName)}/image/upload/${cleanPublicId}`;
+}
+
+function sanitizeAndDedupProductImages(products, cloudName) {
+  if (!Array.isArray(products) || products.length === 0) return products;
+
+  const cleaned = products.map((p) => {
+    if (!p || typeof p !== 'object') return p;
+    const copy = { ...p };
+    const mainImg = sanitizeCloudImageUrl(copy.image_url || copy.imageUrl || copy.image, cloudName);
+    copy.image_url = mainImg;
+    copy.imageUrl = mainImg;
+    copy.image = mainImg;
+    if (Array.isArray(copy.images)) {
+      copy.images = copy.images.map((img) => sanitizeCloudImageUrl(img, cloudName)).filter(Boolean);
+    } else {
+      copy.images = mainImg ? [mainImg] : [];
+    }
+    const img2 = sanitizeCloudImageUrl(copy.image_2 || copy.imageProduct, cloudName);
+    if (img2) {
+      copy.image_2 = img2;
+      copy.imageProduct = img2;
+    } else {
+      delete copy.image_2;
+      delete copy.imageProduct;
+    }
+    const img3 = sanitizeCloudImageUrl(copy.image_3 || copy.imageUsage, cloudName);
+    if (img3) {
+      copy.image_3 = img3;
+      copy.imageUsage = img3;
+    } else {
+      delete copy.image_3;
+      delete copy.imageUsage;
+    }
+    return copy;
+  });
+
+  // Track image URL occurrences across products to detect shared/duplicate images
+  const urlCountMap = new Map();
+  for (const p of cleaned) {
+    const urls = new Set([p.image_url, ...(Array.isArray(p.images) ? p.images : [])].filter(Boolean));
+    for (const u of urls) {
+      urlCountMap.set(u, (urlCountMap.get(u) || 0) + 1);
+    }
+  }
+
+  // Strip shared/duplicate images across products
+  return cleaned.map((p) => {
+    const copy = { ...p };
+    const mainImg = copy.image_url;
+    if (mainImg && urlCountMap.get(mainImg) > 1) {
+      copy.image_url = '';
+      copy.imageUrl = '';
+      copy.image = '';
+      copy.images = [];
+    }
+    if (copy.image_2 && urlCountMap.get(copy.image_2) > 1) {
+      copy.image_2 = '';
+      delete copy.imageProduct;
+    }
+    if (copy.image_3 && urlCountMap.get(copy.image_3) > 1) {
+      copy.image_3 = '';
+      delete copy.imageUsage;
+    }
+    return copy;
+  });
 }
 
 function toTimestampMs(item, fallbackMs = Date.now()) {
@@ -241,12 +315,14 @@ export async function fetchPublishedProductsLiveFromSupabase(env, cloudName) {
     .filter((row) => row && row.id && row.is_published !== false)
     .map((row) => mapSupabaseRowToPublicJson(row, cloudName));
 
-  const missingImgNames = mapped.filter((p) => !p.image_url).map((p) => p.name);
+  const deduped = sanitizeAndDedupProductImages(mapped, cloudName);
+
+  const missingImgNames = deduped.filter((p) => !p.image_url).map((p) => p.name);
   if (missingImgNames.length > 0) {
     console.warn('[souk-publish] Published products with empty/null image_url:', missingImgNames);
   }
 
-  return { ok: true, products: mapped };
+  return { ok: true, products: deduped };
 }
 
 export async function fetchPosProductsLiveFromSupabase(env, cloudName) {
@@ -282,26 +358,15 @@ export async function fetchPosProductsLiveFromSupabase(env, cloudName) {
     .filter((row) => row && row.id && row.id !== '__store_metadata__' && row.deleted !== true)
     .map((row) => mapSupabaseRowToPosJson(row, cloudName));
 
-  return { ok: true, products: mapped };
+  const deduped = sanitizeAndDedupProductImages(mapped, cloudName);
+
+  return { ok: true, products: deduped };
 }
 
 function normalizeImages(item, cloudName) {
-  const slot1 =
-    sanitizeCloudImageUrl(item.image_url, cloudName) ||
-    sanitizeCloudImageUrl(item.imageUrl, cloudName) ||
-    sanitizeCloudImageUrl(item.image, cloudName) ||
-    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[0], cloudName) : '');
-
-  const slot2 =
-    sanitizeCloudImageUrl(item.image_2, cloudName) ||
-    sanitizeCloudImageUrl(item.imageProduct, cloudName) ||
-    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[1], cloudName) : '');
-
-  const slot3 =
-    sanitizeCloudImageUrl(item.image_3, cloudName) ||
-    sanitizeCloudImageUrl(item.imageUsage, cloudName) ||
-    (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[2], cloudName) : '');
-
+  const slot1 = sanitizeCloudImageUrl(item.image_url || item.imageUrl || item.image, cloudName);
+  const slot2 = sanitizeCloudImageUrl(item.image_2 || item.imageProduct, cloudName);
+  const slot3 = sanitizeCloudImageUrl(item.image_3 || item.imageUsage, cloudName);
   return { slot1, slot2, slot3 };
 }
 
@@ -599,7 +664,6 @@ async function unpublishProduct(db, item, cloudName) {
     return { status: 'unpublished', id, syncVersion, updatedAtMs };
   }
 
-  // Row did not exist yet in D1; create a hidden tombstone record so older syncs cannot re-expose it
   await upsertPublishProduct(
     db,
     {
@@ -733,25 +797,17 @@ async function updatePartialProduct(db, item, cloudName) {
     values.push(exp ? String(exp).trim() : null);
   }
   if ('image_url' in item || 'imageUrl' in item || 'image' in item || 'images' in item) {
-    const img1 =
-      sanitizeCloudImageUrl(item.image_url, cloudName) ||
-      sanitizeCloudImageUrl(item.imageUrl, cloudName) ||
-      sanitizeCloudImageUrl(item.image, cloudName) ||
-      (Array.isArray(item.images) ? sanitizeCloudImageUrl(item.images[0], cloudName) : '');
+    const img1 = sanitizeCloudImageUrl(item.image_url || item.imageUrl || item.image || (Array.isArray(item.images) ? item.images[0] : ''), cloudName);
     sets.push('image_url = ?');
     values.push(img1);
   }
   if ('image_2' in item || 'imageProduct' in item) {
-    const img2 =
-      sanitizeCloudImageUrl(item.image_2, cloudName) ||
-      sanitizeCloudImageUrl(item.imageProduct, cloudName);
+    const img2 = sanitizeCloudImageUrl(item.image_2 || item.imageProduct, cloudName);
     sets.push('image_2 = ?');
     values.push(img2);
   }
   if ('image_3' in item || 'imageUsage' in item) {
-    const img3 =
-      sanitizeCloudImageUrl(item.image_3, cloudName) ||
-      sanitizeCloudImageUrl(item.imageUsage, cloudName);
+    const img3 = sanitizeCloudImageUrl(item.image_3 || item.imageUsage, cloudName);
     sets.push('image_3 = ?');
     values.push(img3);
   }
@@ -777,14 +833,15 @@ function stripSensitiveLegacyKvProduct(item, cloudName) {
   delete clean.cost;
   delete clean.costPrice;
   delete clean.cost_price;
-  const resolvedMain =
-    sanitizeCloudImageUrl(clean.image_url, cloudName) ||
-    sanitizeCloudImageUrl(clean.imageUrl, cloudName) ||
-    sanitizeCloudImageUrl(clean.image, cloudName);
+  const resolvedMain = sanitizeCloudImageUrl(clean.image_url || clean.imageUrl || clean.image, cloudName);
   if (resolvedMain) {
     clean.image_url = resolvedMain;
     clean.imageUrl = resolvedMain;
     clean.image = resolvedMain;
+  } else {
+    clean.image_url = '';
+    clean.imageUrl = '';
+    clean.image = '';
   }
   return clean;
 }
@@ -792,6 +849,7 @@ function stripSensitiveLegacyKvProduct(item, cloudName) {
 async function readLegacyKvProducts(kv, cloudName) {
   if (!kv || typeof kv.get !== 'function') return [];
   try {
+    let rawList = [];
     for (const candidateKey of ['products', 'catalog']) {
       const raw = await kv.get(candidateKey, 'json');
       const list = Array.isArray(raw)
@@ -802,26 +860,26 @@ async function readLegacyKvProducts(kv, cloudName) {
         ? raw.items
         : null;
       if (list && list.length > 0) {
-        return list.map((item) => stripSensitiveLegacyKvProduct(item, cloudName)).filter(Boolean);
+        rawList = list.map((item) => stripSensitiveLegacyKvProduct(item, cloudName)).filter(Boolean);
+        break;
       }
     }
-    if (typeof kv.list === 'function') {
+    if (rawList.length === 0 && typeof kv.list === 'function') {
       const listed = await kv.list({ limit: 500 });
-      const out = [];
       for (const entry of listed?.keys || []) {
         const val = await kv.get(entry.name, 'json');
         if (Array.isArray(val)) {
           for (const item of val) {
             const clean = stripSensitiveLegacyKvProduct(item, cloudName);
-            if (clean) out.push(clean);
+            if (clean) rawList.push(clean);
           }
         } else if (val && typeof val === 'object' && val.id) {
           const clean = stripSensitiveLegacyKvProduct(val, cloudName);
-          if (clean) out.push(clean);
+          if (clean) rawList.push(clean);
         }
       }
-      return out;
     }
+    return sanitizeAndDedupProductImages(rawList, cloudName);
   } catch {
     // ignore KV read fallback errors
   }
@@ -845,7 +903,8 @@ async function mirrorD1PublishedToKvSafely(db, kv, cloudName) {
       )
       .all();
     const rows = Array.isArray(res?.results) ? res.results : [];
-    const payload = rows.map((row) => mapD1RowToJson(row, false, cloudName));
+    const mapped = rows.map((row) => mapD1RowToJson(row, false, cloudName));
+    const payload = sanitizeAndDedupProductImages(mapped, cloudName);
     await kv.put('products', JSON.stringify(payload));
   } catch {
     // Preserve D1 success even if KV free-tier write limit is reached
@@ -874,7 +933,6 @@ export async function handleWorkerRequest(request, env) {
     ? 'd1'
     : 'kv-legacy';
 
-  // Health endpoint (works with or without D1 binding so Engine/Version never turn into unknown)
   if (method === 'GET' && path === '/health') {
     let totalCount = 0;
     let publishedCount = 0;
@@ -915,11 +973,9 @@ export async function handleWorkerRequest(request, env) {
     );
   }
 
-  // Storefront & authenticated POS read routes
   if (method === 'GET' && (path === '/' || path === '/products')) {
     const scopePos = url.searchParams.get('scope') === 'pos' || url.searchParams.get('all') === '1';
 
-    // POS scope ALWAYS requires x-cle verification first — even if D1 is unbound
     if (scopePos) {
       if (!isAuthorized(request, env)) {
         return jsonResponse(
@@ -956,11 +1012,12 @@ export async function handleWorkerRequest(request, env) {
               const d1Cost = d1CostById.get(p.id);
               return d1Cost ? { ...p, cost: d1Cost, costPrice: d1Cost } : p;
             });
-            return jsonResponse(enriched, 200, {
+            const dedupedPos = sanitizeAndDedupProductImages(enriched, cloudName);
+            return jsonResponse(dedupedPos, 200, {
               'Cache-Control': 'private, no-store',
               'X-Data-Source': 'supabase-pos-live',
               'X-Worker-Engine': engineName,
-              'X-Product-Count': String(enriched.length)
+              'X-Product-Count': String(dedupedPos.length)
             });
           }
         } catch (err) {
@@ -972,16 +1029,14 @@ export async function handleWorkerRequest(request, env) {
       }
 
       if (hasDb) {
-        return jsonResponse(
-          d1Rows.map((row) => mapD1RowToJson(row, true, cloudName)),
-          200,
-          {
-            'Cache-Control': 'private, no-store',
-            'X-Data-Source': 'd1-pos',
-            'X-Worker-Engine': engineName,
-            'X-Product-Count': String(d1Rows.length)
-          }
-        );
+        const mappedPos = d1Rows.map((row) => mapD1RowToJson(row, true, cloudName));
+        const dedupedD1Pos = sanitizeAndDedupProductImages(mappedPos, cloudName);
+        return jsonResponse(dedupedD1Pos, 200, {
+          'Cache-Control': 'private, no-store',
+          'X-Data-Source': 'd1-pos',
+          'X-Worker-Engine': engineName,
+          'X-Product-Count': String(dedupedD1Pos.length)
+        });
       }
 
       return jsonResponse([], 200, {
@@ -990,7 +1045,6 @@ export async function handleWorkerRequest(request, env) {
       });
     }
 
-    // Public storefront read routes: LIVE Supabase mirror FIRST (no 9-item cap, no cost column, short revalidate)
     if (supabaseCfg) {
       try {
         const liveRes = await fetchPublishedProductsLiveFromSupabase(env, cloudName);
@@ -1002,7 +1056,6 @@ export async function handleWorkerRequest(request, env) {
             'X-Product-Count': String(liveRes.products.length)
           });
         }
-        console.warn('[souk-publish] Supabase live read failed, falling back to D1:', liveRes.error);
       } catch (err) {
         console.warn(
           '[souk-publish] Supabase live read threw, falling back to D1:',
@@ -1037,7 +1090,6 @@ export async function handleWorkerRequest(request, env) {
   const db = env.DB;
   await ensureSchemaReady(db);
 
-  // Public D1 / KV fallback read route (NEVER returns cost column)
   if (method === 'GET' && (path === '/' || path === '/products')) {
     const res = await db
       .prepare(
@@ -1055,8 +1107,10 @@ export async function handleWorkerRequest(request, env) {
 
     const rows = Array.isArray(res?.results) ? res.results : [];
     if (rows.length > 0) {
+      const mapped = rows.map((row) => mapD1RowToJson(row, false, cloudName));
+      const dedupedRows = sanitizeAndDedupProductImages(mapped, cloudName);
       return jsonResponse(
-        rows.map((row) => mapD1RowToJson(row, false, cloudName)),
+        dedupedRows,
         200,
         { 'X-Data-Source': 'd1-fallback', 'X-Worker-Engine': engineName }
       );
@@ -1073,7 +1127,6 @@ export async function handleWorkerRequest(request, env) {
     return jsonResponse([], 200, { 'X-Worker-Engine': engineName });
   }
 
-  // Protected write routes (Publish / Unpublish / Update)
   if (!isAuthorized(request, env)) {
     return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Clé incorrecte' }, 403);
   }
@@ -1118,8 +1171,11 @@ export async function handleWorkerRequest(request, env) {
     return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Empty payload' }, 400);
   }
 
+  // Sanitize and dedup incoming publish/update batch items to prevent shared or slot images
+  const sanitizedBatchItems = sanitizeAndDedupProductImages(rawItems, cloudName);
+
   const results = [];
-  for (const rawItem of rawItems) {
+  for (const rawItem of sanitizedBatchItems) {
     if (!rawItem || typeof rawItem !== 'object') continue;
     const item = routeProductId && !rawItem.id ? { ...rawItem, id: routeProductId } : rawItem;
     const action = resolveAction(item, routeAction);

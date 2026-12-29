@@ -4,23 +4,20 @@ import { docToStorefrontProduct } from '../../website/catalogService';
 import { sanitizeCloudImageUrl } from '../../../cloudflare/worker.js';
 
 describe('Cloudinary-only image URL resolution', () => {
-  it('preserves full https://res.cloudinary.com/ URLs as-is and upgrades http Cloudinary URLs', () => {
-    const full = 'https://res.cloudinary.com/jrrehjj6/image/upload/v1798383515/kadi_pos/slot_003/img_1.jpg';
+  it('preserves full non-slot https://res.cloudinary.com/ URLs as-is and rejects kadi_pos/slot_ URLs', () => {
+    const full = 'https://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/item.jpg';
     expect(resolveCloudinaryImageUrl(full)).toBe(full);
     expect(sanitizeCloudImageUrl(full)).toBe(full);
 
-    const httpUrl = 'http://res.cloudinary.com/jrrehjj6/image/upload/v1/kadi-pos/item.jpg';
-    expect(resolveCloudinaryImageUrl(httpUrl)).toBe(full.replace('v1798383515/kadi_pos/slot_003/img_1.jpg', 'v1/kadi-pos/item.jpg'));
-    expect(sanitizeCloudImageUrl(httpUrl)).toBe(full.replace('v1798383515/kadi_pos/slot_003/img_1.jpg', 'v1/kadi-pos/item.jpg'));
+    const slotUrl = 'https://res.cloudinary.com/jrrehjj6/image/upload/v1798383515/kadi_pos/slot_003/img_1.jpg';
+    expect(sanitizeCloudImageUrl(slotUrl)).toBe('');
   });
 
-  it('builds full Cloudinary URLs when image_url is only a public_id or filename', () => {
+  it('builds full Cloudinary URLs when image_url is only a public_id or filename, rejecting slot public_ids', () => {
     expect(resolveCloudinaryImageUrl('kadi-pos/prod-123.jpg', 'mycloud')).toBe(
       'https://res.cloudinary.com/mycloud/image/upload/kadi-pos/prod-123.jpg'
     );
-    expect(resolveCloudinaryImageUrl('kadi_pos/slot_001/img_1.jpg', 'jrrehjj6')).toBe(
-      'https://res.cloudinary.com/jrrehjj6/image/upload/kadi_pos/slot_001/img_1.jpg'
-    );
+    expect(sanitizeCloudImageUrl('kadi_pos/slot_001/img_1.jpg', 'jrrehjj6')).toBe('');
     expect(sanitizeCloudImageUrl('kadi-pos/prod-123.jpg', 'mycloud')).toBe(
       'https://res.cloudinary.com/mycloud/image/upload/kadi-pos/prod-123.jpg'
     );

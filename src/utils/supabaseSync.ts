@@ -1941,7 +1941,8 @@ export function mergeLocalAndSupabaseProducts(params: {
         ? mergedHttpImg ||
           mergedInlineImg ||
           resolveProductImageUrl(remProd.image) ||
-          (isInlineBase64Image(localProd.image) ? localProd.image : undefined)
+          resolvedLocalImgUrl ||
+          resolveProductImageUrl(localProd.image)
         : mergedInlineImg ||
           mergedHttpImg ||
           resolveProductImageUrl(winner.image) ||
@@ -1952,14 +1953,14 @@ export function mergeLocalAndSupabaseProducts(params: {
       const localImg2 = resolveProductImageUrl(localProd.imageProduct ?? localProd.image_2);
       const remImg2 = resolveProductImageUrl(remProd.imageProduct ?? remProd.image_2);
       const mergedImg2 = remoteWon
-        ? winnerImg2 || remImg2
+        ? winnerImg2 || remImg2 || localImg2
         : winnerImg2 || (localProdTs >= remProdTs ? localImg2 || remImg2 : remImg2 || localImg2);
 
       const winnerImg3 = resolveProductImageUrl(winner.imageUsage ?? winner.image_3);
       const localImg3 = resolveProductImageUrl(localProd.imageUsage ?? localProd.image_3);
       const remImg3 = resolveProductImageUrl(remProd.imageUsage ?? remProd.image_3);
       const mergedImg3 = remoteWon
-        ? winnerImg3 || remImg3
+        ? winnerImg3 || remImg3 || localImg3
         : winnerImg3 || (localProdTs >= remProdTs ? localImg3 || remImg3 : remImg3 || localImg3);
 
       const normalizeExtras = (arr?: string[]) =>
@@ -1972,7 +1973,9 @@ export function mergeLocalAndSupabaseProducts(params: {
       const mergedExtras = remoteWon
         ? winnerExtras.length > 0
           ? winnerExtras
-          : remExtras
+          : remExtras.length > 0
+          ? remExtras
+          : localExtras
         : winnerExtras.length > 0
         ? winnerExtras
         : localProdTs >= remProdTs
