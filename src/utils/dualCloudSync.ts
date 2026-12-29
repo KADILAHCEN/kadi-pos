@@ -39,6 +39,8 @@ import {
 import { resolveCategoryNames } from './categoryNames';
 import { getProductSoldCount, isProductManualBestseller } from './bestsellers';
 import { doesUrlMatchSlotImage } from './publishSlots';
+import { doesLocalProductHaveImage } from './localSearchTools';
+import { deleteCloudinaryProductImage } from './cloudinaryUpload';
 
 export interface TargetSyncOutcome {
   attempted: boolean;
@@ -253,6 +255,17 @@ export async function publishProductsUnified(
   // 1) Resolve Cloudinary URLs ONCE and stamp identical (canonicalId, syncVersion, updatedAt)
   const resolvedProducts: Product[] = [];
   for (const prod of products) {
+    const imgCheck = doesLocalProductHaveImage(prod as unknown as Record<string, unknown>);
+    if (!imgCheck.hasImage) {
+      void unpublishProductUnified(prod, { categories: options?.categories, secretKeyOverride: options?.secretKeyOverride });
+      void deleteCloudinaryProductImage({
+        productId: prod.id,
+        barcode: prod.barcode,
+        previousImageUrl: prod.image || prod.image_url || prod.imageUrl
+      });
+      continue;
+    }
+
     const stampedBase = stampProductForDualSync(
       {
         ...prod,
@@ -270,11 +283,33 @@ export async function publishProductsUnified(
         forceUploadSlot1: options?.forceUploadSlot1
       }
     );
+
+    const finalImgCheck = doesLocalProductHaveImage(withCloudinary as unknown as Record<string, unknown>);
+    if (!finalImgCheck.hasImage) {
+      void unpublishProductUnified(prod, { categories: options?.categories, secretKeyOverride: options?.secretKeyOverride });
+      void deleteCloudinaryProductImage({
+        productId: prod.id,
+        barcode: prod.barcode,
+        previousImageUrl: withCloudinary.image || withCloudinary.image_url || withCloudinary.imageUrl
+      });
+      continue;
+    }
+
     resolvedProducts.push({
       ...withCloudinary,
       published: true,
       is_published: true
     });
+  }
+
+  if (resolvedProducts.length === 0) {
+    return {
+      products: [],
+      supabase: { attempted: false, ok: true, queued: false, enabled: isSupabaseEnabled(), error: 'لا يمكن نشر منتج بدون صورة' },
+      cloudflare: { attempted: false, ok: true, queued: false, enabled: isCloudflareEnabled(), error: 'لا يمكن نشر منتج بدون صورة' },
+      anyOk: false,
+      allEnabledOk: false
+    };
   }
 
   const supabaseEnabled = isSupabaseEnabled();

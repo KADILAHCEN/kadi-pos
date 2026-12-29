@@ -41,6 +41,7 @@ import {
   uploadProductImageToCloudinary
 } from './cloudinaryUpload';
 import { recordSupabaseOperationBytes } from './supabaseUsageGuard';
+import { doesLocalProductHaveImage } from './localSearchTools';
 import { loadLocalImageDataUrlFromDirectoryData } from './capacitorProductImageFilesystem';
 import {
   resolveCanonicalProductId,
@@ -1575,7 +1576,8 @@ export function mapProductToSupabaseRow(
     return outMeta;
   }
 
-  const isPublished = Boolean(product.is_published ?? product.published ?? false);
+  const hasImg = doesLocalProductHaveImage(product).hasImage;
+  const isPublished = hasImg && Boolean(product.is_published ?? product.published ?? false);
 
   const row: Record<string, unknown> = {
     id: String(product.id || '').trim(),
