@@ -131,10 +131,27 @@ export function getProductImageFingerprint(src?: string | null): string {
  * (`c_limit,w_<width>,h_<width>,q_auto,f_auto`) while preserving query params like `?v=...`
  * and leaving non-Cloudinary, data:, blob:, and local URLs untouched.
  */
-export function optimizeCloudinaryThumbnailUrl(src?: string | null, width = 400): string {
-  const clean = resolveProductImageUrl(src);
+function normalizeCloudinaryHttpUrl(rawUrl: string): string {
+  const clean = resolveProductImageUrl(rawUrl);
   if (!clean) return '';
-  if (!/^https?:\/\/res\.cloudinary\.com\//i.test(clean)) return clean;
+  if (/^http:\/\/res\.cloudinary\.com\//i.test(clean)) {
+    return `https://${clean.slice('http://'.length)}`;
+  }
+  return clean;
+}
+
+function isCloudinaryTransformSegment(segment: string): boolean {
+  return (
+    segment.length > 0 &&
+    !/^v\d+$/.test(segment) &&
+    /(?:^|,)(?:c_|w_|h_|q_|f_|dpr_|g_|ar_|e_|t_)/.test(segment)
+  );
+}
+
+export function optimizeCloudinaryThumbnailUrl(src?: string | null, width = 400): string {
+  const clean = normalizeCloudinaryHttpUrl(src || '');
+  if (!clean) return '';
+  if (!/^https:\/\/res\.cloudinary\.com\//i.test(clean)) return clean;
 
   const marker = '/image/upload/';
   const idx = clean.indexOf(marker);
@@ -150,18 +167,12 @@ export function optimizeCloudinaryThumbnailUrl(src?: string | null, width = 400)
   const pathPart = qIdx >= 0 ? rest.slice(0, qIdx) : rest;
   const suffix = qIdx >= 0 ? rest.slice(qIdx) : '';
 
-  const segments = pathPart.split('/');
-  const firstSeg = segments[0] || '';
-  const isTransformSegment =
-    firstSeg.length > 0 &&
-    !/^v\d+$/.test(firstSeg) &&
-    /(?:^|,)(?:c_|w_|h_|q_|f_|dpr_|g_|ar_|e_|t_)/.test(firstSeg);
+  const segments = pathPart.split('/').filter(Boolean);
+  while (segments.length > 1 && isCloudinaryTransformSegment(segments[0])) {
+    segments.shift();
+  }
 
-  const nextSegments = isTransformSegment
-    ? [targetTransform, ...segments.slice(1)]
-    : [targetTransform, ...segments];
-
-  return `${prefix}${nextSegments.join('/')}${suffix}`;
+  return `${prefix}${targetTransform}/${segments.join('/')}${suffix}`;
 }
 
 /**
@@ -170,9 +181,9 @@ export function optimizeCloudinaryThumbnailUrl(src?: string | null, width = 400)
  * map to one canonical cache key in IndexedDB & memory caches.
  */
 export function getCanonicalCloudinaryUrl(src?: string | null): string {
-  const clean = resolveProductImageUrl(src);
+  const clean = normalizeCloudinaryHttpUrl(src || '');
   if (!clean) return '';
-  if (!/^https?:\/\/res\.cloudinary\.com\//i.test(clean)) return clean;
+  if (!/^https:\/\/res\.cloudinary\.com\//i.test(clean)) return clean;
 
   const marker = '/image/upload/';
   const idx = clean.indexOf(marker);
@@ -185,15 +196,11 @@ export function getCanonicalCloudinaryUrl(src?: string | null): string {
   const pathPart = qIdx >= 0 ? rest.slice(0, qIdx) : rest;
   const suffix = qIdx >= 0 ? rest.slice(qIdx) : '';
 
-  const segments = pathPart.split('/');
-  const firstSeg = segments[0] || '';
-  const isTransformSegment =
-    firstSeg.length > 0 &&
-    !/^v\d+$/.test(firstSeg) &&
-    /(?:^|,)(?:c_|w_|h_|q_|f_|dpr_|g_|ar_|e_|t_)/.test(firstSeg);
-
-  const normalizedSegments = isTransformSegment ? segments.slice(1) : segments;
-  return `${prefix}${normalizedSegments.join('/')}${suffix}`;
+  const segments = pathPart.split('/').filter(Boolean);
+  while (segments.length > 1 && isCloudinaryTransformSegment(segments[0])) {
+    segments.shift();
+  }
+  return `${prefix}${segments.join('/')}${suffix}`;
 }
 
 export type ProductImageRole = 'box' | 'product' | 'usage' | 'extra';

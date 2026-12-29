@@ -91,6 +91,8 @@ export const SUPABASE_PRODUCTS_PAGE_SIZE = 20;
 export const SUPABASE_PRODUCTS_CACHE_TTL_MS = 10 * 60 * 1000;
 export const SUPABASE_PRODUCTS_CACHE_KEY = 'kadi_supabase_products_cache_v1';
 export const SUPABASE_PUBLISHED_CACHE_KEY = 'kadi_supabase_published_cache_v1';
+export const SUPABASE_BESTSELLERS_CACHE_KEY = 'kadi_supabase_bestsellers_cache_v1';
+export const SUPABASE_CATEGORIES_CACHE_KEY = 'kadi_supabase_categories_cache_v1';
 export const SUPABASE_SETTINGS_CACHE_KEY = 'kadi_supabase_store_settings_cache_v1';
 export const SUPABASE_PRODUCTS_DIRTY_KEY = 'kadi_supabase_products_dirty_v1';
 export const SUPABASE_SHOP_EAR_LAST_FETCH_KEY = 'kadi_supabase_shop_ear_last_fetch_v1';
@@ -1084,6 +1086,7 @@ export function invalidateSupabaseProductsCache(): void {
   try {
     if (typeof localStorage === 'undefined') return;
     localStorage.setItem(SUPABASE_PRODUCTS_DIRTY_KEY, '1');
+    localStorage.removeItem(SUPABASE_BESTSELLERS_CACHE_KEY);
   } catch {
     // ignore
   }
@@ -2547,31 +2550,81 @@ export interface SupabaseCategoryRow {
  * Fetches categories (including image_url, color, AR/FR names) from Supabase `kadi_categories`.
  * Returns an empty array safely if the table has not been created yet or offline.
  */
-export async function fetchCategoriesFromSupabase(): Promise<SupabaseCategoryRow[]> {
+let inFlightCategoriesFetch: Promise<SupabaseCategoryRow[]> | null = null;
+
+function getCachedSupabaseCategories(): SupabaseCategoryRow[] | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(SUPABASE_CATEGORIES_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { fetchedAt?: number; rows?: SupabaseCategoryRow[] } | null;
+    if (!parsed || !Array.isArray(parsed.rows) || typeof parsed.fetchedAt !== 'number') return null;
+    if (Date.now() - parsed.fetchedAt >= SUPABASE_PRODUCTS_CACHE_TTL_MS) return null;
+    return parsed.rows;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedSupabaseCategories(rows: SupabaseCategoryRow[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      SUPABASE_CATEGORIES_CACHE_KEY,
+      JSON.stringify({ fetchedAt: Date.now(), rows })
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export async function fetchCategoriesFromSupabase(options?: {
+  forceRefresh?: boolean;
+}): Promise<SupabaseCategoryRow[]> {
+  if (!options?.forceRefresh) {
+    const cached = getCachedSupabaseCategories();
+    if (cached) return cached;
+    if (inFlightCategoriesFetch) return inFlightCategoriesFetch;
+  }
+
   const { url, key } = getSupabaseConfig();
   if (!url || !key) return [];
   const baseUrl = url.replace(/\/+$/, '');
-  try {
-    const endpoint = `${baseUrl}/rest/v1/${SUPABASE_CATEGORIES_TABLE}?select=id,name,name_fr,name_en,color,image_url,updated_at`;
-    const res = await fetchWithTimeout(endpoint, {
-      method: 'GET',
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        Pragma: 'no-cache'
-      },
-      cache: 'no-store'
-    });
-    if (!res.ok) return [];
-    const data = await res.json().catch(() => []);
-    if (!Array.isArray(data)) return [];
-    return (data as SupabaseCategoryRow[]).filter(
-      (r) => r && typeof r.id === 'string' && r.id.trim().length > 0 && typeof r.name === 'string'
-    );
-  } catch {
-    return [];
+  const run = async (): Promise<SupabaseCategoryRow[]> => {
+    try {
+      const endpoint = `${baseUrl}/rest/v1/${SUPABASE_CATEGORIES_TABLE}?select=id,name,name_fr,name_en,color,image_url,updated_at`;
+      const res = await fetchWithTimeout(endpoint, {
+        method: 'GET',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          ...(options?.forceRefresh
+            ? { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
+            : {})
+        },
+        ...(options?.forceRefresh ? { cache: 'no-store' as RequestCache } : {})
+      });
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => []);
+      if (!Array.isArray(data)) return [];
+      const rows = (data as SupabaseCategoryRow[]).filter(
+        (r) => r && typeof r.id === 'string' && r.id.trim().length > 0 && typeof r.name === 'string'
+      );
+      saveCachedSupabaseCategories(rows);
+      return rows;
+    } catch {
+      return [];
+    } finally {
+      if (inFlightCategoriesFetch === promise) {
+        inFlightCategoriesFetch = null;
+      }
+    }
+  };
+  const promise = run();
+  if (!options?.forceRefresh) {
+    inFlightCategoriesFetch = promise;
   }
+  return promise;
 }
 
 async function resolveCloudinaryCategoryImage(
@@ -4706,6 +4759,14 @@ export async function fetchProductsFromSupabase(options?: {
  * Reads published products (`is_published = true`) with explicit columns and 10-minute cache
  * (unless `forceRefresh`/`noCache` is passed).
  */
+let inFlightPublishedProductsFetch: Promise<{
+  success: boolean;
+  products: Product[];
+  count: number;
+  fromCache?: boolean;
+  error?: string;
+}> | null = null;
+
 export async function fetchPublishedProductsFromSupabase(options?: {
   forceRefresh?: boolean;
   noCache?: boolean;
@@ -4726,6 +4787,9 @@ export async function fetchPublishedProductsFromSupabase(options?: {
         count: cached.products.length,
         fromCache: true
       };
+    }
+    if (inFlightPublishedProductsFetch) {
+      return inFlightPublishedProductsFetch;
     }
   }
 
@@ -4757,17 +4821,64 @@ export async function fetchPublishedProductsFromSupabase(options?: {
     };
   }
 
-  try {
-    const res = await selectProductRowsAdaptive({
-      filterQuery: 'is_published=eq.true',
-      extraHeaders: bypassCache
-        ? { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
-        : undefined,
-      noStore: bypassCache,
-      excludeCost: true
-    });
+  const run = async () => {
+    try {
+      const res = await selectProductRowsAdaptive({
+        filterQuery: 'is_published=eq.true',
+        extraHeaders: bypassCache
+          ? { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
+          : undefined,
+        noStore: bypassCache,
+        excludeCost: true
+      });
 
-    if (!res.ok) {
+      if (!res.ok) {
+        const offlineCache = getCachedSupabaseProducts(SUPABASE_PUBLISHED_CACHE_KEY, { allowExpired: true });
+        if (offlineCache) {
+          return {
+            success: true,
+            products: offlineCache.products,
+            count: offlineCache.products.length,
+            fromCache: true
+          };
+        }
+        return {
+          success: false,
+          products: [],
+          count: 0,
+          error: res.error || 'تعذر قراءة المنتجات المنشورة'
+        };
+      }
+
+      cachedFlavor.disallowedCols.delete('is_published');
+      detectSchemaFlavorFromRows(res.rows);
+      const parsedProducts: Product[] = [];
+      for (const row of res.rows) {
+        const mapped = mapSupabaseRowToProduct(row, { excludeCost: true });
+        if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
+          parsedProducts.push({
+            ...mapped.product,
+            costPrice: 0,
+            published: true,
+            is_published: true
+          });
+        }
+      }
+      const imageRows = await fetchProductImagesFromSupabase(
+        parsedProducts.map((p) => p.id)
+      );
+      const hydratedProducts = applyRemoteProductImagesToProducts(parsedProducts, imageRows);
+      saveCachedSupabaseProducts(hydratedProducts, SUPABASE_PUBLISHED_CACHE_KEY, {
+        complete: true,
+        hasMore: false
+      });
+      return {
+        success: true,
+        products: hydratedProducts,
+        count: hydratedProducts.length,
+        fromCache: false
+      };
+    } catch (err) {
       const offlineCache = getCachedSupabaseProducts(SUPABASE_PUBLISHED_CACHE_KEY, { allowExpired: true });
       if (offlineCache) {
         return {
@@ -4781,61 +4892,33 @@ export async function fetchPublishedProductsFromSupabase(options?: {
         success: false,
         products: [],
         count: 0,
-        error: res.error || 'تعذر قراءة المنتجات المنشورة'
+        error: formatSupabaseSyncError(err, true)
       };
-    }
-
-    cachedFlavor.disallowedCols.delete('is_published');
-    detectSchemaFlavorFromRows(res.rows);
-    const parsedProducts: Product[] = [];
-    for (const row of res.rows) {
-      const mapped = mapSupabaseRowToProduct(row, { excludeCost: true });
-      if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
-        parsedProducts.push({
-          ...mapped.product,
-          costPrice: 0,
-          published: true,
-          is_published: true
-        });
+    } finally {
+      if (inFlightPublishedProductsFetch === promise) {
+        inFlightPublishedProductsFetch = null;
       }
     }
-    const imageRows = await fetchProductImagesFromSupabase(
-      parsedProducts.map((p) => p.id)
-    );
-    const hydratedProducts = applyRemoteProductImagesToProducts(parsedProducts, imageRows);
-    saveCachedSupabaseProducts(hydratedProducts, SUPABASE_PUBLISHED_CACHE_KEY, {
-      complete: true,
-      hasMore: false
-    });
-    return {
-      success: true,
-      products: hydratedProducts,
-      count: hydratedProducts.length,
-      fromCache: false
-    };
-  } catch (err) {
-    const offlineCache = getCachedSupabaseProducts(SUPABASE_PUBLISHED_CACHE_KEY, { allowExpired: true });
-    if (offlineCache) {
-      return {
-        success: true,
-        products: offlineCache.products,
-        count: offlineCache.products.length,
-        fromCache: true
-      };
-    }
-    return {
-      success: false,
-      products: [],
-      count: 0,
-      error: formatSupabaseSyncError(err, true)
-    };
+  };
+  const promise = run();
+  if (!bypassCache) {
+    inFlightPublishedProductsFetch = promise;
   }
+  return promise;
 }
+
+let inFlightBestsellersFetch: Promise<{
+  success: boolean;
+  products: Product[];
+  count: number;
+  fromCache?: boolean;
+  error?: string;
+}> | null = null;
 
 /**
  * Fetches ONLY published bestseller products directly from Supabase:
  * `is_published = true AND (sold_count > 0 OR is_bestseller = true) ORDER BY sold_count DESC`.
- * Falls back safely to cached/published filtering if columns are missing or cache is warm.
+ * Cached in localStorage for 10 minutes with in-flight deduplication to avoid repeated egress.
  */
 export async function fetchBestsellerProductsFromSupabase(options?: {
   forceRefresh?: boolean;
@@ -4843,13 +4926,28 @@ export async function fetchBestsellerProductsFromSupabase(options?: {
   success: boolean;
   products: Product[];
   count: number;
+  fromCache?: boolean;
   error?: string;
 }> {
   if (!options?.forceRefresh) {
     const cachedPublished = getCachedSupabaseProducts(SUPABASE_PUBLISHED_CACHE_KEY, { allowExpired: false });
     if (cachedPublished && cachedPublished.complete) {
       const sortedCached = filterAndSortBestsellers(cachedPublished.products);
-      return { success: true, products: sortedCached, count: sortedCached.length };
+      return { success: true, products: sortedCached, count: sortedCached.length, fromCache: true };
+    }
+    const cachedBestsellers = getCachedSupabaseProducts(SUPABASE_BESTSELLERS_CACHE_KEY, {
+      allowExpired: false
+    });
+    if (cachedBestsellers) {
+      return {
+        success: true,
+        products: cachedBestsellers.products,
+        count: cachedBestsellers.products.length,
+        fromCache: true
+      };
+    }
+    if (inFlightBestsellersFetch) {
+      return inFlightBestsellersFetch;
     }
   }
 
@@ -4863,64 +4961,84 @@ export async function fetchBestsellerProductsFromSupabase(options?: {
     };
   }
 
-  try {
-    const res = await selectProductRowsAdaptive({
-      filterQuery: 'is_published=eq.true&or=(sold_count.gt.0,is_bestseller.eq.true)',
-      order: 'sold_count.desc',
-      limit: SUPABASE_PRODUCTS_PAGE_SIZE,
-      excludeCost: true
-    });
+  const run = async () => {
+    try {
+      const res = await selectProductRowsAdaptive({
+        filterQuery: 'is_published=eq.true&or=(sold_count.gt.0,is_bestseller.eq.true)',
+        order: 'sold_count.desc',
+        limit: SUPABASE_PRODUCTS_PAGE_SIZE,
+        excludeCost: true
+      });
 
-    if (!res.ok) {
-      if (/sold_count|is_bestseller|PGRST204|42703/i.test(res.error || '')) {
-        const fallback = await fetchPublishedProductsFromSupabase();
-        if (!fallback.success) {
-          return fallback;
+      if (!res.ok) {
+        if (/sold_count|is_bestseller|PGRST204|42703/i.test(res.error || '')) {
+          const fallback = await fetchPublishedProductsFromSupabase();
+          if (!fallback.success) {
+            return fallback;
+          }
+          const filtered = filterAndSortBestsellers(fallback.products);
+          saveCachedSupabaseProducts(filtered, SUPABASE_BESTSELLERS_CACHE_KEY, {
+            complete: true,
+            hasMore: false
+          });
+          return { success: true, products: filtered, count: filtered.length, fromCache: false };
         }
-        const filtered = filterAndSortBestsellers(fallback.products);
-        return { success: true, products: filtered, count: filtered.length };
+        return {
+          success: false,
+          products: [],
+          count: 0,
+          error: res.error || 'تعذر قراءة الأكثر مبيعاً'
+        };
       }
+
+      cachedFlavor.disallowedCols.delete('sold_count');
+      cachedFlavor.disallowedCols.delete('is_bestseller');
+      detectSchemaFlavorFromRows(res.rows);
+      const parsedProducts: Product[] = [];
+      for (const row of res.rows) {
+        const mapped = mapSupabaseRowToProduct(row, { excludeCost: true });
+        if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
+          parsedProducts.push({
+            ...mapped.product,
+            costPrice: 0,
+            published: true,
+            is_published: true
+          });
+        }
+      }
+      const imageRows = await fetchProductImagesFromSupabase(
+        parsedProducts.map((p) => p.id)
+      );
+      const hydratedProducts = applyRemoteProductImagesToProducts(parsedProducts, imageRows);
+      const sorted = filterAndSortBestsellers(hydratedProducts);
+      saveCachedSupabaseProducts(sorted, SUPABASE_BESTSELLERS_CACHE_KEY, {
+        complete: true,
+        hasMore: false
+      });
+      return {
+        success: true,
+        products: sorted,
+        count: sorted.length,
+        fromCache: false
+      };
+    } catch (err) {
       return {
         success: false,
         products: [],
         count: 0,
-        error: res.error || 'تعذر قراءة الأكثر مبيعاً'
+        error: formatSupabaseSyncError(err, true)
       };
-    }
-
-    cachedFlavor.disallowedCols.delete('sold_count');
-    cachedFlavor.disallowedCols.delete('is_bestseller');
-    detectSchemaFlavorFromRows(res.rows);
-    const parsedProducts: Product[] = [];
-    for (const row of res.rows) {
-      const mapped = mapSupabaseRowToProduct(row, { excludeCost: true });
-      if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
-        parsedProducts.push({
-          ...mapped.product,
-          costPrice: 0,
-          published: true,
-          is_published: true
-        });
+    } finally {
+      if (inFlightBestsellersFetch === promise) {
+        inFlightBestsellersFetch = null;
       }
     }
-    const imageRows = await fetchProductImagesFromSupabase(
-      parsedProducts.map((p) => p.id)
-    );
-    const hydratedProducts = applyRemoteProductImagesToProducts(parsedProducts, imageRows);
-    const sorted = filterAndSortBestsellers(hydratedProducts);
-    return {
-      success: true,
-      products: sorted,
-      count: sorted.length
-    };
-  } catch (err) {
-    return {
-      success: false,
-      products: [],
-      count: 0,
-      error: formatSupabaseSyncError(err, true)
-    };
+  };
+  const promise = run();
+  if (!options?.forceRefresh) {
+    inFlightBestsellersFetch = promise;
   }
+  return promise;
 }
 
 /**
@@ -5092,6 +5210,12 @@ export async function unpublishSingleProductInSupabase(
  * Reads single-row store settings from Supabase table `store_settings`
  * with explicit column selection and 10-minute cache (unless `noCache`/`forceRefresh` is passed).
  */
+let inFlightStoreSettingsFetch: Promise<{
+  success: boolean;
+  settings?: SupabaseStoreSettings;
+  error?: string;
+}> | null = null;
+
 export async function fetchStoreSettingsFromSupabase(options?: {
   noCache?: boolean;
   forceRefresh?: boolean;
@@ -5100,10 +5224,14 @@ export async function fetchStoreSettingsFromSupabase(options?: {
   settings?: SupabaseStoreSettings;
   error?: string;
 }> {
-  if (!options?.noCache && !options?.forceRefresh) {
+  const bypassCache = Boolean(options?.noCache || options?.forceRefresh);
+  if (!bypassCache) {
     const cached = getCachedStoreSettings();
     if (cached) {
       return { success: true, settings: cached };
+    }
+    if (inFlightStoreSettingsFetch) {
+      return inFlightStoreSettingsFetch;
     }
   }
 
@@ -5112,83 +5240,94 @@ export async function fetchStoreSettingsFromSupabase(options?: {
     return { success: false, error: 'إعدادات Supabase غير مكتملة' };
   }
 
-  try {
-    let row: Record<string, unknown> | null = null;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const selectCols = encodeURIComponent(buildStoreSettingsSelectString());
-      const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}?select=${selectCols}&limit=1`;
-      const res = await fetchWithTimeout(endpoint, {
-        method: 'GET',
-        headers: {
-          apikey: key,
-          Authorization: `Bearer ${key}`,
-          ...(options?.noCache || options?.forceRefresh
-            ? { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
-            : {})
-        },
-        ...(options?.noCache || options?.forceRefresh ? { cache: 'no-store' as RequestCache } : {})
-      });
+  const run = async () => {
+    try {
+      let row: Record<string, unknown> | null = null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const selectCols = encodeURIComponent(buildStoreSettingsSelectString());
+        const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_STORE_SETTINGS_TABLE}?select=${selectCols}&limit=1`;
+        const res = await fetchWithTimeout(endpoint, {
+          method: 'GET',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            ...(bypassCache
+              ? { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
+              : {})
+          },
+          ...(bypassCache ? { cache: 'no-store' as RequestCache } : {})
+        });
 
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        const colMatch =
-          errText.match(/Could not find (?:the )?['"]([^'"]+)['"] column/i) ||
-          errText.match(/column ['"]([^'"]+)['"] does not exist/i) ||
-          errText.match(/column [^.]+\.([^ ]+) does not exist/i) ||
-          errText.match(/column ([^ ]+) does not exist/i);
-        if ((errText.includes('PGRST204') || errText.includes('42703') || colMatch) && colMatch?.[1]) {
-          cachedDisallowedSettingsCols.add(colMatch[1].replace(/["']/g, '').trim());
-          continue;
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          const colMatch =
+            errText.match(/Could not find (?:the )?['"]([^'"]+)['"] column/i) ||
+            errText.match(/column ['"]([^'"]+)['"] does not exist/i) ||
+            errText.match(/column [^.]+\.([^ ]+) does not exist/i) ||
+            errText.match(/column ([^ ]+) does not exist/i);
+          if ((errText.includes('PGRST204') || errText.includes('42703') || colMatch) && colMatch?.[1]) {
+            cachedDisallowedSettingsCols.add(colMatch[1].replace(/["']/g, '').trim());
+            continue;
+          }
+          return { success: false, error: `Supabase store_settings query error: ${res.status} ${errText}` };
         }
-        return { success: false, error: `Supabase store_settings query error: ${res.status} ${errText}` };
+
+        const data = await res.json().catch(() => null);
+        row = Array.isArray(data) && data.length > 0 ? (data[0] as Record<string, unknown>) : null;
+        break;
       }
 
-      const data = await res.json().catch(() => null);
-      row = Array.isArray(data) && data.length > 0 ? (data[0] as Record<string, unknown>) : null;
-      break;
+      if (!row) {
+        return { success: true, settings: undefined };
+      }
+
+      const parsed: SupabaseStoreSettings = {
+        store_name: String(row.store_name ?? row.storeName ?? row.name ?? '').trim(),
+        phone: String(row.phone ?? row.storePhone ?? row.whatsappBusinessPhone ?? '').trim(),
+        whatsapp_catalog_phone: String(
+          row.whatsapp_catalog_phone ?? row.whatsappCatalogPhone ?? ''
+        ).trim(),
+        address: String(row.address ?? row.storeAddress ?? '').trim(),
+        cover_image_url: String(row.cover_image_url ?? row.coverImageUrl ?? row.website_image ?? row.websiteImage ?? '').trim(),
+        logo_url: String(row.logo_url ?? row.logoUrl ?? row.store_logo ?? row.storeLogo ?? '').trim(),
+        hawl_start_hijri: String(
+          row.hawl_start_hijri ?? row.zakat_hawl_start_hijri ?? row.hawlStartHijri ?? ''
+        ).trim(),
+        hawl_start_date: String(
+          row.hawl_start_date ?? row.zakat_hawl_start_date ?? row.hawlStartDate ?? ''
+        ).trim(),
+        nisab_type:
+          row.nisab_type === 'silver' || row.zakat_nisab_type === 'silver'
+            ? 'silver'
+            : row.nisab_type === 'gold' || row.zakat_nisab_type === 'gold'
+            ? 'gold'
+            : undefined,
+        gold_price:
+          row.gold_price !== undefined && row.gold_price !== null && Number.isFinite(Number(row.gold_price))
+            ? Math.max(0, Number(row.gold_price))
+            : undefined,
+        silver_price:
+          row.silver_price !== undefined && row.silver_price !== null && Number.isFinite(Number(row.silver_price))
+            ? Math.max(0, Number(row.silver_price))
+            : undefined,
+        updated_at: (row.updated_at ?? row.updatedAt) as string | number | undefined
+      };
+
+      saveCachedStoreSettings(parsed);
+      return { success: true, settings: parsed };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (inFlightStoreSettingsFetch === promise) {
+        inFlightStoreSettingsFetch = null;
+      }
     }
-
-    if (!row) {
-      return { success: true, settings: undefined };
-    }
-
-    const parsed: SupabaseStoreSettings = {
-      store_name: String(row.store_name ?? row.storeName ?? row.name ?? '').trim(),
-      phone: String(row.phone ?? row.storePhone ?? row.whatsappBusinessPhone ?? '').trim(),
-      whatsapp_catalog_phone: String(
-        row.whatsapp_catalog_phone ?? row.whatsappCatalogPhone ?? ''
-      ).trim(),
-      address: String(row.address ?? row.storeAddress ?? '').trim(),
-      cover_image_url: String(row.cover_image_url ?? row.coverImageUrl ?? row.website_image ?? row.websiteImage ?? '').trim(),
-      logo_url: String(row.logo_url ?? row.logoUrl ?? row.store_logo ?? row.storeLogo ?? '').trim(),
-      hawl_start_hijri: String(
-        row.hawl_start_hijri ?? row.zakat_hawl_start_hijri ?? row.hawlStartHijri ?? ''
-      ).trim(),
-      hawl_start_date: String(
-        row.hawl_start_date ?? row.zakat_hawl_start_date ?? row.hawlStartDate ?? ''
-      ).trim(),
-      nisab_type:
-        row.nisab_type === 'silver' || row.zakat_nisab_type === 'silver'
-          ? 'silver'
-          : row.nisab_type === 'gold' || row.zakat_nisab_type === 'gold'
-          ? 'gold'
-          : undefined,
-      gold_price:
-        row.gold_price !== undefined && row.gold_price !== null && Number.isFinite(Number(row.gold_price))
-          ? Math.max(0, Number(row.gold_price))
-          : undefined,
-      silver_price:
-        row.silver_price !== undefined && row.silver_price !== null && Number.isFinite(Number(row.silver_price))
-          ? Math.max(0, Number(row.silver_price))
-          : undefined,
-      updated_at: (row.updated_at ?? row.updatedAt) as string | number | undefined
-    };
-
-    saveCachedStoreSettings(parsed);
-    return { success: true, settings: parsed };
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  };
+  const promise = run();
+  if (!bypassCache) {
+    inFlightStoreSettingsFetch = promise;
   }
+  return promise;
 }
 
 async function resolveCloudinaryStorePhoto(

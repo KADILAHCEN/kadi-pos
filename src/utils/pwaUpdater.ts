@@ -54,7 +54,6 @@ const AUTO_RELOAD_GUARD_STORAGE_KEY = 'kadi_pwa_last_auto_reload_at';
 const AUTO_RELOAD_COOLDOWN_MS = 15 * 1000;
 const AUTO_CHECK_MIN_INTERVAL_MS = 10 * 60 * 1000;
 const WEB_AUTO_CHECK_MIN_INTERVAL_MS = 2 * 60 * 1000;
-const WEB_BACKGROUND_POLL_INTERVAL_MS = 5 * 60 * 1000;
 const BUILD_TIME_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
 const SAME_ORIGIN_BUILD_TIME_TOLERANCE_MS = 10 * 1000;
 
@@ -251,7 +250,6 @@ let reloadScheduled = false;
 let hadInitialController = false;
 let lastNativeCheckAt = 0;
 let lastWebCheckAt = 0;
-let webPollIntervalId: number | null = null;
 let activeNativeCheckPromise: Promise<'updated' | 'up_to_date' | 'offline' | 'error'> | null = null;
 let activeWebCheckPromise: Promise<'updated' | 'up_to_date' | 'offline' | 'error'> | null = null;
 const trackedRegistrations = new WeakSet<ServiceWorkerRegistration>();
@@ -773,20 +771,7 @@ export function initPwaAutoUpdater(): void {
       localVersionCode: APP_VERSION_CODE,
       apkDownloadUrl: resolveApkDownloadUrl()
     });
-
-    window.setTimeout(() => {
-      void checkNativeApkUpdatesInternal(false);
-    }, 2500);
-
-    window.addEventListener('online', () => {
-      void checkNativeApkUpdatesInternal(false);
-    });
-
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        void checkNativeApkUpdatesInternal(false);
-      }
-    });
+    // Manual-only checks via checkForPwaUpdateNow() (zero automatic polling or resume checks)
     return;
   }
 
@@ -841,40 +826,7 @@ export function initPwaAutoUpdater(): void {
   } else {
     window.addEventListener('load', bindOnLoad, { once: true });
   }
-
-  // Automatic update checks from website: startup, reconnect, app resume, focus, and periodic poll
-  window.setTimeout(() => {
-    void checkWebSiteUpdatesInternal({ bypassThrottle: true });
-  }, 2500);
-
-  window.addEventListener('online', () => {
-    window.setTimeout(() => {
-      void checkWebSiteUpdatesInternal({ bypassThrottle: true });
-    }, 800);
-  });
-
-  window.addEventListener('focus', () => {
-    if (typeof navigator === 'undefined' || navigator.onLine) {
-      void checkWebSiteUpdatesInternal({});
-    }
-  });
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine)) {
-      void checkWebSiteUpdatesInternal({});
-    }
-  });
-
-  if (webPollIntervalId === null) {
-    webPollIntervalId = window.setInterval(() => {
-      if (
-        document.visibilityState === 'visible' &&
-        (typeof navigator === 'undefined' || navigator.onLine)
-      ) {
-        void checkWebSiteUpdatesInternal({});
-      }
-    }, WEB_BACKGROUND_POLL_INTERVAL_MS);
-  }
+  // Manual-only update checks via checkForPwaUpdateNow() (zero setInterval, focus, visibilitychange, or online auto-checks)
 }
 
 export async function checkForPwaUpdateNow(): Promise<{

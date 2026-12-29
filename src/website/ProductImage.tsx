@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  getCanonicalCloudinaryUrl,
   optimizeCloudinaryThumbnailUrl,
   resolveCloudinaryImageUrl
 } from '../utils/productImages';
@@ -32,9 +33,13 @@ export const ProductImage: React.FC<ProductImageProps> = ({
   const rawSrc = (src || '').trim();
   const resolvedUrl = resolveCloudinaryImageUrl(rawSrc);
   const optimizedSrc = resolvedUrl ? optimizeCloudinaryThumbnailUrl(resolvedUrl, maxWidth) : '';
+  const canonicalSrc = resolvedUrl ? getCanonicalCloudinaryUrl(resolvedUrl) : '';
 
-  // 0 = try optimized Cloudinary URL, 1 = try raw unmodified Cloudinary URL, 2 = fallback /no-image.png
-  const [stage, setStage] = useState<0 | 1 | 2>(0);
+  // Deduplicated fallback chain: optimized -> raw unmodified -> canonical untransformed -> /no-image.png
+  const candidateUrls = Array.from(
+    new Set([optimizedSrc, resolvedUrl, canonicalSrc].filter(Boolean))
+  );
+  const [stage, setStage] = useState(0);
 
   useEffect(() => {
     setStage(0);
@@ -46,8 +51,7 @@ export const ProductImage: React.FC<ProductImageProps> = ({
     }
   }, [resolvedUrl, rawSrc, alt]);
 
-  const activeSrc =
-    stage === 0 ? optimizedSrc : stage === 1 && resolvedUrl !== optimizedSrc ? resolvedUrl : '';
+  const activeSrc = stage < candidateUrls.length ? candidateUrls[stage] : '';
 
   if (activeSrc) {
     return (
@@ -64,11 +68,7 @@ export const ProductImage: React.FC<ProductImageProps> = ({
             failedUrl: activeSrc,
             stage
           });
-          if (stage === 0 && resolvedUrl && resolvedUrl !== optimizedSrc) {
-            setStage(1);
-          } else {
-            setStage(2);
-          }
+          setStage((prev) => prev + 1);
         }}
         className={`w-full h-full object-cover ${className}`}
       />

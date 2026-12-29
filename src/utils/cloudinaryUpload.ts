@@ -75,6 +75,7 @@ export function sanitizeCloudinaryPublicId(
 
   const cleanSlot = String(slotSuffix || 'slot_1').trim().toLowerCase();
   let imgName = 'img_1';
+  const extraMatch = cleanSlot.match(/^(?:extra|img)_(\d+)$/);
   if (
     cleanSlot === 'slot_2' ||
     cleanSlot === 'img_2' ||
@@ -91,6 +92,10 @@ export function sanitizeCloudinaryPublicId(
     cleanSlot === 'tertiary'
   ) {
     imgName = 'img_3';
+  } else if (extraMatch && Number(extraMatch[1]) >= 4) {
+    imgName = `img_${Number(extraMatch[1])}`;
+  } else if (cleanSlot === 'category_thumb') {
+    imgName = 'thumb';
   }
 
   return `kadi_pos/${cleanId}/${imgName}`;
@@ -338,6 +343,24 @@ function formatUnsignedCloudinaryError(
   return `فشل رفع الصورة إلى Cloudinary (HTTP ${status}, Cloud: "${cloudName}", Preset: "${uploadPreset}")`;
 }
 
+const CLOUDINARY_UPLOAD_TIMEOUT_MS = 25_000;
+
+function extractSafeUploadFilename(rawFileName: string): string {
+  const leaf = String(rawFileName || 'product.jpg').split('/').pop() || 'product.jpg';
+  const cleaned = leaf.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
+  if (!cleaned) return 'product.jpg';
+  return /\.[a-z0-9]{2,5}$/i.test(cleaned) ? cleaned : `${cleaned}.jpg`;
+}
+
+function normalizeReturnedCloudinaryUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^http:\/\/res\.cloudinary\.com\//i.test(trimmed)) {
+    return `https://${trimmed.slice('http://'.length)}`;
+  }
+  return trimmed;
+}
+
 async function uploadViaUnsignedPreset(params: {
   cloudName: string;
   uploadPreset: string;
@@ -347,37 +370,60 @@ async function uploadViaUnsignedPreset(params: {
   blob: Blob;
   includePublicId: boolean;
   omitFolder?: boolean;
-  overwrite?: boolean;
-  invalidate?: boolean;
 }): Promise<{ secure_url: string; public_id: string }> {
   const form = new FormData();
-  form.append('file', params.blob, params.fileName);
+  const safeFileName = extractSafeUploadFilename(params.fileName);
+  const publicIdHasFolderPrefix = params.publicId.startsWith('kadi_pos/');
+  const shouldOmitFolder = Boolean(params.omitFolder || publicIdHasFolderPrefix);
+
+  form.append('file', params.blob, safeFileName);
   form.append('upload_preset', params.uploadPreset);
-  if (!params.omitFolder && params.folder) {
+  if (!shouldOmitFolder && params.folder) {
     form.append('folder', params.folder);
   }
-  if (params.includePublicId) {
+  if (params.includePublicId && params.publicId) {
     form.append('public_id', params.publicId);
   }
-  if (params.overwrite) {
-    form.append('overwrite', 'true');
+  // IMPORTANT: Never send `overwrite` or `invalidate` on unsigned Cloudinary uploads —
+  // Cloudinary rejects them with HTTP 400 ("parameter is not allowed when using unsigned upload").
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller &&
+    setTimeout(() => {
+      controller.abort();
+    }, CLOUDINARY_UPLOAD_TIMEOUT_MS);
+
+  let res: Response;
+  try {
+    res = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(params.cloudName)}/image/upload`,
+      {
+        method: 'POST',
+        body: form,
+        ...(controller ? { signal: controller.signal } : {})
+      }
+    );
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    throw new Error(
+      isAbort
+        ? 'انتهت مهلة رفع الصورة إلى Cloudinary (تحقق من سرعة الإنترنت)'
+        : err instanceof Error
+        ? err.message
+        : 'تعذر الاتصال بخادم Cloudinary'
+    );
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  if (params.invalidate) {
-    form.append('invalidate', 'true');
-  }
-  const res = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(params.cloudName)}/image/upload`,
-    {
-      method: 'POST',
-      body: form
-    }
-  );
+
   const json = (await res.json().catch(() => ({}))) as {
     secure_url?: string;
     public_id?: string;
     error?: { message?: string };
   };
-  if (!res.ok || !json.secure_url) {
+  const secureUrl = normalizeReturnedCloudinaryUrl(json.secure_url || '');
+  if (!res.ok || !secureUrl || isForbiddenSlotImageUrl(secureUrl)) {
     throw new Error(
       formatUnsignedCloudinaryError(
         json?.error?.message || '',
@@ -388,10 +434,10 @@ async function uploadViaUnsignedPreset(params: {
     );
   }
   return {
-    secure_url: json.secure_url,
+    secure_url: secureUrl,
     public_id:
       json.public_id ||
-      (params.omitFolder || !params.folder ? params.publicId : `${params.folder}/${params.publicId}`)
+      (shouldOmitFolder || !params.folder ? params.publicId : `${params.folder}/${params.publicId}`)
   };
 }
 
@@ -508,19 +554,24 @@ export async function uploadProductImageToCloudinary(
     }
   }
 
-  // 2. Upload via Cloudinary Unsigned Upload Preset (`kadi-pos-upload`, folder `kadi-pos`)
+  // 2. Upload via Cloudinary Unsigned Upload Preset (`kadi-pos-upload`)
+  const omitFolderForUnsigned = publicId.startsWith('kadi_pos/') ? true : hasExactPublicId;
+  const resolvedFolderLabel = publicId.startsWith('kadi_pos/')
+    ? publicId.split('/').slice(0, -1).join('/')
+    : hasExactPublicId
+    ? cleanExactPublicId.split('/').slice(0, -1).join('/')
+    : folder;
+
   try {
     const unsignedRes = await uploadViaUnsignedPreset({
       cloudName: effectiveCloudName,
       uploadPreset,
-      folder: publicId.startsWith('kadi_pos/') ? '' : folder,
+      folder: omitFolderForUnsigned ? '' : folder,
       publicId,
       fileName,
       blob: prepared.blob,
       includePublicId: true,
-      omitFolder: publicId.startsWith('kadi_pos/') ? true : hasExactPublicId,
-      overwrite: shouldOverwrite,
-      invalidate: shouldInvalidate
+      omitFolder: omitFolderForUnsigned
     });
     return {
       ok: true,
@@ -528,7 +579,7 @@ export async function uploadProductImageToCloudinary(
       previewDataUrl: prepared.dataUrl,
       public_id: unsignedRes.public_id,
       fileName,
-      folder: hasExactPublicId ? cleanExactPublicId.split('/').slice(0, -1).join('/') : folder,
+      folder: resolvedFolderLabel,
       width: prepared.width,
       height: prepared.height,
       byteLength: prepared.byteLength,
@@ -538,30 +589,30 @@ export async function uploadProductImageToCloudinary(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
-    if (
-      hasExactPublicId &&
-      /(overwrite|invalidate|not allowed.*unsigned|unsigned.*(overwrite|invalidate))/i.test(msg)
-    ) {
+    const isPublicIdConflict =
+      /already exists|overwrite|display_name|external|public_id|duplicate/i.test(msg);
+
+    if (isPublicIdConflict) {
+      clientCloudinarySeq = (clientCloudinarySeq + 1) % 10000;
+      const uniquePublicId = `${publicId}_${Date.now()}_${clientCloudinarySeq}`;
       try {
-        const retryExactRes = await uploadViaUnsignedPreset({
+        const retryUniqueRes = await uploadViaUnsignedPreset({
           cloudName: effectiveCloudName,
           uploadPreset,
-          folder,
-          publicId,
-          fileName,
+          folder: omitFolderForUnsigned ? '' : folder,
+          publicId: uniquePublicId,
+          fileName: `${uniquePublicId.split('/').pop() || 'product'}.jpg`,
           blob: prepared.blob,
           includePublicId: true,
-          omitFolder: true,
-          overwrite: false,
-          invalidate: false
+          omitFolder: omitFolderForUnsigned
         });
         return {
           ok: true,
-          image_url: retryExactRes.secure_url,
+          image_url: retryUniqueRes.secure_url,
           previewDataUrl: prepared.dataUrl,
-          public_id: retryExactRes.public_id,
-          fileName,
-          folder: cleanExactPublicId.split('/').slice(0, -1).join('/'),
+          public_id: retryUniqueRes.public_id,
+          fileName: `${uniquePublicId.split('/').pop() || 'product'}.jpg`,
+          folder: resolvedFolderLabel,
           width: prepared.width,
           height: prepared.height,
           byteLength: prepared.byteLength,
@@ -569,42 +620,43 @@ export async function uploadProductImageToCloudinary(
           detectedType: effectiveType,
           convertedFromHeic: prepared.convertedFromHeic
         };
-      } catch (retryErr) {
-        const retryMsg = retryErr instanceof Error ? retryErr.message : '';
-        throw new Error(
-          retryMsg.includes('نوع الصورة:')
-            ? retryMsg
-            : formatImageTypeLabelMessage(effectiveType, retryMsg || 'تعذر رفع الصورة إلى Cloudinary')
-        );
-      }
-    }
-    if (!hasExactPublicId && /public_id|overwrite|display_name|external/i.test(msg)) {
-      try {
-        const retryRes = await uploadViaUnsignedPreset({
-          cloudName: effectiveCloudName,
-          uploadPreset,
-          folder,
-          publicId,
-          fileName,
-          blob: prepared.blob,
-          includePublicId: false
-        });
-        return {
-          ok: true,
-          image_url: retryRes.secure_url,
-          previewDataUrl: prepared.dataUrl,
-          public_id: retryRes.public_id,
-          fileName,
-          folder,
-          width: prepared.width,
-          height: prepared.height,
-          byteLength: prepared.byteLength,
-          mode: 'unsigned-preset',
-          detectedType: effectiveType,
-          convertedFromHeic: prepared.convertedFromHeic
-        };
-      } catch (retryErr) {
-        const retryMsg = retryErr instanceof Error ? retryErr.message : '';
+      } catch (retryUniqueErr) {
+        if (!hasExactPublicId) {
+          try {
+            const retryAutoRes = await uploadViaUnsignedPreset({
+              cloudName: effectiveCloudName,
+              uploadPreset,
+              folder,
+              publicId,
+              fileName,
+              blob: prepared.blob,
+              includePublicId: false,
+              omitFolder: false
+            });
+            return {
+              ok: true,
+              image_url: retryAutoRes.secure_url,
+              previewDataUrl: prepared.dataUrl,
+              public_id: retryAutoRes.public_id,
+              fileName,
+              folder,
+              width: prepared.width,
+              height: prepared.height,
+              byteLength: prepared.byteLength,
+              mode: 'unsigned-preset',
+              detectedType: effectiveType,
+              convertedFromHeic: prepared.convertedFromHeic
+            };
+          } catch (retryAutoErr) {
+            const retryMsg = retryAutoErr instanceof Error ? retryAutoErr.message : '';
+            throw new Error(
+              retryMsg.includes('نوع الصورة:')
+                ? retryMsg
+                : formatImageTypeLabelMessage(effectiveType, retryMsg || 'تعذر رفع الصورة إلى Cloudinary')
+            );
+          }
+        }
+        const retryMsg = retryUniqueErr instanceof Error ? retryUniqueErr.message : '';
         throw new Error(
           retryMsg.includes('نوع الصورة:')
             ? retryMsg
@@ -621,16 +673,30 @@ export async function uploadProductImageToCloudinary(
 }
 
 export function enforceCloudinaryJpg800Transform(url: string): string {
-  const clean = (url || '').trim();
-  if (!/^https?:\/\/res\.cloudinary\.com\//i.test(clean) || !clean.includes('/image/upload/')) {
+  const clean = normalizeReturnedCloudinaryUrl(url);
+  if (!/^https:\/\/res\.cloudinary\.com\//i.test(clean)) {
     return clean;
   }
-  if (clean.includes('/image/upload/c_limit,w_800')) {
-    return clean;
+  const marker = '/image/upload/';
+  const idx = clean.indexOf(marker);
+  if (idx === -1) return clean;
+
+  const prefix = clean.slice(0, idx + marker.length);
+  const rest = clean.slice(idx + marker.length);
+  const qIdx = rest.search(/[?#]/);
+  const pathPart = qIdx >= 0 ? rest.slice(0, qIdx) : rest;
+  const suffix = qIdx >= 0 ? rest.slice(qIdx) : '';
+
+  const segments = pathPart.split('/').filter(Boolean);
+  while (
+    segments.length > 1 &&
+    !/^v\d+$/.test(segments[0]) &&
+    /(?:^|,)(?:c_|w_|h_|q_|f_|dpr_|g_|ar_|e_|t_)/.test(segments[0])
+  ) {
+    segments.shift();
   }
-  return clean
-    .replace('/image/upload/', '/image/upload/c_limit,w_800,h_800,q_75,f_jpg/')
-    .replace(/\.[a-z0-9]{2,5}(\?.*)?$/i, '.jpg$1');
+  const targetTransform = 'c_limit,w_800,h_800,q_auto,f_auto';
+  return `${prefix}${targetTransform}/${segments.join('/')}${suffix}`;
 }
 
 export interface SafeProductImageUploadResult {
@@ -644,6 +710,7 @@ export interface SafeProductImageUploadResult {
   detectedType: DetectedImageFormat;
   convertedFromHeic: boolean;
   uploadedToCloud: boolean;
+  uploadError?: string;
 }
 
 /**
@@ -680,8 +747,18 @@ export async function uploadAnyProductImageSafe(params: {
     folderOverride: params.folderOverride
   });
 
+  let uploadError: string | undefined;
+
   if (isOnline && envStatus.isReady && prepared.blob && prepared.blob.size > 0) {
     try {
+      const publicId = sanitizeCloudinaryPublicId(params.barcode, pid, params.slotSuffix);
+      const safeLeafFileName = extractSafeUploadFilename(
+        prepared.needsServerConversion && params.fileOrDataUrl instanceof File && params.fileOrDataUrl.name
+          ? params.fileOrDataUrl.name
+          : `${publicId.split('/').pop() || 'product'}.jpg`
+      );
+      const hasKadiFolderPrefix = publicId.startsWith('kadi_pos/');
+
       // Try signed upload first if server has signed credentials
       const serverConfig = await fetchCloudinaryConfig().catch(() => null);
       if (
@@ -703,12 +780,13 @@ export async function uploadAnyProductImageSafe(params: {
               barcode: params.barcode,
               productId: pid,
               slotSuffix: params.slotSuffix,
+              exactPublicId: publicId,
               previousPublicId:
-                !params.slotSuffix || /^(box|slot_1|category_thumb)$/i.test(params.slotSuffix)
+                !params.slotSuffix || /^(box|slot_1|img_1|category_thumb)$/i.test(params.slotSuffix)
                   ? extractCloudinaryPublicIdFromUrl(params.previousImageUrl)
                   : '',
               cloudNameOverride: envStatus.cloudName,
-              folderOverride: envStatus.folder
+              folderOverride: hasKadiFolderPrefix ? '' : envStatus.folder
             })
           });
           if (signedRes.ok) {
@@ -716,8 +794,9 @@ export async function uploadAnyProductImageSafe(params: {
               ok?: boolean;
               image_url?: string;
             };
-            if (signedJson.ok && signedJson.image_url) {
-              const finalCloudUrl = enforceCloudinaryJpg800Transform(signedJson.image_url);
+            const cleanSignedUrl = normalizeReturnedCloudinaryUrl(signedJson.image_url || '');
+            if (signedJson.ok && cleanSignedUrl && !isForbiddenSlotImageUrl(cleanSignedUrl)) {
+              const finalCloudUrl = enforceCloudinaryJpg800Transform(cleanSignedUrl);
               return {
                 displayUrl: finalCloudUrl,
                 previewDataUrl: prepared.dataUrl || finalCloudUrl,
@@ -737,34 +816,36 @@ export async function uploadAnyProductImageSafe(params: {
         }
       }
 
-      const publicId = sanitizeCloudinaryPublicId(params.barcode, pid, params.slotSuffix);
-      const fileName = prepared.needsServerConversion
-        ? params.fileOrDataUrl instanceof File && params.fileOrDataUrl.name
-          ? params.fileOrDataUrl.name
-          : `${publicId}.jpg`
-        : `${publicId}.jpg`;
-
       let unsignedRes: { secure_url: string; public_id: string };
       try {
         unsignedRes = await uploadViaUnsignedPreset({
           cloudName: envStatus.cloudName,
           uploadPreset: envStatus.uploadPreset,
-          folder: envStatus.folder,
+          folder: hasKadiFolderPrefix ? '' : envStatus.folder,
           publicId,
-          fileName,
+          fileName: safeLeafFileName,
           blob: prepared.blob,
-          includePublicId: true
+          includePublicId: true,
+          omitFolder: hasKadiFolderPrefix
         });
-      } catch {
-        unsignedRes = await uploadViaUnsignedPreset({
-          cloudName: envStatus.cloudName,
-          uploadPreset: envStatus.uploadPreset,
-          folder: envStatus.folder,
-          publicId,
-          fileName,
-          blob: prepared.blob,
-          includePublicId: false
-        });
+      } catch (firstErr) {
+        const firstMsg = firstErr instanceof Error ? firstErr.message : '';
+        if (/already exists|overwrite|display_name|external|public_id|duplicate/i.test(firstMsg)) {
+          clientCloudinarySeq = (clientCloudinarySeq + 1) % 10000;
+          const uniquePublicId = `${publicId}_${Date.now()}_${clientCloudinarySeq}`;
+          unsignedRes = await uploadViaUnsignedPreset({
+            cloudName: envStatus.cloudName,
+            uploadPreset: envStatus.uploadPreset,
+            folder: hasKadiFolderPrefix ? '' : envStatus.folder,
+            publicId: uniquePublicId,
+            fileName: safeLeafFileName,
+            blob: prepared.blob,
+            includePublicId: true,
+            omitFolder: hasKadiFolderPrefix
+          });
+        } else {
+          throw firstErr;
+        }
       }
 
       const finalCloudUrl = enforceCloudinaryJpg800Transform(unsignedRes.secure_url);
@@ -780,9 +861,14 @@ export async function uploadAnyProductImageSafe(params: {
         convertedFromHeic: Boolean(prepared.convertedFromHeic),
         uploadedToCloud: true
       };
-    } catch {
-      // Never reject: fall back cleanly to local compressed preview
+    } catch (err) {
+      uploadError = err instanceof Error ? err.message : 'فشل رفع الصورة إلى Cloudinary';
+      console.warn('[Cloudinary] uploadAnyProductImageSafe failed, keeping local preview:', uploadError);
     }
+  } else if (!isOnline) {
+    uploadError = 'لا يوجد اتصال بالإنترنت — تم حفظ الصورة محلياً مؤقتاً';
+  } else if (!envStatus.isReady) {
+    uploadError = envStatus.errorMessageAr;
   }
 
   return {
@@ -795,7 +881,8 @@ export async function uploadAnyProductImageSafe(params: {
     height: prepared.height,
     detectedType,
     convertedFromHeic: Boolean(prepared.convertedFromHeic),
-    uploadedToCloud: false
+    uploadedToCloud: false,
+    ...(uploadError ? { uploadError } : {})
   };
 }
 

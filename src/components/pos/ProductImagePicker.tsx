@@ -1,5 +1,5 @@
 import React, { useId, useRef, useState } from 'react';
-import { Image as ImageIcon, Loader2, Smartphone, Upload, X } from 'lucide-react';
+import { AlertTriangle, Image as ImageIcon, Loader2, RefreshCw, Smartphone, Upload, X } from 'lucide-react';
 import { ProductImageThumb } from './ProductImageThumb';
 import {
   compressImageDataUrl,
@@ -58,14 +58,18 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
   const isPrimarySlot = !slotSuffix || slotSuffix === 'box' || slotSuffix === 'slot_1';
   const [isUploading, setIsUploading] = useState(false);
   const [uploadSizeKb, setUploadSizeKb] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const lastFileRef = useRef<File | null>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const handleSelectedFile = async (file?: File | null) => {
     if (!file) return;
+    lastFileRef.current = file;
 
     setIsUploading(true);
+    setUploadError(null);
     onUploadingChange?.(true);
 
     try {
@@ -82,6 +86,13 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
         setUploadSizeKb(Math.max(1, Math.round(result.byteLength / 1024)));
       } else {
         setUploadSizeKb(null);
+      }
+
+      if (result.uploadedToCloud && result.cloudUrl) {
+        setUploadError(null);
+        lastFileRef.current = null;
+      } else if (result.uploadError) {
+        setUploadError(result.uploadError);
       }
 
       if (result.previewDataUrl && result.previewDataUrl.startsWith('data:image/')) {
@@ -197,8 +208,20 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
             </div>
           </div>
           {imageSrc && !isUploading && (
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 shrink-0">
-              {isAr ? 'مرفوعة' : 'Ready'}
+            <span
+              className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 ${
+                uploadError || imageSrc.startsWith('data:image/')
+                  ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                  : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {uploadError || imageSrc.startsWith('data:image/')
+                ? isAr
+                  ? 'محلية فقط'
+                  : 'Local only'
+                : isAr
+                ? 'مرفوعة'
+                : 'Ready'}
             </span>
           )}
         </div>
@@ -238,6 +261,8 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
               type="button"
               onClick={() => {
                 setUploadSizeKb(null);
+                setUploadError(null);
+                lastFileRef.current = null;
                 onClearImage();
               }}
               title={isAr ? 'حذف الصورة' : 'Remove photo'}
@@ -335,6 +360,28 @@ export const ProductImagePicker: React.FC<ProductImagePickerProps> = ({
         >
           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
           <span>{isAr ? 'جاري معالجة ورفع الصورة...' : 'Uploading image...'}</span>
+        </div>
+      )}
+
+      {!isUploading && uploadError && (
+        <div
+          role="alert"
+          className="mt-2 py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-200 flex items-start justify-between gap-2"
+        >
+          <div className="flex items-start gap-1.5 min-w-0">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <span className="break-words">{uploadError}</span>
+          </div>
+          {lastFileRef.current && (
+            <button
+              type="button"
+              onClick={() => void handleSelectedFile(lastFileRef.current)}
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>{isAr ? 'إعادة' : 'Retry'}</span>
+            </button>
+          )}
         </div>
       )}
     </div>

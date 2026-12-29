@@ -259,26 +259,35 @@ export const WebsiteApp: React.FC = () => {
       setErrorMessage(null);
 
       try {
-        const [pageRes, bestsellersData] = await Promise.all([
-          fetchPublishedWebsitePage({
-            catalogId,
-            page: 0,
-            pageSize: WEBSITE_PAGE_SIZE,
-            forceRefresh
-          }),
-          fetchBestsellerProductsForWebsite()
-        ]);
+        const pageRes = await fetchPublishedWebsitePage({
+          catalogId,
+          page: 0,
+          pageSize: WEBSITE_PAGE_SIZE,
+          forceRefresh
+        });
         if (!active) return;
+        let resolvedProducts: StorefrontProduct[] = [];
         if (pageRes.catalog) {
+          resolvedProducts = pageRes.catalog.products;
           saveWebsiteCatalogSnapshot(pageRes.catalog);
           setCatalog(pageRes.catalog);
           setRemotePage(0);
           setHasMoreRemoteProducts(pageRes.hasMore);
         } else if (saved) {
+          resolvedProducts = saved.products;
           setCatalog(saved);
           setHasMoreRemoteProducts(false);
         }
-        setRemoteBestsellers(bestsellersData);
+        const localBestsellers = filterAndSortBestsellers(
+          resolvedProducts.filter((p) => p && p.price != null)
+        );
+        if (localBestsellers.length > 0 || (pageRes.source === 'supabase' && !pageRes.hasMore)) {
+          setRemoteBestsellers(localBestsellers);
+        } else {
+          const bestsellersData = await fetchBestsellerProductsForWebsite({ forceRefresh });
+          if (!active) return;
+          setRemoteBestsellers(bestsellersData);
+        }
         setLoading(false);
       } catch (err) {
         if (!active) return;
@@ -298,8 +307,15 @@ export const WebsiteApp: React.FC = () => {
 
     void loadCatalog(true, false);
 
+    let broadcastDebounceTimer: number | null = null;
     const handleCatalogChanged = () => {
-      void loadCatalog(false, true);
+      if (broadcastDebounceTimer !== null) {
+        window.clearTimeout(broadcastDebounceTimer);
+      }
+      broadcastDebounceTimer = window.setTimeout(() => {
+        broadcastDebounceTimer = null;
+        void loadCatalog(false, true);
+      }, 500);
     };
     window.addEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, handleCatalogChanged);
 
@@ -307,7 +323,7 @@ export const WebsiteApp: React.FC = () => {
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         bc = new BroadcastChannel(REMOTE_CATALOG_BROADCAST_CHANNEL);
-        bc.onmessage = () => void loadCatalog(false, true);
+        bc.onmessage = () => handleCatalogChanged();
       }
     } catch {
       // ignore BroadcastChannel errors
@@ -315,6 +331,9 @@ export const WebsiteApp: React.FC = () => {
 
     return () => {
       active = false;
+      if (broadcastDebounceTimer !== null) {
+        window.clearTimeout(broadcastDebounceTimer);
+      }
       window.removeEventListener(PUBLISHED_WEB_CATALOG_CHANGED_EVENT, handleCatalogChanged);
       bc?.close();
     };
@@ -325,22 +344,27 @@ export const WebsiteApp: React.FC = () => {
     setErrorMessage(null);
     const catalogId = requestedStoreId || DEFAULT_PUBLIC_CATALOG_ID;
     try {
-      const [pageRes, freshBestsellers] = await Promise.all([
-        fetchPublishedWebsitePage({
-          catalogId,
-          page: 0,
-          pageSize: WEBSITE_PAGE_SIZE,
-          forceRefresh: true
-        }),
-        fetchBestsellerProductsForWebsite()
-      ]);
+      const pageRes = await fetchPublishedWebsitePage({
+        catalogId,
+        page: 0,
+        pageSize: WEBSITE_PAGE_SIZE,
+        forceRefresh: true
+      });
       if (pageRes.catalog) {
         saveWebsiteCatalogSnapshot(pageRes.catalog);
         setCatalog(pageRes.catalog);
         setRemotePage(0);
         setVisibleCount(WEBSITE_PAGE_SIZE);
         setHasMoreRemoteProducts(pageRes.hasMore);
-        setRemoteBestsellers(freshBestsellers);
+        const localBestsellers = filterAndSortBestsellers(
+          pageRes.catalog.products.filter((p) => p && p.price != null)
+        );
+        if (localBestsellers.length > 0 || (pageRes.source === 'supabase' && !pageRes.hasMore)) {
+          setRemoteBestsellers(localBestsellers);
+        } else {
+          const freshBestsellers = await fetchBestsellerProductsForWebsite({ forceRefresh: true });
+          setRemoteBestsellers(freshBestsellers);
+        }
         setPublishNotice('تم تحديث المنتجات المنشورة');
         window.setTimeout(() => setPublishNotice(null), 4000);
       }
@@ -722,7 +746,7 @@ export const WebsiteApp: React.FC = () => {
     [cart]
   );
 
-  // Sync live cart state to Supabase so abandoned carts ("السلة المتروكة") appear in Website Eye
+  // Debounced sync of live cart state to Supabase so rapid +/- clicks send 1 request instead of spamming
   useEffect(() => {
     if (!hasSyncedInitialCartRef.current) {
       if (serializedCartItems.length === 0) return;
@@ -730,13 +754,17 @@ export const WebsiteApp: React.FC = () => {
     }
     if (cartConvertedRef.current) return;
 
-    void syncWebsiteCartToSupabase({
-      sessionId: websiteSessionId,
-      deviceType: websiteDeviceType,
-      cartItems: serializedCartItems,
-      totalPrice: cartTotal,
-      status: serializedCartItems.length > 0 ? 'active' : 'cleared'
-    });
+    const timer = window.setTimeout(() => {
+      if (cartConvertedRef.current) return;
+      void syncWebsiteCartToSupabase({
+        sessionId: websiteSessionId,
+        deviceType: websiteDeviceType,
+        cartItems: serializedCartItems,
+        totalPrice: cartTotal,
+        status: serializedCartItems.length > 0 ? 'active' : 'cleared'
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
   }, [serializedCartItems, cartTotal, websiteSessionId, websiteDeviceType]);
 
   // Mark non-empty unconverted cart as abandoned if customer switches tabs or closes page

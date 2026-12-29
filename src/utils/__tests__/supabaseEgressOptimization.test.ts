@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  SUPABASE_BESTSELLERS_CACHE_KEY,
+  SUPABASE_CATEGORIES_CACHE_KEY,
   SUPABASE_EAR_REQUESTS_CACHE_KEY,
   SUPABASE_IMAGE_FETCH_CHUNK_SIZE,
   SUPABASE_LAST_SYNCED_AT_KEY,
@@ -10,6 +12,7 @@ import {
   buildProductSelectString,
   clearSupabaseLastSyncedAt,
   fetchBestsellerProductsFromSupabase,
+  fetchCategoriesFromSupabase,
   fetchProductImagesFromSupabase,
   fetchProductsFromSupabase,
   fetchProductsPageFromSupabase,
@@ -30,6 +33,7 @@ import {
 } from '../supabaseSync';
 import { loadSupabaseUsageState } from '../supabaseUsageGuard';
 import {
+  CLOUDFLARE_WORKER_CACHE_TTL_MS,
   WEBSITE_CATALOG_CACHE_KEY,
   WEBSITE_PAGE_SIZE,
   isSavedWebsiteCatalogFresh,
@@ -606,5 +610,79 @@ describe('Supabase Egress Optimization (Cloudinary-only, Zero Realtime, 20-item 
       expect(res.products[0].imageUrl).toBe('https://res.cloudinary.com/demo/image/upload/tea.jpg');
     }
     expect(posPage.success).toBe(true);
+  });
+
+  it('caches Worker catalog, bestsellers, and categories for 10 minutes and deduplicates concurrent in-flight requests', async () => {
+    expect(CLOUDFLARE_WORKER_CACHE_TTL_MS).toBe(SUPABASE_PRODUCTS_CACHE_TTL_MS);
+
+    let settingsHits = 0;
+    let categoriesHits = 0;
+    let bestsellersHits = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/store_settings')) {
+        settingsHits += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return new Response(JSON.stringify([{ id: 1, store_name: 'Kadi' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/rest/v1/kadi_categories')) {
+        categoriesHits += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return new Response(JSON.stringify([{ id: 'cat-1', name: 'تجميل' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/rest/v1/kadi_products')) {
+        bestsellersHits += 1;
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'b-1',
+              name: 'كريم',
+              price: 20,
+              stock: 5,
+              is_published: true,
+              is_bestseller: true,
+              sold_count: 3
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    // Concurrent calls share a single in-flight request
+    await Promise.all([
+      fetchStoreSettingsFromSupabase(),
+      fetchStoreSettingsFromSupabase()
+    ]);
+    expect(settingsHits).toBe(1);
+
+    await Promise.all([
+      fetchCategoriesFromSupabase(),
+      fetchCategoriesFromSupabase()
+    ]);
+    expect(categoriesHits).toBe(1);
+    expect(localStorageMock.getItem(SUPABASE_CATEGORIES_CACHE_KEY)).not.toBeNull();
+
+    // Cached repeat call triggers 0 extra hits
+    await fetchCategoriesFromSupabase();
+    expect(categoriesHits).toBe(1);
+
+    // Bestsellers cached for 10 min independently when published cache is absent
+    const b1 = await fetchBestsellerProductsFromSupabase();
+    expect(b1.success).toBe(true);
+    expect(bestsellersHits).toBe(1);
+    expect(localStorageMock.getItem(SUPABASE_BESTSELLERS_CACHE_KEY)).not.toBeNull();
+
+    const b2 = await fetchBestsellerProductsFromSupabase();
+    expect(b2.fromCache).toBe(true);
+    expect(bestsellersHits).toBe(1);
   });
 });

@@ -662,9 +662,9 @@ export async function runTechnicalMonitorScan(options: {
     sbReachable = !failedPage;
     sbFetchStatus = failedPage ? 'error' : sbRows.length > 0 ? 'ok' : 'empty_zero';
 
-    // Settings probe: count & column check only
+    // Settings probe: explicit column check only (zero select=*)
     const settingsProbe = await timedFetch(
-      `${sbUrl}/rest/v1/store_settings?select=*&limit=1`,
+      `${sbUrl}/rest/v1/store_settings?select=id,whatsapp_catalog_phone&limit=1`,
       { headers: { ...sbHeaders, Prefer: 'count=exact' } }
     );
     if (settingsProbe.ok && settingsProbe.res) {
@@ -674,10 +674,29 @@ export async function runTechnicalMonitorScan(options: {
         const n = Number(cr.slice(si + 1));
         if (Number.isFinite(n)) storeSettingsCount = n;
       }
-      const rows = (await settingsProbe.res.json()) as unknown;
+      storeSettingsHasWhatsappColumn = false;
+      const rows = (await settingsProbe.res.json().catch(() => null)) as unknown;
       if (Array.isArray(rows) && rows[0] && typeof rows[0] === 'object') {
         const cols = Object.keys(rows[0] as Record<string, unknown>);
         storeSettingsHasWhatsappColumn = cols.some((k) => /whatsapp/i.test(k));
+      }
+    } else if (settingsProbe.status === 400 || settingsProbe.status === 404) {
+      const errText = settingsProbe.res ? await settingsProbe.res.text().catch(() => '') : '';
+      const missingWaCol = /whatsapp_catalog_phone|PGRST204|42703|does not exist/i.test(errText);
+      if (missingWaCol) {
+        storeSettingsHasWhatsappColumn = false;
+        const countOnlyProbe = await timedFetch(
+          `${sbUrl}/rest/v1/store_settings?select=id&limit=1`,
+          { headers: { ...sbHeaders, Prefer: 'count=exact' } }
+        );
+        if (countOnlyProbe.ok) {
+          const cr = countOnlyProbe.headers?.get('content-range') || '';
+          const si = cr.indexOf('/');
+          if (si >= 0) {
+            const n = Number(cr.slice(si + 1));
+            if (Number.isFinite(n)) storeSettingsCount = n;
+          }
+        }
       }
     }
   } else {

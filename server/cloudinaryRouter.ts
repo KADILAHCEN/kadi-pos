@@ -20,36 +20,42 @@ export interface CloudinaryRouterOptions {
   enforceCallerProof?: boolean;
 }
 
-let serverCloudinarySeq = 0;
-
 export function sanitizeCloudinaryPublicId(
   barcode?: string,
   productId?: string,
   slotSuffix?: string
 ): string {
-  const cleanSlot = String(slotSuffix || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanId =
+    String(productId || barcode || `product_${Date.now()}`)
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '') || `product_${Date.now()}`;
 
-  const rawBarcode = String(barcode || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '');
-  const rawId = String(productId || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '');
-
-  if (/^(slot_\d+|extra_\d+|category_thumb)$/i.test(cleanSlot)) {
-    serverCloudinarySeq = (serverCloudinarySeq + 1) % 10000;
-    const baseKey = rawId.slice(0, 50) || rawBarcode.slice(0, 50) || 'product';
-    return `${baseKey}_${cleanSlot.toLowerCase()}_${Date.now()}_${serverCloudinarySeq}`.slice(0, 110);
+  const cleanSlot = String(slotSuffix || 'img_1').trim().toLowerCase();
+  let imgName = 'img_1';
+  const extraMatch = cleanSlot.match(/^(?:extra|img)_(\d+)$/);
+  if (
+    cleanSlot === 'slot_2' ||
+    cleanSlot === 'img_2' ||
+    cleanSlot === 'imageproduct' ||
+    cleanSlot === 'product' ||
+    cleanSlot === 'secondary'
+  ) {
+    imgName = 'img_2';
+  } else if (
+    cleanSlot === 'slot_3' ||
+    cleanSlot === 'img_3' ||
+    cleanSlot === 'imageusage' ||
+    cleanSlot === 'usage' ||
+    cleanSlot === 'tertiary'
+  ) {
+    imgName = 'img_3';
+  } else if (extraMatch && Number(extraMatch[1]) >= 4) {
+    imgName = `img_${Number(extraMatch[1])}`;
+  } else if (cleanSlot === 'category_thumb') {
+    imgName = 'thumb';
   }
 
-  const slotPart = cleanSlot && cleanSlot !== 'box' ? `-${cleanSlot}` : '';
-
-  if (rawBarcode.length > 0) {
-    return `${rawBarcode.slice(0, 70)}${slotPart}`.slice(0, 96);
-  }
-  return `${(rawId || `product_${Date.now()}`).slice(0, 70)}${slotPart}`.slice(0, 96);
+  return `kadi_pos/${cleanId.slice(0, 70)}/${imgName}`;
 }
 
 export function sanitizeCloudinaryFolder(folder?: string): string {
@@ -255,18 +261,21 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
       const cleanExactPublicId =
         typeof body.exactPublicId === 'string' ? sanitizeFullPublicId(body.exactPublicId) : '';
       const hasExactPublicId = cleanExactPublicId.length > 0;
-      const folder =
-        typeof body.folderOverride === 'string' && body.folderOverride.trim()
-          ? sanitizeCloudinaryFolder(body.folderOverride)
-          : env.folder;
-      const publicId = hasExactPublicId
+      const candidatePublicId = hasExactPublicId
         ? cleanExactPublicId
         : sanitizeCloudinaryPublicId(
             typeof body.barcode === 'string' ? body.barcode : '',
             typeof body.productId === 'string' ? body.productId : '',
             typeof body.slotSuffix === 'string' ? body.slotSuffix : undefined
           );
-      const fullPublicId = hasExactPublicId ? cleanExactPublicId : `${folder}/${publicId}`;
+      const omitFolder = hasExactPublicId || candidatePublicId.startsWith('kadi_pos/');
+      const folder = omitFolder
+        ? ''
+        : typeof body.folderOverride === 'string' && body.folderOverride.trim()
+        ? sanitizeCloudinaryFolder(body.folderOverride)
+        : env.folder;
+      const publicId = candidatePublicId;
+      const fullPublicId = omitFolder || !folder ? publicId : `${folder}/${publicId}`;
 
       if (!env.hasSignedCredentials) {
         return res.status(503).json({
@@ -276,7 +285,7 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
             'بيانات Cloudinary السرية (CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET) غير مضبوطة على الخادم.',
           cloudName: env.cloudName,
           uploadPreset: env.uploadPreset,
-          folder: hasExactPublicId ? cleanExactPublicId.split('/').slice(0, -1).join('/') : folder,
+          folder: omitFolder ? publicId.split('/').slice(0, -1).join('/') : folder,
           publicId,
           fileName: `${publicId.split('/').pop() || publicId}.jpg`
         });
@@ -284,7 +293,10 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
 
       if (!hasExactPublicId) {
         const slotSuffixStr = typeof body.slotSuffix === 'string' ? body.slotSuffix.trim() : '';
-        const isSecondarySlot = /^(product|usage|slot_[2-9]|extra_\d+)$/i.test(slotSuffixStr);
+        const isSecondarySlot =
+          /^(product|usage|secondary|tertiary|slot_[2-9]|img_[2-9]|img_\d{2,}|extra_\d+)$/i.test(
+            slotSuffixStr
+          );
         // Delete existing image(s) only for legacy primary slot replacement, never touching slot 1 when uploading slot 2/3/extra
         const previousFullId = sanitizeFullPublicId(
           typeof body.previousPublicId === 'string' ? body.previousPublicId : ''
@@ -314,7 +326,7 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
         overwrite: 'true',
         public_id: publicId,
         timestamp,
-        ...(hasExactPublicId ? {} : { folder })
+        ...(omitFolder || !folder ? {} : { folder })
       };
       const signature = signCloudinaryParams(signPayload, env.apiSecret);
 
@@ -326,7 +338,7 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
       form.append('file', blob, `${fileBase}.${parsedImage.extension}`);
       form.append('api_key', env.apiKey);
       form.append('timestamp', String(timestamp));
-      if (!hasExactPublicId) {
+      if (!omitFolder && folder) {
         form.append('folder', folder);
       }
       form.append('public_id', publicId);
@@ -403,13 +415,17 @@ export function createCloudinaryRouter(options?: CloudinaryRouterOptions): expre
         typeof body.folderOverride === 'string' && body.folderOverride.trim()
           ? sanitizeCloudinaryFolder(body.folderOverride)
           : env.folder;
-      const resolvedFullId =
+      const rawProvidedId =
         typeof body.publicId === 'string' && body.publicId.trim()
           ? sanitizeFullPublicId(body.publicId)
-          : `${folder}/${sanitizeCloudinaryPublicId(
-              typeof body.barcode === 'string' ? body.barcode : '',
-              typeof body.productId === 'string' ? body.productId : ''
-            )}`;
+          : '';
+      const fallbackPublicId = sanitizeCloudinaryPublicId(
+        typeof body.barcode === 'string' ? body.barcode : '',
+        typeof body.productId === 'string' ? body.productId : ''
+      );
+      const resolvedFullId =
+        rawProvidedId ||
+        (fallbackPublicId.startsWith('kadi_pos/') ? fallbackPublicId : `${folder}/${fallbackPublicId}`);
       const result = await destroyCloudinaryAsset({
         fetchFn,
         cloudName: env.cloudName,

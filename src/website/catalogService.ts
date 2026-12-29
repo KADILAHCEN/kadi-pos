@@ -41,11 +41,30 @@ export const DEFAULT_PUBLIC_CATALOG_ID_EXPORT = DEFAULT_PUBLIC_CATALOG_ID;
 export const WEBSITE_CATALOG_CACHE_KEY = 'kadi_website_last_catalog_v1';
 export const CLOUDFLARE_WORKER_CATALOG_CACHE_KEY = 'kadi_cloudflare_worker_catalog_cache_v1';
 export const WEBSITE_CATALOG_TTL_MS = SUPABASE_PRODUCTS_CACHE_TTL_MS;
-export const CLOUDFLARE_WORKER_CACHE_TTL_MS = 15_000;
+export const CLOUDFLARE_WORKER_CACHE_TTL_MS = WEBSITE_CATALOG_TTL_MS;
 export const WEBSITE_PAGE_SIZE = SUPABASE_PRODUCTS_PAGE_SIZE;
 const CLOUDFLARE_WORKER_READ_TIMEOUT_MS = 6_000;
 
+let inFlightWorkerCatalogPromise: Promise<WorkerCatalogResult> | null = null;
+
+interface WorkerCatalogResult {
+  ok: boolean;
+  products: StorefrontProduct[];
+  categories?: StorefrontCategory[];
+  storeName?: string;
+  storeAddress?: string;
+  storePhone?: string;
+  storeImage?: string;
+  cover_image_url?: string;
+  logo_url?: string;
+  currency?: string;
+  fetchedAt?: number;
+  fromCache?: boolean;
+  error?: string;
+}
+
 export function invalidateCloudflareWorkerCatalogCache(): void {
+  inFlightWorkerCatalogPromise = null;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.removeItem(CLOUDFLARE_WORKER_CATALOG_CACHE_KEY);
@@ -437,29 +456,19 @@ function saveCachedCloudflareWorkerCatalog(payload: CloudflareWorkerCachePayload
 export async function fetchWebsiteCatalogFromCloudflareWorker(options?: {
   forceRefresh?: boolean;
   timeoutMs?: number;
-}): Promise<{
-  ok: boolean;
-  products: StorefrontProduct[];
-  categories?: StorefrontCategory[];
-  storeName?: string;
-  storeAddress?: string;
-  storePhone?: string;
-  storeImage?: string;
-  cover_image_url?: string;
-  logo_url?: string;
-  currency?: string;
-  fetchedAt?: number;
-  fromCache?: boolean;
-  error?: string;
-}> {
+}): Promise<WorkerCatalogResult> {
   if (!isCloudflareEnabled()) {
     return { ok: false, products: [], error: 'Cloudflare disabled (OFF)' };
   }
 
-  if (!options?.forceRefresh) {
+  const bypassCache = Boolean(options?.forceRefresh);
+  if (!bypassCache) {
     const cached = getCachedCloudflareWorkerCatalog();
     if (cached && cached.products.length > 0) {
       return { ok: true, ...cached, fromCache: true };
+    }
+    if (inFlightWorkerCatalogPromise) {
+      return inFlightWorkerCatalogPromise;
     }
   }
 
@@ -467,19 +476,20 @@ export async function fetchWebsiteCatalogFromCloudflareWorker(options?: {
     return { ok: false, products: [], error: 'Offline' };
   }
 
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer =
-    controller &&
-    setTimeout(() => {
-      controller.abort();
-    }, options?.timeoutMs ?? CLOUDFLARE_WORKER_READ_TIMEOUT_MS);
+  const run = async (): Promise<WorkerCatalogResult> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer =
+      controller &&
+      setTimeout(() => {
+        controller.abort();
+      }, options?.timeoutMs ?? CLOUDFLARE_WORKER_READ_TIMEOUT_MS);
 
-  try {
-    const res = await fetch(CLOUDFLARE_PUBLISH_WORKER_URL, {
-      method: 'GET',
-      cache: 'no-store',
-      ...(controller ? { signal: controller.signal } : {})
-    });
+    try {
+      const res = await fetch(CLOUDFLARE_PUBLISH_WORKER_URL, {
+        method: 'GET',
+        ...(bypassCache ? { cache: 'no-store' as RequestCache } : {}),
+        ...(controller ? { signal: controller.signal } : {})
+      });
     if (!res.ok) {
       const errText = `HTTP ${res.status}`;
       recordCloudflareOperation({ type: 'read', bytes: 256, readCount: 1, error: errText });
@@ -582,13 +592,23 @@ export async function fetchWebsiteCatalogFromCloudflareWorker(options?: {
     saveCachedCloudflareWorkerCatalog(cachedPayload);
 
     return { ok: true, ...cachedPayload, fromCache: false };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Worker fetch error';
-    recordCloudflareOperation({ type: 'read', bytes: 256, readCount: 1, error: msg });
-    return { ok: false, products: [], error: msg };
-  } finally {
-    if (timer) clearTimeout(timer);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Worker fetch error';
+      recordCloudflareOperation({ type: 'read', bytes: 256, readCount: 1, error: msg });
+      return { ok: false, products: [], error: msg };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (inFlightWorkerCatalogPromise === promise) {
+        inFlightWorkerCatalogPromise = null;
+      }
+    }
+  };
+
+  const promise = run();
+  if (!bypassCache) {
+    inFlightWorkerCatalogPromise = promise;
   }
+  return promise;
 }
 
 /**
@@ -625,9 +645,13 @@ export async function fetchPublishedProductsFromFirestore(
  * Fetch bestseller products: checks Cloudflare Worker first (if items carry bestseller/sold flags),
  * and falls back cleanly to Supabase `kadi_products`.
  */
-export async function fetchBestsellerProductsForWebsite(): Promise<StorefrontProduct[]> {
+export async function fetchBestsellerProductsForWebsite(options?: {
+  forceRefresh?: boolean;
+}): Promise<StorefrontProduct[]> {
   try {
-    const workerRes = await fetchWebsiteCatalogFromCloudflareWorker();
+    const workerRes = await fetchWebsiteCatalogFromCloudflareWorker({
+      forceRefresh: false
+    });
     if (workerRes.ok && workerRes.products.length > 0) {
       const workerBestsellers = filterAndSortBestsellers(workerRes.products);
       if (workerBestsellers.length > 0) {
@@ -635,7 +659,9 @@ export async function fetchBestsellerProductsForWebsite(): Promise<StorefrontPro
       }
     }
 
-    const res = await fetchBestsellerProductsFromSupabase();
+    const res = await fetchBestsellerProductsFromSupabase({
+      forceRefresh: options?.forceRefresh
+    });
     if (!res.success) {
       return [];
     }
@@ -684,8 +710,9 @@ export async function fetchPublishedWebsitePage(options?: {
         (p) => !resolveCloudinaryImageUrl(p.image_url || p.imageUrl || p.image)
       );
       if (hasMissingWorkerImage) {
+        // Use 10-min cached Supabase published read (never bypass cache blindly here)
         const supaFallback = await fetchPublishedProductsFromSupabase({
-          forceRefresh: options?.forceRefresh
+          forceRefresh: false
         }).catch(() => null);
         if (supaFallback?.success && supaFallback.products.length > 0) {
           const imgById = new Map<string, string>();
@@ -1169,29 +1196,27 @@ export async function publishSingleProductToCatalog(params: {
   const p = params.product;
   const cleanProductId = normalizePublicProductId(p.id);
 
-  // Resolve Cloudinary HTTPS image url (Cloudinary only)
+  // Resolve Cloudinary HTTPS image urls strictly (Cloudinary only — never localhost/Supabase Storage/Base64)
   let resolvedImageUrl = '';
   const candidateUrl = [p.imageUrl, (p as { image_url?: string }).image_url, p.image]
-    .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
-    ?.trim();
+    .map((u) => resolveCloudinaryImageUrl(u))
+    .find(Boolean);
 
   if (candidateUrl) {
     resolvedImageUrl = candidateUrl.slice(0, 2048);
   } else {
     const rawImage = (p.imageBase64 || p.image || '').trim();
     if (rawImage.startsWith('data:image/')) {
-      try {
-        const uploadRes = await uploadProductImageToCloudinary({
-          fileOrDataUrl: rawImage,
-          productId: cleanProductId,
-          barcode: p.barcode
-        });
-        if (uploadRes && uploadRes.image_url) {
-          resolvedImageUrl = uploadRes.image_url.slice(0, 2048);
-        }
-      } catch (uploadErr) {
-        console.warn('Cloudinary upload warning during publish:', uploadErr);
+      const uploadRes = await uploadProductImageToCloudinary({
+        fileOrDataUrl: rawImage,
+        productId: cleanProductId,
+        barcode: p.barcode,
+        slotSuffix: 'img_1'
+      });
+      if (!uploadRes?.image_url) {
+        throw new Error('تعذر رفع الصورة الرئيسية إلى Cloudinary');
       }
+      resolvedImageUrl = resolveCloudinaryImageUrl(uploadRes.image_url).slice(0, 2048);
     }
   }
 
@@ -1199,8 +1224,27 @@ export async function publishSingleProductToCatalog(params: {
     ? p.unitType!
     : 'piece') as Product['unitType'];
 
-  const resolvedImgProduct = (p.imageProduct || p.image_2 || '').trim();
-  const resolvedImgUsage = (p.imageUsage || p.image_3 || '').trim();
+  const uploadSecondarySlotIfNeeded = async (rawVal: string | undefined, slotSuffix: 'img_2' | 'img_3'): Promise<string> => {
+    const raw = (rawVal || '').trim();
+    if (!raw) return '';
+    const existing = resolveCloudinaryImageUrl(raw);
+    if (existing) return existing.slice(0, 2048);
+    if (raw.startsWith('data:image/')) {
+      const up = await uploadProductImageToCloudinary({
+        fileOrDataUrl: raw,
+        productId: cleanProductId,
+        barcode: p.barcode,
+        slotSuffix
+      });
+      return resolveCloudinaryImageUrl(up?.image_url || '').slice(0, 2048);
+    }
+    return '';
+  };
+
+  const [resolvedImgProduct, resolvedImgUsage] = await Promise.all([
+    uploadSecondarySlotIfNeeded(p.imageProduct || p.image_2, 'img_2'),
+    uploadSecondarySlotIfNeeded(p.imageUsage || p.image_3, 'img_3')
+  ]);
 
   const catLookup = buildCategoryLookupMap();
   const headerCategories = Array.isArray(params.catalogHeader?.categories)
