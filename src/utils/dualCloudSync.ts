@@ -40,7 +40,7 @@ import { resolveCategoryNames } from './categoryNames';
 import { getProductSoldCount, isProductManualBestseller } from './bestsellers';
 import { doesUrlMatchSlotImage } from './publishSlots';
 import { doesLocalProductHaveImage } from './localSearchTools';
-import { deleteCloudinaryProductImage } from './cloudinaryUpload';
+import { deleteCloudinaryProductImage, uploadAnyProductImageSafe, enforceCloudinaryJpg800Transform } from './cloudinaryUpload';
 
 export interface TargetSyncOutcome {
   attempted: boolean;
@@ -167,55 +167,60 @@ export async function resolveProductImagesOnceForAllTargets(
   product: Product;
   localImagePatch?: Partial<Product>;
 }> {
+  const imgCheck = doesLocalProductHaveImage(product as unknown as Record<string, unknown>);
+  if (!imgCheck.hasImage) {
+    throw new Error(`المنتج "${product.name || product.id}" ليس لديه صورة. لا يمكن النشر بدون صورة.`);
+  }
+
   const existingMain = extractCloudinaryOnlyUrl(
     product.image_url || product.imageUrl || product.image
   );
-  const hasSlotMatch =
-    Boolean(product.publishSlot) &&
-    Boolean(existingMain) &&
-    doesUrlMatchSlotImage(existingMain, Number(product.publishSlot), 1);
+  const hasLocal =
+    isLocalDataOrBlobUrl(product.image) ||
+    isLocalDataOrBlobUrl(product.imageBase64) ||
+    isLocalDataOrBlobUrl(product.imageUrl) ||
+    isLocalDataOrBlobUrl(product.image_url);
 
-  const hasLocalSlot1 = isLocalDataOrBlobUrl(product.image) || isLocalDataOrBlobUrl(product.imageBase64);
-  const hasLocalSlot2 = isLocalDataOrBlobUrl(product.imageProduct ?? product.image_2);
-  const hasLocalSlot3 = isLocalDataOrBlobUrl(product.imageUsage ?? product.image_3);
-
-  // Fast path: if already on Cloudinary and no new local image needs uploading, zero Cloudinary calls!
-  if (
-    !options?.forceUploadSlot1 &&
-    !hasLocalSlot2 &&
-    !hasLocalSlot3 &&
-    ((existingMain && !hasLocalSlot1) || (hasSlotMatch && isManagedCloudinaryOrHttpUrl(existingMain)))
-  ) {
+  if (!hasLocal && !options?.forceUploadSlot1 && existingMain && isManagedCloudinaryOrHttpUrl(existingMain)) {
     const cleanMain = existingMain;
+    const merged: Product = {
+      ...product,
+      image: cleanMain,
+      imageUrl: cleanMain,
+      image_url: cleanMain,
+      images: product.images || [cleanMain]
+    };
     return {
-      product: {
-        ...product,
-        ...(cleanMain
-          ? { image: cleanMain, imageUrl: cleanMain, image_url: cleanMain }
-          : {})
+      product: merged,
+      localImagePatch: {
+        image: cleanMain,
+        imageUrl: cleanMain,
+        image_url: cleanMain
       }
     };
   }
 
-  // Otherwise prepare once via Cloudinary slot uploader
-  const { prepared, localImagePatch } = await prepareProductForCloudflarePublish(product, {
+  const { prepared, localImagePatch, imageWarnings } = await prepareProductForCloudflarePublish(product, {
     categories: options?.categories,
     allProducts: options?.allProducts,
     cloudinaryConfig: options?.cloudinaryConfig,
     forceUploadSlot1: options?.forceUploadSlot1
   });
 
+  const finalUrl = prepared.imageUrl || localImagePatch?.image || localImagePatch?.image_url;
+  if (!finalUrl || isLocalDataOrBlobUrl(finalUrl) || (imageWarnings && imageWarnings.some(w => w.slotSuffix === 'slot_1'))) {
+    const errReason = imageWarnings?.[0]?.reason || 'تعذر رفع الصورة إلى Cloudinary';
+    throw new Error(`فشل رفع صورة المنتج "${product.name || product.id}" إلى Cloudinary: ${errReason}. لا يمكن النشر بدون صورة.`);
+  }
+
   const merged: Product = {
     ...product,
     ...(localImagePatch || {}),
     publishSlot: prepared.publishSlot ?? product.publishSlot,
-    ...(prepared.imageUrl
-      ? {
-          image: prepared.imageUrl,
-          imageUrl: prepared.imageUrl,
-          image_url: prepared.imageUrl
-        }
-      : {}),
+    image: finalUrl,
+    imageUrl: finalUrl,
+    image_url: finalUrl,
+    images: prepared.images || [finalUrl],
     ...(typeof prepared.imageProduct === 'string' && prepared.imageProduct
       ? { imageProduct: prepared.imageProduct, image_2: prepared.imageProduct }
       : {}),
@@ -224,7 +229,15 @@ export async function resolveProductImagesOnceForAllTargets(
       : {})
   };
 
-  return { product: merged, localImagePatch };
+  return {
+    product: merged,
+    localImagePatch: {
+      ...(localImagePatch || {}),
+      image: finalUrl,
+      imageUrl: finalUrl,
+      image_url: finalUrl
+    }
+  };
 }
 
 /**
