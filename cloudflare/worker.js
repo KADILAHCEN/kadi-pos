@@ -1,6 +1,6 @@
 /**
  * Cloudflare Worker (`souk-publish`) backed by Cloudflare D1 (`env.DB`)
- * Version: 2026.12.29-2
+ * Version: 2026.12.29-3
  *
  * Endpoints:
  *   GET    /health                   -> Worker + D1 health and product counts
@@ -26,7 +26,7 @@
  */
 
 export const WORKER_NAME = 'souk-publish';
-export const WORKER_VERSION = '2026.12.29-2';
+export const WORKER_VERSION = '2026.12.29-3';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -73,6 +73,15 @@ function isAuthorized(request, env) {
 
 const DEFAULT_CLOUDINARY_CLOUD_NAME = 'jrrehjj6';
 
+function isForbiddenSharedSlotPath(value) {
+  if (!value) return false;
+  return (
+    /(?:^|\/)kadi_pos\/slot_\d+(?:\/|$|\.)/i.test(value) ||
+    /(?:^|\/)slot_\d+(?:\/|$|\.)/i.test(value) ||
+    /publish_slot/i.test(value)
+  );
+}
+
 export function sanitizeCloudImageUrl(value, cloudNameOverride) {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
@@ -81,8 +90,9 @@ export function sanitizeCloudImageUrl(value, cloudNameOverride) {
   if (/https?:\/\/[a-z0-9-]+\.supabase\.co\/storage\//i.test(trimmed)) return '';
   if (/^\/?(?:images|assets|src\/assets)\//i.test(trimmed)) return '';
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed)) return '';
-  // Reject slot image URLs containing kadi_pos/slot_ followed by a number or publish_slot
-  if (/kadi_pos\/slot_\d+/i.test(trimmed) || /slot_\d+/i.test(trimmed) || /publish_slot/i.test(trimmed)) {
+  // Reject shared slot image URLs (kadi_pos/slot_NNN, standalone slot_NNN/, or publish_slot)
+  // while preserving unique legacy per-product filenames like kadi-pos/prod-<id>_slot_1_<ts>.jpg
+  if (isForbiddenSharedSlotPath(trimmed)) {
     return '';
   }
   if (/https?:\/\//i.test(trimmed)) {
@@ -94,7 +104,7 @@ export function sanitizeCloudImageUrl(value, cloudNameOverride) {
   if (trimmed.startsWith('/') || trimmed.startsWith('.') || /\s/.test(trimmed)) return '';
   const cleanPublicId = trimmed.replace(/^\/+/, '');
   if (!/^[A-Za-z0-9_./%-]+$/.test(cleanPublicId)) return '';
-  if (/kadi_pos\/slot_\d+/i.test(cleanPublicId) || /slot_\d+/i.test(cleanPublicId) || /publish_slot/i.test(cleanPublicId)) {
+  if (isForbiddenSharedSlotPath(cleanPublicId)) {
     return '';
   }
   const cloudName = String(cloudNameOverride || DEFAULT_CLOUDINARY_CLOUD_NAME).trim();

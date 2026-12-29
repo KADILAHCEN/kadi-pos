@@ -223,13 +223,26 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
     resetWorkerSchemaCacheForTests();
   });
 
-  it('rejects data:image/, blob:, and kadi_pos/slot_ URLs while preserving valid non-slot Cloudinary HTTPS URLs', () => {
+  it('rejects data:image/, blob:, and shared kadi_pos/slot_ URLs while preserving valid unique Cloudinary HTTPS URLs', () => {
     expect(sanitizeCloudImageUrl('data:image/jpeg;base64,ABC')).toBe('');
     expect(sanitizeCloudImageUrl('blob:https://kadi.ma/1234')).toBe('');
     expect(sanitizeCloudImageUrl('http://localhost:3000/img.png')).toBe('');
     expect(
       sanitizeCloudImageUrl('https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/slot_001/img_1.jpg')
     ).toBe('');
+    expect(
+      sanitizeCloudImageUrl('https://res.cloudinary.com/demo/image/upload/v1/slot_009/img_2.jpg')
+    ).toBe('');
+    expect(
+      sanitizeCloudImageUrl('https://res.cloudinary.com/demo/image/upload/v1/kadi_pos/publish_slot_1.jpg')
+    ).toBe('');
+    expect(
+      sanitizeCloudImageUrl(
+        'https://res.cloudinary.com/jrrehjj6/image/upload/c_limit,w_800,h_800,q_75,f_jpg/v1797946888/kadi-pos/prod-1797946886442_slot_1_1797946886839_41.jpg'
+      )
+    ).toBe(
+      'https://res.cloudinary.com/jrrehjj6/image/upload/c_limit,w_800,h_800,q_75,f_jpg/v1797946888/kadi-pos/prod-1797946886442_slot_1_1797946886839_41.jpg'
+    );
     expect(
       sanitizeCloudImageUrl('https://res.cloudinary.com/demo/image/upload/v1/products/tea.jpg')
     ).toBe('https://res.cloudinary.com/demo/image/upload/v1/products/tea.jpg');

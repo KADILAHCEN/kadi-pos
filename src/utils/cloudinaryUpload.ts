@@ -100,7 +100,11 @@ export function isForbiddenSlotImageUrl(value?: string | null): boolean {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
-  return /(?:kadi_pos\/)?slot_\d+|publish_slot/i.test(trimmed);
+  return (
+    /(?:^|\/)kadi_pos\/slot_\d+(?:\/|$|\.)/i.test(trimmed) ||
+    /(?:^|\/)slot_\d+(?:\/|$|\.)/i.test(trimmed) ||
+    /publish_slot/i.test(trimmed)
+  );
 }
 
 export function resolveCloudinaryFilename(

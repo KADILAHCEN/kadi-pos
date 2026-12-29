@@ -277,6 +277,16 @@ export function extractShortCloudinaryLabel(url: string): string {
   return clean.slice(0, 60);
 }
 
+export function normalizeImageUrlForParity(url: string): string {
+  let clean = String(url || '').trim();
+  if (!clean) return '';
+  clean = clean.replace(/^http:\/\/res\.cloudinary\.com\//i, 'https://res.cloudinary.com/');
+  if (/^https:\/\/res\.cloudinary\.com\//i.test(clean)) {
+    clean = clean.replace(/\/upload\/(?:[^/]+\/)*v\d+\//i, '/upload/');
+  }
+  return clean;
+}
+
 export function classifyWhatsAppNumberStatus(raw?: string | null): WhatsAppFieldStatus {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return 'empty';
@@ -882,7 +892,7 @@ export async function runTechnicalMonitorScan(options: {
       });
     }
     const cfImg = String(cfRow.image_url || cfRow.imageUrl || cfRow.image || '').trim();
-    if (sbImg !== cfImg) {
+    if (normalizeImageUrlForParity(sbImg) !== normalizeImageUrlForParity(cfImg)) {
       imageMismatches.push({
         id,
         name: sbName || id,

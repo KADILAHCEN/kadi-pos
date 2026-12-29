@@ -373,4 +373,84 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
     expect(report.findings.some((f) => f.id === 'sec_cost_exposed' && f.severity === 'red')).toBe(true);
     expect(report.findings.some((f) => f.id === 'cf_cost_leak' && f.severity === 'red')).toBe(true);
   });
+
+  it('ignores Cloudinary version (v123456) and http/https differences in image parity while still catching real mismatches', async () => {
+    const sbRows = [
+      {
+        id: 'p-ver',
+        name: 'Shampoo',
+        price: 39,
+        stock: 2,
+        image_url:
+          'http://res.cloudinary.com/jrrehjj6/image/upload/v1798552268/kadi_pos/p-ver/img_1.jpg',
+        is_published: true
+      },
+      {
+        id: 'p-real-diff',
+        name: 'Knee Support',
+        price: 47,
+        stock: 3,
+        image_url:
+          'https://res.cloudinary.com/jrrehjj6/image/upload/c_limit,w_800,h_800,q_75,f_jpg/v1797946888/kadi-pos/prod-1797946886442_slot_1_1797946886839_41.jpg',
+        is_published: true
+      }
+    ];
+    const cfRows = [
+      {
+        id: 'p-ver',
+        name: 'Shampoo',
+        price: 39,
+        image_url:
+          'https://res.cloudinary.com/jrrehjj6/image/upload/v9999999999/kadi_pos/p-ver/img_1.jpg'
+      },
+      {
+        id: 'p-real-diff',
+        name: 'Knee Support',
+        price: 47,
+        image_url: ''
+      }
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/rest/v1/kadi_products?select=id&limit=1')) {
+          return new Response(JSON.stringify([{ id: 'p-ver' }]), {
+            status: 200,
+            headers: { 'Content-Range': '0-0/2' }
+          });
+        }
+        if (url.includes('/rest/v1/kadi_products?')) {
+          return new Response(JSON.stringify(sbRows), { status: 200 });
+        }
+        if (url.includes('/rest/v1/store_settings')) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.endsWith('/health')) {
+          return new Response(JSON.stringify({ ok: true, engine: 'supabase-live', version: '2026.12.29-3' }), {
+            status: 200
+          });
+        }
+        if (url.includes('/products?scope=pos')) {
+          return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+        }
+        if (url.endsWith('/')) {
+          return new Response(JSON.stringify(cfRows), { status: 200 });
+        }
+        return new Response('ok', { status: 200 });
+      })
+    );
+
+    const report = await runTechnicalMonitorScan({
+      settings: {},
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test'
+    });
+
+    expect(report.cloudflare.parity.imageMismatches).toHaveLength(1);
+    expect(report.cloudflare.parity.imageMismatches[0].id).toBe('p-real-diff');
+  });
 });
