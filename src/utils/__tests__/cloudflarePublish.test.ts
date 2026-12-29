@@ -3,6 +3,7 @@ import type { Category, Product } from '../../types';
 import {
   CLOUDFLARE_PUBLISH_KEY_STORAGE,
   CLOUDFLARE_PUBLISH_WORKER_URL,
+  fetchPosProductsWithCostFromWorker,
   getStoredPublishKey,
   publishProductsToCloudflareWorker,
   saveStoredPublishKey
@@ -471,5 +472,29 @@ describe('Cloudflare Worker publication & Cloudinary publishSlot system', () => 
     expect(result.ok).toBe(false);
     expect(result.status).toBe(401);
     expect(result.message).toBe('Clé incorrecte');
+  });
+
+  it('fetches POS costs via Worker ?scope=pos strictly when x-cle key is verified', async () => {
+    saveStoredPublishKey('');
+    const emptyKeyRes = await fetchPosProductsWithCostFromWorker();
+    expect(emptyKeyRes.ok).toBe(false);
+    expect(emptyKeyRes.status).toBe(401);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify([{ id: 'p-1', name: 'Tea', price: 25, cost: 17, costPrice: 17 }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    );
+
+    const okRes = await fetchPosProductsWithCostFromWorker('  valid-pos-key ');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0][0])).toContain('/products?scope=pos');
+    expect(fetchSpy.mock.calls[0][1]?.headers).toEqual({
+      'x-cle': 'valid-pos-key',
+      Accept: 'application/json'
+    });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.costById['p-1']).toBe(17);
   });
 });

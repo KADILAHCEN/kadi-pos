@@ -754,4 +754,72 @@ describe('Existing souk-publish Cloudflare Worker + D1 parity', () => {
     expect(noDbJson['cloudinaryConfigured']).toBe(true);
     expect(noDbJson['secretConfigured']).toBe(true);
   });
+
+  it('serves cost ONLY on GET /products?scope=pos with valid x-cle when Worker reads Supabase live (without D1 binding), and blocks unauthorized requests with 403', async () => {
+    const requestedSupabaseUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = typeof input === 'string' ? input : input.toString();
+        requestedSupabaseUrls.push(u);
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'sb-1',
+              name: 'أتاي',
+              price: 25,
+              cost: 16,
+              stock: 30,
+              is_published: true,
+              image_url: 'https://res.cloudinary.com/jrrehjj6/image/upload/tea.jpg'
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      })
+    );
+
+    const supabaseOnlyEnv = {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'sb_publishable_test',
+      CLOUDINARY_CLOUD_NAME: 'jrrehjj6',
+      CLE_PUBLICATION: 'pos-secret-key'
+    };
+
+    // 1) Public GET / must NOT select or return cost
+    const publicRes = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/', { method: 'GET' }),
+      supabaseOnlyEnv
+    );
+    expect(publicRes.status).toBe(200);
+    const publicItems = (await publicRes.json()) as Array<Record<string, unknown>>;
+    expect(publicItems).toHaveLength(1);
+    expect(publicItems[0]).not.toHaveProperty('cost');
+    expect(publicItems[0]).not.toHaveProperty('costPrice');
+    expect(decodeURIComponent(requestedSupabaseUrls[0])).not.toContain('cost');
+
+    // 2) Unauthenticated GET /products?scope=pos must return 403 (never 500 or 200)
+    const rejectedPos = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products?scope=pos', { method: 'GET' }),
+      supabaseOnlyEnv
+    );
+    expect(rejectedPos.status).toBe(403);
+
+    // 3) Authenticated GET /products?scope=pos with valid x-cle returns cost
+    const authedPos = await handleWorkerRequest(
+      new Request('https://souk-publish.kadilahcen.workers.dev/products?scope=pos', {
+        method: 'GET',
+        headers: { 'x-cle': '  pos-secret-key ' }
+      }),
+      supabaseOnlyEnv
+    );
+    expect(authedPos.status).toBe(200);
+    expect(authedPos.headers.get('Cache-Control')).toContain('no-store');
+    const posItems = (await authedPos.json()) as Array<Record<string, unknown>>;
+    expect(posItems).toHaveLength(1);
+    expect(posItems[0]['cost']).toBe(16);
+    expect(posItems[0]['costPrice']).toBe(16);
+
+    vi.unstubAllGlobals();
+  });
 });

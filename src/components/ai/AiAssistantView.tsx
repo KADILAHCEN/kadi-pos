@@ -71,12 +71,14 @@ import {
 export interface AiAssistantViewProps {
   onClose?: () => void;
   isModal?: boolean;
+  publicStorefront?: boolean;
   className?: string;
 }
 
 export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   onClose,
   isModal = false,
+  publicStorefront = false,
   className = ''
 }) => {
   const {
@@ -425,7 +427,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       return;
     }
     try {
-      const data = await fetchLiveSupabaseStoreMetrics();
+      const data = await fetchLiveSupabaseStoreMetrics({ publicStorefront });
       setMetrics(data);
       if (data.isOffline) {
         setIsOnline(false);

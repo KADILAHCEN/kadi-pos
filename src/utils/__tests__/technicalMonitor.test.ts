@@ -134,9 +134,6 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
             headers: { 'Content-Range': '0-0/3' }
           });
         }
-        if (url.includes('/rest/v1/kadi_products?select=id,cost')) {
-          return new Response(JSON.stringify([{ id: 'p1', cost: 17 }]), { status: 200 });
-        }
         if (url.includes('/rest/v1/kadi_products?')) {
           return new Response(JSON.stringify(sbRows), { status: 200 });
         }
@@ -157,6 +154,9 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
             JSON.stringify({ ok: true, engine: 'd1', d1Bound: true, kvPreserved: true, secretConfigured: true }),
             { status: 200 }
           );
+        }
+        if (url.includes('/products?scope=pos')) {
+          return new Response(JSON.stringify({ ok: false, error: 'Clé incorrecte' }), { status: 403 });
         }
         if (url.endsWith('/')) {
           return new Response(JSON.stringify(cfRows), {
@@ -184,7 +184,10 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
     expect(report.supabase.missingImages).toHaveLength(1);
     expect(report.supabase.duplicateImages).toHaveLength(1);
     expect(report.supabase.badPrices).toHaveLength(1);
-    expect(report.supabase.anonCanReadCost).toBe(true);
+    expect(report.supabase.anonCanReadCost).toBe(false);
+    expect(report.cloudflare.posGuardProtected).toBe(true);
+    expect(report.findings.some((f) => f.id === 'sec_cost_protected')).toBe(true);
+    expect(report.findings.some((f) => f.id === 'sec_cost_exposed')).toBe(false);
     expect(report.supabase.storeSettingsCount).toBe(32);
     expect(report.supabase.storeSettingsHasWhatsappColumn).toBe(false);
     expect(report.cloudflare.productCount).toBe(1);
@@ -195,10 +198,15 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
     expect(report.level2Proposals[0].proposedValue).toContain('slot_005/img_1.jpg');
     expect(report.settingsAndEnv.whatsappBusinessPhoneStatus).toBe('placeholder_default');
 
-    // Verify NO secret value and NO cost number ever appears in the serialized report or audit summary
+    // Verify NO secret value, NO manual SQL instruction in security finding, and NO cost value appear in report
     const serialized = JSON.stringify(report);
     expect(serialized).not.toContain('sb_publishable_secret_never_printed');
-    expect(serialized).not.toContain('"cost":17');
+    expect(serialized).not.toContain('select=id,cost');
+    const secFinding = report.findings.find(
+      (f) => f.id === 'sec_cost_protected' || f.id === 'sec_cost_exposed'
+    );
+    expect(secFinding).toBeTruthy();
+    expect(JSON.stringify(secFinding)).not.toContain('SQL');
     const summary = buildAuditSummaryForReport(report);
     expect(summary.length).toBeLessThanOrEqual(500);
     expect(summary).toContain('SB=3 CF=1');
@@ -328,5 +336,41 @@ describe('Technical Monitor (المراقب التقني) Level 1', () => {
     expect(report.cloudflare.workerName).toBe('souk-publish');
     expect(report.cloudflare.workerVersion).toBe('2026.12.28-2');
     expect(report.cloudflare.engine).toBe('supabase-live');
+  });
+
+  it('flags red sec_cost_exposed and cf_cost_leak if unauthenticated GET /products?scope=pos returns cost', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/rest/v1/')) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.endsWith('/health')) {
+          return new Response(JSON.stringify({ ok: true, engine: 'supabase-live', version: '2026.12.28-3' }), {
+            status: 200
+          });
+        }
+        if (url.includes('/products?scope=pos')) {
+          return new Response(JSON.stringify([{ id: 'p1', name: 'Tea', price: 20, cost: 14 }]), { status: 200 });
+        }
+        if (url.endsWith('/')) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        return new Response('Not Found', { status: 404 });
+      })
+    );
+
+    const report = await runTechnicalMonitorScan({
+      settings: {},
+      scannedBy: TECHNICAL_MONITOR_ADMIN_EMAIL,
+      supabaseUrl: 'https://test.supabase.co',
+      supabaseAnonKey: 'sb_publishable_test',
+      workerUrl: 'https://worker.test'
+    });
+    expect(report.supabase.anonCanReadCost).toBe(true);
+    expect(report.cloudflare.posGuardProtected).toBe(false);
+    expect(report.findings.some((f) => f.id === 'sec_cost_exposed' && f.severity === 'red')).toBe(true);
+    expect(report.findings.some((f) => f.id === 'cf_cost_leak' && f.severity === 'red')).toBe(true);
   });
 });

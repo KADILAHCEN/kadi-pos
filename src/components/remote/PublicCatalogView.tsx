@@ -13,7 +13,6 @@ import {
   openExternalLinkSafely
 } from '../../utils/remoteCatalog';
 import {
-  fetchProductsFromSupabase,
   fetchPublishedProductsFromSupabase,
   fetchStoreSettingsFromSupabase
 } from '../../utils/supabaseSync';
@@ -213,12 +212,12 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       };
     }
 
-    const res = await fetchProductsFromSupabase();
+    const res = await fetchPublishedProductsFromSupabase();
     if (!res.success) return { catalog: null, error: res.error };
     const localProfile = loadStoreProfileFromLocalStorage();
     const catMetaMap = new Map<string, { id: string; name: string; nameFr?: string; nameEn?: string }>();
     const publishedOnly = res.products
-      .filter((p) => p && p.price != null && Boolean(p.is_published ?? p.published))
+      .filter((p) => p && p.price != null)
       .map((p) => {
         const resolvedCat = resolveCategoryNames({
           categoryId: p.categoryId || 'general',
@@ -396,9 +395,9 @@ export const PublicCatalogView: React.FC<PublicCatalogViewProps> = ({
       return [];
     }
     if (liveWebsiteCatalogSynced && liveWebsiteProducts.length > 0) {
-      return liveWebsiteProducts.filter(
-        (p) => p && p.price != null && Boolean(p.is_published ?? p.published)
-      );
+      return liveWebsiteProducts
+        .filter((p) => p && p.price != null && Boolean(p.is_published ?? p.published))
+        .map((p) => ({ ...p, costPrice: 0 }));
     }
     if (externalPayload && externalPayload.products.length > 0) {
       return externalPayload.products.filter((p) => p && p.price != null);

@@ -825,3 +825,125 @@ export async function publishProductsToCloudflareWorker(
     };
   }
 }
+
+export interface WorkerPosCostProduct {
+  id: string;
+  cost: number;
+  costPrice: number;
+  name?: string;
+  price?: number;
+  stock?: number;
+}
+
+/**
+ * Fetches POS product records INCLUDING `cost` / `costPrice` strictly via Cloudflare Worker
+ * `?scope=pos` after verifying `x-cle` publish key. Never callable by unauthenticated visitors.
+ */
+export async function fetchPosProductsWithCostFromWorker(
+  secretKeyOverride?: string
+): Promise<{
+  ok: boolean;
+  status: number;
+  products: WorkerPosCostProduct[];
+  costById: Record<string, number>;
+  error?: string;
+}> {
+  const secretKey = String(
+    secretKeyOverride !== undefined ? secretKeyOverride : getStoredPublishKey()
+  ).trim();
+
+  if (!secretKey) {
+    return {
+      ok: false,
+      status: 401,
+      products: [],
+      costById: {},
+      error: 'مفتاح النشر مطلوب لقراءة ثمن الشراء من Worker'
+    };
+  }
+
+  const baseUrl = CLOUDFLARE_PUBLISH_WORKER_URL.replace(/\/+$/, '');
+  const endpoint = `${baseUrl}/products?scope=pos`;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        'x-cle': secretKey,
+        Accept: 'application/json'
+      },
+      cache: 'no-store'
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        status: res.status,
+        products: [],
+        costById: {},
+        error: 'Clé incorrecte'
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        products: [],
+        costById: {},
+        error: `Worker HTTP ${res.status}`
+      };
+    }
+
+    const parsed = (await res.json()) as unknown;
+    if (!Array.isArray(parsed)) {
+      return {
+        ok: false,
+        status: res.status,
+        products: [],
+        costById: {},
+        error: 'Worker returned non-array POS payload'
+      };
+    }
+
+    const products: WorkerPosCostProduct[] = [];
+    const costById: Record<string, number> = {};
+    for (const raw of parsed) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const id = String(item.id ?? '').trim();
+      if (!id) continue;
+      const rawCost = Number(item.cost ?? item.costPrice ?? item.cost_price);
+      const safeCost = Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : 0;
+      costById[id] = safeCost;
+      products.push({
+        id,
+        cost: safeCost,
+        costPrice: safeCost,
+        ...(typeof item.name === 'string' ? { name: item.name } : {}),
+        ...(item.price != null && Number.isFinite(Number(item.price))
+          ? { price: Number(item.price) }
+          : {}),
+        ...(item.stock != null && Number.isFinite(Number(item.stock))
+          ? { stock: Number(item.stock) }
+          : {})
+      });
+    }
+
+    return {
+      ok: true,
+      status: res.status,
+      products,
+      costById
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      products: [],
+      costById: {},
+      error: err instanceof Error ? err.message : 'Erreur réseau Worker'
+    };
+  }
+}
+

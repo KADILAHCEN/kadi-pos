@@ -144,7 +144,7 @@ export function buildCatalogLink(
       id: p.id,
       name: p.name,
       price: p.price,
-      costPrice: p.costPrice,
+      costPrice: 0,
       stock: p.stock,
       image: p.image && (p.image.startsWith('http') || p.image.startsWith('/')) ? p.image : undefined,
       ...((p.imageProduct || p.image_2) &&

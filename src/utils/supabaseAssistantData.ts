@@ -9,7 +9,8 @@
  * 100% resilient to offline conditions, schema evolution, and missing tables.
  */
 
-import { getSupabaseConfig, isSupabaseEnabled } from './supabaseSync';
+import { getSupabaseConfig, isPublicStorefrontContext, isSupabaseEnabled } from './supabaseSync';
+import { fetchPosProductsWithCostFromWorker, getStoredPublishKey } from './cloudflarePublish';
 import { recordSupabaseOperationBytes } from './supabaseUsageGuard';
 
 export interface SupabaseProductRow {
@@ -118,9 +119,10 @@ function getActiveSupabaseCreds(): { url: string; key: string } {
 }
 
 const ASSISTANT_METRICS_CACHE_KEY = 'kadi_supabase_assistant_metrics_v1';
+const ASSISTANT_PUBLIC_METRICS_CACHE_KEY = 'kadi_supabase_assistant_public_metrics_v1';
 const ASSISTANT_METRICS_TTL_MS = 10 * 60 * 1000;
 
-const PRODUCTS_ASSISTANT_SELECT = 'id,name,barcode,price,cost,stock,category,unit,image_url,expiry_date';
+export const PRODUCTS_ASSISTANT_PUBLIC_SELECT = 'id,name,barcode,price,stock,category,unit,image_url,expiry_date';
 const SALES_ASSISTANT_SELECT = 'id,order_number,total_amount,profit,discount,items_count,customer_name,customer_id,payment_method,status,created_at';
 const CUSTOMERS_ASSISTANT_SELECT = 'id,name,phone,balance,credit_limit,notes,created_at';
 const CREDITS_ASSISTANT_SELECT = 'id,customer_id,customer_name,amount,paid_amount,remaining_amount,due_date,status,notes,created_at';
@@ -130,7 +132,7 @@ const CREDITS_ASSISTANT_SELECT = 'id,customer_id,customer_name,amount,paid_amoun
  */
 async function fetchSupabaseTable<T>(
   tableName: string,
-  query = `select=${PRODUCTS_ASSISTANT_SELECT}`
+  query = `select=${PRODUCTS_ASSISTANT_PUBLIC_SELECT}`
 ): Promise<{ data: T[]; status: 'ok' | 'empty' | 'missing' | 'error'; error?: string }> {
   if (!isSupabaseEnabled()) {
     return { data: [], status: 'empty', error: 'مزامنة Supabase متوقفة (OFF)' };
@@ -210,14 +212,17 @@ async function fetchSupabaseTable<T>(
  */
 export async function fetchLiveSupabaseStoreMetrics(options?: {
   forceRefresh?: boolean;
+  publicStorefront?: boolean;
 }): Promise<SupabaseStoreMetrics> {
   const isOnline = typeof navigator === 'undefined' || navigator.onLine;
   const supabaseEnabled = isSupabaseEnabled();
+  const isPublicStorefront = Boolean(options?.publicStorefront || isPublicStorefrontContext());
+  const cacheKey = isPublicStorefront ? ASSISTANT_PUBLIC_METRICS_CACHE_KEY : ASSISTANT_METRICS_CACHE_KEY;
 
   if (!supabaseEnabled) {
     try {
       if (typeof localStorage !== 'undefined') {
-        const raw = localStorage.getItem(ASSISTANT_METRICS_CACHE_KEY);
+        const raw = localStorage.getItem(cacheKey);
         if (raw) {
           const parsed = JSON.parse(raw) as { fetchedAt?: number; metrics?: SupabaseStoreMetrics } | null;
           if (parsed?.metrics) {
@@ -274,7 +279,7 @@ export async function fetchLiveSupabaseStoreMetrics(options?: {
   if (!options?.forceRefresh) {
     try {
       if (typeof localStorage !== 'undefined') {
-        const raw = localStorage.getItem(ASSISTANT_METRICS_CACHE_KEY);
+        const raw = localStorage.getItem(cacheKey);
         if (raw) {
           const parsed = JSON.parse(raw) as { fetchedAt?: number; metrics?: SupabaseStoreMetrics } | null;
           if (parsed?.metrics && typeof parsed.fetchedAt === 'number') {
@@ -289,35 +294,66 @@ export async function fetchLiveSupabaseStoreMetrics(options?: {
     }
   }
 
-  // 1. Fetch Products strictly from official Supabase table `kadi_products` with explicit columns
+  // 1. Fetch Products without requesting `cost` over public anon Supabase query
+  const productsFilter = isPublicStorefront ? '&is_published=eq.true' : '';
   const productsRes = await fetchSupabaseTable<SupabaseProductRow>(
     'kadi_products',
-    `select=${encodeURIComponent(PRODUCTS_ASSISTANT_SELECT)}&limit=100`
+    `select=${encodeURIComponent(PRODUCTS_ASSISTANT_PUBLIC_SELECT)}${productsFilter}&limit=100`
   );
 
-  // 2. Fetch Sales (gracefully empty if table doesn't exist yet)
-  const salesRes = await fetchSupabaseTable<SupabaseSaleRow>(
-    'sales',
-    `select=${encodeURIComponent(SALES_ASSISTANT_SELECT)}&limit=100`
-  );
+  // In POS mode (with verified publish key), fetch cost securely via Worker (?scope=pos)
+  let workerCostById: Record<string, number> = {};
+  if (!isPublicStorefront && getStoredPublishKey().trim()) {
+    const workerPosRes = await fetchPosProductsWithCostFromWorker().catch(() => null);
+    if (workerPosRes?.ok) {
+      workerCostById = workerPosRes.costById;
+    }
+  }
 
-  // 3. Fetch Customers (gracefully empty if table doesn't exist yet)
-  const customersRes = await fetchSupabaseTable<SupabaseCustomerRow>(
-    'customers',
-    `select=${encodeURIComponent(CUSTOMERS_ASSISTANT_SELECT)}&limit=100`
-  );
-
-  // 4. Fetch Credits (gracefully empty if table doesn't exist yet)
-  const creditsRes = await fetchSupabaseTable<SupabaseCreditRow>(
-    'credits',
-    `select=${encodeURIComponent(CREDITS_ASSISTANT_SELECT)}&limit=100`
-  );
+  // 2-4. Sales/Customers/Credits are POS-only (skipped on public storefront)
+  type TableStatus = 'ok' | 'empty' | 'missing' | 'error';
+  const emptyPosTable = <T,>(): { data: T[]; status: TableStatus; error?: string } => ({
+    data: [],
+    status: 'empty'
+  });
+  const [salesRes, customersRes, creditsRes] = isPublicStorefront
+    ? [
+        emptyPosTable<SupabaseSaleRow>(),
+        emptyPosTable<SupabaseCustomerRow>(),
+        emptyPosTable<SupabaseCreditRow>()
+      ]
+    : await Promise.all([
+        fetchSupabaseTable<SupabaseSaleRow>(
+          'sales',
+          `select=${encodeURIComponent(SALES_ASSISTANT_SELECT)}&limit=100`
+        ),
+        fetchSupabaseTable<SupabaseCustomerRow>(
+          'customers',
+          `select=${encodeURIComponent(CUSTOMERS_ASSISTANT_SELECT)}&limit=100`
+        ),
+        fetchSupabaseTable<SupabaseCreditRow>(
+          'credits',
+          `select=${encodeURIComponent(CREDITS_ASSISTANT_SELECT)}&limit=100`
+        )
+      ]);
 
   const now = Date.now();
   const thirtyDaysMs = 30 * 24 * 3600 * 1000;
 
-  // Aggregate Products
-  const rawProducts = productsRes.data;
+  // Aggregate Products (strip cost completely in public storefront mode)
+  const rawProducts: SupabaseProductRow[] = productsRes.data.map((p) => {
+    if (isPublicStorefront) {
+      const sanitized = { ...p };
+      delete sanitized.cost;
+      return sanitized;
+    }
+    const workerCost = workerCostById[String(p.id || '').trim()];
+    if (workerCost !== undefined && workerCost >= 0) {
+      return { ...p, cost: workerCost };
+    }
+    return p;
+  });
+
   let totalCostValuation = 0;
   let totalRetailValuation = 0;
   let outOfStockCount = 0;
@@ -327,7 +363,7 @@ export async function fetchLiveSupabaseStoreMetrics(options?: {
   rawProducts.forEach((p) => {
     const stock = Number(p.stock) || 0;
     const price = Number(p.price) || 0;
-    const cost = Number(p.cost) || 0;
+    const cost = isPublicStorefront ? 0 : Number(p.cost) || 0;
 
     totalRetailValuation += stock * price;
     totalCostValuation += stock * cost;
@@ -455,7 +491,7 @@ export async function fetchLiveSupabaseStoreMetrics(options?: {
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(
-          ASSISTANT_METRICS_CACHE_KEY,
+          cacheKey,
           JSON.stringify({ fetchedAt: Date.now(), metrics: resultMetrics })
         );
       }

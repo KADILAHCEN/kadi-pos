@@ -574,7 +574,7 @@ export function TechnicalMonitorView() {
                 <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
                     <KeyRound className="w-3.5 h-3.5" />
-                    <span>عمود cost</span>
+                    <span>عمود cost (الطريق العمومي)</span>
                   </div>
                   <div
                     className={`text-sm font-black mt-2 ${
@@ -584,13 +584,18 @@ export function TechnicalMonitorView() {
                     }`}
                   >
                     {report.supabase.anonCanReadCost === true
-                      ? 'مكشوف عبر anon'
+                      ? 'مكشوف فالمتجر العمومي'
                       : report.supabase.anonCanReadCost === false
-                      ? 'محمي'
+                      ? 'محمي فالمتجر العمومي'
                       : 'غير معروف'}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
                     Cloudflare: {report.cloudflare.hasCostField ? 'تسريب' : 'خالي'}
+                    {report.cloudflare.posGuardProtected === true
+                      ? ' · POS (?scope=pos): محمي'
+                      : report.cloudflare.posGuardProtected === false
+                      ? ' · POS (?scope=pos): مكشوف'
+                      : ''}
                   </div>
                 </div>
               </section>

@@ -152,6 +152,18 @@ export function isWeightedUnit(unit?: string): boolean {
   return unit === 'kg' || unit === 'gram' || unit === 'liter';
 }
 
+function stripCostFieldsFromStorefrontList<T extends Record<string, any>>(items: T[]): T[] {
+  return items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    if (!('cost' in item) && !('costPrice' in item) && !('cost_price' in item)) return item;
+    const copy = { ...item };
+    delete copy.cost;
+    delete copy.costPrice;
+    delete copy.cost_price;
+    return copy;
+  });
+}
+
 export function loadSavedWebsiteCatalog(catalogId = DEFAULT_PUBLIC_CATALOG_ID): StorefrontCatalog | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -161,6 +173,7 @@ export function loadSavedWebsiteCatalog(catalogId = DEFAULT_PUBLIC_CATALOG_ID): 
     if (!parsed || !Array.isArray(parsed.products) || parsed.products.length === 0) return null;
     return {
       ...parsed,
+      products: stripCostFieldsFromStorefrontList(parsed.products),
       catalogId: catalogId || parsed.catalogId || DEFAULT_PUBLIC_CATALOG_ID,
       categories: Array.isArray(parsed.categories) ? parsed.categories : []
     };
@@ -188,6 +201,7 @@ export function saveWebsiteCatalogSnapshot(catalog: StorefrontCatalog): void {
       WEBSITE_CATALOG_CACHE_KEY,
       JSON.stringify({
         ...catalog,
+        products: stripCostFieldsFromStorefrontList(catalog.products || []),
         sourceLastUpdated: catalog.sourceLastUpdated || Date.now()
       })
     );
@@ -392,7 +406,10 @@ function getCachedCloudflareWorkerCatalog(): CloudflareWorkerCachePayload | null
     }
     if (Date.now() - parsed.fetchedAt >= CLOUDFLARE_WORKER_CACHE_TTL_MS) return null;
     if (parsed.products.length === 0) return null;
-    return parsed as CloudflareWorkerCachePayload;
+    return {
+      ...(parsed as CloudflareWorkerCachePayload),
+      products: stripCostFieldsFromStorefrontList(parsed.products)
+    };
   } catch {
     return null;
   }
@@ -401,7 +418,13 @@ function getCachedCloudflareWorkerCatalog(): CloudflareWorkerCachePayload | null
 function saveCachedCloudflareWorkerCatalog(payload: CloudflareWorkerCachePayload): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(CLOUDFLARE_WORKER_CATALOG_CACHE_KEY, JSON.stringify(payload));
+    localStorage.setItem(
+      CLOUDFLARE_WORKER_CATALOG_CACHE_KEY,
+      JSON.stringify({
+        ...payload,
+        products: stripCostFieldsFromStorefrontList(payload.products || [])
+      })
+    );
   } catch {
     // ignore storage quota errors
   }

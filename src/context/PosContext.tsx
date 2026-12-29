@@ -13976,7 +13976,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const refreshPublishedCatalogFromWebsite = useCallback(async () => {
     setIsSyncingPublishedFromWeb(true);
     try {
-      const res = await fetchProductsFromSupabase();
+      const res = await fetchProductsFromSupabase({ excludeCost: true });
       if (!res.success) {
         return {
           count: liveWebsiteProductsRef.current.length,
@@ -13984,9 +13984,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           products: liveWebsiteProductsRef.current
         };
       }
-      const publishedFromSupabase = res.products.filter((p) =>
-        Boolean(p.is_published ?? p.published)
-      );
+      const publishedFromSupabase = res.products
+        .filter((p) => Boolean(p.is_published ?? p.published))
+        .map((p) => ({ ...p, costPrice: 0 }));
       liveWebsiteProductsRef.current = publishedFromSupabase;
       liveWebsiteCatalogSyncedRef.current = true;
       setLiveWebsiteProducts(publishedFromSupabase);
@@ -14039,11 +14039,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const fetchCatalog = async () => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       try {
-        const res = await fetchProductsFromSupabase();
+        const res = await fetchProductsFromSupabase({ excludeCost: true });
         if (cancelled || !res.success) return;
-        const publishedProds = res.products.filter((p) =>
-          Boolean(p.is_published ?? p.published)
-        );
+        const publishedProds = res.products
+          .filter((p) => Boolean(p.is_published ?? p.published))
+          .map((p) => ({ ...p, costPrice: 0 }));
         liveWebsiteProductsRef.current = publishedProds;
         liveWebsiteCatalogSyncedRef.current = true;
         setLiveWebsiteProducts(publishedProds);

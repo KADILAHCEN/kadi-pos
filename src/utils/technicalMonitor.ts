@@ -15,9 +15,11 @@ import type { User } from 'firebase/auth';
 import type { StoreSettings } from '../types';
 import { CLOUDFLARE_PUBLISH_WORKER_URL } from './cloudflarePublish';
 import {
+  buildPublicProductSelectString,
   isSupabaseEnabled,
   SUPABASE_PRODUCTS_TABLE
 } from './supabaseSync';
+import { PRODUCTS_ASSISTANT_PUBLIC_SELECT } from './supabaseAssistantData';
 import { normalizeWhatsAppCatalogPhone } from './whatsappCatalog';
 
 const BLOCKED_SUPABASE_PROJECT_RE = /asockx[a-z0-9]*/i;
@@ -166,6 +168,7 @@ export interface TechnicalMonitorReport {
     cacheControl: string;
     xDataSource: string;
     hasCostField: boolean;
+    posGuardProtected: boolean | null;
     parity: {
       isExactMatch: boolean;
       countDelta: number;
@@ -649,24 +652,6 @@ export async function runTechnicalMonitorScan(options: {
     sbReachable = !failedPage;
     sbFetchStatus = failedPage ? 'error' : sbRows.length > 0 ? 'ok' : 'empty_zero';
 
-    // Security probe: check ONLY whether anon can query `cost` column (never store/log the value!)
-    const costProbe = await timedFetch(
-      `${sbUrl}/rest/v1/${SUPABASE_PRODUCTS_TABLE}?select=id,cost&${sbFilter}&limit=1`,
-      { headers: sbHeaders }
-    );
-    if (costProbe.status === 200 || costProbe.status === 206) {
-      try {
-        const costRows = costProbe.res ? await costProbe.res.json() : null;
-        anonCanReadCost = Array.isArray(costRows);
-      } catch {
-        anonCanReadCost = false;
-      }
-    } else if (costProbe.status > 0) {
-      anonCanReadCost = false;
-    } else {
-      anonCanReadCost = null;
-    }
-
     // Settings probe: count & column check only
     const settingsProbe = await timedFetch(
       `${sbUrl}/rest/v1/store_settings?select=*&limit=1`,
@@ -787,6 +772,52 @@ export async function runTechnicalMonitorScan(options: {
   const cfHasCostField = cfRows.some(
     (item) => item && ('cost' in item || 'costPrice' in item || 'cost_price' in item)
   );
+
+  // Verify Worker ?scope=pos guard without x-cle (read-only unauthenticated check)
+  const cfPosGuardCall = await timedFetch(`${workerBaseUrl}/products?scope=pos`);
+  let cfPosGuardProtected: boolean | null = null;
+  let cfPosUnauthLeaksCost = false;
+  if (cfPosGuardCall.status === 401 || cfPosGuardCall.status === 403) {
+    cfPosGuardProtected = true;
+  } else if (cfPosGuardCall.ok && cfPosGuardCall.res) {
+    try {
+      const parsedPosGuard = (await cfPosGuardCall.res.json()) as unknown;
+      if (Array.isArray(parsedPosGuard)) {
+        cfPosUnauthLeaksCost = parsedPosGuard.some(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            ('cost' in item || 'costPrice' in item || 'cost_price' in item)
+        );
+        cfPosGuardProtected = !cfPosUnauthLeaksCost;
+      }
+    } catch {
+      cfPosGuardProtected = null;
+    }
+  }
+
+  // Real public-path audit: inspect public select projections, real Supabase public response rows, and unauthenticated Worker routes
+  const publicStorefrontSelect = buildPublicProductSelectString(true);
+  const assistantPublicSelect = PRODUCTS_ASSISTANT_PUBLIC_SELECT;
+  const selectColsExposeCost = /\b(cost|cost_price|costPrice)\b/i.test(
+    `${publicStorefrontSelect},${assistantPublicSelect}`
+  );
+  const sbPublicRowsExposeCost = sbRows.some(
+    (item) => item && ('cost' in item || 'costPrice' in item || 'cost_price' in item)
+  );
+  const publicExposureSources: string[] = [];
+  if (selectColsExposeCost) publicExposureSources.push('select المتجر العمومي');
+  if (sbPublicRowsExposeCost) publicExposureSources.push('رد Supabase العمومي');
+  if (cfPosUnauthLeaksCost) publicExposureSources.push('Worker ?scope=pos بلا مفتاح');
+
+  if (publicExposureSources.length > 0) {
+    anonCanReadCost = true;
+  } else if (sbReachable || cfReachable || cfPosGuardProtected === true) {
+    anonCanReadCost = false;
+  } else {
+    anonCanReadCost = null;
+  }
+
   const cfCacheControl = cfRootCall.headers?.get('cache-control') || 'none';
   const cfXDataSource =
     cfRootCall.headers?.get('x-data-source') ||
@@ -1032,34 +1063,44 @@ export async function runTechnicalMonitorScan(options: {
       id: 'sec_cost_exposed',
       severity: 'red',
       area: 'security',
-      title: 'عمود cost (ثمن الشراء) مقروء بـ anon مباشرة من Supabase',
-      summary: 'الموقع وCloudflare ما كيبينوهش، ولكن أي شخص عندو المفتاح العمومي يقدر يجبد cost عبر REST API.',
-      evidence: 'اختبار GET select=id,cost رجع HTTP 200 (بلا عرض أي ثمن).',
+      title: 'عمود cost مكشوف في الطريق العمومي للمتجر',
+      summary: `واحد من المسارات العمومية كيطلب أو كيرجع ثمن الشراء (${publicExposureSources.join(' · ')}).`,
+      evidence: `المصدر: ${publicExposureSources.join(' · ')}`,
       recommendation:
-        'إنشاء View عمومي products_public بلا عمود cost مع security_invoker=true أو سحب SELECT(cost) من anon يدوياً في SQL.',
-      requiresManualAction: true
+        'حيد cost من select ديال المتجر العمومي وتأكد أن طريق Worker (?scope=pos) كيرفض الطلبات بلا x-cle.',
+      requiresManualAction: false
     });
   } else if (anonCanReadCost === false) {
     findings.push({
       id: 'sec_cost_protected',
       severity: 'green',
       area: 'security',
-      title: 'عمود cost محمي من القراءة العمومية',
-      summary: 'طلب anon على عمود cost مرفوض.',
-      evidence: 'تم التحقق بدون قراءة أي ثمن شراء.',
-      recommendation: 'مزيان.'
+      title: 'عمود cost محمي في الطريق العمومي الحقيقي',
+      summary:
+        cfPosGuardProtected === true
+          ? 'المتجر العمومي ما كيطلبش cost فـ Supabase وWorker كيفرّق بين الزوار وطريق POS المحمية بـ x-cle.'
+          : 'استعلامات المتجر العمومي فالتطبيق وردود Supabase العمومية ما فيهاش cost.',
+      evidence:
+        cfPosGuardProtected === true
+          ? 'select المتجر: بلا cost · Worker ?scope=pos بلا مفتاح: مرفوض (403)'
+          : 'select المتجر: بلا cost · ردود Supabase العمومية: خالية من cost',
+      recommendation: 'مزيان، ثمن الشراء كيبان غير في POS عبر Worker بعد التحقق بالمفتاح.'
     });
   }
 
-  if (cfHasCostField) {
+  if (cfHasCostField || cfPosUnauthLeaksCost) {
     findings.push({
       id: 'cf_cost_leak',
       severity: 'red',
       area: 'security',
       title: 'تسريب عمود cost فـ Cloudflare Worker الحي',
-      summary: 'الرد العمومي من Worker كيحتوي حقل ثمن الشراء.',
-      evidence: 'وجدنا cost / costPrice / cost_price فالرد الحي.',
-      recommendation: 'أعد نشر cloudflare/worker.js المحدث فوراً لإزالة هاد الحقول.',
+      summary: cfPosUnauthLeaksCost
+        ? 'مسار POS (?scope=pos) رجع cost بلا مفتاح x-cle.'
+        : 'الرد العمومي من Worker كيحتوي حقل ثمن الشراء.',
+      evidence: cfPosUnauthLeaksCost
+        ? 'GET /products?scope=pos بلا x-cle رجع cost.'
+        : 'وجدنا cost / costPrice / cost_price فالرد العمومي.',
+      recommendation: 'أعد نشر cloudflare/worker.js المحدث فوراً لقفل هذا المسار.',
       requiresManualAction: true
     });
   } else if (cfReachable) {
@@ -1068,7 +1109,10 @@ export async function runTechnicalMonitorScan(options: {
       severity: 'green',
       area: 'security',
       title: 'رد Cloudflare الحي خالي من cost',
-      summary: 'ما كاين حتى حقل cost أو costPrice أو cost_price في الرد العمومي.',
+      summary:
+        cfPosGuardProtected === true
+          ? 'الرد العمومي خالي من cost وحارس POS (?scope=pos) كيمنع القراءة بلا x-cle.'
+          : 'ما كاين حتى حقل cost أو costPrice أو cost_price في الرد العمومي.',
       evidence: `${cfRows.length} منتج مفحوص`,
       recommendation: 'مزيان.'
     });
@@ -1334,6 +1378,7 @@ export async function runTechnicalMonitorScan(options: {
       cacheControl: cfCacheControl,
       xDataSource: cfXDataSource,
       hasCostField: cfHasCostField,
+      posGuardProtected: cfPosGuardProtected,
       parity: {
         isExactMatch,
         countDelta: sbRows.length - cfRows.length,

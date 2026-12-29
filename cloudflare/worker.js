@@ -21,7 +21,7 @@
  */
 
 export const WORKER_NAME = 'souk-publish';
-export const WORKER_VERSION = '2026.12.28-2';
+export const WORKER_VERSION = '2026.12.28-3';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -147,6 +147,8 @@ function getWorkerCloudinaryCloudName(env) {
 
 const SUPABASE_PUBLIC_SELECT =
   'id,name,barcode,price,stock,category,unit,image_url,created_at,updated_at,expiry_date,is_published';
+const SUPABASE_POS_SELECT =
+  'id,name,barcode,price,cost,stock,category,unit,image_url,created_at,updated_at,expiry_date,is_published';
 const SUPABASE_PAGE_SIZE = 500;
 const SUPABASE_MAX_PAGES = 20; // safety bound (up to 10,000 published products, never capped at 9)
 
@@ -191,6 +193,20 @@ function mapSupabaseRowToPublicJson(row, cloudName) {
   };
 }
 
+function mapSupabaseRowToPosJson(row, cloudName) {
+  const base = mapSupabaseRowToPublicJson(row, cloudName);
+  const rawCost = Number(row?.cost ?? row?.cost_price ?? row?.costPrice);
+  const safeCost = Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : 0;
+  const isPublished = row?.is_published !== false && row?.is_published !== 0;
+  return {
+    ...base,
+    published: isPublished,
+    is_published: isPublished,
+    cost: safeCost,
+    costPrice: safeCost
+  };
+}
+
 export async function fetchPublishedProductsLiveFromSupabase(env, cloudName) {
   const cfg = getWorkerSupabaseConfig(env);
   if (!cfg) return { ok: false, products: [], error: 'Missing SUPABASE_URL or SUPABASE_ANON_KEY on Worker' };
@@ -229,6 +245,42 @@ export async function fetchPublishedProductsLiveFromSupabase(env, cloudName) {
   if (missingImgNames.length > 0) {
     console.warn('[souk-publish] Published products with empty/null image_url:', missingImgNames);
   }
+
+  return { ok: true, products: mapped };
+}
+
+export async function fetchPosProductsLiveFromSupabase(env, cloudName) {
+  const cfg = getWorkerSupabaseConfig(env);
+  if (!cfg) return { ok: false, products: [], error: 'Missing SUPABASE_URL or SUPABASE_ANON_KEY on Worker' };
+
+  const allRows = [];
+  for (let page = 0; page < SUPABASE_MAX_PAGES; page += 1) {
+    const offset = page * SUPABASE_PAGE_SIZE;
+    const endpoint =
+      `${cfg.url}/rest/v1/kadi_products` +
+      `?select=${encodeURIComponent(SUPABASE_POS_SELECT)}` +
+      `&order=updated_at.desc,id.asc` +
+      `&offset=${offset}&limit=${SUPABASE_PAGE_SIZE}`;
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        apikey: cfg.key,
+        Authorization: `Bearer ${cfg.key}`,
+        Accept: 'application/json'
+      }
+    });
+    if (!res.ok) {
+      return { ok: false, products: [], error: `Supabase HTTP ${res.status}` };
+    }
+    const batch = await res.json();
+    if (!Array.isArray(batch) || batch.length === 0) break;
+    allRows.push(...batch);
+    if (batch.length < SUPABASE_PAGE_SIZE) break;
+  }
+
+  const mapped = allRows
+    .filter((row) => row && row.id && row.id !== '__store_metadata__' && row.deleted !== true)
+    .map((row) => mapSupabaseRowToPosJson(row, cloudName));
 
   return { ok: true, products: mapped };
 }
@@ -863,10 +915,83 @@ export async function handleWorkerRequest(request, env) {
     );
   }
 
-  // Public storefront read routes: LIVE Supabase mirror FIRST (no 9-item cap, no cost column, short revalidate)
+  // Storefront & authenticated POS read routes
   if (method === 'GET' && (path === '/' || path === '/products')) {
     const scopePos = url.searchParams.get('scope') === 'pos' || url.searchParams.get('all') === '1';
-    if (!scopePos && supabaseCfg) {
+
+    // POS scope ALWAYS requires x-cle verification first — even if D1 is unbound
+    if (scopePos) {
+      if (!isAuthorized(request, env)) {
+        return jsonResponse(
+          { ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Clé incorrecte' },
+          403,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      let d1Rows = [];
+      if (hasDb) {
+        await ensureSchemaReady(env.DB);
+        const d1Res = await env.DB
+          .prepare(
+            `SELECT * FROM kadi_products
+             WHERE deleted = 0
+             ORDER BY updated_at_ms DESC`
+          )
+          .all();
+        d1Rows = Array.isArray(d1Res?.results) ? d1Res.results : [];
+      }
+
+      if (supabaseCfg) {
+        try {
+          const livePos = await fetchPosProductsLiveFromSupabase(env, cloudName);
+          if (livePos.ok && livePos.products.length > 0) {
+            const d1CostById = new Map(
+              d1Rows
+                .filter((r) => r && r.id && Number(r.cost) > 0)
+                .map((r) => [String(r.id).trim(), Number(r.cost)])
+            );
+            const enriched = livePos.products.map((p) => {
+              if (Number(p.cost) > 0) return p;
+              const d1Cost = d1CostById.get(p.id);
+              return d1Cost ? { ...p, cost: d1Cost, costPrice: d1Cost } : p;
+            });
+            return jsonResponse(enriched, 200, {
+              'Cache-Control': 'private, no-store',
+              'X-Data-Source': 'supabase-pos-live',
+              'X-Worker-Engine': engineName,
+              'X-Product-Count': String(enriched.length)
+            });
+          }
+        } catch (err) {
+          console.warn(
+            '[souk-publish] Supabase POS live read threw, falling back to D1:',
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+      }
+
+      if (hasDb) {
+        return jsonResponse(
+          d1Rows.map((row) => mapD1RowToJson(row, true, cloudName)),
+          200,
+          {
+            'Cache-Control': 'private, no-store',
+            'X-Data-Source': 'd1-pos',
+            'X-Worker-Engine': engineName,
+            'X-Product-Count': String(d1Rows.length)
+          }
+        );
+      }
+
+      return jsonResponse([], 200, {
+        'Cache-Control': 'private, no-store',
+        'X-Worker-Engine': engineName
+      });
+    }
+
+    // Public storefront read routes: LIVE Supabase mirror FIRST (no 9-item cap, no cost column, short revalidate)
+    if (supabaseCfg) {
       try {
         const liveRes = await fetchPublishedProductsLiveFromSupabase(env, cloudName);
         if (liveRes.ok) {
@@ -886,7 +1011,7 @@ export async function handleWorkerRequest(request, env) {
       }
     }
 
-    if (!hasDb && !scopePos && env && env.PRODUITS) {
+    if (!hasDb && env && env.PRODUITS) {
       const legacy = await readLegacyKvProducts(env.PRODUITS, cloudName);
       return jsonResponse(legacy, 200, {
         'X-Data-Source': 'kv-fallback',
@@ -912,46 +1037,31 @@ export async function handleWorkerRequest(request, env) {
   const db = env.DB;
   await ensureSchemaReady(db);
 
-  // Fallback / POS read routes (D1 primary, legacy KV PRODUITS fallback if D1 is empty)
+  // Public D1 / KV fallback read route (NEVER returns cost column)
   if (method === 'GET' && (path === '/' || path === '/products')) {
-    const scopePos = url.searchParams.get('scope') === 'pos' || url.searchParams.get('all') === '1';
-    if (scopePos && !isAuthorized(request, env)) {
-      return jsonResponse({ ok: false, worker: WORKER_NAME, version: WORKER_VERSION, error: 'Clé incorrecte' }, 403);
-    }
-
-    const res = scopePos
-      ? await db
-          .prepare(
-            `SELECT * FROM kadi_products
-             WHERE deleted = 0
-             ORDER BY updated_at_ms DESC`
-          )
-          .all()
-      : await db
-          .prepare(
-            `SELECT id, canonical_id, name, name_en, sku, barcode,
-                    price, stock, low_stock_threshold,
-                    category, category_name, category_name_fr, category_name_en,
-                    unit, image_url, image_2, image_3, publish_slot,
-                    sold_count, is_bestseller, is_published, deleted,
-                    expiry_date, sync_version, updated_at, updated_at_ms, created_at
-             FROM kadi_products
-             WHERE is_published = 1 AND deleted = 0
-             ORDER BY updated_at_ms DESC`
-          )
-          .all();
+    const res = await db
+      .prepare(
+        `SELECT id, canonical_id, name, name_en, sku, barcode,
+                price, stock, low_stock_threshold,
+                category, category_name, category_name_fr, category_name_en,
+                unit, image_url, image_2, image_3, publish_slot,
+                sold_count, is_bestseller, is_published, deleted,
+                expiry_date, sync_version, updated_at, updated_at_ms, created_at
+         FROM kadi_products
+         WHERE is_published = 1 AND deleted = 0
+         ORDER BY updated_at_ms DESC`
+      )
+      .all();
 
     const rows = Array.isArray(res?.results) ? res.results : [];
     if (rows.length > 0) {
       return jsonResponse(
-        rows.map((row) => mapD1RowToJson(row, scopePos, cloudName)),
+        rows.map((row) => mapD1RowToJson(row, false, cloudName)),
         200,
-        scopePos
-          ? { 'X-Worker-Engine': engineName }
-          : { 'X-Data-Source': 'd1-fallback', 'X-Worker-Engine': engineName }
+        { 'X-Data-Source': 'd1-fallback', 'X-Worker-Engine': engineName }
       );
     }
-    if (!scopePos && env.PRODUITS) {
+    if (env.PRODUITS) {
       const legacy = await readLegacyKvProducts(env.PRODUITS, cloudName);
       if (legacy.length > 0) {
         return jsonResponse(legacy, 200, {

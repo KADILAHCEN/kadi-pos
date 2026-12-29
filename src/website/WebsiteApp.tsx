@@ -1932,7 +1932,7 @@ export const WebsiteApp: React.FC = () => {
       {isAiAssistantOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 animate-in fade-in duration-200">
           <div className="w-full max-w-5xl h-[88vh] flex flex-col bg-slate-50 dark:bg-slate-950 rounded-3xl overflow-hidden shadow-lg border border-slate-200 dark:border-slate-800">
-            <AiAssistantView isModal onClose={() => setIsAiAssistantOpen(false)} />
+            <AiAssistantView isModal publicStorefront onClose={() => setIsAiAssistantOpen(false)} />
           </div>
         </div>
       )}

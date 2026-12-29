@@ -824,6 +824,24 @@ export function addDisallowedProductColumn(col: string): void {
   }
 }
 
+export function isPublicStorefrontContext(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  try {
+    const search = window.location.search || '';
+    const params = new URLSearchParams(search);
+    if (params.has('catalog') || params.has('website') || params.has('shop')) {
+      return true;
+    }
+    const host = (window.location.hostname || '').toLowerCase();
+    if (host.includes('kadi-pos-website')) {
+      return true;
+    }
+  } catch {
+    // ignore URL parsing errors
+  }
+  return false;
+}
+
 export function buildProductSelectString(
   includeExtended = true,
   options?: { excludeCost?: boolean }
@@ -843,6 +861,10 @@ export function buildProductSelectString(
   return allowed.length > 0 ? allowed.join(',') : fallback;
 }
 
+export function buildPublicProductSelectString(includeExtended = true): string {
+  return buildProductSelectString(includeExtended, { excludeCost: true });
+}
+
 const cachedDisallowedSettingsCols = new Set<string>();
 
 function buildStoreSettingsSelectString(): string {
@@ -858,12 +880,20 @@ export function toCloudinaryOnlyImageUrl(src?: string | null): string | null {
   return resolved ? resolved : null;
 }
 
-function stripBase64ForCache(product: Product): Product {
+function stripBase64ForCache(
+  product: Product,
+  options?: { stripCost?: boolean }
+): Product {
   const httpMain = toCloudinaryOnlyImageUrl(product.image_url || product.imageUrl || product.image);
   const http2 = toCloudinaryOnlyImageUrl(product.imageProduct || product.image_2);
   const http3 = toCloudinaryOnlyImageUrl(product.imageUsage || product.image_3);
-  const clone: Product = { ...product };
+  const clone: Product & { cost?: unknown; cost_price?: unknown } = { ...product };
   if (clone.imageBase64) delete clone.imageBase64;
+  if (options?.stripCost) {
+    clone.costPrice = 0;
+    delete clone.cost;
+    delete clone.cost_price;
+  }
   if (httpMain) {
     clone.image = httpMain;
     clone.imageUrl = httpMain;
@@ -949,11 +979,12 @@ export function saveCachedSupabaseProducts(
   meta?: { complete?: boolean; hasMore?: boolean }
 ): void {
   const fetchedAt = Date.now();
+  const stripCost = cacheKey === SUPABASE_PUBLISHED_CACHE_KEY;
   try {
     if (typeof localStorage !== 'undefined') {
       const payload: SupabaseProductsCacheEntry = {
         fetchedAt,
-        products: products.map(stripBase64ForCache),
+        products: products.map((p) => stripBase64ForCache(p, { stripCost })),
         complete: meta?.complete ?? true,
         hasMore: Boolean(meta?.hasMore)
       };
@@ -991,7 +1022,6 @@ export async function getCachedSupabaseProductsWithIDBFallback(
 
 export function upsertCachedSupabaseProduct(product: Product): void {
   if (!product?.id) return;
-  const cleanProd = stripBase64ForCache(product);
   for (const cacheKey of [SUPABASE_PRODUCTS_CACHE_KEY, SUPABASE_PUBLISHED_CACHE_KEY]) {
     try {
       if (typeof localStorage === 'undefined') return;
@@ -1000,6 +1030,7 @@ export function upsertCachedSupabaseProduct(product: Product): void {
       const parsed = JSON.parse(raw) as Partial<SupabaseProductsCacheEntry> | null;
       if (!parsed || !Array.isArray(parsed.products)) continue;
       const isPubCache = cacheKey === SUPABASE_PUBLISHED_CACHE_KEY;
+      const cleanProd = stripBase64ForCache(product, { stripCost: isPubCache });
       const isPub = Boolean(cleanProd.is_published ?? cleanProd.published);
       const nextList = parsed.products.filter((p) => p?.id !== cleanProd.id);
       if (!isPubCache || isPub) {
@@ -1344,7 +1375,10 @@ function normalizeUnitType(val: unknown): UnitType {
   return 'piece';
 }
 
-export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
+export function mapSupabaseRowToProduct(
+  rawRow: Record<string, unknown>,
+  options?: { excludeCost?: boolean }
+): {
   product: Product | null;
   deleted: boolean;
   updatedAt: number;
@@ -1369,10 +1403,11 @@ export function mapSupabaseRowToProduct(rawRow: Record<string, unknown>): {
 
   const price = Number.isFinite(Number(rawRow.price)) ? Number(rawRow.price) : 0;
   const rawCost = rawRow.cost ?? rawRow.cost_price ?? rawRow.costPrice;
-  const costPrice =
-    rawCost !== undefined && rawCost !== null && Number.isFinite(Number(rawCost))
-      ? Math.max(0, Number(rawCost))
-      : 0;
+  const costPrice = options?.excludeCost
+    ? 0
+    : rawCost !== undefined && rawCost !== null && Number.isFinite(Number(rawCost))
+    ? Math.max(0, Number(rawCost))
+    : 0;
   const stock =
     rawRow.stock != null && Number.isFinite(Number(rawRow.stock))
       ? Number(rawRow.stock)
@@ -4381,13 +4416,15 @@ export async function fetchProductsPageFromSupabase(options?: {
     filterParts.push(`or=(name.ilike.*${encodeURIComponent(searchClean)}*,barcode.ilike.*${encodeURIComponent(searchClean)}*)`);
   }
 
+  const excludeCost = Boolean(options?.publishedOnly) || isPublicStorefrontContext();
+
   try {
     const res = await selectProductRowsAdaptive({
       filterQuery: filterParts.length > 0 ? filterParts.join('&') : undefined,
       order: 'id.asc',
       limit: pageSize,
       offset,
-      excludeCost: Boolean(options?.publishedOnly)
+      excludeCost
     });
 
     if (!res.ok) {
@@ -4408,11 +4445,13 @@ export async function fetchProductsPageFromSupabase(options?: {
     detectSchemaFlavorFromRows(res.rows);
     const parsedProducts: Product[] = [];
     for (const row of res.rows) {
-      const mapped = mapSupabaseRowToProduct(row);
+      const mapped = mapSupabaseRowToProduct(row, { excludeCost });
       if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
         parsedProducts.push(
           options?.publishedOnly
-            ? { ...mapped.product, published: true, is_published: true }
+            ? { ...mapped.product, published: true, is_published: true, costPrice: 0 }
+            : excludeCost
+            ? { ...mapped.product, costPrice: 0 }
             : mapped.product
         );
       }
@@ -4471,6 +4510,7 @@ export async function fetchProductsPageFromSupabase(options?: {
 export async function fetchProductsFromSupabase(options?: {
   noCache?: boolean;
   forceRefresh?: boolean;
+  excludeCost?: boolean;
 }): Promise<{
   success: boolean;
   products: Product[];
@@ -4478,17 +4518,21 @@ export async function fetchProductsFromSupabase(options?: {
   error?: string;
 }> {
   const bypassCache = Boolean(options?.noCache || options?.forceRefresh);
+  const excludeCost = Boolean(options?.excludeCost ?? isPublicStorefrontContext());
+  const sanitizeList = (list: Product[]) =>
+    excludeCost ? list.map((p) => ({ ...p, costPrice: 0 })) : list;
+
   if (!bypassCache) {
     const cached = getCachedSupabaseProducts(SUPABASE_PRODUCTS_CACHE_KEY, { allowExpired: false });
     if (cached && cached.complete) {
-      return { success: true, products: cached.products, fromCache: true };
+      return { success: true, products: sanitizeList(cached.products), fromCache: true };
     }
   }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     const offlineCache = getCachedSupabaseProducts(SUPABASE_PRODUCTS_CACHE_KEY, { allowExpired: true });
     if (offlineCache) {
-      return { success: true, products: offlineCache.products, fromCache: true };
+      return { success: true, products: sanitizeList(offlineCache.products), fromCache: true };
     }
     return { success: false, products: [], error: formatSupabaseSyncError('offline', true) };
   }
@@ -4508,7 +4552,8 @@ export async function fetchProductsFromSupabase(options?: {
           extraHeaders: bypassCache
             ? { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' }
             : undefined,
-          noStore: bypassCache
+          noStore: bypassCache,
+          excludeCost
         });
         if (!res.ok) {
           adaptiveOk = false;
@@ -4524,7 +4569,7 @@ export async function fetchProductsFromSupabase(options?: {
         detectSchemaFlavorFromRows(allRows);
         const parsedMap = new Map<string, Product>();
         for (const row of allRows) {
-          const mapped = mapSupabaseRowToProduct(row);
+          const mapped = mapSupabaseRowToProduct(row, { excludeCost });
           if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
             parsedMap.set(mapped.product.id, mapped.product);
           }
@@ -4533,11 +4578,13 @@ export async function fetchProductsFromSupabase(options?: {
         const imageRows = await fetchProductImagesFromSupabase(
           parsedProducts.map((p) => p.id)
         );
-        const finalProducts = applyRemoteProductImagesToProducts(parsedProducts, imageRows);
-        saveCachedSupabaseProducts(finalProducts, SUPABASE_PRODUCTS_CACHE_KEY, {
-          complete: true,
-          hasMore: false
-        });
+        const finalProducts = sanitizeList(applyRemoteProductImagesToProducts(parsedProducts, imageRows));
+        if (!excludeCost) {
+          saveCachedSupabaseProducts(finalProducts, SUPABASE_PRODUCTS_CACHE_KEY, {
+            complete: true,
+            hasMore: false
+          });
+        }
         return {
           success: true,
           products: finalProducts,
@@ -4564,7 +4611,7 @@ export async function fetchProductsFromSupabase(options?: {
       for (let attempt = 0; attempt < 20; attempt++) {
         const rawQuery = client
           .from(SUPABASE_PRODUCTS_TABLE)
-          .select(buildProductSelectString(true));
+          .select(buildProductSelectString(true, { excludeCost }));
         let query: SupabasePagedQuery<Awaited<typeof rawQuery>> = rawQuery as unknown as SupabasePagedQuery<
           Awaited<typeof rawQuery>
         >;
@@ -4618,7 +4665,7 @@ export async function fetchProductsFromSupabase(options?: {
     detectSchemaFlavorFromRows(allRows);
     const parsedMap = new Map<string, Product>();
     for (const row of allRows) {
-      const mapped = mapSupabaseRowToProduct(row);
+      const mapped = mapSupabaseRowToProduct(row, { excludeCost });
       if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
         parsedMap.set(mapped.product.id, mapped.product);
       }
@@ -4628,11 +4675,13 @@ export async function fetchProductsFromSupabase(options?: {
     const imageRows = await fetchProductImagesFromSupabase(
       parsedProducts.map((p) => p.id)
     );
-    const finalProducts = applyRemoteProductImagesToProducts(parsedProducts, imageRows);
-    saveCachedSupabaseProducts(finalProducts, SUPABASE_PRODUCTS_CACHE_KEY, {
-      complete: true,
-      hasMore: false
-    });
+    const finalProducts = sanitizeList(applyRemoteProductImagesToProducts(parsedProducts, imageRows));
+    if (!excludeCost) {
+      saveCachedSupabaseProducts(finalProducts, SUPABASE_PRODUCTS_CACHE_KEY, {
+        complete: true,
+        hasMore: false
+      });
+    }
     return {
       success: true,
       products: finalProducts,
@@ -4730,10 +4779,11 @@ export async function fetchPublishedProductsFromSupabase(options?: {
     detectSchemaFlavorFromRows(res.rows);
     const parsedProducts: Product[] = [];
     for (const row of res.rows) {
-      const mapped = mapSupabaseRowToProduct(row);
+      const mapped = mapSupabaseRowToProduct(row, { excludeCost: true });
       if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
         parsedProducts.push({
           ...mapped.product,
+          costPrice: 0,
           published: true,
           is_published: true
         });
@@ -4833,10 +4883,11 @@ export async function fetchBestsellerProductsFromSupabase(options?: {
     detectSchemaFlavorFromRows(res.rows);
     const parsedProducts: Product[] = [];
     for (const row of res.rows) {
-      const mapped = mapSupabaseRowToProduct(row);
+      const mapped = mapSupabaseRowToProduct(row, { excludeCost: true });
       if (mapped.product && !mapped.deleted && !isSyntheticOrDemoProduct(mapped.product)) {
         parsedProducts.push({
           ...mapped.product,
+          costPrice: 0,
           published: true,
           is_published: true
         });

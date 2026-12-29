@@ -187,4 +187,58 @@ describe('supabaseAssistantData', () => {
     expect(result.credits.totalRemaining).toBe(400);
     expect(result.credits.overdueCount).toBe(1);
   });
+
+  it('never selects or exposes cost in publicStorefront mode and loads POS costs via Worker ?scope=pos when key exists', async () => {
+    const seenUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input);
+      seenUrls.push(u);
+      if (u.includes('/kadi_products?')) {
+        return new Response(
+          JSON.stringify([{ id: 'p-1', name: 'أتاي', price: 25, stock: 10, cost: 99 }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/products?scope=pos')) {
+        return new Response(
+          JSON.stringify([{ id: 'p-1', name: 'أتاي', price: 25, cost: 14, costPrice: 14 }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    // 1) Public storefront never requests cost, skips private tables, and zeroes cost valuation
+    const publicMetrics = await fetchLiveSupabaseStoreMetrics({ forceRefresh: true, publicStorefront: true });
+    const pubProductUrl = seenUrls.find((u) => u.includes('/kadi_products?')) || '';
+    expect(decodeURIComponent(pubProductUrl)).not.toContain('cost');
+    expect(pubProductUrl).toContain('is_published=eq.true');
+    expect(publicMetrics.products.totalCostValuation).toBe(0);
+    expect(publicMetrics.products.items[0]).not.toHaveProperty('cost');
+
+    // 2) POS mode reads cost from authenticated Worker ?scope=pos when key is saved
+    const mockStorage: Record<string, string> = { cle_publication: 'pos-key-123' };
+    const origLS = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: (k: string) => (k in mockStorage ? mockStorage[k] : null),
+        setItem: (k: string, v: string) => { mockStorage[k] = String(v); },
+        removeItem: (k: string) => { delete mockStorage[k]; },
+        clear: () => { Object.keys(mockStorage).forEach((k) => delete mockStorage[k]); }
+      }
+    });
+    try {
+      const posMetrics = await fetchLiveSupabaseStoreMetrics({ forceRefresh: true, publicStorefront: false });
+      expect(posMetrics.products.totalCostValuation).toBe(140); // 14 * 10
+      expect(seenUrls.some((u) => u.includes('/products?scope=pos'))).toBe(true);
+    } finally {
+      if (origLS !== undefined) {
+        Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: origLS });
+      } else {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      }
+    }
+  });
 });
