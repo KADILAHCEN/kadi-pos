@@ -15,12 +15,6 @@ import {
   type AssistantLocalRecordsPayload,
   type ToolExecutionSummary
 } from './server/assistantDbTools.ts';
-import {
-  extractGroundedWebSourcesFromSteps,
-  searchMoroccoLiveTrends,
-  type GroundedWebSource,
-  type MoroccoTrendCategoryId
-} from './server/moroccoTrendsService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,6 +33,7 @@ function createGeminiClient(): GoogleGenAI | null {
   return new GoogleGenAI({
     apiKey: apiKey.trim(),
     httpOptions: {
+      timeout: 55_000,
       headers: {
         'User-Agent': 'aistudio-build'
       }
@@ -326,64 +321,6 @@ Keep every point specific to the actual metrics provided, concise, and practical
     }
   });
 
-  // Live Google Search grounded Moroccan FMCG trends scout for small retail shops
-  app.post('/api/ai/morocco-trends', async (req, res) => {
-    const ai = createGeminiClient();
-    if (!ai) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured on the server.',
-        code: 'MISSING_API_KEY'
-      });
-    }
-
-    try {
-      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-        category?: unknown;
-        customQuery?: unknown;
-        existingProductNames?: unknown;
-      };
-
-      const rawCat = typeof body.category === 'string' ? body.category.trim() : 'all';
-      const allowedCategories = new Set<MoroccoTrendCategoryId>([
-        'all',
-        'food',
-        'cleaning',
-        'beauty',
-        'care',
-        'home_baby'
-      ]);
-      const focusCategory: MoroccoTrendCategoryId = allowedCategories.has(
-        rawCat as MoroccoTrendCategoryId
-      )
-        ? (rawCat as MoroccoTrendCategoryId)
-        : 'all';
-
-      const customQuery =
-        typeof body.customQuery === 'string' ? body.customQuery.trim().slice(0, 300) : '';
-
-      const existingProductNamesSample = Array.isArray(body.existingProductNames)
-        ? body.existingProductNames
-            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-            .slice(0, 50)
-        : [];
-
-      const result = await searchMoroccoLiveTrends({
-        ai,
-        model: GEMINI_CHAT_MODEL,
-        focusCategory,
-        customQuery,
-        existingProductNamesSample
-      });
-
-      return res.json(result);
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Failed to search Moroccan market trends online';
-      console.error('Morocco trends search error:', error);
-      return res.status(500).json({ error: message });
-    }
-  });
-
   app.post('/api/ai/chat', async (req, res) => {
     const ai = createGeminiClient();
     if (!ai) {
@@ -459,17 +396,7 @@ CRITICAL MANDATORY RULES:
    Also report the exact total_matched out of total_scanned, and if has_more is true explicitly state that these are the first returned_count results out of total_matched.
 4. ZERO RESULTS RULE: If the tool returns total_matched === 0, you MUST explicitly say: "قلبت محلياً وما لقيت حتى نتيجة" and clearly show what criteria (criteria_used) you searched for.
 5. STRICT READ-ONLY PERMISSION: You ONLY have read/search permissions and ZERO edit/delete/create/publish/execute permissions. If asked to modify, delete, add, publish, merge, or pay anything, refuse clearly: "عندي صلاحيات البحث والقراءة فقط، ممنوع التعديل أو الحذف أو التنفيذ بلا إذن منك."
-6. INTERNET MOROCCO MARKET TRENDS (3-SOURCE COMPARISON): When the store owner asks about current trends in Morocco, internet consumer trends, or fast-moving products to bring into a small retail shop (الغذائية، النظافة، التجميل، العناية، الدار والأطفال), ALWAYS use google_search across THREE distinct signals and compare between them BEFORE suggesting ANY product:
-   - Source 1 (إنستغرام): Early trend & viral Reels in Morocco.
-   - Source 2 (فيسبوك): Active paid ads & direct selling on Moroccan Facebook pages/Marketplace.
-   - Source 3 (جوجل): Google Morocco search & buying intent ("ثمن ...", Jumia/Marjane/BIM/Parapharmacie demand).
-   Reject single-source hype; only recommend fast-turnover products suitable for a small neighborhood shop (affordable 3-120 DH retail, compact shelf space, repeat purchase) confirmed by at least 2 of the 3 sources (prioritize 3/3), clearly showing the comparison across Instagram vs Facebook vs Google for each item.
-7. NEVER ask for, reveal, or fabricate PINs, pinHash, passwords, tokens, or API keys.`;
-
-      const wantsWebTrends =
-        /(طندونس|ترند|رائج|إنترنت|انترنت|النت|جوجل|إنستغرام|انستغرام|انستقرام|نية الشراء|السوق المغربي|شنو نجيب|تجميل|عناية|نظافة|أطفال|دار|trending|trend|tendance|maroc|internet|google|instagram)/i.test(
-          question
-        );
+6. NEVER ask for, reveal, or fabricate PINs, pinHash, passwords, tokens, or API keys.`;
 
       const promptInput = `${
         Object.keys(supabaseData).length > 0
@@ -498,12 +425,8 @@ CRITICAL MANDATORY RULES:
       };
 
       const toolsUsed: ToolExecutionSummary[] = [];
-      const webSourcesMap = new Map<string, GroundedWebSource>();
       let replyText = '';
       const MAX_TOOL_ROUNDS = 4;
-      const interactionTools = wantsWebTrends
-        ? ([{ type: 'google_search' }, ...ASSISTANT_READONLY_TOOLS] as never)
-        : (ASSISTANT_READONLY_TOOLS as never);
 
       try {
         if (ai.interactions && typeof ai.interactions.create === 'function') {
@@ -517,16 +440,11 @@ CRITICAL MANDATORY RULES:
               input: currentInput as never,
               system_instruction: systemInstruction,
               generation_config: { thinking_level: 'low' } as never,
-              tools: interactionTools,
+              tools: ASSISTANT_READONLY_TOOLS as never,
               store: false
             });
 
             const steps = (Array.isArray(interaction.steps) ? interaction.steps : []) as InteractionStep[];
-            for (const src of extractGroundedWebSourcesFromSteps(steps)) {
-              if (!webSourcesMap.has(src.url)) {
-                webSourcesMap.set(src.url, src);
-              }
-            }
             const functionCalls = steps.filter(
               (s): s is { type: 'function_call'; id: string; name: string; arguments?: Record<string, unknown> } =>
                 s && s.type === 'function_call' && typeof s.name === 'string' && typeof s.id === 'string'
@@ -611,14 +529,12 @@ CRITICAL MANDATORY RULES:
         }
       }
 
-      const webSources = Array.from(webSourcesMap.values());
       return res.json({
         reply: replyText,
-        toolsUsed,
-        ...(webSources.length > 0 ? { webSources } : {})
+        toolsUsed
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to generate AI reply';
+      const message = error instanceof Error ? error.message : 'Failed to generate AI response';
       console.error('Gemini chat error:', error);
       return res.status(500).json({ error: message });
     }
@@ -1651,9 +1567,13 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Kadi POS server running on http://0.0.0.0:${PORT}`);
   });
+  // Generous timeouts so sequential 3-source live searches do not get terminated early
+  server.requestTimeout = 210_000;
+  server.headersTimeout = 215_000;
+  server.keepAliveTimeout = 65_000;
 }
 
 startServer().catch((err) => {

@@ -38,15 +38,13 @@ import {
 } from 'lucide-react';
 import { EmptyStateCard, StickyPageHeader, useScrollRestore } from '../ui/UnifiedLayout';
 import { getSavedViewState, setSavedViewState } from '../../utils/viewStateMemory';
-import { MoroccoTrendsPanel } from '../ai/MoroccoTrendsPanel';
 
 type MarketRadarSubView =
   | 'eye'
   | 'eye_visits'
   | 'eye_carts'
   | 'eye_searches'
-  | 'radar'
-  | 'morocco_trends';
+  | 'radar';
 
 interface ClassifiedCategoryResult {
   categoryKey: string;
@@ -252,9 +250,12 @@ export const MarketRadarView: React.FC = () => {
   const isAr = language === 'ar';
   const todayYMD = getLocalTodayYMD();
 
-  const [subView, setSubViewState] = useState<MarketRadarSubView>(() =>
-    getSavedViewState<MarketRadarSubView>('marketRadar.subView', 'eye')
-  );
+  const [subView, setSubViewState] = useState<MarketRadarSubView>(() => {
+    const saved = getSavedViewState<string>('marketRadar.subView', 'eye');
+    return saved === 'eye_visits' || saved === 'eye_carts' || saved === 'eye_searches' || saved === 'radar'
+      ? saved
+      : 'eye';
+  });
   const setSubView = (next: MarketRadarSubView) => {
     setSubViewState(next);
     setSavedViewState('marketRadar.subView', next);
@@ -953,7 +954,7 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
             </button>
           </div>
 
-          {/* Bottom Actions: Local Demand Radar + Live Internet Morocco Trends */}
+          {/* Bottom Action: Local Demand Radar */}
           <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
@@ -963,51 +964,7 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
               <span>{isAr ? 'شوف الرادار' : 'View Market Radar'}</span>
               <ArrowLeft className="w-4 h-4 shrink-0" />
             </button>
-            <button
-              type="button"
-              onClick={() => setSubView('morocco_trends')}
-              className="px-6 py-3.5 rounded-xl border border-emerald-600 dark:border-emerald-500 bg-emerald-600 hover:bg-emerald-700 text-white text-sm sm:text-base font-black inline-flex items-center gap-2.5 transition-colors whitespace-nowrap"
-            >
-              <Globe className="w-4 h-4 shrink-0" />
-              <span>{isAr ? 'طندونس المغرب (الإنترنت)' : 'Morocco Internet Trends'}</span>
-            </button>
           </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (subView === 'morocco_trends') {
-    return (
-      <div
-        ref={radarScrollRef}
-        onScroll={handleRadarScroll}
-        className="flex-1 h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 pb-24 sm:p-6 space-y-5"
-        dir={isAr ? 'rtl' : 'ltr'}
-      >
-        <div className="max-w-6xl mx-auto space-y-5">
-          <StickyPageHeader
-            title={isAr ? 'طندونس السوق المغربي (الإنترنت)' : 'Morocco Live Internet Trends'}
-            subtitle={
-              isAr
-                ? 'بحث حي في الإنترنت على السلع الاستهلاكية سريعة الدوران للمحل الصغير'
-                : 'Live FMCG trends filtered for small shops'
-            }
-            subtitleTone="green"
-            isAr={isAr}
-            onBack={() => setSubView('eye')}
-            backLabel={isAr ? 'عين الموقع' : 'Website Eye'}
-            rightSlot={
-              <button
-                type="button"
-                onClick={() => setSubView('radar')}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-100 whitespace-nowrap"
-              >
-                {isAr ? 'رادار الطلب المحلي' : 'Local Demand Radar'}
-              </button>
-            }
-          />
-          <MoroccoTrendsPanel />
         </div>
       </div>
     );
@@ -1329,14 +1286,6 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
         backLabel={isAr ? 'عين الموقع' : 'Website Eye'}
         rightSlot={
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSubView('morocco_trends')}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Globe className="w-4 h-4 shrink-0" />
-              <span>{isAr ? 'طندونس المغرب' : 'Morocco Trends'}</span>
-            </button>
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('kadi:open-shop-ear-modal'))}

@@ -24,9 +24,7 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
-  BarChart3,
-  Globe,
-  ExternalLink
+  BarChart3
 } from 'lucide-react';
 import {
   fetchLiveSupabaseStoreMetrics,
@@ -71,11 +69,6 @@ import {
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
 import { StoreIntelligenceHub } from './StoreIntelligenceHub';
 import { AssistantProductEditCard } from './AssistantProductEditCard';
-import { MoroccoTrendsPanel } from './MoroccoTrendsPanel';
-import {
-  isMoroccoTrendQuery,
-  type GroundedWebSource
-} from '../../utils/moroccoTrendsMatcher';
 import {
   AI_ASSISTANT_THEME_EVENT,
   AI_ASSISTANT_THEMES,
@@ -315,8 +308,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     productQueueIds?: string[];
     highlightFields?: MissingProductField[];
     criteriaLabelsAr?: string[];
-    webSources?: GroundedWebSource[];
-    openTrendsTab?: boolean;
   };
 
   const [chatHistory, setChatHistory] = useState<ChatMessageItem[]>([
@@ -457,13 +448,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
   // Default strictly to 'chat' so conversation is primary and fills the screen
   const [assistantSection, setAssistantSection] = useState<
-    'chat' | 'trends' | 'intelligence' | 'suggestions'
-  >(() =>
-    getSavedViewState<'chat' | 'trends' | 'intelligence' | 'suggestions'>(
-      'ai_assistant.section',
-      'chat'
-    )
-  );
+    'chat' | 'intelligence' | 'suggestions'
+  >(() => {
+    const saved = getSavedViewState<string>('ai_assistant.section', 'chat');
+    return saved === 'intelligence' || saved === 'suggestions' ? saved : 'chat';
+  });
   useEffect(() => {
     setSavedViewState('ai_assistant.section', assistantSection);
   }, [assistantSection]);
@@ -573,8 +562,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       productQueueIds?: string[];
       highlightFields?: MissingProductField[];
       criteriaLabelsAr?: string[];
-      webSources?: GroundedWebSource[];
-      openTrendsTab?: boolean;
     }
   ) => {
     const updatedHistory: ChatMessageItem[] = [
@@ -586,10 +573,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         source,
         suggestedAction: options?.suggestedAction,
         ...(options?.toolsUsed && options.toolsUsed.length > 0 ? { toolsUsed: options.toolsUsed } : {}),
-        ...(options?.webSources && options.webSources.length > 0
-          ? { webSources: options.webSources }
-          : {}),
-        ...(options?.openTrendsTab ? { openTrendsTab: true } : {}),
         ...(options?.productQueueIds && options.productQueueIds.length > 0
           ? {
               productQueueIds: options.productQueueIds,
@@ -781,23 +764,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       });
     };
 
-    const isTrendInternetQuestion = isMoroccoTrendQuery(q);
-
-    // Trend questions require live internet; tell clearly when offline instead of searching only local DB
-    if (isTrendInternetQuestion && offlineNow) {
-      appendAssistantReply(
-        nextHistory,
-        'الإنترنت مقطوعة عن التطبيق دابا — خاص الاتصال باش نقلب في الإنترنت على الطندونس الحالي في المغرب. غير يرجع الويفي أو البيانات، ضغط على تبويب «طندونس المغرب» أو عاود السؤال.',
-        'offline',
-        { openTrendsTab: true }
-      );
-      return;
-    }
-
     // Fast path: when question is an explicit local product filter (e.g. missing cost, missing barcode, zero stock, missing image),
     // answer immediately from local DB with editable cards so all items (e.g. 328) load instantaneously!
     const parsedFast = parseOfflineProductQuery(q);
-    if (!isTrendInternetQuestion && (offlineNow || parsedFast.isExplicitFilter)) {
+    if (offlineNow || parsedFast.isExplicitFilter) {
       await runOfflineLocalReply();
       return;
     }
@@ -832,70 +802,46 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       const parsed = await safeParseJsonResponse<{
         reply?: string;
         toolsUsed?: ChatToolReceipt[];
-        webSources?: GroundedWebSource[];
         error?: string;
       }>(res);
       const liveReply = (parsed.data?.reply || '').trim();
       const toolsUsed = Array.isArray(parsed.data?.toolsUsed) ? parsed.data.toolsUsed : undefined;
-      const webSources = Array.isArray(parsed.data?.webSources) ? parsed.data.webSources : undefined;
 
       if (!res.ok || !liveReply) {
-        if (isTrendInternetQuestion) {
-          appendAssistantReply(
-            nextHistory,
-            parsed.data?.error || 'تعذر البحث في الإنترنت دابا. تقدر تجرب من تبويب «طندونس المغرب» مباشرة.',
-            'online',
-            { openTrendsTab: true }
-          );
-          return;
-        }
         await runOfflineLocalReply();
         return;
       }
 
-      if (!isTrendInternetQuestion) {
-        const editable = resolveEditableProductIdsForQuery({
-          products: snap.products,
-          categories: snap.categories,
-          question: q,
-          offlineTopic: offlineAns.topic,
-          offlineLocalSearchResult: offlineAns.localSearchResult,
-          toolsUsed
-        });
+      const editable = resolveEditableProductIdsForQuery({
+        products: snap.products,
+        categories: snap.categories,
+        question: q,
+        offlineTopic: offlineAns.topic,
+        offlineLocalSearchResult: offlineAns.localSearchResult,
+        toolsUsed
+      });
 
-        if (editable.productIds.length > 0) {
-          appendAssistantReply(
-            nextHistory,
-            buildInteractiveProductIntro(editable.productIds.length, editable.criteriaLabelsAr),
-            'online',
-            {
-              toolsUsed,
-              productQueueIds: editable.productIds,
-              highlightFields: editable.highlightFields,
-              criteriaLabelsAr: editable.criteriaLabelsAr
-            }
-          );
-          return;
-        }
+      if (editable.productIds.length > 0) {
+        appendAssistantReply(
+          nextHistory,
+          buildInteractiveProductIntro(editable.productIds.length, editable.criteriaLabelsAr),
+          'online',
+          {
+            toolsUsed,
+            productQueueIds: editable.productIds,
+            highlightFields: editable.highlightFields,
+            criteriaLabelsAr: editable.criteriaLabelsAr
+          }
+        );
+        return;
       }
 
       appendAssistantReply(nextHistory, liveReply, 'online', {
         suggestedAction: offlineAns.suggestedAction,
-        toolsUsed,
-        webSources,
-        openTrendsTab: isTrendInternetQuestion
+        toolsUsed
       });
     } catch {
-      if (isTrendInternetQuestion) {
-        appendAssistantReply(
-          nextHistory,
-          'تعذر الاتصال بخدمة البحث في الإنترنت دابا. جرب مرة أخرى من تبويب «طندونس المغرب».',
-          'offline',
-          { openTrendsTab: true }
-        );
-      } else {
-        await runOfflineLocalReply();
-      }
+      await runOfflineLocalReply();
     } finally {
       setIsSendingChat(false);
     }
@@ -943,7 +889,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
   // Additional report prompts tucked cleanly behind "أسئلة أخرى"
   const extraQuickPrompts = [
-    'قلب وقارن في 3 مصادر (إنستغرام للطندونس المبكر، فيسبوك للإعلانات والبيع في المغرب، وجوجل لتأكيد نية الشراء) فجميع المنتجات الاستهلاكية اللي كدور بسرعة لمحل صغير',
     'عطيني تقرير شامل على التطبيق كامل',
     'شنو خاصني نخلص: ضريبة، زكاة، ومستحقات؟',
     'شنو السلعة اللي قربات صلاحيتها؟',
@@ -1077,7 +1022,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         }
       />
 
-      {/* Compact Top Switcher (2x2 on narrow mobile, 4-in-row on tablet/desktop — zero horizontal overflow) */}
+      {/* Compact Top Switcher (3-in-row — zero horizontal overflow) */}
       <div
         style={{
           backgroundColor: themeTokens.headerBg,
@@ -1085,7 +1030,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         }}
         className="px-3 py-1.5 border-b shrink-0 w-full min-w-0"
       >
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 w-full">
+        <div className="grid grid-cols-3 gap-1.5 w-full">
           <button
             type="button"
             onClick={() => setAssistantSection('chat')}
@@ -1097,20 +1042,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           >
             <Bot className="w-3.5 h-3.5 shrink-0" />
             <span>المحادثة</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAssistantSection('trends')}
-            data-testid="assistant-tab-morocco-trends"
-            style={{
-              backgroundColor: assistantSection === 'trends' ? themeTokens.tabActiveBg : themeTokens.tabIdleBg,
-              color: assistantSection === 'trends' ? themeTokens.tabActiveText : themeTokens.tabIdleText
-            }}
-            className="min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Globe className="w-3.5 h-3.5 shrink-0" />
-            <span>طندونس المغرب</span>
           </button>
 
           <button
@@ -1219,11 +1150,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       )}
 
       {/* Main Content Body */}
-      {assistantSection === 'trends' ? (
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full min-w-0 mx-auto">
-          <MoroccoTrendsPanel themeTokens={themeTokens} />
-        </div>
-      ) : assistantSection === 'intelligence' ? (
+      {assistantSection === 'intelligence' ? (
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full min-w-0 mx-auto">
           <StoreIntelligenceHub
             theme={activeTheme}
@@ -1492,46 +1419,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                           showEditConfirmation(confirmationText);
                         }}
                       />
-                    )}
-
-                    {!isUser && msg.openTrendsTab && (
-                      <button
-                        type="button"
-                        onClick={() => setAssistantSection('trends')}
-                        style={{
-                          backgroundColor: themeTokens.accentSoftBg,
-                          borderColor: themeTokens.cardStrongBorder,
-                          color: themeTokens.accentBright
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-extrabold hover:opacity-85 transition-opacity cursor-pointer"
-                      >
-                        <Globe className="w-3.5 h-3.5 shrink-0" />
-                        <span>فتح بطاقات طندونس المغرب لإضافة السلع</span>
-                      </button>
-                    )}
-
-                    {!isUser && msg.webSources && msg.webSources.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                        {msg.webSources.map((src, sIdx) => (
-                          <a
-                            key={sIdx}
-                            href={src.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{
-                              backgroundColor: themeTokens.cardSubtleBg,
-                              borderColor: themeTokens.cardBorder,
-                              color: themeTokens.accentBright
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold hover:underline max-w-[220px]"
-                          >
-                            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                            <span className="truncate">
-                              {src.title || src.url.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0]}
-                            </span>
-                          </a>
-                        ))}
-                      </div>
                     )}
 
                     {!isUser && msg.suggestedAction && !hasProductCards && (
