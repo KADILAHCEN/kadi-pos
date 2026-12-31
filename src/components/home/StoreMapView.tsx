@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AppTabId, usePos } from '../../context/PosContext';
 import {
+  ArrowLeftRight,
   BarChart3,
   Bell,
   Boxes,
@@ -188,6 +189,19 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
         pillar: 'goods',
         icon: Layers,
         metric: `${liveMetrics.productsCount} ${isAr ? 'صنف' : 'items'}`
+      },
+      {
+        id: 'sec-damaged',
+        tab: 'inventory',
+        titleAr: 'السلعة التالفة والتبديل',
+        titleFr: 'Marchandises Endommagées & Échange',
+        titleEn: 'Damaged & Exchanged Goods',
+        subtitleAr: 'تسجيل التالف، دخول المبدل، حساب الخسارة وصافي الفرق',
+        subtitleFr: 'Enregistrement casse, échange et calcul perte/gain',
+        subtitleEn: 'Record damaged, log replacement, net loss & gain',
+        keywords: 'التلف التبديل السلعة التالفة تبديل خاسرة تالفة ضياع خسارة damaged exchange casse',
+        pillar: 'goods',
+        icon: ArrowLeftRight
       },
       {
         id: 'sec-bourse',
@@ -567,7 +581,13 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
       <button
         key={item.id}
         type="button"
-        onClick={() => onSelectSection(item.tab)}
+        onClick={() => {
+          if (item.id === 'sec-damaged') {
+            setSavedViewState('inv_active_tab', 'damaged');
+            window.dispatchEvent(new CustomEvent('kadi:open-damaged-exchange'));
+          }
+          onSelectSection(item.tab);
+        }}
         className={`w-full min-h-[54px] px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 ${accentHoverClass} flex items-center justify-between gap-3 text-start transition-colors active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500`}
       >
         <div className="flex items-center gap-3 min-w-0">

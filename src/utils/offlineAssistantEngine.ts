@@ -490,6 +490,7 @@ export function answerQuestionOfflineFromAppData(
   // 0. Direct navigation / "open screen" commands (read-only navigation only)
   if (/(افتح|ديني|وريني|دخلني|سير ل|روح ل|مشيني|navigate|ouvrir)/.test(q)) {
     const navRoutes: Array<{ pattern: RegExp; tab: string; label: string }> = [
+      { pattern: /(التالف|التبديل|السلعه التالفه|السلع التالفه|السلعة التالفة|damaged|casse)/, tab: 'inventory', label: 'السلعة التالفة والتبديل (فالمخزون)' },
       { pattern: /(المخزون|السلعه|المنتجات|ستوك|inventory)/, tab: 'inventory', label: 'المخزون والمنتجات' },
       { pattern: /(الكاشير|نقطه البيع|البيع|pos|caisse)/, tab: 'pos', label: 'شاشة البيع (الكاشير)' },
       { pattern: /(الطلبات|مبيعات الموقع|اونلاين|عن بعد|remote)/, tab: 'remote_sales', label: 'الطلبات عن بُعد' },
@@ -517,6 +518,16 @@ export function answerQuestionOfflineFromAppData(
         };
       }
     }
+  }
+
+  // 0a. Damaged & exchanged goods feature inquiry ("فين ميزة السلعة التالفة")
+  if (/(فين.*(تالف|تبديل|خاسر)|ميزة.*(تالف|تبديل)|خاصية.*(تالف|تبديل)|السلع.*التالف|السلعه.*التالف|السلعة.*التالفة)/.test(q)) {
+    return {
+      reply: 'ميزة «السلعة التالفة والتبديل» كاينة فـ صفحة «المخزون»، فـ التبويب الفوق «التلف والتبديل» (باللون الأحمر والأيقونة ⇄).\n\nكتمكنك من:\n1. تسجيل السلعة التالفة (الكمية، السبب، والتاريخ) فتنقص من المخزون وتسجل الخسارة بسعر الشراء.\n2. تسجيل السلعة المبدلة من المورد فتزيد فالمخزون مع حساب الفرق كربح أو خسارة.\n3. تقرير يومي وشهري كامل وتنبيهات تكرار التلف.',
+      found: true,
+      topic: 'navigate',
+      suggestedAction: { label: 'افتح التلف والتبديل فالمخزون', tab: 'inventory' }
+    };
   }
 
   // 0b. Assistant permissions question

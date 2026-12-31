@@ -547,7 +547,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     }
   }, [chatHistory, isSendingChat]);
 
-  const handleNavigateTab = (tab: string) => {
+  const handleNavigateTab = (tab: string, label?: string) => {
+    if (tab === 'inventory' && (label?.includes('التلف') || label?.includes('damaged'))) {
+      setSavedViewState('inv_active_tab', 'damaged');
+      window.dispatchEvent(new CustomEvent('kadi:open-damaged-exchange'));
+    }
     setCurrentTab(tab as AppTabId);
     if (onClose) onClose();
   };
@@ -1424,7 +1428,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                     {!isUser && msg.suggestedAction && !hasProductCards && (
                       <button
                         type="button"
-                        onClick={() => handleNavigateTab(msg.suggestedAction!.tab)}
+                        onClick={() => handleNavigateTab(msg.suggestedAction!.tab, msg.suggestedAction!.label)}
                         style={{
                           backgroundColor: themeTokens.accentSoftBg,
                           borderColor: themeTokens.cardStrongBorder,
