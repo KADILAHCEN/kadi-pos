@@ -273,6 +273,7 @@ import {
   computeUpdatedCartOnAdd,
   resolveCartTierPricing
 } from '../utils/posSalesWorkflows';
+import { computeFakeInvoiceDeletionPlan } from '../utils/deleteFakeInvoice';
 import { isPriceBelowCost, LOSS_SALE_ERROR_MSG } from '../utils/priceAlerts';
 import { computeCumulativeLoyaltyPoints } from '../utils/customerInsights';
 import { DEFAULT_DELIVERY_ZONES, REMOTE_ORDERS_CHANNEL } from '../utils/remoteCatalog';
@@ -789,6 +790,14 @@ interface PosContextType {
     marginPct: number;
   };
   refundOrder: (orderId: string, full: boolean, amount?: number) => void;
+  deleteOrder: (orderId: string) => {
+    success: boolean;
+    message?: string;
+    orderNumber?: string;
+    restoredItemsCount?: number;
+    removedDebtAmount?: number;
+    removedProfitAmount?: number;
+  };
   updateOrder: (
     orderId: string,
     payload: {
@@ -1328,6 +1337,7 @@ export type PosSalesContextType = Pick<
   | 'orders'
   | 'completeCheckout'
   | 'refundOrder'
+  | 'deleteOrder'
   | 'updateOrder'
   | 'processReturnAndExchange'
   | 'lastCompletedOrder'
@@ -10289,6 +10299,117 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  const deleteOrder: PosContextType['deleteOrder'] = (orderId) => {
+    const nowMs = Date.now();
+    const plan = computeFakeInvoiceDeletionPlan({
+      orderId,
+      orders: latestOrdersRef.current,
+      products: latestProductsRef.current,
+      customers: latestCustomersRef.current,
+      creditTransactions: latestCreditTxRef.current,
+      shiftsHistory: latestShiftsHistoryRef.current,
+      currentShift: latestCurrentShiftRef.current,
+      emergencySessions: latestEmergencySessionsRef.current,
+      currentEmergencySession,
+      activeBranchId: activeBranch.id,
+      nowMs
+    });
+
+    if (!plan.ok) {
+      return { success: false, message: plan.message };
+    }
+
+    // Record tombstones so cloud sync never resurrects the deleted fake invoice or its credit tx
+    recordDeletedOrderTombstones([plan.targetOrder.id]);
+    plan.removedCreditTxIds.forEach((txId) => recordDeletedCreditTxTombstone(txId));
+
+    // 1. Remove ONLY the deleted fake invoice from orders + local/IDB + offline queue
+    latestOrdersRef.current = plan.nextOrders;
+    setOrders(plan.nextOrders);
+    safeLocalStorageSet('kadi_pos_orders', JSON.stringify(plan.nextOrders));
+    void saveOrdersToIndexedDB(plan.nextOrders);
+
+    if (lastCompletedOrder?.id === plan.targetOrder.id) {
+      setLastCompletedOrder(null);
+    }
+
+    if (offlineQueueRef.current.some((q) => q.id === plan.targetOrder.id)) {
+      const nextQueue = offlineQueueRef.current.filter((q) => q.id !== plan.targetOrder.id);
+      offlineQueueRef.current = nextQueue;
+      setOfflineSalesQueue(nextQueue);
+      void removeOfflineSaleFromQueue(plan.targetOrder.id);
+    }
+
+    // 2. Restore sold product quantities back to inventory
+    if (plan.restockedProducts.length > 0) {
+      latestProductsRef.current = plan.nextProducts;
+      persistProductsNow(plan.nextProducts);
+      setProducts(plan.nextProducts);
+      if (plan.newStockMovements.length > 0) {
+        setStockMovements((prev) => [...plan.newStockMovements, ...prev]);
+      }
+      pushMultipleProductsToFirestorePrimaryRef.current(plan.restockedProducts);
+    }
+
+    // 3. Roll back customer credit ledger, debt balance & order spend stats
+    if (plan.removedCreditTxIds.length > 0 || plan.nextCreditTransactions !== latestCreditTxRef.current) {
+      latestCreditTxRef.current = plan.nextCreditTransactions;
+      setCreditTransactions(plan.nextCreditTransactions);
+      void saveCreditTransactionsToIndexedDB(plan.nextCreditTransactions);
+    }
+
+    if (plan.nextCustomers !== latestCustomersRef.current) {
+      latestCustomersRef.current = plan.nextCustomers;
+      setCustomers(plan.nextCustomers);
+      void saveCustomersToIndexedDB(plan.nextCustomers);
+    }
+
+    // 4. Roll back closed shifts & overtime sessions so reports/stats omit its profit
+    latestShiftsHistoryRef.current = plan.nextShiftsHistory;
+    setShiftsHistory(plan.nextShiftsHistory);
+    latestCurrentShiftRef.current = plan.nextCurrentShift;
+    setCurrentShift(plan.nextCurrentShift);
+    latestEmergencySessionsRef.current = plan.nextEmergencySessions;
+    setEmergencySessions(plan.nextEmergencySessions);
+    if (plan.nextCurrentEmergencySession !== currentEmergencySession) {
+      setCurrentEmergencySession(plan.nextCurrentEmergencySession);
+    }
+
+    addActivityLog({
+      category: 'system',
+      title: `مسح فاتورة وهمية (${plan.targetOrder.orderNumber})`,
+      description: `تم مسح الفاتورة الوهمية ${plan.targetOrder.orderNumber} للزبون ${
+        plan.targetOrder.customerName || 'عميل عام'
+      } بمبلغ ${plan.targetOrder.grandTotal.toFixed(2)} ${settings.currencySymbol} (إرجاع ${
+        plan.restoredItemsCount
+      } للمخزون${
+        plan.removedDebtAmount > 0
+          ? ` · خصم ${plan.removedDebtAmount.toFixed(2)} ${settings.currencySymbol} من الدين`
+          : ''
+      }).`,
+      actor: currentUser.name,
+      actorRole: currentUser.role,
+      amount: plan.targetOrder.grandTotal,
+      severity: 'warning',
+      metadata: {
+        orderNumber: plan.targetOrder.orderNumber,
+        details: 'مسح فاتورة وهمية'
+      }
+    });
+
+    if (settings.enableSoundEffects) {
+      playSound('drawer');
+    }
+
+    return {
+      success: true,
+      orderNumber: plan.targetOrder.orderNumber,
+      restoredItemsCount: plan.restoredItemsCount,
+      removedDebtAmount: plan.removedDebtAmount,
+      removedProfitAmount: plan.removedProfitAmount
+    };
+  };
+
   const updateOrder = (
     orderId: string,
     payload: {
@@ -15355,6 +15476,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     recordMahaliUnitSale,
     updateProductPurchaseCostAndRecalculateProfit,
     refundOrder,
+    deleteOrder,
     updateOrder,
     processReturnAndExchange,
     setLastCompletedOrder,
@@ -15532,6 +15654,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     recordMahaliUnitSale,
     updateProductPurchaseCostAndRecalculateProfit,
     refundOrder,
+    deleteOrder,
     updateOrder,
     processReturnAndExchange,
     setLastCompletedOrder,
@@ -15709,6 +15832,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       recordMahaliUnitSale: (...args: Parameters<PosContextType['recordMahaliUnitSale']>) => liveActionsRef.current.recordMahaliUnitSale(...args),
       updateProductPurchaseCostAndRecalculateProfit: (...args: Parameters<PosContextType['updateProductPurchaseCostAndRecalculateProfit']>) => liveActionsRef.current.updateProductPurchaseCostAndRecalculateProfit(...args),
       refundOrder: (...args: Parameters<PosContextType['refundOrder']>) => liveActionsRef.current.refundOrder(...args),
+      deleteOrder: (...args: Parameters<PosContextType['deleteOrder']>) => liveActionsRef.current.deleteOrder(...args),
       updateOrder: (...args: Parameters<PosContextType['updateOrder']>) => liveActionsRef.current.updateOrder(...args),
       processReturnAndExchange: (...args: Parameters<PosContextType['processReturnAndExchange']>) => liveActionsRef.current.processReturnAndExchange(...args),
       setLastCompletedOrder: (...args: Parameters<PosContextType['setLastCompletedOrder']>) => liveActionsRef.current.setLastCompletedOrder(...args),
@@ -15970,6 +16094,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       orders,
       completeCheckout: stableActions.completeCheckout,
       refundOrder: stableActions.refundOrder,
+      deleteOrder: stableActions.deleteOrder,
       updateOrder: stableActions.updateOrder,
       processReturnAndExchange: stableActions.processReturnAndExchange,
       lastCompletedOrder,

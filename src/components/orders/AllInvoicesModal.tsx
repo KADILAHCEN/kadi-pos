@@ -11,6 +11,7 @@ import { resolveOrderPaymentStatus } from '../../utils/invoiceArchive';
 import { EditOrderModal } from './EditOrderModal';
 import { ReceiptModal } from '../pos/ReceiptModal';
 import {
+  AlertTriangle,
   Calendar,
   CheckCircle2,
   CreditCard,
@@ -18,6 +19,7 @@ import {
   Pencil,
   Receipt,
   Search,
+  Trash2,
   User,
   X
 } from 'lucide-react';
@@ -28,7 +30,7 @@ interface AllInvoicesModalProps {
 }
 
 export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onClose }) => {
-  const { orders, products, currencySymbol, language } = usePos();
+  const { orders, products, currencySymbol, language, deleteOrder } = usePos();
   const isAr = language === 'ar';
   const isFr = language === 'fr';
 
@@ -37,7 +39,27 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
   const [methodFilter, setMethodFilter] = useState<'all' | 'cash' | 'credit'>('all');
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [previewReceipt, setPreviewReceipt] = useState<Order | null>(null);
+  const [deleteConfirmOrder, setDeleteConfirmOrder] = useState<Order | null>(null);
   const [savedToast, setSavedToast] = useState<string | null>(null);
+
+  const confirmDeleteNow = () => {
+    if (!deleteConfirmOrder) return;
+    const targetId = deleteConfirmOrder.id;
+    const res = deleteOrder(targetId);
+    if (res.success) {
+      if (previewReceipt?.id === targetId) setPreviewReceipt(null);
+      if (editingOrder?.id === targetId) setEditingOrder(null);
+      setSavedToast(
+        isAr
+          ? res.message || `تم مسح الفاتورة ${deleteConfirmOrder.orderNumber}`
+          : isFr
+          ? `Facture ${deleteConfirmOrder.orderNumber} supprimée (${deleteConfirmOrder.grandTotal.toFixed(2)} ${currencySymbol})`
+          : `Invoice ${deleteConfirmOrder.orderNumber} deleted (${deleteConfirmOrder.grandTotal.toFixed(2)} ${currencySymbol})`
+      );
+      setTimeout(() => setSavedToast(null), 5000);
+    }
+    setDeleteConfirmOrder(null);
+  };
 
   const filteredInvoices = useMemo(
     () =>
@@ -351,6 +373,18 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
                         <Eye className="w-4 h-4" />
                       </button>
 
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteConfirmOrder(ord);
+                        }}
+                        className="p-2 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/60 transition-colors"
+                        title={isAr ? 'مسح الفاتورة الوهمية' : isFr ? 'Supprimer la facture' : 'Delete invoice'}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+
                       <span className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 group-hover:bg-emerald-600 text-emerald-700 dark:text-emerald-300 group-hover:text-white text-[11px] font-black flex items-center gap-1 transition-colors">
                         <Pencil className="w-3.5 h-3.5" />
                         <span>{isAr ? 'تعديل' : isFr ? 'Modifier' : 'Edit'}</span>
@@ -387,6 +421,86 @@ export const AllInvoicesModal: React.FC<AllInvoicesModalProps> = ({ isOpen, onCl
           initialViewMode="detailed"
           onClose={() => setPreviewReceipt(null)}
         />
+      )}
+
+      {deleteConfirmOrder && (
+        <div
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/80"
+          onClick={() => setDeleteConfirmOrder(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-2xl p-5 shadow-sm border border-red-300 dark:border-red-500/40 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-100 dark:bg-red-500/15 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="font-extrabold text-sm">
+                  {isAr
+                    ? 'تأكيد مسح الفاتورة الوهمية'
+                    : isFr
+                    ? 'Confirmer la suppression'
+                    : 'Confirm Invoice Deletion'}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                  {isAr
+                    ? 'هل أنت متأكد من مسح هذه الفاتورة نهائياً؟ سيتم إرجاع كميات المنتجات للمخزون، وخصم مبلغها من دين الزبون، وحذف مبيعاتها وأرباحها من جميع التقارير والإحصائيات دون التأثير على باقي الفواتير.'
+                    : isFr
+                    ? 'Voulez-vous supprimer définitivement cette facture ? Les quantités seront remises en stock, la dette client sera réduite et son bénéfice sera retiré des rapports.'
+                    : 'Delete this invoice permanently? Item quantities will return to stock, customer debt will decrease, and its sales/profit will be removed from all reports.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400 font-bold">
+                  {isAr ? 'رقم الفاتورة:' : isFr ? 'N° Facture :' : 'Invoice #:'}
+                </span>
+                <span className="font-mono font-black tabular-nums">
+                  {deleteConfirmOrder.orderNumber}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400 font-bold">
+                  {isAr ? 'اسم الزبون:' : isFr ? 'Client :' : 'Customer:'}
+                </span>
+                <span className="font-extrabold text-sky-700 dark:text-sky-300 truncate">
+                  {deleteConfirmOrder.customerName || (isAr ? 'عميل عام' : isFr ? 'Client comptoir' : 'Walk-in')}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200 dark:border-slate-800">
+                <span className="text-slate-500 dark:text-slate-400 font-bold">
+                  {isAr ? 'المبلغ:' : isFr ? 'Montant :' : 'Amount:'}
+                </span>
+                <span className="font-mono font-black text-sm text-red-600 dark:text-red-400 tabular-nums">
+                  {deleteConfirmOrder.grandTotal.toFixed(2)} {currencySymbol}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmOrder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {isAr ? 'إلغاء' : isFr ? 'Annuler' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteNow}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isAr ? 'تأكيد المسح' : isFr ? 'Supprimer' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </>
   );

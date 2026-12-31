@@ -33,6 +33,7 @@ import { ClearAllInvoicesModal } from './ClearAllInvoicesModal';
 import { InvoicesTrashModal } from './InvoicesTrashModal';
 import { AccountingTvaExportModal } from '../cpu/AccountingTvaExportModal';
 import {
+  AlertTriangle,
   ArrowLeftRight,
   Calendar,
   CheckCircle2,
@@ -84,6 +85,7 @@ export const OrdersView: React.FC = () => {
     products,
     customers,
     refundOrder,
+    deleteOrder,
     settings,
     currencySymbol,
     language,
@@ -168,6 +170,7 @@ export const OrdersView: React.FC = () => {
   );
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [refundConfirmOrder, setRefundConfirmOrder] = useState<Order | null>(null);
+  const [deleteConfirmOrder, setDeleteConfirmOrder] = useState<Order | null>(null);
   const [exchangeOrder, setExchangeOrder] = useState<Order | null>(null);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [showAccountingExportModal, setShowAccountingExportModal] = useState(false);
@@ -383,6 +386,25 @@ export const OrdersView: React.FC = () => {
     if (settings.enableSoundEffects) playSound('click');
     showToast(true, `تم استرجاع الفاتورة ${refundConfirmOrder.orderNumber} وإعادة السلع للمخزون`);
     setRefundConfirmOrder(null);
+  };
+
+  const confirmDeleteNow = () => {
+    if (!deleteConfirmOrder) return;
+    const targetId = deleteConfirmOrder.id;
+    const res = deleteOrder(targetId);
+    if (!res.success) {
+      if (settings.enableSoundEffects) playSound('error');
+      showToast(false, res.message || 'تعذر مسح الفاتورة');
+      setDeleteConfirmOrder(null);
+      return;
+    }
+    if (selectedReceipt?.id === targetId) setSelectedReceipt(null);
+    if (editingOrder?.id === targetId) setEditingOrder(null);
+    if (refundConfirmOrder?.id === targetId) setRefundConfirmOrder(null);
+    if (exchangeOrder?.id === targetId) setExchangeOrder(null);
+    if (highlightedOrderId === targetId) setHighlightedOrderId(null);
+    showToast(true, res.message || `تم مسح الفاتورة ${deleteConfirmOrder.orderNumber}`);
+    setDeleteConfirmOrder(null);
   };
 
   const selectedMonthInfo =
@@ -1287,27 +1309,39 @@ export const OrdersView: React.FC = () => {
                       </button>
 
                       {!isRefunded && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setExchangeOrder(ord)}
-                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
-                          >
-                            <ArrowLeftRight className="w-3.5 h-3.5" />
-                            <span>إرجاع / تبديل</span>
-                          </button>
+                        <button
+                          type="button"
+                          onClick={() => setExchangeOrder(ord)}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5" />
+                          <span>إرجاع / تبديل</span>
+                        </button>
+                      )}
 
+                      <div className="flex items-center gap-2 ms-auto">
+                        {!isRefunded && (
                           <button
                             type="button"
                             onClick={() => setRefundConfirmOrder(ord)}
-                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 text-xs font-bold flex items-center gap-1.5 ms-auto transition-colors"
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 text-xs font-bold flex items-center gap-1.5 transition-colors"
                             title="استرجاع كامل"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
                             <span>استرجاع</span>
                           </button>
-                        </>
-                      )}
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => setDeleteConfirmOrder(ord)}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-red-600/15 hover:bg-red-600/30 border border-red-500/40 text-red-400 text-xs font-extrabold flex items-center gap-1.5 transition-colors"
+                          title="مسح الفاتورة الوهمية"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>مسح</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1380,6 +1414,70 @@ export const OrdersView: React.FC = () => {
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold"
               >
                 تأكيد الاسترجاع
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteConfirmOrder && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80"
+          onClick={() => setDeleteConfirmOrder(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-slate-900 text-slate-100 rounded-2xl p-5 shadow-sm border border-red-500/40 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/15 text-red-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="font-extrabold text-sm text-white">تأكيد مسح الفاتورة الوهمية</h3>
+                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                  هل أنت متأكد من مسح هذه الفاتورة نهائياً؟ سيتم إرجاع كميات المنتجات للمخزون، وخصم مبلغها من دين الزبون، وحذف مبيعاتها وأرباحها من جميع التقارير والإحصائيات دون التأثير على باقي الفواتير.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-950/90 border border-slate-800 p-3.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400 font-bold">رقم الفاتورة:</span>
+                <span className="font-mono font-black text-white tabular-nums">
+                  {deleteConfirmOrder.orderNumber}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400 font-bold">اسم الزبون:</span>
+                <span className="font-extrabold text-sky-300 truncate">
+                  {deleteConfirmOrder.customerName || 'عميل عام'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+                <span className="text-slate-400 font-bold">المبلغ:</span>
+                <span className="font-mono font-black text-sm text-red-400 tabular-nums">
+                  {deleteConfirmOrder.grandTotal.toFixed(2)} {currencySymbol}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmOrder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-700 text-xs font-bold text-slate-300 hover:bg-slate-800"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteNow}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>تأكيد المسح</span>
               </button>
             </div>
           </div>
