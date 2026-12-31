@@ -36,7 +36,7 @@ import {
   X
 } from 'lucide-react';
 import { CreditTransaction, Customer, Order, OrderItem, Product } from '../../types';
-import { calculateSalesReport } from '../../utils/posLedgerMath';
+import { computeCustomerRemainingDebtProfit } from '../../utils/customerProfitMath';
 import { CreditItemsEditor } from './CreditItemsEditor';
 import { EditOrderModal } from '../orders/EditOrderModal';
 import { CustomerProfitDashboardView } from './CustomerProfitDashboardView';
@@ -213,13 +213,14 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
     const isNearLimit = limit > 0 && !isOverLimit && limitUsagePct >= 80;
     const remainingLimit = limit > 0 ? Math.max(0, limit - customer.balance) : 0;
 
-    const completedCustOrders = customerOrders.filter((o) => o.status !== 'refunded');
-    const targetProfitOrders = completedCustOrders.some((o) => o.paymentMethod === 'credit')
-      ? completedCustOrders.filter((o) => o.paymentMethod === 'credit')
-      : completedCustOrders;
-    const customerSalesReport = calculateSalesReport(targetProfitOrders, products);
-    const totalOrderProfit = customerSalesReport.totalProfit;
-    const profitMarginPct = customerSalesReport.profitRatio;
+    const debtProfitSummary = computeCustomerRemainingDebtProfit(
+      customerOrders,
+      transactions,
+      products,
+      customer.balance
+    );
+    const totalOrderProfit = debtProfitSummary.remainingDebtProfit;
+    const profitMarginPct = debtProfitSummary.remainingDebtProfitPct;
 
     return {
       totalDebtTaken,
@@ -663,68 +664,131 @@ export const CustomerCreditPage: React.FC<CustomerCreditPageProps> = ({
             </div>
           </div>
 
-          {/* Highlighted Live Balance Box */}
-          <div
-            className={`px-5 py-3.5 rounded-2xl border min-w-[235px] text-end ${
-              stats.isOverLimit
-                ? 'bg-rose-50/70 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
-                : customer.balance > 0
-                ? 'bg-amber-50/70 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800'
-                : 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                {isAr ? 'الدين الحالي المعلق بذمة الزبون' : 'Current Credit Balance'}
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowProfit((prev) => !prev)}
-                className="p-1 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-100/80 dark:hover:bg-amber-900/50 transition-colors shrink-0"
-                title={
-                  isAr
-                    ? showProfit
-                      ? 'إخفاء الأرباح والنسبة'
-                      : 'إظهار الأرباح والنسبة'
-                    : showProfit
-                    ? 'Hide profit & margin'
-                    : 'Show profit & margin'
-                }
-                aria-label={isAr ? 'إظهار أو إخفاء الأرباح' : 'Toggle profit visibility'}
-              >
-                {showProfit ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-              </button>
-            </div>
-
+          {/* Separate Debt Profit Margin Indicator + Live Balance & Profit Box */}
+          <div className="flex flex-wrap items-stretch gap-3">
+            {/* Separate Visible Profit Percentage Box in the same card */}
             <div
-              className={`text-2xl sm:text-3xl font-extrabold tabular-nums mt-1 ${
-                stats.isOverLimit
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : customer.balance > 0
-                  ? 'text-amber-700 dark:text-amber-400'
-                  : 'text-emerald-700 dark:text-emerald-400'
+              className={`px-4 py-3.5 rounded-2xl border min-w-[165px] flex flex-col justify-center text-start ${
+                customer.balance <= 0
+                  ? 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                  : stats.profitMarginPct > 0
+                  ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+                  : stats.profitMarginPct < 0
+                  ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800'
+                  : 'bg-amber-50/60 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800'
               }`}
             >
-              {customer.balance.toFixed(2)}{' '}
-              <span className="text-sm font-bold">{currencySymbol}</span>
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <span>{isAr ? 'نسبة الربح من الدين' : 'Debt Profit %'}</span>
+                <TrendingUp
+                  className={`w-4 h-4 shrink-0 ${
+                    customer.balance <= 0
+                      ? 'text-slate-400'
+                      : stats.profitMarginPct > 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : stats.profitMarginPct < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                />
+              </div>
+              <div
+                className={`text-2xl font-extrabold tabular-nums mt-1 ${
+                  customer.balance <= 0
+                    ? 'text-slate-600 dark:text-slate-300'
+                    : stats.profitMarginPct > 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : stats.profitMarginPct < 0
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-amber-700 dark:text-amber-400'
+                }`}
+              >
+                {stats.profitMarginPct}%
+              </div>
+              <div className="text-[11px] font-bold mt-0.5 text-slate-600 dark:text-slate-300">
+                {customer.balance <= 0
+                  ? isAr
+                    ? 'لا يوجد دين حالي'
+                    : 'No active debt'
+                  : stats.profitMarginPct > 0
+                  ? isAr
+                    ? 'مربح مع هذا الزبون'
+                    : 'Profitable'
+                  : stats.profitMarginPct < 0
+                  ? isAr
+                    ? 'خسارة في الدين الحالي'
+                    : 'Loss on debt'
+                  : isAr
+                  ? 'بدون ربح محسوب'
+                  : 'No computed profit'}
+              </div>
             </div>
 
-            {showProfit && (
-              <div className="mt-2.5 pt-2 border-t border-amber-300/70 dark:border-amber-700/60 space-y-1 text-xs font-bold tabular-nums">
-                <div className="flex items-center justify-between gap-3 text-slate-800 dark:text-slate-100">
-                  <span>{isAr ? 'الأرباح:' : 'Profit:'}</span>
-                  <span className="text-emerald-700 dark:text-emerald-400 font-black">
-                    {stats.totalOrderProfit.toFixed(2)} {currencySymbol}
-                  </span>
+            {/* Highlighted Live Balance Box (Profit box shows ONLY profit amount) */}
+            <div
+              className={`px-5 py-3.5 rounded-2xl border min-w-[235px] text-end ${
+                stats.isOverLimit
+                  ? 'bg-rose-50/70 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
+                  : customer.balance > 0
+                  ? 'bg-amber-50/70 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800'
+                  : 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  {isAr ? 'الدين الحالي المعلق بذمة الزبون' : 'Current Credit Balance'}
                 </div>
-                <div className="flex items-center justify-between gap-3 text-slate-700 dark:text-slate-300">
-                  <span>{isAr ? 'النسبة:' : 'Margin:'}</span>
-                  <span className="font-black text-amber-700 dark:text-amber-300">
-                    {stats.profitMarginPct}%
-                  </span>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowProfit((prev) => !prev)}
+                  className="p-1 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-100/80 dark:hover:bg-amber-900/50 transition-colors shrink-0"
+                  title={
+                    isAr
+                      ? showProfit
+                        ? 'إخفاء الأرباح'
+                        : 'إظهار الأرباح'
+                      : showProfit
+                      ? 'Hide profit'
+                      : 'Show profit'
+                  }
+                  aria-label={isAr ? 'إظهار أو إخفاء الأرباح' : 'Toggle profit visibility'}
+                >
+                  {showProfit ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                </button>
               </div>
-            )}
+
+              <div
+                className={`text-2xl sm:text-3xl font-extrabold tabular-nums mt-1 ${
+                  stats.isOverLimit
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : customer.balance > 0
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                {customer.balance.toFixed(2)}{' '}
+                <span className="text-sm font-bold">{currencySymbol}</span>
+              </div>
+
+              {showProfit && (
+                <div className="mt-2.5 pt-2 border-t border-amber-300/70 dark:border-amber-700/60 text-xs font-bold tabular-nums">
+                  <div className="flex items-center justify-between gap-3 text-slate-800 dark:text-slate-100">
+                    <span>{isAr ? 'الأرباح:' : 'Profit:'}</span>
+                    <span
+                      className={`font-black ${
+                        stats.totalOrderProfit > 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : stats.totalOrderProfit < 0
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {stats.totalOrderProfit.toFixed(2)} {currencySymbol}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

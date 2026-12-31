@@ -46,7 +46,7 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
   customer,
   onClose
 }) => {
-  const { creditTransactions, orders, settings, currencySymbol, language, updateSettings } =
+  const { creditTransactions, orders, products, settings, currencySymbol, language, updateSettings } =
     usePos();
   const isAr = language === 'ar';
   const dir = isAr ? 'rtl' : 'ltr';
@@ -72,11 +72,23 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
 
   const invoiceData = useMemo(
     () =>
-      buildCustomerDebtInvoiceData(customer, creditTransactions, orders, language, {
-        startDate: periodStartDate || undefined,
-        endDate: periodEndDate || undefined
-      }),
-    [customer, creditTransactions, orders, language, periodStartDate, periodEndDate]
+      buildCustomerDebtInvoiceData(
+        customer,
+        creditTransactions,
+        orders,
+        language,
+        {
+          startDate: periodStartDate || undefined,
+          endDate: periodEndDate || undefined
+        },
+        products
+      ),
+    [customer, creditTransactions, orders, language, periodStartDate, periodEndDate, products]
+  );
+
+  const hasAnyExpiryDate = useMemo(
+    () => invoiceData.purchaseItems.some((item) => Boolean(item.expiryDate?.trim())),
+    [invoiceData.purchaseItems]
   );
 
   const periodLabel = invoiceData.isFilteredByPeriod
@@ -125,9 +137,10 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
       ? `@page { size: ${paperWidth === '58mm' ? '58mm' : '80mm'} auto; margin: 3mm; }`
       : `@page { size: A4 portrait; margin: 12mm; }`;
 
+    const detailedColCount = hasAnyExpiryDate ? 7 : 6;
     const purchaseRowsHtml =
       invoiceData.purchaseItems.length === 0
-        ? `<tr><td colspan="${isThermal ? 3 : 6}" style="text-align:center;padding:14px;color:#000000;">${
+        ? `<tr><td colspan="${isThermal ? 3 : detailedColCount}" style="text-align:center;padding:14px;color:#000000;">${
             isAr ? 'لا توجد مشتريات مسجلة على الحساب' : 'No credit purchases recorded'
           }</td></tr>`
         : invoiceData.purchaseItems
@@ -152,13 +165,13 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
               }
               return `
                 <tr style="background:#ffffff;">
-                  <td style="padding:8px 6px;border-bottom:1px dashed #000000;font-size:11px;color:#000000;">
+                  <td style="padding:8px 6px;border-bottom:1px dashed #000000;border-inline-end:1px solid #d1d5db;font-size:11px;color:#000000;">
                     ${escapeHtml(formatShortDate(item.date))}
                   </td>
-                  <td style="padding:8px 6px;border-bottom:1px dashed #000000;font-size:10px;font-family:monospace;color:#000000;">
+                  <td style="padding:8px 6px;border-bottom:1px dashed #000000;border-inline-end:1px solid #d1d5db;font-size:10px;font-family:monospace;color:#000000;">
                     ${escapeHtml(item.sourceLabel)}
                   </td>
-                  <td style="padding:8px 6px;border-bottom:1px dashed #000000;font-size:12px;font-weight:600;color:#000000;">
+                  <td style="padding:8px 6px;border-bottom:1px dashed #000000;border-inline-end:1px solid #d1d5db;font-size:12px;font-weight:600;color:#000000;">
                     ${escapeHtml(item.description)}
                     ${
                       item.discount > 0
@@ -168,10 +181,17 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
                         : ''
                     }
                   </td>
-                  <td style="padding:8px 6px;border-bottom:1px dashed #000000;text-align:center;font-family:monospace;font-size:12px;color:#000000;">
+                  ${
+                    hasAnyExpiryDate
+                      ? `<td style="padding:8px 6px;border-bottom:1px dashed #000000;border-inline-end:1px solid #d1d5db;text-align:center;font-family:monospace;font-size:11px;white-space:nowrap;color:#000000;">
+                          ${escapeHtml(item.expiryDate || '')}
+                        </td>`
+                      : ''
+                  }
+                  <td style="padding:8px 6px;border-bottom:1px dashed #000000;border-inline-end:1px solid #d1d5db;text-align:center;font-family:monospace;font-size:12px;color:#000000;">
                     ${item.quantity}
                   </td>
-                  <td style="padding:8px 6px;border-bottom:1px dashed #000000;text-align:center;font-family:monospace;font-size:12px;color:#000000;">
+                  <td style="padding:8px 6px;border-bottom:1px dashed #000000;border-inline-end:1px solid #d1d5db;text-align:center;font-family:monospace;font-size:12px;color:#000000;">
                     ${item.unitPrice.toFixed(2)}
                   </td>
                   <td style="padding:8px 6px;border-bottom:1px dashed #000000;text-align:end;font-family:monospace;font-weight:700;font-size:12px;color:#000000;">
@@ -222,7 +242,7 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
         )}</title>
         <style>
           ${pageRule}
-          * { box-sizing: border-box; }
+          * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
           body {
             margin: 0;
             padding: ${isThermal ? '4px' : '8px'};
@@ -325,19 +345,26 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
                       }</th>
                     `
                     : `
-                      <th style="padding:8px 6px;text-align:start;color:#000000;">${
+                      <th style="padding:8px 6px;text-align:start;color:#000000;border-inline-end:1px solid #d1d5db;">${
                         isAr ? 'التاريخ' : 'Date'
                       }</th>
-                      <th style="padding:8px 6px;text-align:start;color:#000000;">${
+                      <th style="padding:8px 6px;text-align:start;color:#000000;border-inline-end:1px solid #d1d5db;">${
                         isAr ? 'رقم الفاتورة' : 'Ref'
                       }</th>
-                      <th style="padding:8px 6px;text-align:start;color:#000000;">${
+                      <th style="padding:8px 6px;text-align:start;color:#000000;border-inline-end:1px solid #d1d5db;">${
                         isAr ? 'السلعة / البيان' : 'Item Description'
                       }</th>
-                      <th style="padding:8px 6px;text-align:center;color:#000000;">${
+                      ${
+                        hasAnyExpiryDate
+                          ? `<th style="padding:8px 6px;text-align:center;color:#000000;white-space:nowrap;border-inline-end:1px solid #d1d5db;">${
+                              isAr ? 'تاريخ الصلاحية' : language === 'fr' ? 'Expiration' : 'Expiry'
+                            }</th>`
+                          : ''
+                      }
+                      <th style="padding:8px 6px;text-align:center;color:#000000;border-inline-end:1px solid #d1d5db;">${
                         isAr ? 'الكمية' : 'Qty'
                       }</th>
-                      <th style="padding:8px 6px;text-align:center;color:#000000;">${
+                      <th style="padding:8px 6px;text-align:center;color:#000000;border-inline-end:1px solid #d1d5db;">${
                         isAr ? 'ثمن الوحدة' : 'Unit Price'
                       }</th>
                       <th style="padding:8px 6px;text-align:end;color:#000000;">${
@@ -891,19 +918,24 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
                   <table className="w-full text-xs border-collapse">
                     <thead>
                       <tr className="bg-white text-black border-b-2 border-black">
-                        <th className="py-2 px-2.5 text-start font-bold">
+                        <th className="py-2 px-2.5 text-start font-bold border-e border-[#d1d5db]">
                           {isAr ? 'التاريخ' : 'Date'}
                         </th>
-                        <th className="py-2 px-2.5 text-start font-bold">
+                        <th className="py-2 px-2.5 text-start font-bold border-e border-[#d1d5db]">
                           {isAr ? 'المرجع' : 'Ref'}
                         </th>
-                        <th className="py-2 px-2.5 text-start font-bold">
+                        <th className="py-2 px-2.5 text-start font-bold border-e border-[#d1d5db]">
                           {isAr ? 'السلعة / البيان' : 'Item Description'}
                         </th>
-                        <th className="py-2 px-2 text-center font-bold">
+                        {hasAnyExpiryDate && (
+                          <th className="py-2 px-2 text-center font-bold whitespace-nowrap border-e border-[#d1d5db]">
+                            {isAr ? 'تاريخ الصلاحية' : language === 'fr' ? 'Expiration' : 'Expiry'}
+                          </th>
+                        )}
+                        <th className="py-2 px-2 text-center font-bold border-e border-[#d1d5db]">
                           {isAr ? 'الكمية' : 'Qty'}
                         </th>
-                        <th className="py-2 px-2 text-center font-bold">
+                        <th className="py-2 px-2 text-center font-bold border-e border-[#d1d5db]">
                           {isAr ? 'ثمن الوحدة' : 'Price'}
                         </th>
                         <th className="py-2 px-2.5 text-end font-bold">
@@ -914,20 +946,20 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
                     <tbody>
                       {invoiceData.purchaseItems.length === 0 ? (
                         <tr>
-                          <td colSpan={6} className="py-6 text-center text-black">
+                          <td colSpan={hasAnyExpiryDate ? 7 : 6} className="py-6 text-center text-black">
                             {isAr ? 'لا توجد مشتريات مسجلة لهذا الزبون' : 'No credit purchases found'}
                           </td>
                         </tr>
                       ) : (
                         invoiceData.purchaseItems.map((item) => (
                           <tr key={item.id} className="bg-white border-b border-dashed border-black last:border-b-0">
-                            <td className="py-2 px-2.5 text-black whitespace-nowrap font-mono text-[11px]">
+                            <td className="py-2 px-2.5 text-black whitespace-nowrap font-mono text-[11px] border-e border-[#d1d5db]">
                               {formatShortDate(item.date)}
                             </td>
-                            <td className="py-2 px-2.5 text-black whitespace-nowrap font-mono text-[10px]">
+                            <td className="py-2 px-2.5 text-black whitespace-nowrap font-mono text-[10px] border-e border-[#d1d5db]">
                               {item.sourceLabel}
                             </td>
-                            <td className="py-2 px-2.5 font-semibold text-black">
+                            <td className="py-2 px-2.5 font-semibold text-black border-e border-[#d1d5db]">
                               <div>{item.description}</div>
                               {item.discount > 0 && (
                                 <div className="text-[10px] text-black font-bold">
@@ -936,10 +968,15 @@ export const CustomerDebtInvoiceModal: React.FC<CustomerDebtInvoiceModalProps> =
                                 </div>
                               )}
                             </td>
-                            <td className="py-2 px-2 text-center font-mono tabular-nums text-black">
+                            {hasAnyExpiryDate && (
+                              <td className="py-2 px-2 text-center font-mono tabular-nums whitespace-nowrap text-black border-e border-[#d1d5db]">
+                                {item.expiryDate || ''}
+                              </td>
+                            )}
+                            <td className="py-2 px-2 text-center font-mono tabular-nums text-black border-e border-[#d1d5db]">
                               {item.quantity}
                             </td>
-                            <td className="py-2 px-2 text-center font-mono tabular-nums text-black">
+                            <td className="py-2 px-2 text-center font-mono tabular-nums text-black border-e border-[#d1d5db]">
                               {item.unitPrice.toFixed(2)}
                             </td>
                             <td className="py-2 px-2.5 text-end font-mono font-bold tabular-nums text-black whitespace-nowrap">

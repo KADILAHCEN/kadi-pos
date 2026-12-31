@@ -15,12 +15,14 @@ import {
   ChevronUp,
   FileText,
   ShieldAlert,
+  User,
   X,
   Sparkles,
   Save
 } from 'lucide-react';
 import { Customer, CreditTransaction, Order, Product } from '../../types';
-import { computeCustomerProfitDashboard, InvoiceProfitSummary } from '../../utils/customerProfitMath';
+import { computeCustomerProfitDashboard } from '../../utils/customerProfitMath';
+import { resolveProductImageUrl } from '../../utils/productImages';
 import { usePos } from '../../context/PosContext';
 
 interface CustomerProfitDashboardViewProps {
@@ -66,27 +68,112 @@ export const CustomerProfitDashboardView: React.FC<CustomerProfitDashboardViewPr
         customer.balance,
         lastActivityDate,
         selectedMonth,
-        selectedYear
+        selectedYear,
+        transactions
       ),
-    [customerOrders, products, customer.balance, lastActivityDate, selectedMonth, selectedYear]
+    [customerOrders, products, customer.balance, lastActivityDate, selectedMonth, selectedYear, transactions]
   );
 
-  const missingCostProductNames = useMemo(() => {
-    const set = new Set<string>();
-    customerOrders.forEach((o) => {
-      o.items.forEach((it) => {
-        const prod = products.find((p) => p.id === it.productId || p.name === it.productName);
-        const effectiveCost =
-          typeof it.costPrice === 'number' && it.costPrice > 0
-            ? it.costPrice
-            : prod?.costPrice ?? 0;
-        if (effectiveCost <= 0) {
-          set.add(it.productName);
+  interface MissingCostItemDetail {
+    key: string;
+    productId: string;
+    productName: string;
+    image: string;
+    sellingPrice: number;
+    invoiceDate: string;
+    orderNumber: string;
+    customerName: string;
+    occurrencesCount: number;
+  }
+
+  const missingCostItems = useMemo<MissingCostItemDetail[]>(() => {
+    const map = new Map<string, MissingCostItemDetail>();
+
+    const registerItem = (
+      it: { productId?: string; productName: string; price: number; costPrice?: number },
+      meta: { date?: string; orderNumber?: string; customerName?: string }
+    ) => {
+      const normName = (it.productName || '').trim().toLowerCase();
+      const prod = products.find(
+        (p) =>
+          (it.productId && p.id === it.productId) ||
+          (normName && p.name.trim().toLowerCase() === normName)
+      );
+      const effectiveCost =
+        typeof it.costPrice === 'number' && it.costPrice > 0
+          ? it.costPrice
+          : prod?.costPrice && prod.costPrice > 0
+          ? prod.costPrice
+          : 0;
+
+      if (effectiveCost > 0) return;
+
+      const fullName = (prod?.name || it.productName || '').trim() || it.productName;
+      const key = (prod?.id || it.productId || fullName.toLowerCase()).trim();
+      const resolvedImage = resolveProductImageUrl(
+        prod?.imageUrl || prod?.image_url || prod?.image || prod?.imageBase64
+      );
+      const sellingPrice = Math.max(0, Number(it.price) || Number(prod?.price) || 0);
+      const invoiceDate = meta.date || '';
+      const orderNumber = meta.orderNumber || '';
+      const custName = (meta.customerName || customer.name || '').trim();
+
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, {
+          key,
+          productId: prod?.id || it.productId || '',
+          productName: fullName,
+          image: resolvedImage,
+          sellingPrice,
+          invoiceDate,
+          orderNumber,
+          customerName: custName,
+          occurrencesCount: 1
+        });
+      } else {
+        const existingTs = existing.invoiceDate ? Date.parse(existing.invoiceDate) || 0 : 0;
+        const nextTs = invoiceDate ? Date.parse(invoiceDate) || 0 : 0;
+        existing.occurrencesCount += 1;
+        if (!existing.image && resolvedImage) existing.image = resolvedImage;
+        if (nextTs >= existingTs) {
+          existing.invoiceDate = invoiceDate || existing.invoiceDate;
+          existing.orderNumber = orderNumber || existing.orderNumber;
+          if (sellingPrice > 0) existing.sellingPrice = sellingPrice;
+          if (custName) existing.customerName = custName;
         }
+      }
+    };
+
+    customerOrders
+      .filter((o) => o.status !== 'refunded')
+      .forEach((o) => {
+        o.items.forEach((it) => {
+          registerItem(it, {
+            date: o.date,
+            orderNumber: o.orderNumber,
+            customerName: o.customerName || customer.name
+          });
+        });
+      });
+
+    transactions.forEach((tx) => {
+      if (tx.type !== 'debt' || !Array.isArray(tx.items)) return;
+      tx.items.forEach((it) => {
+        registerItem(it, {
+          date: tx.date,
+          orderNumber: tx.receiptNumber,
+          customerName: tx.customerName || customer.name
+        });
       });
     });
-    return Array.from(set);
-  }, [customerOrders, products]);
+
+    return Array.from(map.values()).sort((a, b) => {
+      const ta = a.invoiceDate ? Date.parse(a.invoiceDate) || 0 : 0;
+      const tb = b.invoiceDate ? Date.parse(b.invoiceDate) || 0 : 0;
+      return tb - ta;
+    });
+  }, [customerOrders, transactions, products, customer.name]);
 
   const availableYears = useMemo(() => {
     const yearsSet = new Set<string>();
@@ -107,7 +194,7 @@ export const CustomerProfitDashboardView: React.FC<CustomerProfitDashboardViewPr
           `• مجموع الربح الكلي: ${profitData.totalGrossProfit.toFixed(2)} ${currencySymbol}\n` +
           `• نسبة الربح: ${profitData.profitMarginPct}%\n` +
           `• ربح الفواتير المدفوعة: ${profitData.paidInvoicesProfit.toFixed(2)} ${currencySymbol}\n` +
-          `• ربح الدين المعلق: ${profitData.creditInvoicesProfit.toFixed(2)} ${currencySymbol}\n` +
+          `• ربح الدين الحالي المتبقي: ${profitData.remainingDebtProfit.toFixed(2)} ${currencySymbol} (${profitData.remainingDebtProfitPct}%)\n` +
           `• عدد الفواتير: ${profitData.invoicesCount}\n` +
           `• متوسط قيمة الفاتورة: ${profitData.averageInvoiceValue.toFixed(2)} ${currencySymbol}\n` +
           `شكراً لثقتكم!`
@@ -115,6 +202,7 @@ export const CustomerProfitDashboardView: React.FC<CustomerProfitDashboardViewPr
           `• Total Sales: ${profitData.totalSales.toFixed(2)} ${currencySymbol}\n` +
           `• Gross Profit: ${profitData.totalGrossProfit.toFixed(2)} ${currencySymbol}\n` +
           `• Margin: ${profitData.profitMarginPct}%\n` +
+          `• Remaining Debt Profit: ${profitData.remainingDebtProfit.toFixed(2)} ${currencySymbol} (${profitData.remainingDebtProfitPct}%)\n` +
           `• Invoices: ${profitData.invoicesCount}\n` +
           `Thank you!`;
   }, [customer.name, storeName, profitData, currencySymbol, isAr]);
@@ -138,19 +226,19 @@ export const CustomerProfitDashboardView: React.FC<CustomerProfitDashboardViewPr
     window.print();
   };
 
-  const handleSaveMissingCost = (productName: string) => {
-    const rawVal = missingCostInputs[productName];
+  const handleSaveMissingCost = (item: { key: string; productId: string; productName: string }) => {
+    const rawVal = missingCostInputs[item.key];
     const costVal = parseFloat(rawVal);
-    if (isNaN(costVal) || costVal < 0) return;
+    if (isNaN(costVal) || costVal <= 0) return;
 
-    updateProductPurchaseCostAndRecalculateProfit(productName, costVal);
+    updateProductPurchaseCostAndRecalculateProfit(item.productName, costVal, item.productId || undefined);
     setSaveSuccessMsg(
       isAr
-        ? `تم حفظ ثمن الشراء لـ "${productName}" وإعادة حساب أرباح جميع الفواتير بنجاح!`
-        : `Saved cost for "${productName}" & recalculated all invoice profits!`
+        ? `تم حفظ ثمن الشراء لـ "${item.productName}" وإعادة حساب أرباح جميع الفواتير بنجاح!`
+        : `Saved cost for "${item.productName}" & recalculated all invoice profits!`
     );
     setTimeout(() => setSaveSuccessMsg(null), 3000);
-    setMissingCostInputs((prev) => ({ ...prev, [productName]: '' }));
+    setMissingCostInputs((prev) => ({ ...prev, [item.key]: '' }));
   };
 
   return (
@@ -277,7 +365,7 @@ export const CustomerProfitDashboardView: React.FC<CustomerProfitDashboardViewPr
       {/* Missing Cost Repair Modal */}
       {showMissingCostModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 overflow-y-auto">
-          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-5 h-5 text-amber-600" />
@@ -294,55 +382,110 @@ export const CustomerProfitDashboardView: React.FC<CustomerProfitDashboardViewPr
               </button>
             </div>
 
-            <p className="text-xs text-slate-600 dark:text-slate-300">
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               {isAr
                 ? 'أدخل ثمن الشراء لكل منتج أدناه. عند الحفظ، سيتم تخزين الثمن نهائياً في النظام وإعادة حساب ربح هذه الفاتورة وجميع الفواتير السابقة تلقائياً ليختفي التنبيه.'
                 : 'Enter the cost price for each product below. Upon saving, profits for this and all past invoices will be automatically recalculated.'}
             </p>
 
-            {missingCostProductNames.length === 0 ? (
+            {missingCostItems.length === 0 ? (
               <div className="p-6 text-center text-xs text-emerald-600 font-bold">
                 {isAr ? 'جميع أثمان الشراء متوفرة وليست ناقصة!' : 'All product cost prices are available!'}
               </div>
             ) : (
-              <div className="space-y-3 max-h-[50vh] overflow-y-auto pr-1">
-                {missingCostProductNames.map((prodName) => (
-                  <div
-                    key={prodName}
-                    className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-black text-slate-900 dark:text-white truncate">
-                        {prodName}
-                      </div>
-                      <div className="text-[11px] text-amber-600 dark:text-amber-400 font-bold mt-0.5">
-                        {isAr ? 'ثمن الشراء مفقود (0.00)' : 'Cost missing'}
-                      </div>
-                    </div>
+              <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
+                {missingCostItems.map((item) => {
+                  const formattedInvoiceDate = item.invoiceDate
+                    ? new Date(item.invoiceDate).toLocaleString(isAr ? 'ar-MA' : 'en-US', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short'
+                      })
+                    : isAr
+                    ? 'غير محدد'
+                    : 'Unknown';
 
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        placeholder={isAr ? 'ثمن الشراء' : 'Cost price'}
-                        value={missingCostInputs[prodName] || ''}
-                        onChange={(e) =>
-                          setMissingCostInputs((prev) => ({ ...prev, [prodName]: e.target.value }))
-                        }
-                        className="w-28 px-3 py-2 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleSaveMissingCost(prodName)}
-                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1 shrink-0 shadow-xs"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        <span>{isAr ? 'حفظ' : 'Save'}</span>
-                      </button>
+                  return (
+                    <div
+                      key={item.key}
+                      className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3"
+                    >
+                      <div className="flex items-start gap-3">
+                        {item.image ? (
+                          <img
+                            src={item.image}
+                            alt={item.productName}
+                            className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-16 h-16 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 shrink-0">
+                            <Package className="w-7 h-7" />
+                          </div>
+                        )}
+
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="text-sm font-black text-slate-900 dark:text-white whitespace-normal break-words leading-snug">
+                            {item.productName}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+                            <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                              <DollarSign className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {isAr ? 'ثمن البيع:' : 'Sell Price:'}{' '}
+                                {item.sellingPrice.toFixed(2)} {currencySymbol}
+                              </span>
+                            </span>
+
+                            <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200">
+                              <User className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                              <span>
+                                {isAr ? 'الزبون:' : 'Customer:'}{' '}
+                                <strong className="font-bold">{item.customerName}</strong>
+                              </span>
+                            </span>
+
+                            <span className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                              <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span>
+                                {isAr ? 'تاريخ الفاتورة:' : 'Invoice Date:'} {formattedInvoiceDate}
+                                {item.orderNumber ? ` (${item.orderNumber})` : ''}
+                              </span>
+                            </span>
+                          </div>
+
+                          <div className="text-[11px] text-amber-700 dark:text-amber-400 font-bold">
+                            {isAr
+                              ? 'ثمن الشراء مفقود (0.00) — لا يُحتسب له ربح حتى يتم إدخال ثمن الشراء'
+                              : 'Cost missing (0.00) — excluded from profit until fixed'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-700/80">
+                        <input
+                          type="number"
+                          step="any"
+                          min="0.01"
+                          placeholder={isAr ? `أدخل ثمن الشراء (${currencySymbol})` : `Cost price (${currencySymbol})`}
+                          value={missingCostInputs[item.key] || ''}
+                          onChange={(e) =>
+                            setMissingCostInputs((prev) => ({ ...prev, [item.key]: e.target.value }))
+                          }
+                          className="flex-1 min-w-[160px] max-w-[220px] px-3 py-2 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveMissingCost(item)}
+                          disabled={!missingCostInputs[item.key] || parseFloat(missingCostInputs[item.key]) <= 0}
+                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-xs font-black flex items-center gap-1.5 shrink-0 shadow-xs"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'حفظ' : 'Save'}</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -402,14 +545,16 @@ export const CustomerProfitDashboardView: React.FC<CustomerProfitDashboardViewPr
 
         <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-300">
-            <span>{isAr ? 'ربح الدين المعلق' : 'Pending Debt Profit'}</span>
+            <span>{isAr ? 'ربح الدين الحالي المتبقي' : 'Remaining Debt Profit'}</span>
             <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
           <div className="text-xl sm:text-2xl font-extrabold tabular-nums text-amber-700 dark:text-amber-400 mt-1.5">
-            {profitData.creditInvoicesProfit.toFixed(2)} <span className="text-xs font-bold">{currencySymbol}</span>
+            {profitData.remainingDebtProfit.toFixed(2)} <span className="text-xs font-bold">{currencySymbol}</span>
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {isAr ? 'أرباح في ذمة الكريدي' : 'Gross profit in credit'}
+            {isAr
+              ? `نسبة الربح من الدين: ${profitData.remainingDebtProfitPct}%`
+              : `Debt margin: ${profitData.remainingDebtProfitPct}%`}
           </div>
         </div>
 

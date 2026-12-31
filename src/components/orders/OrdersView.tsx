@@ -298,7 +298,8 @@ export const OrdersView: React.FC = () => {
         order,
         settings,
         currencySymbol,
-        language
+        language,
+        products
       });
       if (settings.enableSoundEffects) playSound('success');
       showToast(true, `تم تنزيل الفاتورة بصيغة PDF بنجاح: ${res.filename}`);
@@ -320,7 +321,8 @@ export const OrdersView: React.FC = () => {
         settings,
         currencySymbol,
         language,
-        customerPhoneOverride: resolvedPhone
+        customerPhoneOverride: resolvedPhone,
+        products
       });
       if (settings.enableSoundEffects) playSound('success');
       showToast(

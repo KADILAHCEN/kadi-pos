@@ -779,7 +779,8 @@ interface PosContextType {
   };
   updateProductPurchaseCostAndRecalculateProfit: (
     productName: string,
-    costPriceDirham: number
+    costPriceDirham: number,
+    productId?: string
   ) => {
     product: Product;
     createdProduct: boolean;
@@ -4987,18 +4988,22 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const updateProductPurchaseCostAndRecalculateProfit = (
     productName: string,
-    costPriceDirham: number
+    costPriceDirham: number,
+    productId?: string
   ) => {
     const cleanName = productName.trim() || 'منتج';
+    const cleanNameLower = cleanName.toLowerCase();
     const cleanCost = Math.max(0, Number(costPriceDirham.toFixed(2)));
 
-    let targetProd = matchEntityByName(products, cleanName);
+    let targetProd =
+      (productId ? products.find((p) => p.id === productId) : undefined) ||
+      matchEntityByName(products, cleanName);
     let createdProduct = false;
 
     if (!targetProd) {
       createdProduct = true;
       targetProd = {
-        id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        id: productId || `prod-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         name: cleanName,
         nameEn: cleanName,
         sku: `VC-${Date.now().toString().slice(-5)}`,
@@ -5028,20 +5033,51 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       pushSingleProductToFirestorePrimaryRef.current(updated);
     }
 
-    // Recalculate profit on existing orders containing this product
+    // Recalculate profit on existing orders containing this product (by id or full name)
     let updatedOrdersCount = 0;
     const prodId = targetProd.id;
-    setOrders((prev) =>
-      prev.map((ord) => {
-        const hasProd = ord.items.some((it) => it.productId === prodId);
+    const matchesTargetItem = (it: OrderItem) =>
+      (prodId && it.productId === prodId) ||
+      (productId && it.productId === productId) ||
+      (it.productName || '').trim().toLowerCase() === cleanNameLower;
+
+    setOrders((prev) => {
+      let changed = false;
+      const next = prev.map((ord) => {
+        const hasProd = ord.items.some(matchesTargetItem);
         if (!hasProd) return ord;
+        changed = true;
         updatedOrdersCount += 1;
         const newItems = ord.items.map((it) =>
-          it.productId === prodId ? { ...it, costPrice: cleanCost } : it
+          matchesTargetItem(it) ? { ...it, costPrice: cleanCost } : it
         );
         return normalizeOrderFinancials({ ...ord, items: newItems });
-      })
-    );
+      });
+      if (changed) {
+        void saveOrdersToIndexedDB(next);
+      }
+      return changed ? next : prev;
+    });
+
+    // Also update itemized credit transactions if any contain this product
+    setCreditTransactions((prev) => {
+      let changed = false;
+      const next = prev.map((tx) => {
+        if (!Array.isArray(tx.items) || !tx.items.some(matchesTargetItem)) return tx;
+        changed = true;
+        return {
+          ...tx,
+          items: tx.items.map((it) =>
+            matchesTargetItem(it) ? { ...it, costPrice: cleanCost } : it
+          ),
+          updatedAt: Date.now()
+        };
+      });
+      if (changed) {
+        void saveCreditTransactionsToIndexedDB(next);
+      }
+      return changed ? next : prev;
+    });
 
     const unitProfit = Number((targetProd.price - cleanCost).toFixed(2));
     const marginPct = targetProd.price > 0 ? Number(((unitProfit / targetProd.price) * 100).toFixed(1)) : 0;

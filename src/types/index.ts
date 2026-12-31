@@ -239,6 +239,8 @@ export interface OrderItem {
   unitType?: UnitType;
   variantName?: string;
   modifiers?: string[];
+  expiryDate?: string;
+  expiry_date?: string;
   total: number;
   discount: number;
 }

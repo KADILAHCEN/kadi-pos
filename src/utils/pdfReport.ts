@@ -10,6 +10,7 @@ import {
   calculateOrderSalesMetrics,
   calculateSalesReport
 } from './posLedgerMath';
+import { resolveOrderItemExpiryDate } from './invoiceExpiry';
 
 const preloadedLogoCache = new Map<string, HTMLImageElement>();
 
@@ -920,6 +921,7 @@ export interface DetailedInvoicePdfInput {
   settings: StoreSettings;
   currencySymbol: string;
   language: 'ar' | 'fr' | 'en';
+  products?: Product[];
 }
 
 function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
@@ -1174,52 +1176,111 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
 
   curY += metaH + 20;
 
-  // Table Header — Pure White & Black
+  // Table Header — Pure White & Black with light gray vertical column dividers
+  const itemExpiries = items.map((it) => resolveOrderItemExpiryDate(it, input.products));
+  const hasAnyExpiry = itemExpiries.some((exp) => Boolean(exp));
+
+  const colDefs = hasAnyExpiry
+    ? [
+        { key: 'idx', w: 32 },
+        { key: 'name', w: 220 },
+        { key: 'expiry', w: 92 },
+        { key: 'qty', w: 66 },
+        { key: 'unit', w: 88 },
+        { key: 'disc', w: 80 },
+        { key: 'total', w: 132 }
+      ]
+    : [
+        { key: 'idx', w: 36 },
+        { key: 'name', w: 284 },
+        { key: 'qty', w: 76 },
+        { key: 'unit', w: 96 },
+        { key: 'disc', w: 86 },
+        { key: 'total', w: 132 }
+      ];
+
+  const colGeometry: Record<string, { start: number; center: number; end: number; w: number }> = {};
+  const dividerXs: number[] = [];
+  let cursorX = isAr ? width - padX : padX;
+  colDefs.forEach((def, i) => {
+    const colStart = cursorX;
+    const colEnd = isAr ? colStart - def.w : colStart + def.w;
+    colGeometry[def.key] = {
+      start: colStart,
+      center: (colStart + colEnd) / 2,
+      end: colEnd,
+      w: def.w
+    };
+    if (i < colDefs.length - 1) {
+      dividerXs.push(colEnd);
+    }
+    cursorX = colEnd;
+  });
+
+  const drawVerticalDividers = (topY: number, rowHeight: number) => {
+    ctx.save();
+    ctx.strokeStyle = '#d1d5db';
+    ctx.lineWidth = 0.85;
+    dividerXs.forEach((dx) => {
+      ctx.beginPath();
+      ctx.moveTo(dx, topY);
+      ctx.lineTo(dx, topY + rowHeight);
+      ctx.stroke();
+    });
+    ctx.restore();
+  };
+
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(padX, curY, contentW, 34);
+  drawVerticalDividers(curY, 34);
   ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.5;
   ctx.strokeRect(padX, curY, contentW, 34);
 
-  const cols = isAr
-    ? {
-        idx: width - padX - 18,
-        name: width - padX - 46,
-        qty: width - padX - 350,
-        unit: width - padX - 445,
-        disc: width - padX - 545,
-        total: padX + 14
+  drawText('#', colGeometry.idx.center, curY + 21, {
+    font: 'bold 11px monospace',
+    color: '#000000',
+    align: 'center'
+  });
+  drawText(
+    isAr ? 'المنتوج والوصف' : 'Product Description',
+    colGeometry.name.start + (isAr ? -8 : 8),
+    curY + 21,
+    {
+      font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
+      color: '#000000',
+      maxWidth: colGeometry.name.w - 16
+    }
+  );
+  if (hasAnyExpiry && colGeometry.expiry) {
+    drawText(
+      isAr ? 'تاريخ الصلاحية' : isFr ? 'Expiration' : 'Expiry Date',
+      colGeometry.expiry.center,
+      curY + 21,
+      {
+        font: 'bold 10.5px "Cairo", "Segoe UI", Tahoma, sans-serif',
+        color: '#000000',
+        align: 'center',
+        maxWidth: colGeometry.expiry.w - 8
       }
-    : {
-        idx: padX + 18,
-        name: padX + 46,
-        qty: padX + 350,
-        unit: padX + 445,
-        disc: padX + 545,
-        total: width - padX - 14
-      };
-
-  drawText('#', cols.idx, curY + 21, { font: 'bold 11px monospace', color: '#000000', align: 'center' });
-  drawText(isAr ? 'المنتوج والوصف' : 'Product Description', cols.name, curY + 21, {
-    font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#000000'
-  });
-  drawText(isAr ? 'الكمية' : 'Qty', cols.qty, curY + 21, {
+    );
+  }
+  drawText(isAr ? 'الكمية' : 'Qty', colGeometry.qty.center, curY + 21, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#000000',
     align: 'center'
   });
-  drawText(isAr ? 'ثمن الوحدة' : 'Unit Price', cols.unit, curY + 21, {
+  drawText(isAr ? 'ثمن الوحدة' : 'Unit Price', colGeometry.unit.center, curY + 21, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#000000',
     align: 'center'
   });
-  drawText(isAr ? 'الخصم' : 'Disc.', cols.disc, curY + 21, {
+  drawText(isAr ? 'الخصم' : 'Disc.', colGeometry.disc.center, curY + 21, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#000000',
     align: 'center'
   });
-  drawText(isAr ? 'المجموع' : 'Total', cols.total, curY + 21, {
+  drawText(isAr ? 'المجموع' : 'Total', colGeometry.total.end + (isAr ? 10 : -10), curY + 21, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#000000',
     align: isAr ? 'left' : 'right'
@@ -1227,7 +1288,7 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
 
   curY += 34;
 
-  // Table Rows — Pure White & Black
+  // Table Rows — Pure White & Black with light gray vertical column dividers
   if (items.length === 0) {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(padX, curY, contentW, 36);
@@ -1247,45 +1308,62 @@ function renderDetailedInvoicePdfCanvas(input: DetailedInvoicePdfInput): {
       const unitPrice = Number(it.price ?? 0) || 0;
       const disc = Number(it.discount ?? 0) || 0;
       const lineTotal = Number(it.total ?? unitPrice * qty - disc) || 0;
+      const expStr = itemExpiries[idx] || '';
 
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(padX, curY, contentW, rowH);
+      drawVerticalDividers(curY, rowH);
       ctx.strokeStyle = '#000000';
       ctx.lineWidth = 0.75;
       ctx.strokeRect(padX, curY, contentW, rowH);
 
       const label = it.variantName ? `${it.productName} (${it.variantName})` : it.productName;
 
-      drawText(String(idx + 1), cols.idx, curY + 20, {
+      drawText(String(idx + 1), colGeometry.idx.center, curY + 20, {
         font: 'bold 11px monospace',
         color: '#000000',
         align: 'center'
       });
-      drawText(label || '-', cols.name, curY + 20, {
+      drawText(label || '-', colGeometry.name.start + (isAr ? -8 : 8), curY + 20, {
         font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
         color: '#000000',
-        maxWidth: 270
+        maxWidth: colGeometry.name.w - 16
       });
-      drawText(String(qty), cols.qty, curY + 20, {
+      if (hasAnyExpiry && colGeometry.expiry) {
+        if (expStr) {
+          drawText(expStr, colGeometry.expiry.center, curY + 20, {
+            font: '10.5px monospace',
+            color: '#000000',
+            align: 'center',
+            maxWidth: colGeometry.expiry.w - 10
+          });
+        }
+      }
+      drawText(String(qty), colGeometry.qty.center, curY + 20, {
         font: 'bold 11px monospace',
         color: '#000000',
         align: 'center'
       });
-      drawText(`${unitPrice.toFixed(2)}`, cols.unit, curY + 20, {
+      drawText(`${unitPrice.toFixed(2)}`, colGeometry.unit.center, curY + 20, {
         font: '11px monospace',
         color: '#000000',
         align: 'center'
       });
-      drawText(disc > 0 ? `-${disc.toFixed(2)}` : '-', cols.disc, curY + 20, {
+      drawText(disc > 0 ? `-${disc.toFixed(2)}` : '-', colGeometry.disc.center, curY + 20, {
         font: '11px monospace',
         color: '#000000',
         align: 'center'
       });
-      drawText(`${lineTotal.toFixed(2)} ${currencySymbol}`, cols.total, curY + 20, {
-        font: 'bold 11px monospace',
-        color: '#000000',
-        align: isAr ? 'left' : 'right'
-      });
+      drawText(
+        `${lineTotal.toFixed(2)} ${currencySymbol}`,
+        colGeometry.total.end + (isAr ? 10 : -10),
+        curY + 20,
+        {
+          font: 'bold 11px monospace',
+          color: '#000000',
+          align: isAr ? 'left' : 'right'
+        }
+      );
 
       curY += rowH;
     });
@@ -1808,51 +1886,104 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
   );
   curY += 12;
 
+  const hasAnyDebtExpiry = purchaseItems.some((it) => Boolean(it.expiryDate?.trim()));
+  const debtColDefs = hasAnyDebtExpiry
+    ? [
+        { key: 'idx', w: 30 },
+        { key: 'ref', w: 92 },
+        { key: 'desc', w: 212 },
+        { key: 'expiry', w: 90 },
+        { key: 'qty', w: 62 },
+        { key: 'unit', w: 92 },
+        { key: 'total', w: 136 }
+      ]
+    : [
+        { key: 'idx', w: 32 },
+        { key: 'ref', w: 96 },
+        { key: 'desc', w: 282 },
+        { key: 'qty', w: 68 },
+        { key: 'unit', w: 98 },
+        { key: 'total', w: 138 }
+      ];
+
+  const debtCols: Record<string, { start: number; center: number; end: number; w: number }> = {};
+  const debtDividers: number[] = [];
+  let debtCursorX = isAr ? width - padX : padX;
+  debtColDefs.forEach((def, i) => {
+    const colStart = debtCursorX;
+    const colEnd = isAr ? colStart - def.w : colStart + def.w;
+    debtCols[def.key] = {
+      start: colStart,
+      center: (colStart + colEnd) / 2,
+      end: colEnd,
+      w: def.w
+    };
+    if (i < debtColDefs.length - 1) {
+      debtDividers.push(colEnd);
+    }
+    debtCursorX = colEnd;
+  });
+
+  const drawDebtVerticalDividers = (topY: number, boxH: number) => {
+    ctx.save();
+    ctx.strokeStyle = '#d1d5db';
+    ctx.lineWidth = 0.85;
+    debtDividers.forEach((dx) => {
+      ctx.beginPath();
+      ctx.moveTo(dx, topY);
+      ctx.lineTo(dx, topY + boxH);
+      ctx.stroke();
+    });
+    ctx.restore();
+  };
+
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(padX, curY, contentW, 32);
+  drawDebtVerticalDividers(curY, 32);
   ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1.5;
   ctx.strokeRect(padX, curY, contentW, 32);
 
-  const cols = isAr
-    ? {
-        idx: width - padX - 18,
-        ref: width - padX - 75,
-        desc: width - padX - 145,
-        qty: width - padX - 450,
-        unit: width - padX - 535,
-        total: padX + 14
+  drawText('#', debtCols.idx.center, curY + 20, { font: 'bold 11px monospace', color: '#000000', align: 'center' });
+  drawText(isAr ? 'المرجع' : 'Ref', debtCols.ref.center, curY + 20, {
+    font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
+    color: '#000000',
+    align: 'center'
+  });
+  drawText(
+    isAr ? 'المنتوج / تفاصيل المشتريات' : 'Product / Details',
+    debtCols.desc.start + (isAr ? -8 : 8),
+    curY + 20,
+    {
+      font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
+      color: '#000000',
+      maxWidth: debtCols.desc.w - 14
+    }
+  );
+  if (hasAnyDebtExpiry && debtCols.expiry) {
+    drawText(
+      isAr ? 'تاريخ الصلاحية' : language === 'fr' ? 'Expiration' : 'Expiry Date',
+      debtCols.expiry.center,
+      curY + 20,
+      {
+        font: 'bold 10.5px "Cairo", "Segoe UI", Tahoma, sans-serif',
+        color: '#000000',
+        align: 'center',
+        maxWidth: debtCols.expiry.w - 8
       }
-    : {
-        idx: padX + 18,
-        ref: padX + 75,
-        desc: padX + 145,
-        qty: padX + 450,
-        unit: padX + 535,
-        total: width - padX - 14
-      };
-
-  drawText('#', cols.idx, curY + 20, { font: 'bold 11px monospace', color: '#000000', align: 'center' });
-  drawText(isAr ? 'المرجع' : 'Ref', cols.ref, curY + 20, {
+    );
+  }
+  drawText(isAr ? 'الكمية' : 'Qty', debtCols.qty.center, curY + 20, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#000000',
     align: 'center'
   });
-  drawText(isAr ? 'المنتوج / تفاصيل المشتريات' : 'Product / Details', cols.desc, curY + 20, {
-    font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#000000'
-  });
-  drawText(isAr ? 'الكمية' : 'Qty', cols.qty, curY + 20, {
+  drawText(isAr ? 'ثمن الوحدة' : 'Unit', debtCols.unit.center, curY + 20, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#000000',
     align: 'center'
   });
-  drawText(isAr ? 'ثمن الوحدة' : 'Unit', cols.unit, curY + 20, {
-    font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
-    color: '#000000',
-    align: 'center'
-  });
-  drawText(isAr ? 'المجموع' : 'Total', cols.total, curY + 20, {
+  drawText(isAr ? 'المجموع' : 'Total', debtCols.total.end + (isAr ? 10 : -10), curY + 20, {
     font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
     color: '#000000',
     align: isAr ? 'left' : 'right'
@@ -1863,6 +1994,7 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
   purchaseItems.forEach((it, idx) => {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(padX, curY, contentW, rowH);
+    drawDebtVerticalDividers(curY, rowH);
     ctx.strokeStyle = '#000000';
     ctx.lineWidth = 0.75;
     ctx.strokeRect(padX, curY, contentW, rowH);
@@ -1872,33 +2004,41 @@ function renderCustomerDebtInvoicePdfCanvas(input: CustomerDebtPdfInput): {
       day: 'numeric'
     });
 
-    drawText(String(idx + 1), cols.idx, curY + 19, {
+    drawText(String(idx + 1), debtCols.idx.center, curY + 19, {
       font: 'bold 10px monospace',
       color: '#000000',
       align: 'center'
     });
-    drawText(`${it.sourceLabel} (${shortDate})`, cols.ref, curY + 19, {
+    drawText(`${it.sourceLabel} (${shortDate})`, debtCols.ref.center, curY + 19, {
       font: '10px "Cairo", "Segoe UI", Tahoma, sans-serif',
       color: '#000000',
       align: 'center',
-      maxWidth: 95
+      maxWidth: debtCols.ref.w - 8
     });
-    drawText(it.description, cols.desc, curY + 19, {
+    drawText(it.description, debtCols.desc.start + (isAr ? -8 : 8), curY + 19, {
       font: 'bold 11px "Cairo", "Segoe UI", Tahoma, sans-serif',
       color: '#000000',
-      maxWidth: 280
+      maxWidth: debtCols.desc.w - 14
     });
-    drawText(String(it.quantity), cols.qty, curY + 19, {
+    if (hasAnyDebtExpiry && debtCols.expiry && it.expiryDate?.trim()) {
+      drawText(it.expiryDate.trim(), debtCols.expiry.center, curY + 19, {
+        font: '10px monospace',
+        color: '#000000',
+        align: 'center',
+        maxWidth: debtCols.expiry.w - 8
+      });
+    }
+    drawText(String(it.quantity), debtCols.qty.center, curY + 19, {
       font: 'bold 11px monospace',
       color: '#000000',
       align: 'center'
     });
-    drawText(`${it.unitPrice.toFixed(2)}`, cols.unit, curY + 19, {
+    drawText(`${it.unitPrice.toFixed(2)}`, debtCols.unit.center, curY + 19, {
       font: '11px monospace',
       color: '#000000',
       align: 'center'
     });
-    drawText(`${it.total.toFixed(2)} ${currencySymbol}`, cols.total, curY + 19, {
+    drawText(`${it.total.toFixed(2)} ${currencySymbol}`, debtCols.total.end + (isAr ? 10 : -10), curY + 19, {
       font: 'bold 11px monospace',
       color: '#000000',
       align: isAr ? 'left' : 'right'

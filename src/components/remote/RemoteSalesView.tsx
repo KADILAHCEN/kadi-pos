@@ -947,7 +947,8 @@ export const RemoteSalesView: React.FC = () => {
                                     settings,
                                     currencySymbol,
                                     language,
-                                    customerPhoneOverride: ro.customerPhone
+                                    customerPhoneOverride: ro.customerPhone,
+                                    products
                                   });
                                   if (settings.enableSoundEffects) playSound('success');
                                   showToast(

@@ -11,6 +11,7 @@ import {
   downloadAndSendInvoiceViaWhatsApp,
   buildOrderWhatsAppSummaryText
 } from '../../utils/pdfReport';
+import { resolveOrderItemExpiryDate } from '../../utils/invoiceExpiry';
 import { cleanPhoneForWhatsApp, openExternalLinkSafely } from '../../utils/remoteCatalog';
 import {
   Printer,
@@ -154,6 +155,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     [order.items]
   );
 
+  const itemExpiries = useMemo(
+    () => order.items.map((it) => resolveOrderItemExpiryDate(it, products)),
+    [order.items, products]
+  );
+  const hasAnyExpiryDate = useMemo(
+    () => itemExpiries.some((exp) => Boolean(exp)),
+    [itemExpiries]
+  );
+
   const handlePrint = () => {
     window.print();
   };
@@ -209,7 +219,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         order: effectiveOrder,
         settings,
         currencySymbol,
-        language
+        language,
+        products
       });
       playSound('success');
       setBtFeedback({
@@ -245,7 +256,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         settings,
         currencySymbol,
         language,
-        customerPhoneOverride: targetPhone
+        customerPhoneOverride: targetPhone,
+        products
       });
       playSound('success');
       setBtFeedback({
@@ -684,22 +696,27 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
               {/* Detailed Products & Prices Table */}
               <div className="border-y border-black overflow-hidden">
-                <table className="w-full text-start border-collapse text-xs">
+                <table className="w-full text-start border-collapse text-xs detailed-invoice-table">
                   <thead className="text-black font-bold border-b border-dashed border-black">
                     <tr>
-                      <th className="py-2 px-2 text-start">#</th>
-                      <th className="py-2 px-2 text-start">{isAr ? 'المنتج' : 'Product'}</th>
-                      <th className="py-2 px-2 text-center">{isAr ? 'الكمية' : 'Qty'}</th>
-                      <th className="py-2 px-2 text-end">{isAr ? 'الثمن' : 'Unit Price'}</th>
-                      <th className="py-2 px-2 text-end">{t.discount}</th>
+                      <th className="py-2 px-2 text-start detailed-col-sep">#</th>
+                      <th className="py-2 px-2 text-start detailed-col-sep">{isAr ? 'المنتج' : 'Product'}</th>
+                      {hasAnyExpiryDate && (
+                        <th className="py-2 px-2 text-center whitespace-nowrap detailed-col-sep">
+                          {isAr ? 'تاريخ الصلاحية' : isFr ? 'Expiration' : 'Expiry'}
+                        </th>
+                      )}
+                      <th className="py-2 px-2 text-center detailed-col-sep">{isAr ? 'الكمية' : 'Qty'}</th>
+                      <th className="py-2 px-2 text-end detailed-col-sep">{isAr ? 'الثمن' : 'Unit Price'}</th>
+                      <th className="py-2 px-2 text-end detailed-col-sep">{t.discount}</th>
                       <th className="py-2 px-2 text-end">{t.total}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {order.items.map((it, idx) => (
                       <tr key={idx} className="border-b border-dashed border-black last:border-b-0">
-                        <td className="py-2 px-2 font-mono tabular-nums text-black">{idx + 1}</td>
-                        <td className="py-2 px-2">
+                        <td className="py-2 px-2 font-mono tabular-nums text-black detailed-col-sep">{idx + 1}</td>
+                        <td className="py-2 px-2 detailed-col-sep">
                           <div className="font-bold text-black">{it.productName}</div>
                           {(it.variantName || (it.modifiers && it.modifiers.length > 0)) && (
                             <div className="text-[10px] text-black mt-0.5">
@@ -708,13 +725,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-2 text-center font-mono font-bold tabular-nums text-black">
+                        {hasAnyExpiryDate && (
+                          <td className="py-2 px-2 text-center font-mono tabular-nums whitespace-nowrap text-black detailed-col-sep">
+                            {itemExpiries[idx] || ''}
+                          </td>
+                        )}
+                        <td className="py-2 px-2 text-center font-mono font-bold tabular-nums text-black detailed-col-sep">
                           {it.quantity}
                         </td>
-                        <td className="py-2 px-2 text-end font-mono tabular-nums text-black">
+                        <td className="py-2 px-2 text-end font-mono tabular-nums text-black detailed-col-sep">
                           {it.price.toFixed(2)} {currencySymbol}
                         </td>
-                        <td className="py-2 px-2 text-end font-mono tabular-nums text-black">
+                        <td className="py-2 px-2 text-end font-mono tabular-nums text-black detailed-col-sep">
                           {it.discount > 0 ? `-${it.discount.toFixed(2)} ${currencySymbol}` : '-'}
                         </td>
                         <td className="py-2 px-2 text-end font-mono font-bold tabular-nums text-black">

@@ -1,4 +1,4 @@
-import { Order, OrderItem, Product } from '../types';
+import { CreditTransaction, Order, OrderItem, Product } from '../types';
 
 export interface ItemProfitDetail {
   productId: string;
@@ -25,12 +25,25 @@ export interface InvoiceProfitSummary {
   items: ItemProfitDetail[];
 }
 
+export interface RemainingDebtProfitResult {
+  remainingDebtBalance: number;
+  remainingDebtProfit: number;
+  remainingDebtProfitPct: number;
+  missingCostItemsCount: number;
+  hasMissingCost: boolean;
+  lossSalesCount: number;
+  coveredDebtAmount: number;
+}
+
 export interface CustomerProfitDashboardData {
   totalSales: number;
   totalGrossProfit: number;
   profitMarginPct: number;
   paidInvoicesProfit: number;
   creditInvoicesProfit: number;
+  remainingDebtBalance: number;
+  remainingDebtProfit: number;
+  remainingDebtProfitPct: number;
   averageInvoiceValue: number;
   invoicesCount: number;
   missingCostItemsCount: number;
@@ -45,20 +58,258 @@ export interface CustomerProfitDashboardData {
   isDebtOverdue: boolean;
 }
 
+function buildProductCostLookups(products: Product[]): {
+  byId: Map<string, number>;
+  byName: Map<string, number>;
+} {
+  const byId = new Map<string, number>();
+  const byName = new Map<string, number>();
+  for (const p of products) {
+    if (typeof p.costPrice === 'number' && Number.isFinite(p.costPrice) && p.costPrice > 0) {
+      if (p.id) byId.set(p.id, p.costPrice);
+      const normName = (p.name || '').trim().toLowerCase();
+      if (normName && !byName.has(normName)) {
+        byName.set(normName, p.costPrice);
+      }
+    }
+  }
+  return { byId, byName };
+}
+
+function resolveItemCostPrice(
+  item: Pick<OrderItem, 'productId' | 'productName' | 'costPrice'>,
+  lookups: { byId: Map<string, number>; byName: Map<string, number> }
+): number {
+  if (typeof item.costPrice === 'number' && Number.isFinite(item.costPrice) && item.costPrice > 0) {
+    return item.costPrice;
+  }
+  if (item.productId && lookups.byId.has(item.productId)) {
+    return lookups.byId.get(item.productId) ?? 0;
+  }
+  const normName = (item.productName || '').trim().toLowerCase();
+  if (normName && lookups.byName.has(normName)) {
+    return lookups.byName.get(normName) ?? 0;
+  }
+  return 0;
+}
+
+function computeItemsValidProfit(
+  items: OrderItem[],
+  netTotal: number,
+  rawGrossTotal: number,
+  lookups: { byId: Map<string, number>; byName: Map<string, number> }
+): {
+  validProfit: number;
+  missingCostCount: number;
+  lossSalesCount: number;
+} {
+  let validProfit = 0;
+  let missingCostCount = 0;
+  let lossSalesCount = 0;
+
+  let totalReturnedQty = 0;
+  for (const item of items) {
+    const origQty = Math.max(0, Number(item.quantity) || 0);
+    const returnedQty = Math.min(origQty, Math.max(0, Number(item.returnedQty) || 0));
+    totalReturnedQty += returnedQty;
+  }
+
+  // Handle money-only partial refunds or order-level discounts proportionally across items
+  const netScale =
+    rawGrossTotal > 0 && netTotal < rawGrossTotal && totalReturnedQty === 0
+      ? Math.max(0, netTotal / rawGrossTotal)
+      : 1;
+
+  for (const item of items) {
+    const origQty = Math.max(0, Number(item.quantity) || 0);
+    const returnedQty = Math.min(origQty, Math.max(0, Number(item.returnedQty) || 0));
+    const soldQty = Math.max(0, origQty - returnedQty);
+    if (soldQty <= 0) continue;
+
+    const sellingPrice = Math.max(0, Number(item.price) || 0);
+    const costPrice = resolveItemCostPrice(item, lookups);
+
+    // CRITICAL: Missing or 0.00 cost price MUST NEVER be treated as 100% profit (sellingPrice - 0).
+    if (costPrice <= 0) {
+      missingCostCount += 1;
+      continue;
+    }
+
+    const origLineTotal =
+      typeof item.total === 'number' && Number.isFinite(item.total)
+        ? Math.max(0, item.total)
+        : sellingPrice * origQty;
+    const netLineRevenue = (origQty > 0 ? (origLineTotal * soldQty) / origQty : origLineTotal) * netScale;
+    const effectiveUnitSell = soldQty > 0 ? netLineRevenue / soldQty : sellingPrice;
+
+    if (effectiveUnitSell < costPrice) {
+      lossSalesCount += 1;
+    }
+
+    const rawLineProfit = netLineRevenue - costPrice * soldQty;
+    // Profit on an item can never exceed its net revenue
+    const boundedLineProfit = Math.min(netLineRevenue, rawLineProfit);
+    validProfit += boundedLineProfit;
+  }
+
+  // Never allow aggregate order profit to exceed its net amount
+  validProfit = Math.min(netTotal, validProfit);
+
+  return {
+    validProfit,
+    missingCostCount,
+    lossSalesCount
+  };
+}
+
+/**
+ * Computes customer profit strictly on the customer's CURRENT remaining debt (`customerBalance`).
+ * - Walks unpaid credit orders (and itemized debt transactions without an order) newest-to-oldest
+ *   against `customerBalance` (matching FIFO settlement in `customerCreditFilter.ts`).
+ * - As payments reduce `customerBalance`, the remaining-debt profit shrinks proportionally.
+ * - Profit is always <= `customerBalance` (never exceeds remaining debt; 0 when balance <= 0).
+ * - Products with missing or 0.00 cost contribute 0 profit (never treated as sellingPrice profit).
+ * - Margin percentage is computed directly from `remainingDebtProfit / customerBalance * 100`.
+ */
+export function computeCustomerRemainingDebtProfit(
+  orders: Order[],
+  transactions: CreditTransaction[],
+  products: Product[],
+  customerBalance: number
+): RemainingDebtProfitResult {
+  const cleanBalance = Math.max(0, Number(customerBalance) || 0);
+  if (cleanBalance <= 0.005) {
+    return {
+      remainingDebtBalance: 0,
+      remainingDebtProfit: 0,
+      remainingDebtProfitPct: 0,
+      missingCostItemsCount: 0,
+      hasMissingCost: false,
+      lossSalesCount: 0,
+      coveredDebtAmount: 0
+    };
+  }
+
+  const lookups = buildProductCostLookups(products);
+  const coveredReceiptNumbers = new Set<string>();
+
+  type DebtEntry = {
+    ts: number;
+    seq: number;
+    netTotal: number;
+    validProfit: number;
+    missingCostCount: number;
+    lossSalesCount: number;
+  };
+
+  const debtEntries: DebtEntry[] = [];
+  let seq = 0;
+
+  for (const order of orders) {
+    if (order.status === 'refunded' || order.paymentMethod !== 'credit') continue;
+    if (order.orderNumber) coveredReceiptNumbers.add(order.orderNumber);
+
+    const rawGross = Math.max(0, Number(order.grandTotal) || 0);
+    const refunded =
+      order.status === 'partially_refunded' ? Math.max(0, Number(order.refundedAmount) || 0) : 0;
+    const netTotal = Math.max(0, rawGross - refunded);
+    if (netTotal <= 0) continue;
+
+    const items = Array.isArray(order.items) ? order.items : [];
+    const { validProfit, missingCostCount, lossSalesCount } = computeItemsValidProfit(
+      items,
+      netTotal,
+      rawGross,
+      lookups
+    );
+
+    debtEntries.push({
+      ts: order.date ? Date.parse(order.date) || 0 : 0,
+      seq: seq++,
+      netTotal,
+      validProfit,
+      missingCostCount,
+      lossSalesCount
+    });
+  }
+
+  for (const tx of transactions) {
+    if (tx.type !== 'debt') continue;
+    if (tx.receiptNumber && coveredReceiptNumbers.has(tx.receiptNumber)) continue;
+    const items = Array.isArray(tx.items) ? tx.items : [];
+    if (items.length === 0) continue;
+
+    const netTotal = Math.max(0, Number(tx.amount) || 0);
+    if (netTotal <= 0) continue;
+
+    const { validProfit, missingCostCount, lossSalesCount } = computeItemsValidProfit(
+      items,
+      netTotal,
+      netTotal,
+      lookups
+    );
+
+    debtEntries.push({
+      ts: tx.date ? Date.parse(tx.date) || 0 : 0,
+      seq: seq++,
+      netTotal,
+      validProfit,
+      missingCostCount,
+      lossSalesCount
+    });
+  }
+
+  // Newest debts remain unpaid in FIFO settlement
+  debtEntries.sort((a, b) => {
+    const diff = b.ts - a.ts;
+    return diff !== 0 ? diff : a.seq - b.seq;
+  });
+
+  let unpaidPool = cleanBalance;
+  let rawRemainingProfit = 0;
+  let coveredDebtAmount = 0;
+  let missingCostItemsCount = 0;
+  let lossSalesCount = 0;
+
+  for (const entry of debtEntries) {
+    if (unpaidPool <= 0.005) break;
+    const unpaidPortion = Math.min(unpaidPool, entry.netTotal);
+    const ratio = entry.netTotal > 0 ? unpaidPortion / entry.netTotal : 0;
+
+    rawRemainingProfit += entry.validProfit * ratio;
+    coveredDebtAmount += unpaidPortion;
+    missingCostItemsCount += entry.missingCostCount;
+    lossSalesCount += entry.lossSalesCount;
+
+    unpaidPool = Math.max(0, unpaidPool - unpaidPortion);
+  }
+
+  // Strict invariant: profit is ALWAYS part of current remaining debt and never exceeds it
+  const boundedProfit = Number(Math.min(cleanBalance, rawRemainingProfit).toFixed(2));
+  const profitPct =
+    cleanBalance > 0 ? Number(((boundedProfit / cleanBalance) * 100).toFixed(1)) : 0;
+
+  return {
+    remainingDebtBalance: Number(cleanBalance.toFixed(2)),
+    remainingDebtProfit: boundedProfit,
+    remainingDebtProfitPct: profitPct,
+    missingCostItemsCount,
+    hasMissingCost: missingCostItemsCount > 0,
+    lossSalesCount,
+    coveredDebtAmount: Number(coveredDebtAmount.toFixed(2))
+  };
+}
+
 export const computeCustomerProfitDashboard = (
   orders: Order[],
   products: Product[],
   customerBalance: number,
   lastActivityDate?: string,
   selectedMonthFilter?: string, // e.g. '2026-03' or 'all'
-  selectedYearFilter?: string    // e.g. '2026' or 'all'
+  selectedYearFilter?: string,   // e.g. '2026' or 'all'
+  transactions: CreditTransaction[] = []
 ): CustomerProfitDashboardData => {
-  const productCostMap = new Map<string, number>();
-  products.forEach((p) => {
-    if (typeof p.costPrice === 'number' && p.costPrice > 0) {
-      productCostMap.set(p.id, p.costPrice);
-    }
-  });
+  const lookups = buildProductCostLookups(products);
 
   const completedOrders = orders.filter((o) => o.status !== 'refunded');
 
@@ -103,27 +354,34 @@ export const computeCustomerProfitDashboard = (
     const itemDetails: ItemProfitDetail[] = [];
 
     order.items.forEach((item) => {
+      const origQty = Math.max(0, Number(item.quantity) || 0);
+      const returnedQty = Math.min(origQty, Math.max(0, Number(item.returnedQty) || 0));
+      const soldQty = Math.max(0, origQty - returnedQty);
       const sellingPrice = item.price;
-      const costPrice =
-        typeof item.costPrice === 'number' && item.costPrice > 0
-          ? item.costPrice
-          : productCostMap.get(item.productId) ?? 0;
+      const costPrice = resolveItemCostPrice(item, lookups);
 
       const hasMissingCost = costPrice <= 0;
       if (hasMissingCost) {
         missingCostItemsCount++;
+        invoiceHasMissingCost = true;
       }
 
       let itemProfit = 0;
       let isLossSale = false;
 
-      if (!hasMissingCost) {
-        const rawProfit = (sellingPrice - costPrice) * item.quantity;
+      if (!hasMissingCost && soldQty > 0) {
+        const rawProfit = (sellingPrice - costPrice) * soldQty;
+        const origLineTotal =
+          typeof item.total === 'number' && Number.isFinite(item.total)
+            ? item.total
+            : sellingPrice * origQty;
+        const netLineTotal = origQty > 0 ? (origLineTotal * soldQty) / origQty : origLineTotal;
         // Bounded: profit cannot exceed total sales for the item
-        itemProfit = Math.min(item.total, Math.max(0, rawProfit));
+        itemProfit = Math.min(netLineTotal, rawProfit);
         if (sellingPrice < costPrice) {
           isLossSale = true;
           lossSalesCount++;
+          invoiceHasLossSale = true;
         }
       }
 
@@ -134,7 +392,7 @@ export const computeCustomerProfitDashboard = (
       itemDetails.push({
         productId: item.productId,
         productName: item.productName,
-        quantity: item.quantity,
+        quantity: soldQty > 0 ? soldQty : item.quantity,
         sellingPrice,
         costPrice,
         hasMissingCost,
@@ -144,20 +402,29 @@ export const computeCustomerProfitDashboard = (
 
       // Aggregate product profits & counts
       const pId = item.productId || item.productName;
-      if (!hasMissingCost) {
+      if (!hasMissingCost && soldQty > 0) {
         const curProf = productProfitMap.get(pId) || { name: item.productName, profit: 0, qty: 0 };
         curProf.profit += itemProfit;
-        curProf.qty += item.quantity;
+        curProf.qty += soldQty;
         productProfitMap.set(pId, curProf);
       }
 
-      const curQty = productQtyMap.get(pId) || { name: item.productName, qty: 0, spent: 0 };
-      curQty.qty += item.quantity;
-      curQty.spent += item.total;
-      productQtyMap.set(pId, curQty);
+      if (soldQty > 0) {
+        const curQty = productQtyMap.get(pId) || { name: item.productName, qty: 0, spent: 0 };
+        curQty.qty += soldQty;
+        curQty.spent += item.total;
+        productQtyMap.set(pId, curQty);
+      }
     });
 
-    totalSales += order.grandTotal;
+    const netOrderTotal = Math.max(
+      0,
+      (Number(order.grandTotal) || 0) -
+        (order.status === 'partially_refunded' ? Math.max(0, Number(order.refundedAmount) || 0) : 0)
+    );
+    invoiceProfit = Math.min(netOrderTotal, invoiceProfit);
+
+    totalSales += netOrderTotal;
     totalGrossProfit += invoiceProfit;
 
     if (order.paymentMethod === 'credit') {
@@ -169,12 +436,12 @@ export const computeCustomerProfitDashboard = (
     const mBucket = monthlyMap.get(monthStr);
     if (mBucket) {
       mBucket.profit += invoiceProfit;
-      mBucket.sales += order.grandTotal;
+      mBucket.sales += netOrderTotal;
     } else {
-      monthlyMap.set(monthStr, { profit: invoiceProfit, sales: order.grandTotal });
+      monthlyMap.set(monthStr, { profit: invoiceProfit, sales: netOrderTotal });
     }
 
-    const marginPct = order.grandTotal > 0 ? Number(((invoiceProfit / order.grandTotal) * 100).toFixed(1)) : 0;
+    const marginPct = netOrderTotal > 0 ? Number(((invoiceProfit / netOrderTotal) * 100).toFixed(1)) : 0;
     const status: 'paid' | 'credit' | 'partial' =
       order.paymentMethod === 'credit' ? 'credit' : 'paid';
 
@@ -182,7 +449,7 @@ export const computeCustomerProfitDashboard = (
       orderId: order.id,
       orderNumber: order.orderNumber,
       date: order.date || new Date().toISOString(),
-      total: order.grandTotal,
+      total: netOrderTotal,
       paymentMethod: order.paymentMethod,
       status,
       profit: invoiceProfit,
@@ -195,6 +462,13 @@ export const computeCustomerProfitDashboard = (
 
   const profitMarginPct = totalSales > 0 ? Number(((totalGrossProfit / totalSales) * 100).toFixed(1)) : 0;
   const averageInvoiceValue = completedOrders.length > 0 ? totalSales / completedOrders.length : 0;
+
+  const remainingDebtStats = computeCustomerRemainingDebtProfit(
+    orders,
+    transactions,
+    products,
+    customerBalance
+  );
 
   const topProfitableProducts = Array.from(productProfitMap.values())
     .sort((a, b) => b.profit - a.profit)
@@ -243,6 +517,9 @@ export const computeCustomerProfitDashboard = (
     profitMarginPct,
     paidInvoicesProfit: Number(paidInvoicesProfit.toFixed(2)),
     creditInvoicesProfit: Number(creditInvoicesProfit.toFixed(2)),
+    remainingDebtBalance: remainingDebtStats.remainingDebtBalance,
+    remainingDebtProfit: remainingDebtStats.remainingDebtProfit,
+    remainingDebtProfitPct: remainingDebtStats.remainingDebtProfitPct,
     averageInvoiceValue: Number(averageInvoiceValue.toFixed(2)),
     invoicesCount: completedOrders.length,
     missingCostItemsCount,

@@ -153,6 +153,11 @@ html.dark .recharts-cartesian-axis-tick-value {
   border-color: #000000 !important;
 }
 
+#thermal-receipt-print table.detailed-invoice-table th.detailed-col-sep,
+#thermal-receipt-print table.detailed-invoice-table td.detailed-col-sep {
+  border-inline-end: 1px solid #d1d5db !important;
+}
+
 /* Print styles for thermal receipt 80mm & 58mm */
 @media print {
   html,
@@ -167,6 +172,8 @@ html.dark .recharts-cartesian-axis-tick-value {
   #thermal-receipt-print,
   #thermal-receipt-print * {
     visibility: visible;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   #thermal-receipt-print {
     position: absolute;
@@ -178,6 +185,10 @@ html.dark .recharts-cartesian-axis-tick-value {
     color: #000000 !important;
     box-shadow: none !important;
     border-radius: 0 !important;
+  }
+  #thermal-receipt-print table.detailed-invoice-table th.detailed-col-sep,
+  #thermal-receipt-print table.detailed-invoice-table td.detailed-col-sep {
+    border-inline-end: 1px solid #d1d5db !important;
   }
 
   /* 80mm Standard POS roll */

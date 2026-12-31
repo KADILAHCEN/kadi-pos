@@ -1,11 +1,14 @@
-import { Customer, CreditTransaction, Order } from '../types';
+import { Customer, CreditTransaction, Order, Product } from '../types';
 import { toLocalDateYMD } from './expenses';
+import { resolveOrderItemExpiryDate } from './invoiceExpiry';
 
 export interface DebtPurchaseLineItem {
   id: string;
+  productId?: string;
   date: string;
   sourceLabel: string;
   description: string;
+  expiryDate?: string;
   quantity: number;
   unitPrice: number;
   discount: number;
@@ -68,7 +71,8 @@ export function buildCustomerDebtInvoiceData(
   creditTransactions: CreditTransaction[],
   orders: Order[],
   language: 'ar' | 'fr' | 'en' = 'ar',
-  period?: CustomerDebtInvoicePeriodFilter
+  period?: CustomerDebtInvoicePeriodFilter,
+  products?: Product[]
 ): CustomerDebtInvoiceData {
   const isAr = language === 'ar';
   const periodStart = period?.startDate?.trim() || undefined;
@@ -113,9 +117,11 @@ export function buildCustomerDebtInvoiceData(
 
         const row: DebtPurchaseLineItem = {
           id: `${tx.id}-ord-${idx}`,
+          productId: it.productId,
           date: linkedOrder.date || tx.date,
           sourceLabel: linkedOrder.orderNumber,
           description: desc,
+          expiryDate: resolveOrderItemExpiryDate(it, products) || undefined,
           quantity: it.quantity,
           unitPrice: it.price,
           discount: it.discount || 0,
@@ -166,9 +172,11 @@ export function buildCustomerDebtInvoiceData(
         const lineTotal = Number((it.total ?? it.price * it.quantity - (it.discount || 0)).toFixed(2));
         const row: DebtPurchaseLineItem = {
           id: `${tx.id}-it-${idx}`,
+          productId: it.productId,
           date: tx.date,
           sourceLabel: refLabel,
           description: it.variantName ? `${it.productName} (${it.variantName})` : it.productName,
+          expiryDate: resolveOrderItemExpiryDate(it, products) || undefined,
           quantity: it.quantity,
           unitPrice: it.price,
           discount: it.discount || 0,
@@ -238,9 +246,11 @@ export function buildCustomerDebtInvoiceData(
 
       const row: DebtPurchaseLineItem = {
         id: `${ord.id}-extra-${idx}`,
+        productId: it.productId,
         date: ord.date,
         sourceLabel: ord.orderNumber,
         description: desc,
+        expiryDate: resolveOrderItemExpiryDate(it, products) || undefined,
         quantity: it.quantity,
         unitPrice: it.price,
         discount: it.discount || 0,
