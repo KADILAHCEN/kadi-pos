@@ -349,18 +349,8 @@ describe('offlineAssistantEngine', () => {
     expect(aiCtx).not.toContain('secret_hash_value');
   });
 
-  it('has full read-only data visibility (Facebook, transfers, shifts, creditTx) and strictly refuses execution commands', () => {
+  it('has full read-only data visibility (transfers, shifts, creditTx) and strictly refuses execution commands', () => {
     const snap = buildFixtureSnapshot();
-    snap.facebookPublishHistory = [
-      {
-        id: 'fb-1',
-        productId: 'p-1',
-        productName: 'حليب سنطرال 1L',
-        postType: 'new_arrival',
-        postTypeLabel: 'وصل جديد',
-        publishedAt: '2026-12-25T18:00:00.000Z'
-      }
-    ];
     snap.branchTransfers = [
       {
         id: 'tr-1',
@@ -407,10 +397,10 @@ describe('offlineAssistantEngine', () => {
       }
     ];
 
-    // Full read-only data visibility
-    expect(answerQuestionOfflineFromAppData('شنو هي منشورات صفحة فيسبوك؟', snap).reply).toContain(
-      'حليب سنطرال 1L'
-    );
+    // Full read-only data visibility & removed Facebook publishing notice
+    const fbRes = answerQuestionOfflineFromAppData('شنو هي منشورات صفحة فيسبوك؟', snap);
+    expect(fbRes.topic).toBe('facebook_page_removed');
+    expect(fbRes.reply).toContain('تمت إزالة خاصية النشر على فيسبوك');
     expect(answerQuestionOfflineFromAppData('شنو تحويلات الفروع؟', snap).reply).toContain('TR-101');
     expect(answerQuestionOfflineFromAppData('شنو الشيفتات القديمة؟', snap).reply).toContain('سعيد');
     expect(answerQuestionOfflineFromAppData('شنو معاملات الكريدي؟', snap).reply).toContain('50 د.م');
@@ -427,7 +417,7 @@ describe('offlineAssistantEngine', () => {
     expect(del.reply).toContain('ما عنديش');
 
     expect(answerQuestionOfflineFromAppData('بدل الثمن ديال حليب', snap).topic).toBe('read_only_refusal');
-    expect(answerQuestionOfflineFromAppData('انشر منتج في فيسبوك', snap).topic).toBe('read_only_refusal');
+    expect(answerQuestionOfflineFromAppData('انشر منتج في الموقع', snap).topic).toBe('read_only_refusal');
     expect(answerQuestionOfflineFromAppData('ادمج الأقسام المتكررة', snap).topic).toBe('read_only_refusal');
     expect(answerQuestionOfflineFromAppData('امسح الكل', snap).topic).toBe('read_only_refusal');
     expect(answerQuestionOfflineFromAppData('خلص الكريدي', snap).topic).toBe('read_only_refusal');

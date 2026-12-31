@@ -283,36 +283,6 @@ export function buildCustomerWhatsAppOrderUrl(
   return { url, message };
 }
 
-export function buildCatalogShareWhatsAppUrl(
-  catalogUrl: string,
-  storeName: string,
-  zones: DeliveryZone[],
-  currencySymbol: string,
-  productsCount: number
-): { url: string; statusText: string } {
-  const zonesList = zones
-    .filter((z) => z.active)
-    .map((z) =>
-      z.fee === 0 ? `• ${z.name}: فابور` : `• ${z.name}: ${z.fee} ${currencySymbol}`
-    )
-    .join('\n');
-
-  const statusText = [
-    `*مرحباً بكم في كتالوج ${storeName}*`,
-    `تصفحوا منتجاتنا (${productsCount} منتج بالثمن والصور) واطلبوا مباشرة عبر واتساب:`,
-    `${catalogUrl}`,
-    ``,
-    zonesList ? `*مناطق التوصيل:*\n${zonesList}` : ''
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  return {
-    url: `https://wa.me/?text=${encodeURIComponent(statusText)}`,
-    statusText
-  };
-}
-
 export function buildOrderStatusWhatsAppUrl(
   order: RemoteOrder,
   targetStatus: RemoteOrderStatus,

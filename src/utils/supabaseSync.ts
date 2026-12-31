@@ -7163,8 +7163,8 @@ export interface ConsolidatedSearchEntry {
   lastSearchedAt: string;
 }
 
-const WEBSITE_EYE_LOCAL_STORAGE_KEY = 'kadi_website_eye_events_v1';
-const WEBSITE_EYE_BROADCAST_CHANNEL = 'kadi_website_eye_channel';
+export const WEBSITE_EYE_LOCAL_STORAGE_KEY = 'kadi_website_eye_events_v1';
+export const WEBSITE_EYE_BROADCAST_CHANNEL = 'kadi_website_eye_channel';
 
 function readLocalWebsiteEyeEvents(): WebsiteEyeEventRow[] {
   try {
@@ -7726,6 +7726,73 @@ export async function fetchWebsiteEyeDataFromSupabase(): Promise<{
     isMissingTable,
     error: eyeError
   };
+}
+
+export async function fetchConvertedWebsiteCartsFromSupabase(): Promise<WebsiteEyeEventRow[]> {
+  const localConverted = readLocalWebsiteEyeEvents().filter(
+    (e) =>
+      e.event_type === 'cart' &&
+      e.status === 'converted' &&
+      Array.isArray(e.cart_items) &&
+      e.cart_items.length > 0
+  );
+
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key || !isSupabaseEnabled()) {
+    return localConverted;
+  }
+
+  let remoteConverted: WebsiteEyeEventRow[] = [];
+  try {
+    const baseUrl = url.replace(/\/+$/, '');
+    const res = await fetchWithTimeout(
+      `${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=${encodeURIComponent(SUPABASE_WEBSITE_EYE_SELECT)}&event_type=eq.cart&status=eq.converted&order=updated_at.desc&limit=25`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          'Cache-Control': 'no-cache, no-store',
+          Pragma: 'no-cache'
+        },
+        cache: 'no-store'
+      }
+    );
+    if (res.ok) {
+      const data = await res.json().catch(() => []);
+      if (Array.isArray(data)) {
+        remoteConverted = data
+          .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+          .map((r) => ({
+            id: r.id as string | number | undefined,
+            event_type: 'cart' as const,
+            session_id: String(r.session_id || ''),
+            device_type: (r.device_type === 'mobile' ? 'mobile' : 'pc') as 'mobile' | 'pc',
+            search_term: '',
+            cart_items: Array.isArray(r.cart_items) ? (r.cart_items as WebsiteEyeCartItem[]) : [],
+            total_price: Number(r.total_price) || 0,
+            status: 'converted',
+            created_at: String(r.created_at || new Date().toISOString()),
+            updated_at: r.updated_at ? String(r.updated_at) : undefined
+          }))
+          .filter((row) => Boolean(row.session_id) && row.cart_items.length > 0);
+      }
+    }
+  } catch {
+    // Silent fallback to local converted carts when offline or unreachable
+  }
+
+  const byKey = new Map<string, WebsiteEyeEventRow>();
+  for (const row of [...remoteConverted, ...localConverted]) {
+    const k = `${row.session_id}::${row.updated_at || row.created_at}`;
+    if (!byKey.has(k)) {
+      byKey.set(k, row);
+    }
+  }
+  return Array.from(byKey.values()).sort(
+    (a, b) =>
+      Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at)
+  );
 }
 
 export function subscribeWebsiteEyeFromSupabase(onChange: () => void): () => void {

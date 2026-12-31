@@ -93,7 +93,8 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
     settings,
     language,
     isTabProtected,
-    publishedWebProductIds
+    publishedWebProductIds,
+    unseenRemoteOrdersCount
   } = usePos();
 
   const [searchQuery, setSearchQuery] = useState(() =>
@@ -373,7 +374,12 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
         keywords: 'البيع عن بعد واتساب توصيل remote whatsapp',
         pillar: 'money',
         icon: Send,
-        metric: liveMetrics.pendingRemote > 0 ? `${liveMetrics.pendingRemote}` : undefined
+        metric:
+          unseenRemoteOrdersCount > 0
+            ? `${unseenRemoteOrdersCount} ${isAr ? 'غير مقروء' : 'unseen'}`
+            : liveMetrics.pendingRemote > 0
+            ? `${liveMetrics.pendingRemote}`
+            : undefined
       },
       {
         id: 'sec-scan-publish',
@@ -391,19 +397,6 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
           publishedWebProductIds.length > 0
             ? `${publishedWebProductIds.length} ${isAr ? 'منشور' : 'live'}`
             : undefined
-      },
-      {
-        id: 'sec-whatsapp-catalog',
-        tab: 'whatsapp_catalog',
-        titleAr: 'كتالوج واتساب',
-        titleFr: 'Catalogue WhatsApp',
-        titleEn: 'WhatsApp Catalog',
-        subtitleAr: 'المنتجات المنشورة مرتبة بالأصناف للنسخ والنشر في واتساب',
-        subtitleFr: 'Produits publiés prêts pour le catalogue WhatsApp',
-        subtitleEn: 'Published products grouped by category for WhatsApp catalog',
-        keywords: 'كتالوج واتساب واتساب منتجات منشورة whatsapp catalog',
-        pillar: 'money',
-        icon: MessageCircle
       },
       {
         id: 'sec-ai',

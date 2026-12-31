@@ -26,11 +26,6 @@ import type { DueItem } from './duesLedger';
 import type { CpuPaymentAlert } from './cpuTax';
 import type { ZakatSummary } from './zakat';
 import type { ImageRetryQueueItem } from './imageRetryQueue';
-import {
-  DEFAULT_FACEBOOK_PAGE_NAME,
-  getEffectiveFacebookPageUrl,
-  type FacebookPublishRecord
-} from './facebookPublishUtils';
 import { getEarliestExpiryFromBatches } from './fefoBatches';
 import {
   computeProductNameSimilarity,
@@ -66,7 +61,6 @@ export interface LocalStoreSnapshot {
   branchTransfers?: BranchTransfer[];
   remoteOrders?: RemoteOrder[];
   publishedWebProductIds?: string[];
-  facebookPublishHistory?: FacebookPublishRecord[];
   shopEarRequests?: ShopEarRequest[];
   cpuRecords?: CpuQuarterRecord[];
   cpuAlerts?: CpuPaymentAlert[];
@@ -265,8 +259,6 @@ export function buildFullAppContextForAi(snapshot: LocalStoreSnapshot): Record<s
     (p) => p.published === true || p.is_published === true || publishedSet.has(p.id)
   ).length;
 
-  const fbHistory = snapshot.facebookPublishHistory || [];
-  const fbProductIds = new Set(fbHistory.map((r) => r.productId));
   const deletedProductsCount = (snapshot.products || []).filter((p) => p.deleted).length;
   const refundedOrders = (snapshot.orders || []).filter((o) => o.status === 'refunded');
   const partiallyRefundedOrders = (snapshot.orders || []).filter((o) => o.status === 'partially_refunded');
@@ -282,8 +274,6 @@ export function buildFullAppContextForAi(snapshot: LocalStoreSnapshot): Record<s
       name: snapshot.settings?.storeName || '',
       taxRate: snapshot.settings?.taxRate ?? null,
       whatsappBusinessPhone: snapshot.settings?.whatsappBusinessPhone || null,
-      facebookPageName: DEFAULT_FACEBOOK_PAGE_NAME,
-      facebookPageUrl: getEffectiveFacebookPageUrl(snapshot.settings?.facebookPageUrl),
       cloudinaryCloudName: snapshot.settings?.cloudinaryCloudName || null,
       cloudinaryUploadPreset: snapshot.settings?.cloudinaryUploadPreset || null
     },
@@ -343,14 +333,6 @@ export function buildFullAppContextForAi(snapshot: LocalStoreSnapshot): Record<s
     },
     onlineAndPublishing: {
       publishedProductsCount: publishedCount,
-      facebookPublishedProductsCount: fbProductIds.size,
-      facebookPublishedRecordsCount: fbHistory.length,
-      facebookPageName: DEFAULT_FACEBOOK_PAGE_NAME,
-      recentFacebookPublished: fbHistory.slice(0, 5).map((r) => ({
-        productName: r.productName,
-        postType: r.postTypeLabel,
-        publishedAt: r.publishedAt
-      })),
       imageRetryQueueCount: retryQueue.length,
       imageRetrySamples: retryQueue.slice(0, 5).map((r) => ({ name: r.productName, reason: r.reason })),
       remoteOrdersCount: remoteOrders.length,
@@ -408,7 +390,7 @@ function detectExecutionCommand(q: string): AssistantSuggestedAction | null {
       action: { label: 'افتح المخزون لإضافة يدوياً', tab: 'inventory' }
     },
     {
-      pattern: /(?:^|\s)(انشر|خبي|اخفي|publie|unpublish)\s+.*(منتج|منتوج|سلعه|موقع|صفحه|فيسبوك)/,
+      pattern: /(?:^|\s)(انشر|خبي|اخفي|publie|unpublish)\s+.*(منتج|منتوج|سلعه|موقع)/,
       action: { label: 'افتح المخزون / النشر يدوياً', tab: 'inventory' }
     },
     {
@@ -478,7 +460,6 @@ export function answerQuestionOfflineFromAppData(
   const emergencySessions = snapshot.emergencySessions || [];
   const users = snapshot.users || [];
   const imageRetryQueue = snapshot.imageRetryQueue || [];
-  const facebookPublishHistory = snapshot.facebookPublishHistory || [];
   const shiftsHistory = snapshot.shiftsHistory || [];
   const branchTransfers = snapshot.branchTransfers || [];
   const creditTransactions = snapshot.creditTransactions || [];
@@ -501,7 +482,7 @@ export function answerQuestionOfflineFromAppData(
       { pattern: /(الضريبه|cpu|cnss|تريمستر|tax)/, tab: 'cpu_tax', label: 'الضريبة والتأمين (CPU)' },
       { pattern: /(الفروع|مخزون الفروع|branch)/, tab: 'branch_stock', label: 'الفروع وتحويل المخزون' },
       { pattern: /(الشيفت|الكيس|الصندوق|shifts)/, tab: 'shifts', label: 'الشيفت والصندوق' },
-      { pattern: /(الاعدادات|بارامتر|settings|فيسبوك)/, tab: 'settings', label: 'الإعدادات' },
+      { pattern: /(الاعدادات|بارامتر|settings)/, tab: 'settings', label: 'الإعدادات' },
       { pattern: /(الفواتير|سكان|ocr|invoice)/, tab: 'invoice_ocr', label: 'فواتير الموردين (OCR)' },
       { pattern: /(التحليلات|الاحصائيات|التقارير|analytics)/, tab: 'analytics', label: 'التحليلات والتقارير' },
       { pattern: /(الطلبيات|المبيعات|سجل البيع|orders)/, tab: 'orders', label: 'سجل الطلبيات' },
@@ -534,7 +515,7 @@ export function answerQuestionOfflineFromAppData(
   if (/(صلاحيات|صلاحيه|تقدر تعدل|تقدر تمسح|تقدر تحذف|تقدر تنشر|شنو كتقدر تدير|permissions)/.test(q)) {
     return {
       reply:
-        'عندي جميع صلاحيات القراءة وجمع المعطيات من كل أقسام التطبيق (المخزون، المبيعات، المرتجعات، الكريدي ومعاملاتو، المصاريف، المستحقات، الموردين، طلبات الموقع، النشر وCloudinary، منشورات صفحة فيسبوك، ودن الحانوت، الضريبة CPU، الزكاة، الفروع والتحويلات، الشيفتات الحالية والقديمة، سجل النشاط، الموظفين بدون PIN، والإعدادات).\nما عنديش الصلاحيات التنفيذية: ما كنحذف، ما كنعدل، ما كنزيد، وما كننشر حتى حاجة بوحدي — كنجيب ليك المعطى الصحيح وانت اللي كتقرر وتنفذ.',
+        'عندي جميع صلاحيات القراءة وجمع المعطيات من كل أقسام التطبيق (المخزون، المبيعات، المرتجعات، الكريدي ومعاملاتو، المصاريف، المستحقات، الموردين، طلبات الموقع، النشر وCloudinary، ودن الحانوت، الضريبة CPU، الزكاة، الفروع والتحويلات، الشيفتات الحالية والقديمة، سجل النشاط، الموظفين بدون PIN، والإعدادات).\nما عنديش الصلاحيات التنفيذية: ما كنحذف، ما كنعدل، ما كنزيد، وما كننشر حتى حاجة بوحدي — كنجيب ليك المعطى الصحيح وانت اللي كتقرر وتنفذ.',
       found: true,
       topic: 'permissions_info'
     };
@@ -951,28 +932,12 @@ export function answerQuestionOfflineFromAppData(
     };
   }
 
-  // 12. Facebook Page publishing status (بقالة صفرو-Kadi pos — checked BEFORE web publishing so "منشور" never shadows it)
-  if (/(فيسبوك|الفيسبوك|صفحه فيسبوك|منشوره في الصفحه|منشورات الصفحه|بقاله صفرو|facebook)/.test(q)) {
-    const uniqueIds = new Set(facebookPublishHistory.map((r) => r.productId));
-    const fbUrl = getEffectiveFacebookPageUrl(snapshot.settings?.facebookPageUrl);
-    if (facebookPublishHistory.length === 0) {
-      return {
-        reply: `حالة النشر في صفحة فيسبوك (${DEFAULT_FACEBOOK_PAGE_NAME}):\n• ما كايناش منتجات مسجلة كـ «منشورة في الصفحة» حالياً.\n• رابط الصفحة: ${fbUrl}`,
-        found: true,
-        topic: 'facebook_page_empty',
-        suggestedAction: { label: 'افتح المخزون', tab: 'inventory' }
-      };
-    }
-    const latest = [...facebookPublishHistory]
-      .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime())
-      .slice(0, 6)
-      .map((r) => `• ${r.productName} (${r.postTypeLabel}) — ${r.publishedAt.slice(0, 10)}`)
-      .join('\n');
+  // 12. Facebook Page publishing permanently removed
+  if (/(فيسبوك|الفيسبوك|صفحه فيسبوك|منشوره في الصفحه|منشورات الصفحه|facebook)/.test(q)) {
     return {
-      reply: `منشورات صفحة فيسبوك (${DEFAULT_FACEBOOK_PAGE_NAME}):\n• عدد المنتجات المنشورة حالياً: ${uniqueIds.size}\n• مجموع السجلات: ${facebookPublishHistory.length}\n• رابط الصفحة: ${fbUrl}\nآخر المنشورات:\n${latest}`,
+      reply: 'تمت إزالة خاصية النشر على فيسبوك نهائياً من التطبيق، ولا توجد أي أزرار أو نوافذ خاصة بها.',
       found: true,
-      topic: 'facebook_page',
-      suggestedAction: { label: 'افتح المخزون', tab: 'inventory' }
+      topic: 'facebook_page_removed'
     };
   }
 
@@ -1497,8 +1462,8 @@ export function answerQuestionOfflineFromAppData(
 
   return {
     reply:
-      `قلبت محلياً وما لقيت حتى نتيجة (تم فحص ${fallbackSearch.total_scanned} منتوج في قاعدة البيانات المحلية بـ «${fallbackKeywords}» — ما كايناش هاد المعلومة مسجلة).\n` +
-      'تقدر تسولني أوفلاين على: السلعة اللي ما عندهاش ثمن الشراء، اللي ما عندهاش صورة، اللي ما عندهاش باركود، اللي الكمية ديالها 0، أي منتج بالاسم أو الكود بار، المبيعات والأرباح، الزبناء والكريدي، المصاريف والمستحقات، الموردين، طلبات الموقع، منشورات صفحة فيسبوك، ودن الحانوت، الضريبة CPU، الزكاة، الفروع، الكيس، الموظفين، أو الإعدادات.',
+      'قلبت محلياً وما لقيت حتى نتيجة (تم فحص ' + fallbackSearch.total_scanned + ' منتوج في قاعدة البيانات المحلية بـ «' + fallbackKeywords + '» — ما كايناش هاد المعلومة مسجلة).\n' +
+      'تقدر تسولني أوفلاين على: السلعة اللي ما عندهاش ثمن الشراء، اللي ما عندهاش صورة، اللي ما عندهاش باركود، اللي الكمية ديالها 0، أي منتج بالاسم أو الكود بار، المبيعات والأرباح، الزبناء والكريدي، المصاريف والمستحقات، الموردين، طلبات الموقع، ودن الحانوت، الضريبة CPU، الزكاة، الفروع، الكيس، الموظفين، أو الإعدادات.',
     found: false,
     topic: 'not_found',
     toolsUsed: [fallbackReceipt],

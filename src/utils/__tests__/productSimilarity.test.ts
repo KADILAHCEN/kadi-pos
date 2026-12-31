@@ -90,7 +90,6 @@ function makeSnapshot(products: Product[]): LocalStoreSnapshot {
     supplierInvoices: [],
     dues: [],
     remoteOrders: [],
-    facebookPublishHistory: [],
     branches: [],
     branchTransfers: [],
     shiftsHistory: [],

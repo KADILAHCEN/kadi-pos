@@ -141,7 +141,7 @@ export const TAB_ICON_OPTIONS: TabIconOption[] = [
   { key: 'printer', labelAr: 'طابعة', labelEn: 'Printer', icon: Printer },
   { key: 'scan_line', labelAr: 'سكان ونشر', labelEn: 'Scan & Publish', icon: ScanLine },
   { key: 'globe', labelAr: 'موقع إلكتروني', labelEn: 'Website', icon: Globe },
-  { key: 'message_circle', labelAr: 'كتالوج واتساب', labelEn: 'WhatsApp Catalog', icon: MessageCircle },
+  { key: 'message_circle', labelAr: 'أيقونة رسالة / محادثة', labelEn: 'Message Bubble', icon: MessageCircle },
   { key: 'mosque', labelAr: 'مسجد / الأذان', labelEn: 'Mosque / Adhan', icon: MosqueIcon },
   { key: 'settings', labelAr: 'إعدادات', labelEn: 'Settings', icon: Settings }
 ];
@@ -333,7 +333,6 @@ export interface PosTabDefinition {
     | 'remise_box'
     | 'remote_sales'
     | 'scan_publish'
-    | 'whatsapp_catalog'
     | 'cpu_tax'
     | 'analytics'
     | 'customers_peak'
@@ -362,7 +361,6 @@ export const FOCUSED_CASHIER_TAB_IDS: ReadonlySet<PosTabDefinition['id']> = new 
   'home_summary',
   'pos',
   'scan_publish',
-  'whatsapp_catalog',
   'customers',
   'orders',
   'shifts',
@@ -538,18 +536,6 @@ export const POS_TAB_CATALOG: PosTabDefinition[] = [
     shortLabelFr: 'Publier',
     shortLabelEn: 'Publish',
     defaultIcon: 'scan_line',
-    defaultColor: 'emerald',
-    showInTopNav: true
-  },
-  {
-    id: 'whatsapp_catalog',
-    labelAr: 'كتالوج واتساب',
-    labelFr: 'Catalogue WhatsApp',
-    labelEn: 'WhatsApp Catalog',
-    shortLabelAr: 'كتالوج واتساب',
-    shortLabelFr: 'WhatsApp',
-    shortLabelEn: 'WhatsApp',
-    defaultIcon: 'message_circle',
     defaultColor: 'emerald',
     showInTopNav: true
   },

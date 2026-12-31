@@ -81,7 +81,6 @@ import { DailySalesEmailPdfCard } from './DailySalesEmailPdfCard';
 import { TabCustomizationSection } from './TabCustomizationSection';
 import { ConnectedDevicesSection } from './ConnectedDevicesSection';
 import { CloudinarySettingsCard } from './CloudinarySettingsCard';
-import { FacebookPageSettingsCard } from './FacebookPageSettingsCard';
 import { ClearAllInvoicesModal } from '../orders/ClearAllInvoicesModal';
 import { InvoicesTrashModal } from '../orders/InvoicesTrashModal';
 import { checkPinRateLimit } from '../../utils/pinSecurity';
@@ -1748,8 +1747,8 @@ export const SettingsView: React.FC = () => {
                   return (
                     <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                       {isAr
-                        ? 'كيتزامن مباشرة مع store_settings في Supabase، وكيستعملو الموقع في زر الطلب عبر واتساب ومشاركة الكتالوج. إذا بقي خاوي كيبقى الزر مخبي.'
-                        : 'Synced directly to Supabase store_settings and used by the storefront for WhatsApp order & catalog share buttons.'}
+                        ? 'كيتزامن مباشرة مع store_settings في Supabase، وكيستعملو الموقع في زر الطلب عبر واتساب. إذا بقي خاوي كيبقى الزر مخبي.'
+                        : 'Synced directly to Supabase store_settings and used by the website for the WhatsApp order button.'}
                     </p>
                   );
                 }
@@ -4497,11 +4496,6 @@ export const SettingsView: React.FC = () => {
           {isAr ? 'حفظ كافة التعديلات' : 'Save Changes'}
         </button>
       </form>
-
-      {/* Manual Facebook Page URL (Stage 1: saved once locally, no token/auto-post) */}
-      <div className={`${settingsPage === 'store' ? '' : 'hidden'} max-w-4xl w-full mx-auto pt-4`}>
-        <FacebookPageSettingsCard />
-      </div>
 
       {/* Multi-Branch Management Section (إدارة الفروع المتعددة والمزامنة السحابية) */}
       <div className={`${settingsPage === 'branches_logs' ? '' : 'hidden'} space-y-6 max-w-4xl w-full mx-auto pt-1`}>

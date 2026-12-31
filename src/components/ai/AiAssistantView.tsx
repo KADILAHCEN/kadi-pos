@@ -51,7 +51,6 @@ import {
 import { loadSavedDues } from '../../utils/duesLedger';
 import { getImageRetryQueue } from '../../utils/imageRetryQueue';
 import { findDuplicateCategoryGroups } from '../../utils/categoryDuplicateUtils';
-import { loadFacebookPublishHistory } from '../../utils/facebookPublishUtils';
 import {
   extractSearchQueryKeywords,
   formatLocalSearchProductsReply,
@@ -175,10 +174,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
   const savedDues = useMemo(() => loadSavedDues(), [expenses, orders]);
   const imageRetryQueue = useMemo(() => getImageRetryQueue(), [products, publishedWebProductIds]);
-  const facebookPublishHistory = useMemo(
-    () => loadFacebookPublishHistory(),
-    [products, settings.facebookPageUrl]
-  );
   const duplicateCategoryGroups = useMemo(
     () => findDuplicateCategoryGroups(categories, products),
     [categories, products]
@@ -201,7 +196,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       branchTransfers,
       remoteOrders,
       publishedWebProductIds,
-      facebookPublishHistory,
       shopEarRequests,
       cpuRecords,
       cpuAlerts,
@@ -230,7 +224,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       branchTransfers,
       remoteOrders,
       publishedWebProductIds,
-      facebookPublishHistory,
       shopEarRequests,
       cpuRecords,
       cpuAlerts,
@@ -394,7 +387,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       shiftsHistory: (shiftsHistory || []).slice(0, 100),
       currentShift: cleanShift,
       remoteOrders: (remoteOrders || []).slice(0, 300),
-      facebookPublishHistory,
       stockMovements: (stockMovements || []).slice(0, 300),
       activityLogs: (activityLogs || []).slice(0, 200),
       cpuRecords,
@@ -416,7 +408,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     shiftsHistory,
     currentShift,
     remoteOrders,
-    facebookPublishHistory,
     stockMovements,
     activityLogs,
     cpuRecords,
@@ -900,7 +891,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     'فين يدور الربح؟ شنو نشري دابا؟',
     'شنو هي السلعة الحابسة؟',
     'شكون هما الزبائن اللي عندهم أكبر كريدي؟',
-    'شنو هي منشورات صفحة فيسبوك؟',
     'شنو هما الأقسام المتكررة؟'
   ];
 

@@ -531,8 +531,6 @@ export interface StoreSettings {
   /** Optional WhatsApp Business catalog phone number (empty by default; validated to international digits without + or spaces) */
   whatsappCatalogPhone?: string;
   publicAppUrl?: string;
-  /** Manual Facebook Page URL (Stage 1: no token, no auto-post) */
-  facebookPageUrl?: string;
   // Backup & Snapshot Tracking
   lastBackupAt?: string;
   autoBackupEnabled?: boolean;

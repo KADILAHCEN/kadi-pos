@@ -65,7 +65,8 @@ export const MobileBottomNav = React.memo<MobileBottomNavProps>(({ onSelectProte
     currentShift,
     currentEmergencySession,
     openEmergencySession,
-    closeEmergencySession
+    closeEmergencySession,
+    unseenRemoteOrdersCount
   } = usePosSales();
 
   const [showMoreSheet, setShowMoreSheet] = useState(false);
@@ -172,6 +173,11 @@ export const MobileBottomNav = React.memo<MobileBottomNavProps>(({ onSelectProte
         >
           <div className="relative">
             <Grid className="w-4 h-4" />
+            {unseenRemoteOrdersCount > 0 && (
+              <span className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-md bg-rose-600 text-white text-[9px] font-black flex items-center justify-center tabular-nums leading-none">
+                {unseenRemoteOrdersCount}
+              </span>
+            )}
           </div>
           <span className="text-[9px] leading-tight whitespace-nowrap">
             {isAr ? 'المزيد' : isFr ? 'Plus' : 'More'}
@@ -353,6 +359,12 @@ export const MobileBottomNav = React.memo<MobileBottomNavProps>(({ onSelectProte
                       <span className="text-[11px] font-extrabold leading-tight line-clamp-1">
                         {label}
                       </span>
+
+                      {tabId === 'remote_sales' && unseenRemoteOrdersCount > 0 && (
+                        <span className="absolute top-1.5 start-1.5 min-w-[18px] h-[18px] px-1 rounded-md bg-rose-600 text-white text-[10px] font-black flex items-center justify-center tabular-nums">
+                          {unseenRemoteOrdersCount}
+                        </span>
+                      )}
 
                       {isProtected && (
                         <Lock className="w-3 h-3 text-amber-500 absolute top-2 end-2" />

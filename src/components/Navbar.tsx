@@ -32,7 +32,10 @@ import {
   Sparkles,
   RefreshCw,
   User,
-  AlertTriangle
+  AlertTriangle,
+  Volume2,
+  ShoppingBag,
+  BellRing
 } from 'lucide-react';
 import { PinGateModal } from './auth/PinGateModal';
 import { KExecutivePanel } from './KExecutivePanel';
@@ -99,7 +102,11 @@ export const Navbar = React.memo(() => {
     currentEmergencySession,
     openEmergencySession,
     closeEmergencySession,
-    shopEarRequests
+    shopEarRequests,
+    unseenRemoteOrdersCount,
+    unconfirmedRemoteOrdersCount,
+    isOrderSoundActivated,
+    activateOrderRingSound
   } = usePosSales();
   const {
     cloudSyncEnabled,
@@ -217,6 +224,17 @@ export const Navbar = React.memo(() => {
     } else {
       setCurrentTab(tabId);
     }
+  };
+
+  const handleOpenWebsiteOrdersInbox = () => {
+    setShowKPanel(false);
+    try {
+      sessionStorage.setItem('kadi_remote_open_orders', '1');
+    } catch {
+      // ignore
+    }
+    window.dispatchEvent(new CustomEvent('kadi:open-remote-orders'));
+    handleTabClick('remote_sales');
   };
 
   const isFocusedCashierMode = Boolean(settings.simpleCashierMode);
@@ -446,8 +464,62 @@ export const Navbar = React.memo(() => {
             />
           </div>
 
-          {/* Right: Unsynced Invoices Badge (when > 0) + Tiny Star (Dream Board) + Clean Bell */}
+          {/* Right: Unseen Website Orders + Single Startup Sound Button + Unsynced Invoices + Dream Star + Clean Bell */}
           <div className="flex items-center gap-1.5 relative">
+            {!isOrderSoundActivated && (
+              <button
+                type="button"
+                onClick={() => {
+                  void activateOrderRingSound();
+                }}
+                aria-label={isAr ? 'تفعيل صوت رنين الطلبات' : 'Enable order sound'}
+                title={isAr ? 'تفعيل رنين صوتي عند وصول طلبات جديدة من الموقع' : 'Enable audio ringtone for incoming website orders'}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] sm:text-[11px] font-black whitespace-nowrap shrink-0 shadow-2xs transition-colors"
+              >
+                <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{isAr ? 'تفعيل الصوت' : 'Enable Sound'}</span>
+              </button>
+            )}
+
+            {(unseenRemoteOrdersCount > 0 || unconfirmedRemoteOrdersCount > 0) && (
+              <button
+                type="button"
+                onClick={handleOpenWebsiteOrdersInbox}
+                aria-label={
+                  isAr
+                    ? `طلبات الموقع الجديدة (${unseenRemoteOrdersCount})`
+                    : `New website orders (${unseenRemoteOrdersCount})`
+                }
+                title={
+                  isAr
+                    ? unseenRemoteOrdersCount > 0
+                      ? `${unseenRemoteOrdersCount} طلب جديد من الموقع لم يُشاهد بعد — اضغط للعرض والتأكيد`
+                      : `${unconfirmedRemoteOrdersCount} طلب بانتظار التأكيد لإيقاف الرنين`
+                    : `${unseenRemoteOrdersCount || unconfirmedRemoteOrdersCount} incoming order(s)`
+                }
+                className={`relative inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-black whitespace-nowrap shrink-0 transition-colors ${
+                  unconfirmedRemoteOrdersCount > 0
+                    ? 'bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/80 dark:hover:bg-amber-900/80 border-amber-400 dark:border-amber-600 text-amber-900 dark:text-amber-200 animate-pulse'
+                    : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                }`}
+              >
+                {unconfirmedRemoteOrdersCount > 0 ? (
+                  <BellRing className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
+                ) : (
+                  <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                )}
+                {unseenRemoteOrdersCount > 0 ? (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md bg-rose-600 text-white text-[10px] font-black tabular-nums">
+                    {unseenRemoteOrdersCount}
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-black">
+                    {isAr ? 'تأكيد' : 'Confirm'}
+                  </span>
+                )}
+              </button>
+            )}
+
             {pendingInvoicesCount > 0 && (
               <button
                 type="button"
@@ -637,6 +709,11 @@ export const Navbar = React.memo(() => {
             >
               <IconComponent className={`w-3.5 h-3.5 shrink-0 ${isActive ? '' : colorPreset.iconTintClass}`} />
               <span>{label}</span>
+              {item.id === 'remote_sales' && unseenRemoteOrdersCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md bg-rose-600 text-white text-[10px] font-black tabular-nums">
+                  {unseenRemoteOrdersCount}
+                </span>
+              )}
               {isProtected && (
                 <Lock className="w-3 h-3 text-amber-500 opacity-80" />
               )}
@@ -881,6 +958,61 @@ export const Navbar = React.memo(() => {
               <WifiOff className="w-3.5 h-3.5 shrink-0" />
             )}
             <span>{formatUnsyncedInvoicesBadge(pendingInvoicesCount)}</span>
+          </button>
+        )}
+
+        {/* Single Startup Order Ringtone Activation Button */}
+        {!isOrderSoundActivated && (
+          <button
+            type="button"
+            onClick={() => {
+              void activateOrderRingSound();
+            }}
+            aria-label={isAr ? 'تفعيل صوت رنين الطلبات' : 'Enable order sound'}
+            title={isAr ? 'تفعيل رنين صوتي عند وصول طلبات جديدة من الموقع' : 'Enable audio ringtone for incoming website orders'}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black whitespace-nowrap shrink-0 shadow-2xs transition-colors"
+          >
+            <Volume2 className="w-3.5 h-3.5 shrink-0" />
+            <span>{isAr ? 'تفعيل الصوت' : 'Enable Sound'}</span>
+          </button>
+        )}
+
+        {/* Unseen / Unconfirmed Website Orders Shortcut Badge */}
+        {(unseenRemoteOrdersCount > 0 || unconfirmedRemoteOrdersCount > 0) && (
+          <button
+            type="button"
+            onClick={handleOpenWebsiteOrdersInbox}
+            aria-label={
+              isAr
+                ? `طلبات الموقع الجديدة (${unseenRemoteOrdersCount})`
+                : `New website orders (${unseenRemoteOrdersCount})`
+            }
+            title={
+              isAr
+                ? unseenRemoteOrdersCount > 0
+                  ? `${unseenRemoteOrdersCount} طلب جديد من الموقع لم يُشاهد بعد`
+                  : `${unconfirmedRemoteOrdersCount} طلب بانتظار التأكيد لإيقاف الرنين`
+                : `${unseenRemoteOrdersCount || unconfirmedRemoteOrdersCount} incoming order(s)`
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-black whitespace-nowrap shrink-0 transition-colors ${
+              unconfirmedRemoteOrdersCount > 0
+                ? 'bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/80 dark:hover:bg-amber-900/80 border-amber-400 dark:border-amber-600 text-amber-900 dark:text-amber-200 animate-pulse'
+                : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+            }`}
+          >
+            {unconfirmedRemoteOrdersCount > 0 ? (
+              <BellRing className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
+            ) : (
+              <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="hidden sm:inline">
+              {isAr ? 'طلبات الموقع' : 'Web Orders'}
+            </span>
+            {unseenRemoteOrdersCount > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md bg-rose-600 text-white text-[10px] font-black tabular-nums">
+                {unseenRemoteOrdersCount}
+              </span>
+            )}
           </button>
         )}
 

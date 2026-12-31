@@ -66,7 +66,28 @@ import {
   initialActivityLogs,
   DEFAULT_THEFT_ALERT_SETTINGS
 } from '../data/initialData';
-import { playSound, startSecuritySiren, stopSecuritySiren } from '../utils/audio';
+import {
+  playSound,
+  startOrderRingLoop,
+  startSecuritySiren,
+  stopOrderRingLoop,
+  stopSecuritySiren,
+  unlockOrderAudio
+} from '../utils/audio';
+import {
+  buildRemoteOrderFromWebsiteCart,
+  computeOrderAlertState,
+  getOrInitWebsiteOrdersBaselineMs,
+  getWebsiteCartConversionKey,
+  isEligibleNewWebsiteCartEvent,
+  loadConfirmedRemoteOrderIds,
+  loadIngestedWebsiteCartKeys,
+  loadSeenRemoteOrderIds,
+  saveConfirmedRemoteOrderIds,
+  saveIngestedWebsiteCartKeys,
+  saveSeenRemoteOrderIds,
+  seedInitialAlertIdsIfNeeded
+} from '../utils/websiteOrderAlerts';
 import { generateZatcaTlvBase64 } from '../utils/zatca';
 import { computeNextSoldCount } from '../utils/bestsellers';
 import { enqueuePriceLabelProducts } from '../utils/priceLabelQueue';
@@ -182,7 +203,11 @@ import {
   pushCategoryToSupabase,
   pushAllCategoriesToSupabase,
   deleteCategoryFromSupabase,
-  isSupabaseEnabled
+  isSupabaseEnabled,
+  fetchConvertedWebsiteCartsFromSupabase,
+  WEBSITE_EYE_BROADCAST_CHANNEL,
+  WEBSITE_EYE_LOCAL_STORAGE_KEY,
+  type WebsiteEyeEventRow
 } from '../utils/supabaseSync';
 import {
   flushAllCloudQueues,
@@ -492,7 +517,6 @@ export type AppTabId =
   | 'remise_box'
   | 'remote_sales'
   | 'scan_publish'
-  | 'whatsapp_catalog'
   | 'cpu_tax'
   | 'analytics'
   | 'customers_peak'
@@ -926,6 +950,14 @@ interface PosContextType {
   updateDeliveryZone: (id: string, updated: Partial<DeliveryZone>) => void;
   deleteDeliveryZone: (id: string) => void;
   remoteOrders: RemoteOrder[];
+  unseenRemoteOrdersCount: number;
+  unconfirmedRemoteOrdersCount: number;
+  unconfirmedRemoteOrderIds: string[];
+  isOrderSoundActivated: boolean;
+  isOrderRingActive: boolean;
+  activateOrderRingSound: () => Promise<boolean>;
+  markNewRemoteOrdersSeen: () => void;
+  confirmRemoteOrderAlert: (remoteOrderId: string) => void;
   createRemoteOrder: (
     data: Omit<RemoteOrder, 'id' | 'orderNumber' | 'createdAt' | 'status'>
   ) => RemoteOrder;
@@ -1316,6 +1348,14 @@ export type PosSalesContextType = Pick<
   | 'openEmergencySession'
   | 'closeEmergencySession'
   | 'remoteOrders'
+  | 'unseenRemoteOrdersCount'
+  | 'unconfirmedRemoteOrdersCount'
+  | 'unconfirmedRemoteOrderIds'
+  | 'isOrderSoundActivated'
+  | 'isOrderRingActive'
+  | 'activateOrderRingSound'
+  | 'markNewRemoteOrdersSeen'
+  | 'confirmRemoteOrderAlert'
   | 'shopEarRequests'
   | 'addActivityLog'
   | 'zakatSummary'
@@ -8628,6 +8668,124 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return safeReadStorageArray<RemoteOrder>('kadi_pos_remote_orders_v1', []);
   });
   const remoteOrdersHydratedRef = useRef(false);
+  const productsLatestRef = useRef(products);
+  productsLatestRef.current = products;
+  const remoteOrdersLatestRef = useRef(remoteOrders);
+  remoteOrdersLatestRef.current = remoteOrders;
+
+  const [seenRemoteOrderIds, setSeenRemoteOrderIds] = useState<string[]>(() => {
+    const seeded = seedInitialAlertIdsIfNeeded(
+      safeReadStorageArray<RemoteOrder>('kadi_pos_remote_orders_v1', [])
+    );
+    return seeded.seenIds;
+  });
+  const [confirmedRemoteOrderIds, setConfirmedRemoteOrderIds] = useState<string[]>(() => {
+    const seeded = seedInitialAlertIdsIfNeeded(
+      safeReadStorageArray<RemoteOrder>('kadi_pos_remote_orders_v1', [])
+    );
+    return seeded.confirmedIds;
+  });
+  const [isOrderSoundActivated, setIsOrderSoundActivated] = useState(false);
+
+  const orderAlertState = useMemo(
+    () => computeOrderAlertState(remoteOrders, seenRemoteOrderIds, confirmedRemoteOrderIds),
+    [remoteOrders, seenRemoteOrderIds, confirmedRemoteOrderIds]
+  );
+
+  const unseenRemoteOrdersCount = orderAlertState.unseenCount;
+  const unconfirmedRemoteOrdersCount = orderAlertState.unconfirmedCount;
+  const unconfirmedRemoteOrderIds = useMemo(
+    () => orderAlertState.unconfirmedOrders.map((o) => o.id),
+    [orderAlertState.unconfirmedOrders]
+  );
+  const isOrderRingActive = isOrderSoundActivated && orderAlertState.shouldRing;
+
+  useEffect(() => {
+    saveSeenRemoteOrderIds(seenRemoteOrderIds);
+  }, [seenRemoteOrderIds]);
+
+  useEffect(() => {
+    saveConfirmedRemoteOrderIds(confirmedRemoteOrderIds);
+  }, [confirmedRemoteOrderIds]);
+
+  // Keep repeating doorbell chime while sound is activated AND unconfirmed orders exist
+  useEffect(() => {
+    if (isOrderRingActive) {
+      startOrderRingLoop(2600);
+    } else {
+      stopOrderRingLoop();
+    }
+  }, [isOrderRingActive]);
+
+  useEffect(() => {
+    return () => {
+      stopOrderRingLoop();
+    };
+  }, []);
+
+  const activateOrderRingSound = useCallback(async (): Promise<boolean> => {
+    const ok = await unlockOrderAudio();
+    setIsOrderSoundActivated(true);
+    return ok;
+  }, []);
+
+  const markNewRemoteOrdersSeen = useCallback(() => {
+    const activeIds = remoteOrdersLatestRef.current
+      .filter((r) => r.source !== 'whatsapp_manual' && r.status === 'new' && !r.linkedOrderId)
+      .map((r) => r.id);
+    if (activeIds.length === 0) return;
+    setSeenRemoteOrderIds((prev) => {
+      const prevSet = new Set(prev);
+      const missing = activeIds.filter((id) => !prevSet.has(id));
+      return missing.length > 0 ? [...prev, ...missing] : prev;
+    });
+  }, []);
+
+  const confirmRemoteOrderAlert = useCallback((remoteOrderId: string) => {
+    if (!remoteOrderId) return;
+    setSeenRemoteOrderIds((prev) => (prev.includes(remoteOrderId) ? prev : [...prev, remoteOrderId]));
+    setConfirmedRemoteOrderIds((prev) =>
+      prev.includes(remoteOrderId) ? prev : [...prev, remoteOrderId]
+    );
+  }, []);
+
+  const ingestWebsiteConvertedEvents = useCallback((events: WebsiteEyeEventRow[]) => {
+    if (!Array.isArray(events) || events.length === 0) return;
+    const baselineMs = getOrInitWebsiteOrdersBaselineMs();
+    const ingestedList = loadIngestedWebsiteCartKeys();
+    const ingestedSet = new Set(ingestedList);
+    const productsById = new Map(productsLatestRef.current.map((p) => [p.id, p]));
+
+    const newKeys: string[] = [];
+    const createdOrders: RemoteOrder[] = [];
+
+    for (const ev of events) {
+      if (!isEligibleNewWebsiteCartEvent(ev, ingestedSet, baselineMs)) continue;
+      const key = getWebsiteCartConversionKey(ev);
+      ingestedSet.add(key);
+      newKeys.push(key);
+      const order = buildRemoteOrderFromWebsiteCart(
+        ev,
+        remoteOrdersLatestRef.current.length + createdOrders.length,
+        productsById
+      );
+      if (order) {
+        createdOrders.push(order);
+      }
+    }
+
+    if (newKeys.length > 0) {
+      saveIngestedWebsiteCartKeys([...ingestedList, ...newKeys]);
+    }
+
+    if (createdOrders.length > 0) {
+      setRemoteOrders((prev) => {
+        const existingIds = new Set(prev.map((r) => r.id));
+        const uniqueNew = createdOrders.filter((o) => !existingIds.has(o.id));
+        return uniqueNew.length > 0 ? [...uniqueNew, ...prev] : prev;
+      });
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -8652,9 +8810,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, [remoteOrders]);
 
-  // Cross-tab real-time sync for incoming catalog orders (BroadcastChannel + storage event)
+  // Cross-tab real-time sync for incoming catalog & website orders (BroadcastChannel + storage + Supabase poll)
   useEffect(() => {
     let bc: BroadcastChannel | null = null;
+    let bcWebEye: BroadcastChannel | null = null;
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         bc = new BroadcastChannel(REMOTE_ORDERS_CHANNEL);
@@ -8665,6 +8824,19 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             setRemoteOrders((prev) =>
               prev.some((r) => r.id === incoming.id) ? prev : [incoming, ...prev]
             );
+          }
+        };
+
+        bcWebEye = new BroadcastChannel(WEBSITE_EYE_BROADCAST_CHANNEL);
+        bcWebEye.onmessage = (ev: MessageEvent) => {
+          const payload = ev.data as { type?: string; event?: WebsiteEyeEventRow } | null;
+          if (
+            payload?.type === 'WEBSITE_EYE_EVENT' &&
+            payload.event &&
+            payload.event.event_type === 'cart' &&
+            payload.event.status === 'converted'
+          ) {
+            ingestWebsiteConvertedEvents([payload.event]);
           }
         };
       }
@@ -8686,15 +8858,55 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         } catch {
           // ignore
         }
+      } else if (e.key === WEBSITE_EYE_LOCAL_STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue) as WebsiteEyeEventRow[];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            ingestWebsiteConvertedEvents(parsed);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    let inFlight = false;
+    const pollWebsiteOrders = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const rows = await fetchConvertedWebsiteCartsFromSupabase();
+        if (rows.length > 0) {
+          ingestWebsiteConvertedEvents(rows);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    // Initial baseline check and lightweight visibility-aware polling
+    void pollWebsiteOrders();
+    const intervalId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void pollWebsiteOrders();
+    }, 12_000);
+
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void pollWebsiteOrders();
       }
     };
 
     window.addEventListener('storage', handleStorage);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       if (bc) bc.close();
+      if (bcWebEye) bcWebEye.close();
+      window.clearInterval(intervalId);
       window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, []);
+  }, [ingestWebsiteConvertedEvents]);
 
   const createRemoteOrder = (
     data: Omit<RemoteOrder, 'id' | 'orderNumber' | 'createdAt' | 'status'>
@@ -8859,6 +9071,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           : r
       )
     );
+    confirmRemoteOrderAlert(remoteOrderId);
 
     addActivityLog({
       category: 'sale_large',
@@ -8879,11 +9092,15 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setRemoteOrders((prev) =>
       prev.map((r) => (r.id === remoteOrderId ? { ...r, status } : r))
     );
+    if (status !== 'new') {
+      confirmRemoteOrderAlert(remoteOrderId);
+    }
     if (settings.enableSoundEffects) playSound('click');
   };
 
   const deleteRemoteOrder = (remoteOrderId: string) => {
     setRemoteOrders((prev) => prev.filter((r) => r.id !== remoteOrderId));
+    confirmRemoteOrderAlert(remoteOrderId);
     if (settings.enableSoundEffects) playSound('click');
   };
 
@@ -8904,6 +9121,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           : r
       )
     );
+    confirmRemoteOrderAlert(remoteOrderId);
     if (target) {
       addActivityLog({
         category: 'sale_large',
@@ -15142,6 +15360,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addDeliveryZone,
     updateDeliveryZone,
     deleteDeliveryZone,
+    activateOrderRingSound,
+    markNewRemoteOrdersSeen,
+    confirmRemoteOrderAlert,
     createRemoteOrder,
     acceptRemoteOrderToInvoice,
     updateRemoteOrderStatus,
@@ -15316,6 +15537,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addDeliveryZone,
     updateDeliveryZone,
     deleteDeliveryZone,
+    activateOrderRingSound,
+    markNewRemoteOrdersSeen,
+    confirmRemoteOrderAlert,
     createRemoteOrder,
     acceptRemoteOrderToInvoice,
     updateRemoteOrderStatus,
@@ -15490,6 +15714,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addDeliveryZone: (...args: Parameters<PosContextType['addDeliveryZone']>) => liveActionsRef.current.addDeliveryZone(...args),
       updateDeliveryZone: (...args: Parameters<PosContextType['updateDeliveryZone']>) => liveActionsRef.current.updateDeliveryZone(...args),
       deleteDeliveryZone: (...args: Parameters<PosContextType['deleteDeliveryZone']>) => liveActionsRef.current.deleteDeliveryZone(...args),
+      activateOrderRingSound: () => liveActionsRef.current.activateOrderRingSound(),
+      markNewRemoteOrdersSeen: () => liveActionsRef.current.markNewRemoteOrdersSeen(),
+      confirmRemoteOrderAlert: (...args: Parameters<PosContextType['confirmRemoteOrderAlert']>) => liveActionsRef.current.confirmRemoteOrderAlert(...args),
       createRemoteOrder: (...args: Parameters<PosContextType['createRemoteOrder']>) => liveActionsRef.current.createRemoteOrder(...args),
       acceptRemoteOrderToInvoice: (...args: Parameters<PosContextType['acceptRemoteOrderToInvoice']>) => liveActionsRef.current.acceptRemoteOrderToInvoice(...args),
       updateRemoteOrderStatus: (...args: Parameters<PosContextType['updateRemoteOrderStatus']>) => liveActionsRef.current.updateRemoteOrderStatus(...args),
@@ -15728,6 +15955,14 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       openEmergencySession: stableActions.openEmergencySession,
       closeEmergencySession: stableActions.closeEmergencySession,
       remoteOrders,
+      unseenRemoteOrdersCount,
+      unconfirmedRemoteOrdersCount,
+      unconfirmedRemoteOrderIds,
+      isOrderSoundActivated,
+      isOrderRingActive,
+      activateOrderRingSound: stableActions.activateOrderRingSound,
+      markNewRemoteOrdersSeen: stableActions.markNewRemoteOrdersSeen,
+      confirmRemoteOrderAlert: stableActions.confirmRemoteOrderAlert,
       shopEarRequests,
       addActivityLog: stableActions.addActivityLog,
       zakatSummary,
@@ -15747,6 +15982,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       currentEmergencySession,
       emergencySessions,
       remoteOrders,
+      unseenRemoteOrdersCount,
+      unconfirmedRemoteOrdersCount,
+      unconfirmedRemoteOrderIds,
+      isOrderSoundActivated,
+      isOrderRingActive,
       shopEarRequests,
       zakatSummary,
       cpuAlerts,

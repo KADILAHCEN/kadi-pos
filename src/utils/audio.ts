@@ -33,8 +33,37 @@ export const stopSecuritySiren = () => {
   }
 };
 
+let orderAudioUnlocked = false;
+let activeOrderRingInterval: number | null = null;
+
+export const isOrderAudioUnlocked = (): boolean => orderAudioUnlocked;
+
+export const unlockOrderAudio = async (): Promise<boolean> => {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return false;
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    orderAudioUnlocked = ctx.state === 'running';
+    if (orderAudioUnlocked) {
+      playSound('success');
+    }
+    return orderAudioUnlocked;
+  } catch {
+    return false;
+  }
+};
+
+export const stopOrderRingLoop = () => {
+  if (activeOrderRingInterval !== null && typeof window !== 'undefined') {
+    window.clearInterval(activeOrderRingInterval);
+    activeOrderRingInterval = null;
+  }
+};
+
 export const playSound = (
-  type: 'beep' | 'success' | 'drawer' | 'error' | 'click' | 'alert' | 'siren'
+  type: 'beep' | 'success' | 'drawer' | 'error' | 'click' | 'alert' | 'siren' | 'order_ring'
 ) => {
   try {
     const ctx = getAudioContext();
@@ -160,6 +189,30 @@ export const playSound = (
         break;
       }
 
+      case 'order_ring': {
+        // Distinct melodic repeating doorbell chime for incoming website orders
+        const chimeNotes = [
+          { freq: 880, offset: 0, dur: 0.22 }, // A5
+          { freq: 1174.66, offset: 0.18, dur: 0.24 }, // D6
+          { freq: 1318.51, offset: 0.38, dur: 0.32 }, // E6
+          { freq: 1760, offset: 0.58, dur: 0.42 } // A6
+        ];
+        chimeNotes.forEach((note) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(note.freq, now + note.offset);
+          gain.gain.setValueAtTime(0.001, now + note.offset);
+          gain.gain.linearRampToValueAtTime(0.24, now + note.offset + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + note.offset + note.dur);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + note.offset);
+          osc.stop(now + note.offset + note.dur + 0.02);
+        });
+        break;
+      }
+
       case 'error': {
         // Low buzzy error tone
         const osc = ctx.createOscillator();
@@ -181,6 +234,15 @@ export const playSound = (
   }
 };
 
+export const startOrderRingLoop = (intervalMs = 2600) => {
+  if (typeof window === 'undefined') return;
+  if (activeOrderRingInterval !== null) return;
+  playSound('order_ring');
+  activeOrderRingInterval = window.setInterval(() => {
+    playSound('order_ring');
+  }, intervalMs);
+};
+
 export const startSecuritySiren = (durationMs = 10000, onAutoStop?: () => void) => {
   if (typeof window === 'undefined') return;
   stopSecuritySiren();
@@ -193,4 +255,5 @@ export const startSecuritySiren = (durationMs = 10000, onAutoStop?: () => void) 
     if (onAutoStop) onAutoStop();
   }, durationMs);
 };
+
 

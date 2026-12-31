@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { usePos } from '../../context/PosContext';
 import {
   DeliveryZone,
@@ -10,7 +10,6 @@ import {
 import {
   OFFICIAL_APP_URL,
   buildCatalogLink,
-  buildCatalogShareWhatsAppUrl,
   buildOrderStatusWhatsAppUrl,
   buildQrImageUrl,
   openExternalLinkSafely,
@@ -23,8 +22,7 @@ import { playSound } from '../../utils/audio';
 import {
   downloadAndSendInvoiceViaWhatsApp,
   generateAndDownloadRemoteFlyerPdf,
-  generateAndDownloadRemoteFlyerPng,
-  shareRemoteFlyerOnWhatsApp
+  generateAndDownloadRemoteFlyerPng
 } from '../../utils/pdfReport';
 import {
   Send,
@@ -52,7 +50,8 @@ import {
   Newspaper,
   Image as ImageIcon,
   Loader2,
-  ExternalLink
+  ExternalLink,
+  BellRing
 } from 'lucide-react';
 import {
   HubGroup,
@@ -74,6 +73,12 @@ export const RemoteSalesView: React.FC = () => {
     updateDeliveryZone,
     deleteDeliveryZone,
     remoteOrders,
+    unseenRemoteOrdersCount,
+    unconfirmedRemoteOrdersCount,
+    unconfirmedRemoteOrderIds,
+    isOrderRingActive,
+    markNewRemoteOrdersSeen,
+    confirmRemoteOrderAlert,
     createRemoteOrder,
     acceptRemoteOrderToInvoice,
     updateRemoteOrderStatus,
@@ -119,10 +124,39 @@ export const RemoteSalesView: React.FC = () => {
   const isCourierMode = currentUser.role === 'courier' || courierModeToggle;
   const [toastMsg, setToastMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const unconfirmedOrderIdSet = useMemo(
+    () => new Set(unconfirmedRemoteOrderIds),
+    [unconfirmedRemoteOrderIds]
+  );
+
+  // Support deep-link navigation directly to Orders Inbox from Navbar badge
+  useEffect(() => {
+    const checkDeepLink = () => {
+      try {
+        if (sessionStorage.getItem('kadi_remote_open_orders') === '1') {
+          sessionStorage.removeItem('kadi_remote_open_orders');
+          setRemotePage('orders');
+        }
+      } catch {
+        // ignore
+      }
+    };
+    checkDeepLink();
+    window.addEventListener('kadi:open-remote-orders', checkDeepLink);
+    return () => window.removeEventListener('kadi:open-remote-orders', checkDeepLink);
+  }, []);
+
+  // Viewing the Orders inbox marks unseen orders as seen (clears badge count),
+  // while keeping the audio ringtone repeating until each order is confirmed.
+  useEffect(() => {
+    if (remotePage === 'orders' && unseenRemoteOrdersCount > 0) {
+      markNewRemoteOrdersSeen();
+    }
+  }, [remotePage, unseenRemoteOrdersCount, markNewRemoteOrdersSeen]);
+
   // Catalog link state
   const [generatedUrl, setGeneratedUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
-  const [copiedStatusText, setCopiedStatusText] = useState(false);
   const [copiedQrImage, setCopiedQrImage] = useState(false);
   const [qrMode, setQrMode] = useState<'app' | 'catalog'>('app');
   const [qrImgFailed, setQrImgFailed] = useState(false);
@@ -183,17 +217,6 @@ export const RemoteSalesView: React.FC = () => {
   const activeQrTargetUrl = qrMode === 'app' ? storeAppUrl : effectiveCatalogUrl;
   const activeQrImageUrl = useMemo(() => buildQrImageUrl(activeQrTargetUrl, 300), [activeQrTargetUrl]);
   const catalogQrMatrix = useMemo(() => generateQRMatrix(activeQrTargetUrl, 25), [activeQrTargetUrl]);
-  const sharePayload = useMemo(
-    () =>
-      buildCatalogShareWhatsAppUrl(
-        effectiveCatalogUrl,
-        settings.storeName || 'متجر كادي',
-        deliveryZones,
-        currencySymbol,
-        catalogData.payload.products.length
-      ),
-    [effectiveCatalogUrl, settings.storeName, deliveryZones, currencySymbol, catalogData.payload.products.length]
-  );
 
   const handleGenerateMyCatalog = () => {
     const res = buildCatalogLink(products, deliveryZones, settings, currencySymbol);
@@ -212,17 +235,6 @@ export const RemoteSalesView: React.FC = () => {
       await navigator.clipboard.writeText(effectiveCatalogUrl);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleCopyWhatsAppStatusText = async () => {
-    try {
-      await navigator.clipboard.writeText(sharePayload.statusText);
-      setCopiedStatusText(true);
-      setTimeout(() => setCopiedStatusText(false), 2000);
-      showToast(isAr ? 'تم نسخ نص الستاتوس الجاهز للنشر في واتساب' : 'Status text copied!');
     } catch {
       // ignore
     }
@@ -440,7 +452,7 @@ export const RemoteSalesView: React.FC = () => {
   const remotePageTitles: Record<'hub' | RemoteTab, string> = {
     hub: isAr ? 'البيع عن بعد والتوصيل' : 'Remote Sales & Delivery',
     orders: isAr ? 'طلبات واتساب والتوصيل' : 'Orders Inbox & Delivery',
-    catalog: isAr ? 'رابط الكتالوج ومشاركة واتساب' : 'Catalog Link & Share',
+    catalog: isAr ? 'رابط الكتالوج الإلكتروني' : 'Store Catalog Link',
     flyer: isAr ? 'صحيفة العروض PDF وصورة' : 'Promotional Flyer',
     zones: isAr ? 'مناطق وأثمنة التوصيل' : 'Delivery Zones'
   };
@@ -472,15 +484,27 @@ export const RemoteSalesView: React.FC = () => {
           <HubGroup title={isAr ? 'الطلبات والتوصيل' : 'Orders & Delivery'} count={2}>
             <HubSectionCard
               isAr={isAr}
-              title={isAr ? 'طلبات واتساب والتتبع' : 'Orders Inbox & Tracking'}
+              title={
+                unseenRemoteOrdersCount > 0
+                  ? isAr
+                    ? `طلبات واتساب والتتبع (${unseenRemoteOrdersCount} جديد)`
+                    : `Orders Inbox & Tracking (${unseenRemoteOrdersCount} unseen)`
+                  : isAr
+                  ? 'طلبات واتساب والتتبع'
+                  : 'Orders Inbox & Tracking'
+              }
               status={
-                isAr
+                unseenRemoteOrdersCount > 0
+                  ? isAr
+                    ? `${unseenRemoteOrdersCount} طلبات جديدة لم تُشاهد بعد · ${counts.on_the_way} في الطريق`
+                    : `${unseenRemoteOrdersCount} unseen orders · ${counts.on_the_way} shipping`
+                  : isAr
                   ? `${counts.new} جديدة · ${counts.on_the_way} في الطريق · ${counts.delivered} موصلة`
                   : `${counts.new} new · ${counts.on_the_way} shipping · ${counts.delivered} done`
               }
               icon={ShoppingBag}
-              tone={counts.new > 0 ? 'amber' : 'green'}
-              statusTone={counts.new > 0 ? 'amber' : 'green'}
+              tone={unseenRemoteOrdersCount > 0 || counts.new > 0 ? 'amber' : 'green'}
+              statusTone={unseenRemoteOrdersCount > 0 || counts.new > 0 ? 'amber' : 'green'}
               onClick={() => setRemotePage('orders')}
             />
             <HubSectionCard
@@ -501,7 +525,7 @@ export const RemoteSalesView: React.FC = () => {
           <HubGroup title={isAr ? 'الكتالوج والعروض' : 'Catalog & Flyers'} count={2}>
             <HubSectionCard
               isAr={isAr}
-              title={isAr ? 'رابط الكتالوج ومشاركة واتساب' : 'Catalog Link & WhatsApp Share'}
+              title={isAr ? 'رابط الكتالوج الإلكتروني' : 'Store Catalog Link'}
               status={
                 settings.whatsappBusinessPhone
                   ? settings.whatsappBusinessPhone
@@ -621,6 +645,19 @@ export const RemoteSalesView: React.FC = () => {
       {/* TAB 1: ORDERS INBOX */}
       {activeTab === 'orders' && (
         <div className="space-y-4">
+          {unconfirmedRemoteOrdersCount > 0 && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-amber-900 dark:text-amber-200">
+                <BellRing className={`w-5 h-5 shrink-0 text-amber-600 dark:text-amber-300 ${isOrderRingActive ? 'animate-bounce' : ''}`} />
+                <div className="text-xs font-black">
+                  {isAr
+                    ? `بانتظار تأكيد ${unconfirmedRemoteOrdersCount} طلب جديد — الرنين الصوتي يستمر حتى تأكيد الاستلام أو تحويل الطلب`
+                    : `${unconfirmedRemoteOrdersCount} unconfirmed new order(s) — ringtone continues until confirmed`}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Status filter pills */}
           <div className="flex flex-wrap items-center gap-2">
             {(
@@ -676,11 +713,16 @@ export const RemoteSalesView: React.FC = () => {
                 const linkedOrder = ro.linkedOrderId
                   ? orders.find((o) => o.id === ro.linkedOrderId)
                   : undefined;
+                const isUnconfirmed = unconfirmedOrderIdSet.has(ro.id);
 
                 return (
                   <div
                     key={ro.id}
-                    className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-4"
+                    className={`p-5 rounded-3xl bg-white dark:bg-slate-900 border shadow-2xs flex flex-col justify-between gap-4 ${
+                      isUnconfirmed
+                        ? 'border-amber-400 dark:border-amber-600 ring-2 ring-amber-400/30'
+                        : 'border-slate-200 dark:border-slate-800'
+                    }`}
                   >
                     {/* Header */}
                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -773,6 +815,24 @@ export const RemoteSalesView: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-1.5">
                         {ro.status === 'new' && (
                           <>
+                            {isUnconfirmed && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  confirmRemoteOrderAlert(ro.id);
+                                  if (settings.enableSoundEffects) playSound('success');
+                                  showToast(
+                                    isAr
+                                      ? `تم تأكيد استلام الطلب ${ro.orderNumber} وإيقاف الرنين`
+                                      : `Confirmed ${ro.orderNumber}`
+                                  );
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-2xs"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{isAr ? 'تأكيد الاستلام (إيقاف الرنين)' : 'Confirm Order (Stop Ring)'}</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleAcceptOrder(ro)}
@@ -1012,57 +1072,16 @@ export const RemoteSalesView: React.FC = () => {
               </div>
             </div>
 
-            {/* Share Actions */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <button
-                type="button"
-                onClick={() => openExternalLinkSafely(sharePayload.url)}
-                className="py-3 px-4 rounded-2xl bg-green-600 hover:bg-green-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-xs"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>{isAr ? 'مشاركة في واتساب' : 'Share on WhatsApp'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  void handleCopyWhatsAppStatusText();
-                  openExternalLinkSafely(sharePayload.url);
-                }}
-                className="py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-xs"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>{isAr ? 'نشر في ستاتوس واتساب' : 'Share to WA Status'}</span>
-              </button>
-
+            {/* Preview Action */}
+            <div>
               <button
                 type="button"
                 onClick={() => setShowCatalogPreview(true)}
-                className="py-3 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold flex items-center justify-center gap-2"
+                className="w-full py-3 px-4 rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100/70 text-emerald-700 dark:text-emerald-300 text-xs font-black flex items-center justify-center gap-2 transition-colors"
               >
                 <Eye className="w-4 h-4 text-emerald-600" />
-                <span>{isAr ? 'معاينة كزبون' : 'Open Storefront'}</span>
+                <span>{isAr ? 'معاينة الكتالوج كزبون' : 'Open Storefront'}</span>
               </button>
-            </div>
-
-            {/* WhatsApp Status Message Preview */}
-            <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-black text-emerald-900 dark:text-emerald-300">
-                  {isAr ? 'نص رسالة واتساب / الستاتوس الجاهز:' : 'Ready WhatsApp / Status Caption:'}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCopyWhatsAppStatusText}
-                  className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline flex items-center gap-1"
-                >
-                  {copiedStatusText ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{isAr ? 'نسخ النص' : 'Copy Text'}</span>
-                </button>
-              </div>
-              <pre className="text-xs font-sans whitespace-pre-wrap text-slate-700 dark:text-slate-300 leading-relaxed">
-                {sharePayload.statusText}
-              </pre>
             </div>
           </div>
 
@@ -1414,7 +1433,7 @@ export const RemoteSalesView: React.FC = () => {
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   {isAr
-                    ? 'أنشئ نشرة عروض مصوّرة بأثمان المنتجات ومناطق التوصيل ورمز QR وحمّلها كملف PDF أو صورة للستاتوس والواتساب.'
+                    ? 'أنشئ نشرة عروض مصوّرة بأثمان المنتجات ومناطق التوصيل ورمز QR وحمّلها كملف PDF أو صورة PNG.'
                     : 'Build a printable A4 catalog newspaper/flyer with prices, zones & QR code.'}
                 </p>
               </div>
@@ -1444,7 +1463,7 @@ export const RemoteSalesView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Export & Share Buttons */}
+              {/* Export Buttons */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -1476,7 +1495,7 @@ export const RemoteSalesView: React.FC = () => {
                       const res = await generateAndDownloadRemoteFlyerPng(flyerInput);
                       if (settings.enableSoundEffects) playSound('success');
                       showToast(
-                        isAr ? `تم حفظ صورة الصحيفة للستاتوس: ${res.filename}` : `Saved ${res.filename}`
+                        isAr ? `تم حفظ صورة الصحيفة: ${res.filename}` : `Saved ${res.filename}`
                       );
                     } catch {
                       if (settings.enableSoundEffects) playSound('error');
@@ -1488,37 +1507,7 @@ export const RemoteSalesView: React.FC = () => {
                   className="py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black flex items-center justify-center gap-1.5"
                 >
                   {exportingFlyer ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
-                  <span>{isAr ? 'صورة للستاتوس PNG' : 'Save Image PNG'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={exportingFlyer}
-                  onClick={async () => {
-                    setExportingFlyer(true);
-                    try {
-                      const res = await shareRemoteFlyerOnWhatsApp(flyerInput);
-                      if (settings.enableSoundEffects) playSound('success');
-                      showToast(
-                        res.mode === 'native_file_share'
-                          ? isAr
-                            ? `تمت مشاركة الصحيفة (${res.filename})`
-                            : `Shared ${res.filename}`
-                          : isAr
-                          ? `تم حفظ صورة الصحيفة (${res.filename}) وفتح واتساب لإرسالها مع رابط الطلب`
-                          : `Saved ${res.filename} & opened WhatsApp`
-                      );
-                    } catch {
-                      if (settings.enableSoundEffects) playSound('error');
-                      showToast(isAr ? 'تعذر مشاركة الصحيفة' : 'Share failed', false);
-                    } finally {
-                      setExportingFlyer(false);
-                    }
-                  }}
-                  className="sm:col-span-2 py-2.5 px-3 rounded-xl bg-green-600 hover:bg-green-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-xs"
-                >
-                  <MessageCircle className="w-4 h-4" />
-                  <span>{isAr ? 'تحميل صورة الصحيفة + إرسال في واتساب' : 'Download Flyer & Share on WhatsApp'}</span>
+                  <span>{isAr ? 'حفظ الصحيفة صورة PNG' : 'Save Image PNG'}</span>
                 </button>
 
                 <button
