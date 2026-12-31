@@ -1752,5 +1752,34 @@ export async function markAppBootstrappedInIDB(): Promise<boolean> {
   }
 }
 
+export interface PersistedDamagedGoodsLedger {
+  damagedRecords: import('../types').DamagedGoodsRecord[];
+  damageReversals: import('../types').DamageReversalRecord[];
+  damageExchanges: import('../types').DamageExchangeRecord[];
+}
 
+const DAMAGED_GOODS_LEDGER_IDB_KEY = 'kadi_pos_damaged_exchange_ledger_v1';
 
+export async function saveDamagedGoodsLedgerToIndexedDB(
+  ledger: PersistedDamagedGoodsLedger
+): Promise<boolean> {
+  try {
+    return await setKeyVal(DAMAGED_GOODS_LEDGER_IDB_KEY, ledger);
+  } catch {
+    return false;
+  }
+}
+
+export async function loadDamagedGoodsLedgerFromIndexedDB(): Promise<PersistedDamagedGoodsLedger | null> {
+  try {
+    const val = await getKeyVal<PersistedDamagedGoodsLedger>(DAMAGED_GOODS_LEDGER_IDB_KEY);
+    if (!val || typeof val !== 'object') return null;
+    return {
+      damagedRecords: Array.isArray(val.damagedRecords) ? val.damagedRecords : [],
+      damageReversals: Array.isArray(val.damageReversals) ? val.damageReversals : [],
+      damageExchanges: Array.isArray(val.damageExchanges) ? val.damageExchanges : []
+    };
+  } catch {
+    return null;
+  }
+}

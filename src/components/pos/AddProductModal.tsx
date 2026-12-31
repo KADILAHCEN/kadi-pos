@@ -53,6 +53,7 @@ import { lookupProductByBarcode } from '../../utils/openFoodFacts';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
 import { ReversePricingCalculator } from './ReversePricingCalculator';
+import { DroitDeTimbreCalculator } from './DroitDeTimbreCalculator';
 import { parseMoroccanNumber, recordPriceAlert, sanitizeDecimalInput } from '../../utils/priceAlerts';
 import { RetailProductSearchSelect } from './RetailProductSearchSelect';
 import { resolveProductImageUrl } from '../../utils/productImages';
@@ -1948,6 +1949,16 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Droit de Timbre (حساب تمبر الفاتورة وقسمته على العدد) */}
+            <DroitDeTimbreCalculator
+              currentCost={costPriceInput}
+              onApplyRealCost={(realCost) => {
+                setCostPriceInput(realCost.toFixed(2));
+              }}
+              currencySymbol={currencySymbol}
+              isAr={isAr}
+            />
 
             {/* Profit margin banner */}
             <div className="p-2.5 rounded-xl bg-emerald-100/70 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800/80 flex items-center justify-between">

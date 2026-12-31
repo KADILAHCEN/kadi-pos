@@ -1108,6 +1108,147 @@
         "ownerUid",
         "createdAt"
       ]
+    },
+    "KadiPosDamagedRecord": {
+      "title": "KadiPosDamagedRecord",
+      "description": "Immutable append-only damaged product record under /kadi_pos/{docId}/damaged_records/{recordId} valued at purchase costPrice.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referenceCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "sku": { "type": "string", "maxLength": 80 },
+        "barcode": { "type": "string", "maxLength": 80 },
+        "unitType": { "type": "string", "enum": ["piece", "kg", "gram", "liter", "box"] },
+        "quantity": { "type": "number" },
+        "unitCostAtDamage": { "type": "number" },
+        "totalLossValue": { "type": "number" },
+        "reasonCode": { "type": "string", "enum": ["expired", "broken_torn", "spoiled_humidity", "transport_supplier", "pest_contamination", "other"] },
+        "reasonLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "damageDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "actor": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "number" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAtServer": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "referenceCode",
+        "productId",
+        "productName",
+        "unitType",
+        "quantity",
+        "unitCostAtDamage",
+        "totalLossValue",
+        "reasonCode",
+        "reasonLabel",
+        "damageDate",
+        "previousStock",
+        "newStock",
+        "actor",
+        "createdAt",
+        "updatedAt",
+        "ownerUid",
+        "createdAtServer"
+      ]
+    },
+    "KadiPosDamageReversal": {
+      "title": "KadiPosDamageReversal",
+      "description": "Immutable documented reversal correction entry under /kadi_pos/{docId}/damage_reversals/{reversalId} restoring damaged stock.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "damageRecordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "quantity": { "type": "number" },
+        "unitCostAtDamage": { "type": "number" },
+        "reversedLossValue": { "type": "number" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "reversalDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "actor": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "number" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAtServer": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "damageRecordId",
+        "productId",
+        "productName",
+        "quantity",
+        "unitCostAtDamage",
+        "reversedLossValue",
+        "reason",
+        "reversalDate",
+        "previousStock",
+        "newStock",
+        "actor",
+        "createdAt",
+        "updatedAt",
+        "ownerUid",
+        "createdAtServer"
+      ]
+    },
+    "KadiPosDamageExchange": {
+      "title": "KadiPosDamageExchange",
+      "description": "Immutable replacement stock entry linked to a damaged record under /kadi_pos/{docId}/damage_exchanges/{exchangeId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "damageRecordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "originalProductId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "originalProductName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "replacementProductId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "replacementProductName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "replacementSku": { "type": "string", "maxLength": 80 },
+        "replacementUnitType": { "type": "string", "enum": ["piece", "kg", "gram", "liter", "box"] },
+        "isDifferentProduct": { "type": "boolean" },
+        "quantity": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "totalValue": { "type": "number" },
+        "supplierOrSource": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "entryDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "actor": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "number" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAtServer": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "damageRecordId",
+        "originalProductId",
+        "originalProductName",
+        "replacementProductId",
+        "replacementProductName",
+        "replacementUnitType",
+        "isDifferentProduct",
+        "quantity",
+        "unitPrice",
+        "totalValue",
+        "supplierOrSource",
+        "entryDate",
+        "previousStock",
+        "newStock",
+        "actor",
+        "createdAt",
+        "updatedAt",
+        "ownerUid",
+        "createdAtServer"
+      ]
     }
   },
   "firestore": {
@@ -1134,6 +1275,24 @@
         "$ref": "#/entities/KadiPosAuditLog"
       },
       "description": "Immutable append-only audit trail subcollection logging sensitive store operations."
+    },
+    "/kadi_pos/{docId}/damaged_records/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/KadiPosDamagedRecord"
+      },
+      "description": "Immutable append-only subcollection recording damaged product incidents and purchase-cost losses."
+    },
+    "/kadi_pos/{docId}/damage_reversals/{reversalId}": {
+      "schema": {
+        "$ref": "#/entities/KadiPosDamageReversal"
+      },
+      "description": "Immutable append-only subcollection recording documented reversal corrections for damaged product entries."
+    },
+    "/kadi_pos/{docId}/damage_exchanges/{exchangeId}": {
+      "schema": {
+        "$ref": "#/entities/KadiPosDamageExchange"
+      },
+      "description": "Immutable append-only subcollection recording replacement stock entries linked to damaged product records."
     },
     "/kadi_pos_invoice_files/{fileId}": {
       "schema": {

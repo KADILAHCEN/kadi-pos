@@ -8,6 +8,9 @@ import {
   CpuQuarterRecord,
   CreditTransaction,
   Customer,
+  DamageExchangeRecord,
+  DamageReversalRecord,
+  DamagedGoodsRecord,
   DeliveryZone,
   EmergencyOpeningSession,
   Expense,
@@ -65,6 +68,9 @@ export interface CompleteAppBackupPayload {
   theftAlerts: TheftAlertItem[];
   stocktakeHistory: StocktakeSessionRecord[];
   stockMovements: StockMovement[];
+  damagedRecords?: DamagedGoodsRecord[];
+  damageReversals?: DamageReversalRecord[];
+  damageExchanges?: DamageExchangeRecord[];
   currentShift: Shift;
   shiftsHistory: Shift[];
   currentEmergencySession: EmergencyOpeningSession | null;

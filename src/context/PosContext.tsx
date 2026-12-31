@@ -45,7 +45,12 @@ import {
   FirestoreSyncState,
   FirestoreSyncStatus,
   InvoicePaymentStatus,
-  OrderEditHistoryEntry
+  OrderEditHistoryEntry,
+  DamageAlertConfig,
+  DamageExchangeRecord,
+  DamageReasonCode,
+  DamageReversalRecord,
+  DamagedGoodsRecord
 } from '../types';
 import { resolveOrderPaymentStatus } from '../utils/invoiceArchive';
 import { isValidPublishSlot, releasePublishSlot } from '../utils/publishSlots';
@@ -118,8 +123,32 @@ import {
   primeProductImageMemoryCache,
   ProductImagesVault,
   isAppBootstrappedInIDB,
-  markAppBootstrappedInIDB
+  markAppBootstrappedInIDB,
+  saveDamagedGoodsLedgerToIndexedDB,
+  loadDamagedGoodsLedgerFromIndexedDB
 } from '../utils/storage';
+import {
+  DEFAULT_DAMAGE_ALERT_CONFIG,
+  ProductDamageAlertItem,
+  detectDamagedProductAlerts,
+  generateDamageReferenceCode,
+  generateSafeLedgerId,
+  getDamageReasonLabel,
+  mergeLedgerItemsById,
+  normalizeYmdDate,
+  roundMoney,
+  roundQty,
+  summarizeDamageCase,
+  validateExchangeInput,
+  validateNewDamageInput,
+  validateReversalInput
+} from '../utils/damagedExchangeLedger';
+import {
+  fetchDamagedGoodsLedgerFromFirestore,
+  pushDamagedRecordToFirestore,
+  pushDamageReversalToFirestore,
+  pushDamageExchangeToFirestore
+} from '../utils/damagedExchangeFirestore';
 import {
   clearDeletedProductSnapshotFromKadiDB,
   type DeletedProductSnapshot,
@@ -595,6 +624,36 @@ interface PosContextType {
     entries: { productId: string; countedStock: number; note?: string }[],
     sessionNote?: string
   ) => StocktakeSessionRecord;
+  damagedRecords: DamagedGoodsRecord[];
+  damageReversals: DamageReversalRecord[];
+  damageExchanges: DamageExchangeRecord[];
+  damageAlertConfig: DamageAlertConfig;
+  damagedProductAlerts: ProductDamageAlertItem[];
+  updateDamageAlertConfig: (partial: Partial<DamageAlertConfig>) => void;
+  recordDamagedGoods: (params: {
+    productId: string;
+    quantity: number;
+    reasonCode: DamageReasonCode;
+    reasonLabel?: string;
+    damageDate: string;
+    notes?: string;
+  }) => { success: boolean; message: string; record?: DamagedGoodsRecord };
+  reverseDamagedGoods: (params: {
+    damageRecordId: string;
+    quantity: number;
+    reason: string;
+    reversalDate: string;
+    notes?: string;
+  }) => { success: boolean; message: string; reversal?: DamageReversalRecord };
+  recordDamageExchange: (params: {
+    damageRecordId: string;
+    replacementProductId: string;
+    quantity: number;
+    unitPrice: number;
+    supplierOrSource: string;
+    entryDate: string;
+    notes?: string;
+  }) => { success: boolean; message: string; exchange?: DamageExchangeRecord };
   lowStockProducts: Product[];
   criticalLowStockProducts: Product[];
   expiringSoonProducts: Product[];
@@ -5847,6 +5906,457 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return sessionRecord;
   };
 
+  // =========================================================================
+  // Damaged & Exchanged Goods Ledger (السلعة التالفة والمبدلة - سجل غير قابل للحذف)
+  // =========================================================================
+  const [damagedRecords, setDamagedRecords] = useState<DamagedGoodsRecord[]>(() =>
+    safeReadStorageArray<DamagedGoodsRecord>('kadi_pos_damaged_records_v1', [])
+  );
+  const [damageReversals, setDamageReversals] = useState<DamageReversalRecord[]>(() =>
+    safeReadStorageArray<DamageReversalRecord>('kadi_pos_damage_reversals_v1', [])
+  );
+  const [damageExchanges, setDamageExchanges] = useState<DamageExchangeRecord[]>(() =>
+    safeReadStorageArray<DamageExchangeRecord>('kadi_pos_damage_exchanges_v1', [])
+  );
+  const [damageAlertConfig, setDamageAlertConfig] = useState<DamageAlertConfig>(() => {
+    try {
+      const raw = localStorage.getItem('kadi_pos_damage_alert_config_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<DamageAlertConfig>;
+        return {
+          minRepeatCount: Math.max(2, Number(parsed.minRepeatCount) || DEFAULT_DAMAGE_ALERT_CONFIG.minRepeatCount),
+          maxStockPercent: Math.max(1, Math.min(100, Number(parsed.maxStockPercent) || DEFAULT_DAMAGE_ALERT_CONFIG.maxStockPercent))
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_DAMAGE_ALERT_CONFIG;
+  });
+
+  const latestDamagedRecordsRef = useRef(damagedRecords);
+  const latestDamageReversalsRef = useRef(damageReversals);
+  const latestDamageExchangesRef = useRef(damageExchanges);
+  const damagedLedgerHydratedRef = useRef(false);
+
+  latestDamagedRecordsRef.current = damagedRecords;
+  latestDamageReversalsRef.current = damageReversals;
+  latestDamageExchangesRef.current = damageExchanges;
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadDamagedGoodsLedgerFromIndexedDB().then((idbLedger) => {
+      if (cancelled) return;
+      if (idbLedger) {
+        const mergedRecs = mergeLedgerItemsById(latestDamagedRecordsRef.current, idbLedger.damagedRecords);
+        const mergedRevs = mergeLedgerItemsById(latestDamageReversalsRef.current, idbLedger.damageReversals);
+        const mergedExs = mergeLedgerItemsById(latestDamageExchangesRef.current, idbLedger.damageExchanges);
+        latestDamagedRecordsRef.current = mergedRecs;
+        latestDamageReversalsRef.current = mergedRevs;
+        latestDamageExchangesRef.current = mergedExs;
+        setDamagedRecords(mergedRecs);
+        setDamageReversals(mergedRevs);
+        setDamageExchanges(mergedExs);
+      }
+      damagedLedgerHydratedRef.current = true;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!damagedLedgerHydratedRef.current) return;
+    safeLocalStorageSet('kadi_pos_damaged_records_v1', JSON.stringify(damagedRecords));
+    safeLocalStorageSet('kadi_pos_damage_reversals_v1', JSON.stringify(damageReversals));
+    safeLocalStorageSet('kadi_pos_damage_exchanges_v1', JSON.stringify(damageExchanges));
+    void saveDamagedGoodsLedgerToIndexedDB({
+      damagedRecords,
+      damageReversals,
+      damageExchanges
+    });
+  }, [damagedRecords, damageReversals, damageExchanges]);
+
+  const updateDamageAlertConfig: PosContextType['updateDamageAlertConfig'] = (partial) => {
+    setDamageAlertConfig((prev) => {
+      const next: DamageAlertConfig = {
+        minRepeatCount: Math.max(2, Number(partial.minRepeatCount ?? prev.minRepeatCount) || 2),
+        maxStockPercent: Math.max(1, Math.min(100, Number(partial.maxStockPercent ?? prev.maxStockPercent) || 10))
+      };
+      safeLocalStorageSet('kadi_pos_damage_alert_config_v1', JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const damagedProductAlerts = useMemo(
+    () =>
+      detectDamagedProductAlerts(
+        damagedRecords,
+        damageReversals,
+        damageExchanges,
+        products,
+        damageAlertConfig
+      ),
+    [damagedRecords, damageReversals, damageExchanges, products, damageAlertConfig]
+  );
+
+  const recordDamagedGoods: PosContextType['recordDamagedGoods'] = (params) => {
+    const target = latestProductsRef.current.find((p) => p.id === params.productId);
+    const cleanDate = normalizeYmdDate(params.damageDate);
+    const reasonLabel = (params.reasonLabel || '').trim() || getDamageReasonLabel(params.reasonCode, 'ar');
+    const cleanQty = roundQty(params.quantity);
+
+    const validation = validateNewDamageInput({
+      product: target,
+      quantity: cleanQty,
+      reasonLabel,
+      damageDate: cleanDate
+    });
+    if (!validation.valid || !target) {
+      if (settings.enableSoundEffects) playSound('error');
+      return { success: false, message: validation.error || 'بيانات التلف غير صالحة.' };
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const unitCost = roundMoney(Math.max(0, Number(target.costPrice) || 0));
+    const totalLoss = roundMoney(cleanQty * unitCost);
+    const prevStock = target.stock;
+    const newStock = Math.max(0, roundQty(prevStock - cleanQty));
+
+    const newRecord: DamagedGoodsRecord = {
+      id: generateSafeLedgerId('dmg'),
+      referenceCode: generateDamageReferenceCode(cleanDate),
+      productId: target.id,
+      productName: target.name,
+      sku: target.sku || '',
+      barcode: target.barcode || '',
+      unitType: target.unitType || 'piece',
+      quantity: cleanQty,
+      unitCostAtDamage: unitCost,
+      totalLossValue: totalLoss,
+      reasonCode: params.reasonCode,
+      reasonLabel,
+      damageDate: cleanDate,
+      previousStock: prevStock,
+      newStock,
+      actor: currentUser.name,
+      notes: params.notes?.trim() || undefined,
+      branchId: activeBranchNameRef.current ? activeBranchId : undefined,
+      branchName: activeBranchNameRef.current || undefined,
+      createdAt: nowIso,
+      updatedAt: nowMs
+    };
+    const fefo =
+      target.batches && target.batches.length > 0
+        ? deductStockFefo(target.batches, cleanQty)
+        : null;
+
+    const updatedProd: Product = {
+      ...target,
+      stock: newStock,
+      updatedAt: nowMs,
+      ...(fefo
+        ? {
+            batches: fefo.nextBatches,
+            expiryDate: fefo.nextExpiryDate ?? (newStock > 0 ? target.expiryDate : undefined)
+          }
+        : {})
+    };
+
+    const nextProducts = latestProductsRef.current.map((p) =>
+      p.id === target.id ? updatedProd : p
+    );
+    latestProductsRef.current = nextProducts;
+    setProducts(nextProducts);
+    persistProductsNow(nextProducts);
+    pushSingleProductToFirestorePrimaryRef.current(updatedProd);
+
+    const mov: StockMovement = {
+      id: `mov-dmg-${nowMs}`,
+      productId: target.id,
+      productName: target.name,
+      date: nowIso,
+      type: 'waste',
+      quantityChange: -cleanQty,
+      previousStock: prevStock,
+      newStock,
+      unit: target.unitType || 'piece',
+      costPerUnit: unitCost,
+      reason: `[${newRecord.referenceCode}] تلف: ${reasonLabel}${newRecord.notes ? ` - ${newRecord.notes}` : ''}`
+    };
+    setStockMovements((mPrev) => [mov, ...mPrev]);
+
+    const nextRecords = [newRecord, ...latestDamagedRecordsRef.current];
+    latestDamagedRecordsRef.current = nextRecords;
+    setDamagedRecords(nextRecords);
+    safeLocalStorageSet('kadi_pos_damaged_records_v1', JSON.stringify(nextRecords));
+    void saveDamagedGoodsLedgerToIndexedDB({
+      damagedRecords: nextRecords,
+      damageReversals: latestDamageReversalsRef.current,
+      damageExchanges: latestDamageExchangesRef.current
+    });
+    void pushDamagedRecordToFirestore(newRecord, currentUser.name);
+
+    addActivityLog({
+      category: 'inventory_major',
+      title: `تسجيل سلعة تالفة موثقة (${newRecord.referenceCode})`,
+      description: `${target.name}: إتلاف ${cleanQty} وحدة بتاريخ ${cleanDate} (${reasonLabel}). الخسارة بسعر الشراء: ${totalLoss.toFixed(2)} ${settings.currencySymbol}.`,
+      actor: currentUser.name,
+      actorRole: currentUser.role,
+      amount: totalLoss,
+      severity: 'warning',
+      metadata: {
+        productName: target.name,
+        quantityChange: -cleanQty,
+        previousStock: prevStock,
+        newStock,
+        details: `${reasonLabel} | ${newRecord.referenceCode}`
+      }
+    });
+
+    if (settings.enableSoundEffects) playSound('success');
+    return {
+      success: true,
+      message: `تم تسجيل تلف "${target.name}" (${cleanQty}) وخصمه من المخزون بقيمة خسارة ${totalLoss.toFixed(2)} ${settings.currencySymbol}.`,
+      record: newRecord
+    };
+  };
+
+  const reverseDamagedGoods: PosContextType['reverseDamagedGoods'] = (params) => {
+    const targetRecord = latestDamagedRecordsRef.current.find(
+      (r) => r.id === params.damageRecordId
+    );
+    const cleanDate = normalizeYmdDate(params.reversalDate);
+    const cleanQty = roundQty(params.quantity);
+
+    const validation = validateReversalInput({
+      record: targetRecord,
+      existingReversals: latestDamageReversalsRef.current,
+      reverseQty: cleanQty,
+      reason: params.reason,
+      reversalDate: cleanDate
+    });
+    if (!validation.valid || !targetRecord) {
+      if (settings.enableSoundEffects) playSound('error');
+      return { success: false, message: validation.error || 'تعذر تنفيذ التصحيح العكسي.' };
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const restoredVal = roundMoney(cleanQty * targetRecord.unitCostAtDamage);
+
+    const catalogProduct = latestProductsRef.current.find(
+      (p) => p.id === targetRecord.productId
+    );
+    const prevStock = catalogProduct ? catalogProduct.stock : 0;
+    const newStock = catalogProduct ? roundQty(prevStock + cleanQty) : cleanQty;
+
+    const reversal: DamageReversalRecord = {
+      id: generateSafeLedgerId('drev'),
+      damageRecordId: targetRecord.id,
+      damageReferenceCode: targetRecord.referenceCode,
+      productId: targetRecord.productId,
+      productName: targetRecord.productName,
+      quantity: cleanQty,
+      unitCostAtDamage: targetRecord.unitCostAtDamage,
+      reversedLossValue: restoredVal,
+      reason: params.reason.trim(),
+      reversalDate: cleanDate,
+      previousStock: prevStock,
+      newStock,
+      actor: currentUser.name,
+      notes: params.notes?.trim() || undefined,
+      createdAt: nowIso,
+      updatedAt: nowMs
+    };
+
+    if (catalogProduct) {
+      const updatedProd: Product = {
+        ...catalogProduct,
+        stock: newStock,
+        updatedAt: nowMs
+      };
+      const nextProducts = latestProductsRef.current.map((p) =>
+        p.id === catalogProduct.id ? updatedProd : p
+      );
+      latestProductsRef.current = nextProducts;
+      setProducts(nextProducts);
+      persistProductsNow(nextProducts);
+      pushSingleProductToFirestorePrimaryRef.current(updatedProd);
+      markMatchingShopEarArrivedInternal(updatedProd);
+
+      const mov: StockMovement = {
+        id: `mov-drev-${nowMs}`,
+        productId: catalogProduct.id,
+        productName: catalogProduct.name,
+        date: nowIso,
+        type: 'audit_adjustment',
+        quantityChange: cleanQty,
+        previousStock: prevStock,
+        newStock,
+        unit: catalogProduct.unitType || targetRecord.unitType || 'piece',
+        costPerUnit: targetRecord.unitCostAtDamage,
+        reason: `[${targetRecord.referenceCode}] تصحيح عكسي موثق للتلف: ${reversal.reason}`
+      };
+      setStockMovements((mPrev) => [mov, ...mPrev]);
+    }
+
+    const nextReversals = [reversal, ...latestDamageReversalsRef.current];
+    latestDamageReversalsRef.current = nextReversals;
+    setDamageReversals(nextReversals);
+    safeLocalStorageSet('kadi_pos_damage_reversals_v1', JSON.stringify(nextReversals));
+    void saveDamagedGoodsLedgerToIndexedDB({
+      damagedRecords: latestDamagedRecordsRef.current,
+      damageReversals: nextReversals,
+      damageExchanges: latestDamageExchangesRef.current
+    });
+    void pushDamageReversalToFirestore(reversal, currentUser.name, targetRecord);
+
+    addActivityLog({
+      category: 'inventory_major',
+      title: `تصحيح عكسي موثق لعملية تلف (${targetRecord.referenceCode})`,
+      description: `تم عكس ${cleanQty} وحدة من "${targetRecord.productName}" وإرجاعها للمخزون (تخفيض الخسارة بمقدار ${restoredVal.toFixed(2)} ${settings.currencySymbol}). السبب: ${reversal.reason}`,
+      actor: currentUser.name,
+      actorRole: currentUser.role,
+      amount: restoredVal,
+      severity: 'info'
+    });
+
+    if (settings.enableSoundEffects) playSound('success');
+    return {
+      success: true,
+      message: `تم توثيق التصحيح العكسي (+${cleanQty} لـ "${targetRecord.productName}") دون حذف السجل الأصلي.`,
+      reversal
+    };
+  };
+
+  const recordDamageExchange: PosContextType['recordDamageExchange'] = (params) => {
+    const damageRecord = latestDamagedRecordsRef.current.find(
+      (r) => r.id === params.damageRecordId
+    );
+    const replacementProd = latestProductsRef.current.find(
+      (p) => p.id === params.replacementProductId
+    );
+    const cleanDate = normalizeYmdDate(params.entryDate);
+    const cleanQty = roundQty(params.quantity);
+    const cleanPrice = roundMoney(Number(params.unitPrice) || 0);
+
+    const validation = validateExchangeInput({
+      damageRecord,
+      existingReversals: latestDamageReversalsRef.current,
+      replacementProduct: replacementProd,
+      quantity: cleanQty,
+      unitPrice: cleanPrice,
+      supplierOrSource: params.supplierOrSource,
+      entryDate: cleanDate
+    });
+    if (!validation.valid || !damageRecord || !replacementProd) {
+      if (settings.enableSoundEffects) playSound('error');
+      return { success: false, message: validation.error || 'تعذر تسجيل دخول السلعة المبدلة.' };
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const totalValue = roundMoney(cleanQty * cleanPrice);
+    const prevStock = replacementProd.stock;
+    const newStock = roundQty(prevStock + cleanQty);
+
+    const exchange: DamageExchangeRecord = {
+      id: generateSafeLedgerId('dex'),
+      damageRecordId: damageRecord.id,
+      damageReferenceCode: damageRecord.referenceCode,
+      originalProductId: damageRecord.productId,
+      originalProductName: damageRecord.productName,
+      replacementProductId: replacementProd.id,
+      replacementProductName: replacementProd.name,
+      replacementSku: replacementProd.sku || '',
+      replacementUnitType: replacementProd.unitType || 'piece',
+      isDifferentProduct: replacementProd.id !== damageRecord.productId,
+      quantity: cleanQty,
+      unitPrice: cleanPrice,
+      totalValue,
+      supplierOrSource: params.supplierOrSource.trim(),
+      entryDate: cleanDate,
+      previousStock: prevStock,
+      newStock,
+      actor: currentUser.name,
+      notes: params.notes?.trim() || undefined,
+      createdAt: nowIso,
+      updatedAt: nowMs
+    };
+    const updatedProd: Product = {
+      ...replacementProd,
+      stock: newStock,
+      updatedAt: nowMs
+    };
+
+    const nextProducts = latestProductsRef.current.map((p) =>
+      p.id === replacementProd.id ? updatedProd : p
+    );
+    latestProductsRef.current = nextProducts;
+    setProducts(nextProducts);
+    persistProductsNow(nextProducts);
+    pushSingleProductToFirestorePrimaryRef.current(updatedProd);
+    markMatchingShopEarArrivedInternal(updatedProd);
+
+    const mov: StockMovement = {
+      id: `mov-dex-${nowMs}`,
+      productId: replacementProd.id,
+      productName: replacementProd.name,
+      date: nowIso,
+      type: 'restock',
+      quantityChange: cleanQty,
+      previousStock: prevStock,
+      newStock,
+      unit: replacementProd.unitType || 'piece',
+      costPerUnit: cleanPrice,
+      reason: `[${damageRecord.referenceCode}] دخول سلعة مبدلة من (${exchange.supplierOrSource})${exchange.isDifferentProduct ? ` بدل ${damageRecord.productName}` : ''}`
+    };
+    setStockMovements((mPrev) => [mov, ...mPrev]);
+
+    const nextExchanges = [exchange, ...latestDamageExchangesRef.current];
+    latestDamageExchangesRef.current = nextExchanges;
+    setDamageExchanges(nextExchanges);
+    safeLocalStorageSet('kadi_pos_damage_exchanges_v1', JSON.stringify(nextExchanges));
+    void saveDamagedGoodsLedgerToIndexedDB({
+      damagedRecords: latestDamagedRecordsRef.current,
+      damageReversals: latestDamageReversalsRef.current,
+      damageExchanges: nextExchanges
+    });
+    void pushDamageExchangeToFirestore(exchange, currentUser.name, damageRecord);
+
+    const caseSummary = summarizeDamageCase(
+      damageRecord,
+      latestDamageReversalsRef.current,
+      nextExchanges
+    );
+
+    addActivityLog({
+      category: 'inventory_major',
+      title: `دخول سلعة مبدلة مرتبطة بالتلف (${damageRecord.referenceCode})`,
+      description: `دخول +${cleanQty} من "${replacementProd.name}" بقيمة ${totalValue.toFixed(2)} ${settings.currencySymbol} من (${exchange.supplierOrSource}). صافي الفرق للملف: ${caseSummary.netFinancialDiff >= 0 ? '+' : ''}${caseSummary.netFinancialDiff.toFixed(2)} ${settings.currencySymbol}.`,
+      actor: currentUser.name,
+      actorRole: currentUser.role,
+      amount: totalValue,
+      severity: 'info',
+      metadata: {
+        productName: replacementProd.name,
+        quantityChange: cleanQty,
+        previousStock: prevStock,
+        newStock,
+        details: `${damageRecord.referenceCode} | ${exchange.supplierOrSource}`
+      }
+    });
+
+    if (settings.enableSoundEffects) playSound('success');
+    return {
+      success: true,
+      message: `تم إدخال +${cleanQty} من "${replacementProd.name}" للمخزون وربطها بعملية التلف ${damageRecord.referenceCode}.`,
+      exchange
+    };
+  };
+
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
     return Notification.permission;
@@ -10295,6 +10805,9 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     theftAlerts,
     stocktakeHistory,
     stockMovements: latestStockMovementsRef.current,
+    damagedRecords: latestDamagedRecordsRef.current,
+    damageReversals: latestDamageReversalsRef.current,
+    damageExchanges: latestDamageExchangesRef.current,
     currentShift: latestCurrentShiftRef.current,
     shiftsHistory: latestShiftsHistoryRef.current,
     currentEmergencySession,
@@ -10819,6 +11332,38 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       idbWrites.push(saveStockMovementsToIndexedDB(nextMoves));
       safeLocalStorageSet('kadi_pos_stock_movements_v3', JSON.stringify(nextMoves));
       safeLocalStorageSet('kadi_pos_stock_movements', JSON.stringify(nextMoves));
+    }
+
+    const restoredDmgRecs = Array.isArray(data.damagedRecords)
+      ? (data.damagedRecords as DamagedGoodsRecord[])
+      : latestDamagedRecordsRef.current;
+    const restoredDmgRevs = Array.isArray(data.damageReversals)
+      ? (data.damageReversals as DamageReversalRecord[])
+      : latestDamageReversalsRef.current;
+    const restoredDmgExs = Array.isArray(data.damageExchanges)
+      ? (data.damageExchanges as DamageExchangeRecord[])
+      : latestDamageExchangesRef.current;
+    if (
+      Array.isArray(data.damagedRecords) ||
+      Array.isArray(data.damageReversals) ||
+      Array.isArray(data.damageExchanges)
+    ) {
+      latestDamagedRecordsRef.current = restoredDmgRecs;
+      latestDamageReversalsRef.current = restoredDmgRevs;
+      latestDamageExchangesRef.current = restoredDmgExs;
+      setDamagedRecords(restoredDmgRecs);
+      setDamageReversals(restoredDmgRevs);
+      setDamageExchanges(restoredDmgExs);
+      safeLocalStorageSet('kadi_pos_damaged_records_v1', JSON.stringify(restoredDmgRecs));
+      safeLocalStorageSet('kadi_pos_damage_reversals_v1', JSON.stringify(restoredDmgRevs));
+      safeLocalStorageSet('kadi_pos_damage_exchanges_v1', JSON.stringify(restoredDmgExs));
+      idbWrites.push(
+        saveDamagedGoodsLedgerToIndexedDB({
+          damagedRecords: restoredDmgRecs,
+          damageReversals: restoredDmgRevs,
+          damageExchanges: restoredDmgExs
+        })
+      );
     }
 
     if (data.currentShift && isPlainRecord(data.currentShift)) {
@@ -12322,6 +12867,35 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         } catch {
           setCloudSyncEnabled(true);
         }
+        // Opportunistically hydrate immutable damaged/exchanged ledger from Firestore
+        void fetchDamagedGoodsLedgerFromFirestore().then((remote) => {
+          if (!remote) return;
+          if (
+            remote.damagedRecords.length === 0 &&
+            remote.damageReversals.length === 0 &&
+            remote.damageExchanges.length === 0
+          ) {
+            return;
+          }
+          const mergedRecs = mergeLedgerItemsById(
+            latestDamagedRecordsRef.current,
+            remote.damagedRecords
+          );
+          const mergedRevs = mergeLedgerItemsById(
+            latestDamageReversalsRef.current,
+            remote.damageReversals
+          );
+          const mergedExs = mergeLedgerItemsById(
+            latestDamageExchangesRef.current,
+            remote.damageExchanges
+          );
+          latestDamagedRecordsRef.current = mergedRecs;
+          latestDamageReversalsRef.current = mergedRevs;
+          latestDamageExchangesRef.current = mergedExs;
+          setDamagedRecords(mergedRecs);
+          setDamageReversals(mergedRevs);
+          setDamageExchanges(mergedExs);
+        });
       }
       if (!user) {
         cachedRemoteDocRef.current = null;
@@ -14502,6 +15076,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     importProductsBulk,
     purgeDemoProducts,
     applyStocktakeSession,
+    updateDamageAlertConfig,
+    recordDamagedGoods,
+    reverseDamagedGoods,
+    recordDamageExchange,
     requestNotificationPermission,
     dismissLowStockToast,
     dismissAllLowStockToasts,
@@ -14672,6 +15250,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     importProductsBulk,
     purgeDemoProducts,
     applyStocktakeSession,
+    updateDamageAlertConfig,
+    recordDamagedGoods,
+    reverseDamagedGoods,
+    recordDamageExchange,
     requestNotificationPermission,
     dismissLowStockToast,
     dismissAllLowStockToasts,
@@ -14842,6 +15424,10 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       importProductsBulk: (...args: Parameters<PosContextType['importProductsBulk']>) => liveActionsRef.current.importProductsBulk(...args),
       purgeDemoProducts: () => liveActionsRef.current.purgeDemoProducts(),
       applyStocktakeSession: (...args: Parameters<PosContextType['applyStocktakeSession']>) => liveActionsRef.current.applyStocktakeSession(...args),
+      updateDamageAlertConfig: (...args: Parameters<PosContextType['updateDamageAlertConfig']>) => liveActionsRef.current.updateDamageAlertConfig(...args),
+      recordDamagedGoods: (...args: Parameters<PosContextType['recordDamagedGoods']>) => liveActionsRef.current.recordDamagedGoods(...args),
+      reverseDamagedGoods: (...args: Parameters<PosContextType['reverseDamagedGoods']>) => liveActionsRef.current.reverseDamagedGoods(...args),
+      recordDamageExchange: (...args: Parameters<PosContextType['recordDamageExchange']>) => liveActionsRef.current.recordDamageExchange(...args),
       requestNotificationPermission: () => liveActionsRef.current.requestNotificationPermission(),
       dismissLowStockToast: (...args: Parameters<PosContextType['dismissLowStockToast']>) => liveActionsRef.current.dismissLowStockToast(...args),
       dismissAllLowStockToasts: () => liveActionsRef.current.dismissAllLowStockToasts(),
@@ -15209,6 +15795,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ...stableActions,
       stockMovements,
       stocktakeHistory,
+      damagedRecords,
+      damageReversals,
+      damageExchanges,
+      damageAlertConfig,
+      damagedProductAlerts,
       notificationPermission,
       activeLowStockToasts,
       invoicesTrashState,
@@ -15239,6 +15830,11 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       stableActions,
       stockMovements,
       stocktakeHistory,
+      damagedRecords,
+      damageReversals,
+      damageExchanges,
+      damageAlertConfig,
+      damagedProductAlerts,
       notificationPermission,
       activeLowStockToasts,
       invoicesTrashState,

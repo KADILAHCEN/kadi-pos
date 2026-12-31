@@ -28,6 +28,7 @@ import {
 import { resolveCategoryNames } from '../../utils/categoryNames';
 import { playSound } from '../../utils/audio';
 import { ProductImagePicker } from '../pos/ProductImagePicker';
+import { DroitDeTimbreCalculator } from '../pos/DroitDeTimbreCalculator';
 
 const BarcodeScannerModal = lazy(() =>
   import('../pos/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
@@ -633,6 +634,17 @@ export const AssistantProductEditCard: React.FC<AssistantProductEditCardProps> =
           />
         </div>
       </div>
+
+      {/* Droit de Timbre (حساب تمبر الفاتورة وقسمته على العدد) */}
+      <DroitDeTimbreCalculator
+        currentCost={costDraft}
+        onApplyRealCost={(realCost) => {
+          setCostDraft(realCost.toFixed(2));
+        }}
+        currencySymbol={sym}
+        isAr={true}
+        compact
+      />
 
       {sellingBelowCost && (
         <div className="px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300">

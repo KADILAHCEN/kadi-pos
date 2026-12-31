@@ -982,4 +982,95 @@ export interface FirestoreSyncState {
   googleRedirectError: string | null;
 }
 
+// =========================
+// Damaged & Exchanged Goods Ledger (السلعة التالفة والمبدلة - سجل غير قابل للحذف)
+// =========================
+export type DamageReasonCode =
+  | 'expired'
+  | 'broken_torn'
+  | 'spoiled_humidity'
+  | 'transport_supplier'
+  | 'pest_contamination'
+  | 'other';
+
+export type DamageCaseExchangeStatus =
+  | 'pending'
+  | 'partial'
+  | 'full'
+  | 'surplus'
+  | 'reversed';
+
+export type DamageNetOutcomeType = 'loss' | 'break_even' | 'profit';
+
+export interface DamagedGoodsRecord {
+  id: string;
+  referenceCode: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  barcode: string;
+  unitType: UnitType;
+  quantity: number;
+  unitCostAtDamage: number;
+  totalLossValue: number;
+  reasonCode: DamageReasonCode;
+  reasonLabel: string;
+  damageDate: string; // YYYY-MM-DD
+  previousStock: number;
+  newStock: number;
+  actor: string;
+  branchId?: string;
+  branchName?: string;
+  notes?: string;
+  createdAt: string; // ISO string
+  updatedAt: number; // epoch ms
+}
+
+export interface DamageReversalRecord {
+  id: string;
+  damageRecordId: string;
+  damageReferenceCode?: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitCostAtDamage: number;
+  reversedLossValue: number;
+  reason: string;
+  reversalDate: string; // YYYY-MM-DD
+  previousStock: number;
+  newStock: number;
+  actor: string;
+  notes?: string;
+  createdAt: string; // ISO string
+  updatedAt: number;
+}
+
+export interface DamageExchangeRecord {
+  id: string;
+  damageRecordId: string;
+  damageReferenceCode?: string;
+  originalProductId: string;
+  originalProductName: string;
+  replacementProductId: string;
+  replacementProductName: string;
+  replacementSku: string;
+  replacementUnitType: UnitType;
+  isDifferentProduct: boolean;
+  quantity: number;
+  unitPrice: number;
+  totalValue: number;
+  supplierOrSource: string;
+  entryDate: string; // YYYY-MM-DD
+  previousStock: number;
+  newStock: number;
+  actor: string;
+  notes?: string;
+  createdAt: string; // ISO string
+  updatedAt: number;
+}
+
+export interface DamageAlertConfig {
+  minRepeatCount: number;
+  maxStockPercent: number;
+}
 

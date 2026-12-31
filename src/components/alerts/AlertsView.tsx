@@ -18,7 +18,8 @@ import {
   Send,
   ShieldAlert,
   Trash2,
-  Wrench
+  Wrench,
+  ArrowLeftRight
 } from 'lucide-react';
 import { Product } from '../../types';
 import { sortBatchesFefo } from '../../utils/fefoBatches';
@@ -65,6 +66,7 @@ export const AlertsView: React.FC = () => {
     cpuAlerts,
     markCpuQuarterPaid,
     unresolvedTheftAlerts,
+    damagedProductAlerts,
     isSirenActive,
     language
   } = usePos();
@@ -232,6 +234,7 @@ export const AlertsView: React.FC = () => {
     priceAlertsCount +
     lowStockProducts.length +
     expiringSoonProducts.length +
+    damagedProductAlerts.length +
     zakatAlertCount +
     cpuAlerts.length +
     unresolvedTheftAlerts.length;
@@ -370,7 +373,7 @@ export const AlertsView: React.FC = () => {
       {activeFilter === 'hub' && (
         <div className="space-y-5 max-w-4xl w-full mx-auto">
           <AgentSuggestionsPanel mode="compact" domainFilter="all" maxCompactItems={3} />
-          <HubGroup title={isAr ? 'مراقبة المخزون والأسعار والصلاحية' : 'Stock, Price & Expiry'} count={3}>
+          <HubGroup title={isAr ? 'مراقبة المخزون والأسعار والصلاحية' : 'Stock, Price & Expiry'} count={4}>
             <HubSectionCard
               title={isAr ? 'تنبيه الأثمنة والمخزون القديم' : 'Price & Cost Advisor'}
               status={
@@ -421,6 +424,39 @@ export const AlertsView: React.FC = () => {
               statusTone={expiringSoonProducts.length > 0 ? 'amber' : 'green'}
               isAr={isAr}
               onClick={() => setActiveFilter('expiring')}
+            />
+            <HubSectionCard
+              title={isAr ? 'السلعة التالفة والمبدلة' : 'Damaged & Exchanged Goods'}
+              status={
+                damagedProductAlerts.length > 0
+                  ? isAr
+                    ? `${damagedProductAlerts.length} منتج بتلف متكرر أو نسبة مرتفعة`
+                    : `${damagedProductAlerts.length} repeat/high-ratio alerts`
+                  : isAr
+                  ? 'سجل التلف والمبدل تحت السيطرة'
+                  : 'Damage rates healthy'
+              }
+              icon={ArrowLeftRight}
+              tone={
+                damagedProductAlerts.some((a) => a.severity === 'critical')
+                  ? 'red'
+                  : damagedProductAlerts.length > 0
+                  ? 'amber'
+                  : 'green'
+              }
+              statusTone={
+                damagedProductAlerts.some((a) => a.severity === 'critical')
+                  ? 'red'
+                  : damagedProductAlerts.length > 0
+                  ? 'amber'
+                  : 'green'
+              }
+              isAr={isAr}
+              onClick={() => {
+                setSavedViewState('inv_active_tab', 'damaged');
+                setCurrentTab('inventory');
+                window.dispatchEvent(new CustomEvent('kadi:open-damaged-exchange'));
+              }}
             />
           </HubGroup>
 

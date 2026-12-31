@@ -307,6 +307,209 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidDamagedRecord(data) {
+      return data.keys().hasAll([
+          'id',
+          'referenceCode',
+          'productId',
+          'productName',
+          'unitType',
+          'quantity',
+          'unitCostAtDamage',
+          'totalLossValue',
+          'reasonCode',
+          'reasonLabel',
+          'damageDate',
+          'previousStock',
+          'newStock',
+          'actor',
+          'createdAt',
+          'updatedAt',
+          'ownerUid',
+          'createdAtServer'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'referenceCode',
+          'productId',
+          'productName',
+          'sku',
+          'barcode',
+          'unitType',
+          'quantity',
+          'unitCostAtDamage',
+          'totalLossValue',
+          'reasonCode',
+          'reasonLabel',
+          'damageDate',
+          'previousStock',
+          'newStock',
+          'actor',
+          'branchId',
+          'branchName',
+          'notes',
+          'createdAt',
+          'updatedAt',
+          'ownerUid',
+          'createdAtServer'
+        ])
+        && isValidId(data.id)
+        && data.referenceCode is string && data.referenceCode.size() > 0 && data.referenceCode.size() <= 64
+        && data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128
+        && data.productName is string && data.productName.size() > 0 && data.productName.size() <= 200
+        && (!('sku' in data) || (data.sku is string && data.sku.size() <= 80))
+        && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 80))
+        && data.unitType in ['piece', 'kg', 'gram', 'liter', 'box']
+        && data.quantity is number && data.quantity > 0
+        && data.unitCostAtDamage is number && data.unitCostAtDamage >= 0
+        && data.totalLossValue is number && data.totalLossValue >= 0
+        && data.reasonCode in ['expired', 'broken_torn', 'spoiled_humidity', 'transport_supplier', 'pest_contamination', 'other']
+        && data.reasonLabel is string && data.reasonLabel.size() > 0 && data.reasonLabel.size() <= 160
+        && data.damageDate is string && data.damageDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.previousStock is number && data.previousStock >= 0
+        && data.newStock is number && data.newStock >= 0
+        && data.actor is string && data.actor.size() > 0 && data.actor.size() <= 160
+        && (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128))
+        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 160))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is number && data.updatedAt >= 0
+        && isValidId(data.ownerUid)
+        && data.createdAtServer is timestamp;
+    }
+
+    function isValidDamageReversal(data) {
+      return data.keys().hasAll([
+          'id',
+          'damageRecordId',
+          'productId',
+          'productName',
+          'quantity',
+          'unitCostAtDamage',
+          'reversedLossValue',
+          'reason',
+          'reversalDate',
+          'previousStock',
+          'newStock',
+          'actor',
+          'createdAt',
+          'updatedAt',
+          'ownerUid',
+          'createdAtServer'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'damageRecordId',
+          'damageReferenceCode',
+          'productId',
+          'productName',
+          'quantity',
+          'unitCostAtDamage',
+          'reversedLossValue',
+          'reason',
+          'reversalDate',
+          'previousStock',
+          'newStock',
+          'actor',
+          'notes',
+          'createdAt',
+          'updatedAt',
+          'ownerUid',
+          'createdAtServer'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.damageRecordId)
+        && (!('damageReferenceCode' in data) || (data.damageReferenceCode is string && data.damageReferenceCode.size() <= 64))
+        && data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128
+        && data.productName is string && data.productName.size() > 0 && data.productName.size() <= 200
+        && data.quantity is number && data.quantity > 0
+        && data.unitCostAtDamage is number && data.unitCostAtDamage >= 0
+        && data.reversedLossValue is number && data.reversedLossValue >= 0
+        && data.reason is string && data.reason.size() > 0 && data.reason.size() <= 300
+        && data.reversalDate is string && data.reversalDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.previousStock is number && data.previousStock >= 0
+        && data.newStock is number && data.newStock >= 0
+        && data.actor is string && data.actor.size() > 0 && data.actor.size() <= 160
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is number && data.updatedAt >= 0
+        && isValidId(data.ownerUid)
+        && data.createdAtServer is timestamp;
+    }
+
+    function isValidDamageExchange(data) {
+      return data.keys().hasAll([
+          'id',
+          'damageRecordId',
+          'originalProductId',
+          'originalProductName',
+          'replacementProductId',
+          'replacementProductName',
+          'replacementUnitType',
+          'isDifferentProduct',
+          'quantity',
+          'unitPrice',
+          'totalValue',
+          'supplierOrSource',
+          'entryDate',
+          'previousStock',
+          'newStock',
+          'actor',
+          'createdAt',
+          'updatedAt',
+          'ownerUid',
+          'createdAtServer'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'damageRecordId',
+          'damageReferenceCode',
+          'originalProductId',
+          'originalProductName',
+          'replacementProductId',
+          'replacementProductName',
+          'replacementSku',
+          'replacementUnitType',
+          'isDifferentProduct',
+          'quantity',
+          'unitPrice',
+          'totalValue',
+          'supplierOrSource',
+          'entryDate',
+          'previousStock',
+          'newStock',
+          'actor',
+          'notes',
+          'createdAt',
+          'updatedAt',
+          'ownerUid',
+          'createdAtServer'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.damageRecordId)
+        && (!('damageReferenceCode' in data) || (data.damageReferenceCode is string && data.damageReferenceCode.size() <= 64))
+        && data.originalProductId is string && data.originalProductId.size() > 0 && data.originalProductId.size() <= 128
+        && data.originalProductName is string && data.originalProductName.size() > 0 && data.originalProductName.size() <= 200
+        && data.replacementProductId is string && data.replacementProductId.size() > 0 && data.replacementProductId.size() <= 128
+        && data.replacementProductName is string && data.replacementProductName.size() > 0 && data.replacementProductName.size() <= 200
+        && (!('replacementSku' in data) || (data.replacementSku is string && data.replacementSku.size() <= 80))
+        && data.replacementUnitType in ['piece', 'kg', 'gram', 'liter', 'box']
+        && data.isDifferentProduct is bool
+        && data.quantity is number && data.quantity > 0
+        && data.unitPrice is number && data.unitPrice >= 0
+        && data.totalValue is number && data.totalValue >= 0
+        && data.supplierOrSource is string && data.supplierOrSource.size() > 0 && data.supplierOrSource.size() <= 200
+        && data.entryDate is string && data.entryDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.previousStock is number && data.previousStock >= 0
+        && data.newStock is number && data.newStock >= 0
+        && data.actor is string && data.actor.size() > 0 && data.actor.size() <= 160
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is number && data.updatedAt >= 0
+        && isValidId(data.ownerUid)
+        && data.createdAtServer is timestamp;
+    }
+
     function isValidPublishedProduct(data) {
       return data.keys().hasAll([
           'id',
@@ -878,6 +1081,98 @@ service cloud.firestore {
           && isStoreOperator(storeParent(docId))
           && incoming().ownerUid == storeParent(docId).ownerUid
           && incoming().createdAt == request.time;
+
+        allow update, delete: if false;
+      }
+
+      // Immutable Damaged Goods Subcollection: /kadi_pos/{docId}/damaged_records/{recordId}
+      match /damaged_records/{recordId} {
+        allow get: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && isValidId(recordId)
+          && (
+            (resource != null && existing().ownerUid == request.auth.uid)
+            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+          );
+
+        allow list: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && (
+            existing().ownerUid == request.auth.uid
+            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+          );
+
+        allow create: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && isValidId(recordId)
+          && isValidDamagedRecord(incoming())
+          && incoming().id == recordId
+          && incoming().createdAtServer == request.time
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && isStoreOperator(storeParent(docId))
+          && incoming().ownerUid == storeParent(docId).ownerUid;
+
+        allow update, delete: if false;
+      }
+
+      // Immutable Damage Reversals Subcollection: /kadi_pos/{docId}/damage_reversals/{reversalId}
+      match /damage_reversals/{reversalId} {
+        allow get: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && isValidId(reversalId)
+          && (
+            (resource != null && existing().ownerUid == request.auth.uid)
+            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+          );
+
+        allow list: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && (
+            existing().ownerUid == request.auth.uid
+            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+          );
+
+        allow create: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && isValidId(reversalId)
+          && isValidDamageReversal(incoming())
+          && incoming().id == reversalId
+          && incoming().createdAtServer == request.time
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId)/damaged_records/$(incoming().damageRecordId))
+          && isStoreOperator(storeParent(docId))
+          && incoming().ownerUid == storeParent(docId).ownerUid;
+
+        allow update, delete: if false;
+      }
+
+      // Immutable Linked Replacement Exchanges Subcollection: /kadi_pos/{docId}/damage_exchanges/{exchangeId}
+      match /damage_exchanges/{exchangeId} {
+        allow get: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && isValidId(exchangeId)
+          && (
+            (resource != null && existing().ownerUid == request.auth.uid)
+            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+          );
+
+        allow list: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && (
+            existing().ownerUid == request.auth.uid
+            || (exists(/databases/$(database)/documents/kadi_pos/$(docId)) && isStoreOperator(storeParent(docId)))
+          );
+
+        allow create: if isSignedIn()
+          && isValidStoreDocId(docId)
+          && isValidId(exchangeId)
+          && isValidDamageExchange(incoming())
+          && incoming().id == exchangeId
+          && incoming().createdAtServer == request.time
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId))
+          && exists(/databases/$(database)/documents/kadi_pos/$(docId)/damaged_records/$(incoming().damageRecordId))
+          && isStoreOperator(storeParent(docId))
+          && incoming().ownerUid == storeParent(docId).ownerUid;
 
         allow update, delete: if false;
       }

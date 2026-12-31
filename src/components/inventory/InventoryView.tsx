@@ -39,7 +39,8 @@ import {
   Globe,
   EyeOff,
   Loader2,
-  Facebook
+  Facebook,
+  ArrowLeftRight
 } from 'lucide-react';
 import { AddCategoryModal } from './AddCategoryModal';
 import { BulkUpdateModal } from './BulkUpdateModal';
@@ -55,6 +56,7 @@ const BarcodeScannerModal = lazy(() =>
 import { ShelfLabelPrintModal } from './ShelfLabelPrintModal';
 import { saveOrShareFileToDevice } from '../../utils/fileExport';
 import { StocktakePanel } from './StocktakePanel';
+import { DamagedExchangePanel } from './DamagedExchangePanel';
 import { SupplyOrderInitialPreset, SupplyOrderModal } from './SupplyOrderModal';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { playSound } from '../../utils/audio';
@@ -185,6 +187,7 @@ export const InventoryView: React.FC = () => {
     purgeDemoProducts,
     toggleProductPublishStatus,
     publishedWebProductIds,
+    damagedProductAlerts,
     currencySymbol,
     language
   } = usePos();
@@ -196,10 +199,10 @@ export const InventoryView: React.FC = () => {
   type SortField = 'name' | 'stock' | 'price' | 'costPrice' | 'margin';
   type SortOrder = 'asc' | 'desc';
 
-  const [activeTab, setActiveTabState] = useState<'catalog' | 'stocktake' | 'movements' | 'ai_prediction'>(() =>
-    getSavedViewState<'catalog' | 'stocktake' | 'movements' | 'ai_prediction'>('inv_active_tab', 'catalog')
+  const [activeTab, setActiveTabState] = useState<'catalog' | 'stocktake' | 'damaged' | 'movements' | 'ai_prediction'>(() =>
+    getSavedViewState<'catalog' | 'stocktake' | 'damaged' | 'movements' | 'ai_prediction'>('inv_active_tab', 'catalog')
   );
-  const setActiveTab = (next: 'catalog' | 'stocktake' | 'movements' | 'ai_prediction') => {
+  const setActiveTab = (next: 'catalog' | 'stocktake' | 'damaged' | 'movements' | 'ai_prediction') => {
     setActiveTabState(next);
     setSavedViewState('inv_active_tab', next);
   };
@@ -207,6 +210,7 @@ export const InventoryView: React.FC = () => {
 
   React.useEffect(() => {
     const handleOpenStocktake = () => setActiveTab('stocktake');
+    const handleOpenDamaged = () => setActiveTab('damaged');
     const handleOpenSmartPlanning = () => {
       setActiveTab('ai_prediction');
       setAiSubView('supplier_po');
@@ -219,10 +223,12 @@ export const InventoryView: React.FC = () => {
       }
     };
     window.addEventListener('kadi:open-stocktake', handleOpenStocktake);
+    window.addEventListener('kadi:open-damaged-exchange', handleOpenDamaged);
     window.addEventListener('kadi:open-smart-planning', handleOpenSmartPlanning);
     window.addEventListener('kadi:purchase-invoice-completed', handleInvoiceScanned);
     return () => {
       window.removeEventListener('kadi:open-stocktake', handleOpenStocktake);
+      window.removeEventListener('kadi:open-damaged-exchange', handleOpenDamaged);
       window.removeEventListener('kadi:open-smart-planning', handleOpenSmartPlanning);
       window.removeEventListener('kadi:purchase-invoice-completed', handleInvoiceScanned);
     };
@@ -1092,6 +1098,22 @@ export const InventoryView: React.FC = () => {
               <span>{isAr ? 'جرد المخزون الحقيقي' : 'Stocktake'}</span>
             </button>
             <button
+              onClick={() => setActiveTab('damaged')}
+              className={`px-2.5 py-1.5 min-h-[34px] text-xs leading-tight font-bold rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+                activeTab === 'damaged'
+                  ? 'bg-rose-600 text-white shadow-2xs'
+                  : 'text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+              }`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>{isAr ? 'التلف والتبديل' : 'Damaged & Exchange'}</span>
+              {damagedProductAlerts.length > 0 && (
+                <span className="px-1.5 py-0.2 text-[10px] bg-amber-500 text-white rounded-full font-black font-mono tabular-nums">
+                  {damagedProductAlerts.length}
+                </span>
+              )}
+            </button>
+            <button
               onClick={() => setActiveTab('movements')}
               className={`px-2.5 py-1.5 min-h-[34px] text-xs leading-tight font-bold rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'movements'
@@ -1390,6 +1412,9 @@ export const InventoryView: React.FC = () => {
 
         {/* Tab 1.5: Physical Stocktake Panel */}
         {activeTab === 'stocktake' && <StocktakePanel />}
+
+        {/* Tab 1.75: Damaged & Exchanged Goods Panel */}
+        {activeTab === 'damaged' && <DamagedExchangePanel />}
 
         {/* Tab 1: Product Catalog Table */}
         {activeTab === 'catalog' && (

@@ -11,6 +11,7 @@ import {
 import { ProductImageThumb } from './ProductImageThumb';
 import { Barcode, CheckCircle2, Globe, Loader2, PackagePlus, Search, Sparkles, X } from 'lucide-react';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
+import { DroitDeTimbreCalculator } from './DroitDeTimbreCalculator';
 import { parseMoroccanNumber, recordPriceAlert, sanitizeDecimalInput } from '../../utils/priceAlerts';
 
 export type QuickBarcodeSourceContext = 'pos' | 'inventory' | 'invoice' | 'price_checker' | 'global';
@@ -436,6 +437,17 @@ export const QuickNewBarcodeProductModal: React.FC<QuickNewBarcodeProductModalPr
               />
             </div>
           </div>
+
+          {/* Droit de Timbre (حساب تمبر الفاتورة وقسمته على العدد) */}
+          <DroitDeTimbreCalculator
+            currentCost={costPrice}
+            onApplyRealCost={(realCost) => {
+              setCostPrice(realCost.toFixed(2));
+            }}
+            currencySymbol={currencySymbol}
+            isAr={isAr}
+            compact
+          />
 
           <PriceAlertAdvisor
             costPrice={parseMoroccanNumber(costPrice)}

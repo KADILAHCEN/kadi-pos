@@ -33,6 +33,7 @@ import { ShelfLabelPrintModal } from '../inventory/ShelfLabelPrintModal';
 import { lookupProductByBarcode } from '../../utils/openFoodFacts';
 import { bluetoothScanner } from '../../utils/bluetoothScanner';
 import { PriceAlertAdvisor } from '../alerts/PriceAlertAdvisor';
+import { DroitDeTimbreCalculator } from './DroitDeTimbreCalculator';
 import { markPriceAlertFixed, parseMoroccanNumber, recordPriceAlert, sanitizeDecimalInput } from '../../utils/priceAlerts';
 import {
   addBatchFefo,
@@ -787,6 +788,16 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Droit de Timbre (حساب تمبر الفاتورة وقسمته على العدد) */}
+            <DroitDeTimbreCalculator
+              currentCost={costPriceInput}
+              onApplyRealCost={(realCost) => {
+                setCostPriceInput(realCost.toFixed(2));
+              }}
+              currencySymbol={currencySymbol}
+              isAr={isAr}
+            />
 
             {costPrice > 0 && price + 0.0001 < costPrice && (
               <div
