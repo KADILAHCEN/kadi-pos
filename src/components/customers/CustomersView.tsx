@@ -8,6 +8,7 @@ import { CustomerCreditPage } from './CustomerCreditPage';
 import { CreditItemsEditor } from './CreditItemsEditor';
 import { ExportCreditLedgerGmailModal } from './ExportCreditLedgerGmailModal';
 import { computeCustomerProfitDashboard } from '../../utils/customerProfitMath';
+import { computeRealCreditCollectionSummary } from '../../utils/creditCollectionMath';
 import { LOSS_SALE_ERROR_MSG, isPriceBelowCost } from '../../utils/priceAlerts';
 import {
   Users,
@@ -175,16 +176,12 @@ export const CustomersView: React.FC = () => {
   const deferredDebtorsModalSearch = useDeferredValue(debtorsModalSearch);
 
   // Single-pass O(T) transaction grouping by customerId (eliminates O(C*T log T) freeze)
-  const { txsByCustomerId, totalPaymentsReceived } = useMemo(() => {
+  const { txsByCustomerId } = useMemo(() => {
     const grouped = new Map<string, Array<{ tx: (typeof creditTransactions)[number]; ts: number }>>();
-    let totalPaidAll = 0;
 
     for (let i = 0; i < creditTransactions.length; i++) {
       const tx = creditTransactions[i];
       if (!tx) continue;
-      if (tx.type === 'payment') {
-        totalPaidAll += tx.amount;
-      }
       const ts = tx.date ? Date.parse(tx.date) || 0 : 0;
       let bucket = grouped.get(tx.customerId);
       if (!bucket) {
@@ -204,8 +201,7 @@ export const CustomersView: React.FC = () => {
     }
 
     return {
-      txsByCustomerId: sortedMap,
-      totalPaymentsReceived: totalPaidAll
+      txsByCustomerId: sortedMap
     };
   }, [creditTransactions]);
 
@@ -393,11 +389,7 @@ export const CustomersView: React.FC = () => {
       }
     }
 
-    const collectionDenominator = totalDebt + totalPaymentsReceived;
-    const collectionRatePct =
-      collectionDenominator > 0
-        ? Math.round((totalPaymentsReceived / collectionDenominator) * 100)
-        : 100;
+    const collectionSummary = computeRealCreditCollectionSummary(customers, creditTransactions);
 
     return {
       totalDebt,
@@ -405,11 +397,11 @@ export const CustomersView: React.FC = () => {
       overdueCount,
       overLimitCount,
       settledCount,
-      totalPaymentsReceived,
-      collectionRatePct,
+      totalPaymentsReceived: collectionSummary.totalCollected,
+      collectionRatePct: collectionSummary.collectionRatePct,
       lastTransaction: creditTransactions[0] || null
     };
-  }, [customers, creditTransactions, customerStatsMap, totalPaymentsReceived]);
+  }, [customers, creditTransactions, customerStatsMap]);
 
   const selectedPageCustomer = useMemo(() => {
     if (!selectedCustomerPageId) return null;
@@ -901,7 +893,7 @@ export const CustomersView: React.FC = () => {
           </div>
           <div className="flex items-baseline justify-between gap-2 mt-1.5">
             <div className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
-              {metrics.totalPaymentsReceived.toFixed(0)}{' '}
+              {metrics.totalPaymentsReceived.toFixed(2)}{' '}
               <span className="text-xs font-bold text-slate-500 dark:text-slate-400">{currencySymbol}</span>
             </div>
             <span className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold font-mono tabular-nums">

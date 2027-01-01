@@ -295,7 +295,7 @@ CREATE POLICY website_eye_anon_delete ON public.website_eye_events FOR DELETE TO
   const refreshWebsiteEye = async () => {
     setEyeLoading(true);
     try {
-      const res = await fetchWebsiteEyeDataFromSupabase();
+      const res = await fetchWebsiteEyeDataFromSupabase({ forceRefresh: true });
       setEyeVisits(res.visits);
       setEyeAbandonedCarts(res.abandonedCarts);
       setEyeSearches(res.searches);

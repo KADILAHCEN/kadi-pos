@@ -6726,18 +6726,43 @@ export interface EarArchiveRow {
   created_at?: string;
 }
 
-export async function fetchEarArchiveFromSupabase(): Promise<{
+const SUPABASE_EAR_ARCHIVE_CACHE_KEY = 'kadi_supabase_ear_archive_cache_v1';
+const SUPABASE_EAR_ARCHIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+export async function fetchEarArchiveFromSupabase(options?: {
+  forceRefresh?: boolean;
+}): Promise<{
   rows: EarArchiveRow[];
   error: string | null;
   isMissingTable?: boolean;
 }> {
+  const bypassCache = Boolean(options?.forceRefresh);
+  if (!bypassCache) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(SUPABASE_EAR_ARCHIVE_CACHE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { fetchedAt?: number; rows?: EarArchiveRow[] } | null;
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (parsed && Array.isArray(parsed.rows) && typeof parsed.fetchedAt === 'number') {
+            if (!isOnline || Date.now() - parsed.fetchedAt < SUPABASE_EAR_ARCHIVE_CACHE_TTL_MS) {
+              return { rows: parsed.rows, error: null };
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore cache errors
+    }
+  }
+
   const { url, key } = getSupabaseConfig();
   if (!url || !key) {
     return { rows: [], error: 'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY' };
   }
 
   try {
-    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_EAR_ARCHIVE_TABLE}?select=${encodeURIComponent(SUPABASE_EAR_ARCHIVE_SELECT)}`;
+    const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/${SUPABASE_EAR_ARCHIVE_TABLE}?select=${encodeURIComponent(SUPABASE_EAR_ARCHIVE_SELECT)}&order=created_at.desc&limit=200`;
     const res = await fetch(endpoint, {
       method: 'GET',
       headers: {
@@ -6774,6 +6799,17 @@ export async function fetchEarArchiveFromSupabase(): Promise<{
           }))
           .filter((r) => r.search_term.length > 0 && r.month.length > 0)
       : [];
+
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          SUPABASE_EAR_ARCHIVE_CACHE_KEY,
+          JSON.stringify({ fetchedAt: Date.now(), rows })
+        );
+      }
+    } catch {
+      // ignore
+    }
 
     return { rows, error: null };
   } catch (err) {
@@ -7598,13 +7634,51 @@ export async function logWebsiteSearchToSupabase(params: {
   }
 }
 
-export async function fetchWebsiteEyeDataFromSupabase(): Promise<{
+const MARKET_RADAR_CACHE_KEY = 'kadi_supabase_market_radar_cache_v1';
+const MARKET_RADAR_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+export async function fetchWebsiteEyeDataFromSupabase(options?: {
+  forceRefresh?: boolean;
+}): Promise<{
   visits: WebsiteEyeEventRow[];
   abandonedCarts: WebsiteEyeEventRow[];
   searches: ConsolidatedSearchEntry[];
   isMissingTable: boolean;
   error: string | null;
 }> {
+  const bypassCache = Boolean(options?.forceRefresh);
+  const cacheKey = MARKET_RADAR_CACHE_KEY;
+
+  if (!bypassCache) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(cacheKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            fetchedAt?: number;
+            visits?: WebsiteEyeEventRow[];
+            abandonedCarts?: WebsiteEyeEventRow[];
+            searches?: ConsolidatedSearchEntry[];
+          } | null;
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (parsed && typeof parsed.fetchedAt === 'number') {
+            if (!isOnline || Date.now() - parsed.fetchedAt < MARKET_RADAR_CACHE_TTL_MS) {
+              return {
+                visits: Array.isArray(parsed.visits) ? parsed.visits : [],
+                abandonedCarts: Array.isArray(parsed.abandonedCarts) ? parsed.abandonedCarts : [],
+                searches: Array.isArray(parsed.searches) ? parsed.searches : [],
+                isMissingTable: false,
+                error: null
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   const { url, key } = getSupabaseConfig();
   const localEvents = readLocalWebsiteEyeEvents();
 
@@ -7616,7 +7690,7 @@ export async function fetchWebsiteEyeDataFromSupabase(): Promise<{
     try {
       const baseUrl = url.replace(/\/+$/, '');
       const res = await fetchWithTimeout(
-        `${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=${encodeURIComponent(SUPABASE_WEBSITE_EYE_SELECT)}&order=created_at.desc&limit=500`,
+        `${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=${encodeURIComponent(SUPABASE_WEBSITE_EYE_SELECT)}&order=created_at.desc&limit=100`,
         {
           method: 'GET',
           headers: {
@@ -7719,6 +7793,22 @@ export async function fetchWebsiteEyeDataFromSupabase(): Promise<{
 
   const searches = consolidateSearchTerms([...earSearchInputs, ...eyeSearchInputs]);
 
+  try {
+    if (typeof localStorage !== 'undefined' && !isMissingTable) {
+      localStorage.setItem(
+        cacheKey,
+        JSON.stringify({
+          fetchedAt: Date.now(),
+          visits,
+          abandonedCarts,
+          searches
+        })
+      );
+    }
+  } catch {
+    // ignore
+  }
+
   return {
     visits,
     abandonedCarts,
@@ -7726,6 +7816,75 @@ export async function fetchWebsiteEyeDataFromSupabase(): Promise<{
     isMissingTable,
     error: eyeError
   };
+}
+
+export const WEBSITE_CONVERTED_CARTS_LAST_UPDATED_AT_KEY =
+  'kadi_website_converted_carts_last_updated_at_v1';
+export const WEBSITE_CONVERTED_CARTS_POLL_INTERVAL_MS = 30_000;
+const WEBSITE_ORDERS_BASELINE_STORAGE_KEY = 'kadi_website_orders_baseline_ts_v1';
+
+function readConvertedCartsLastUpdatedAt(): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(WEBSITE_CONVERTED_CARTS_LAST_UPDATED_AT_KEY);
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 && Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveConvertedCartsLastUpdatedAt(value: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const trimmed = value.trim();
+    if (!trimmed || !Number.isFinite(Date.parse(trimmed))) return;
+    localStorage.setItem(WEBSITE_CONVERTED_CARTS_LAST_UPDATED_AT_KEY, trimmed);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readWebsiteOrdersBaselineMs(): number {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(WEBSITE_ORDERS_BASELINE_STORAGE_KEY);
+      if (raw) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return Date.now() - 120_000;
+}
+
+function formatPostgrestInIdList(ids: Array<string | number>): string {
+  return ids
+    .map((rawId) => {
+      const str = String(rawId).trim();
+      if (/^\d+$/.test(str)) return str;
+      return encodeURIComponent(`"${str.replace(/"/g, '')}"`);
+    })
+    .join(',');
+}
+
+function pickMaxServerUpdatedAt(timestamps: string[]): string | null {
+  let best: string | null = null;
+  let bestMs = -Infinity;
+  for (const ts of timestamps) {
+    const trimmed = ts.trim();
+    if (!trimmed) continue;
+    const ms = Date.parse(trimmed);
+    if (!Number.isFinite(ms)) continue;
+    if (best === null || ms > bestMs || (ms === bestMs && trimmed > best)) {
+      best = trimmed;
+      bestMs = ms;
+    }
+  }
+  return best;
 }
 
 export async function fetchConvertedWebsiteCartsFromSupabase(): Promise<WebsiteEyeEventRow[]> {
@@ -7745,37 +7904,103 @@ export async function fetchConvertedWebsiteCartsFromSupabase(): Promise<WebsiteE
   let remoteConverted: WebsiteEyeEventRow[] = [];
   try {
     const baseUrl = url.replace(/\/+$/, '');
-    const res = await fetchWithTimeout(
-      `${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=${encodeURIComponent(SUPABASE_WEBSITE_EYE_SELECT)}&event_type=eq.cart&status=eq.converted&order=updated_at.desc&limit=25`,
+    const headers: Record<string, string> = {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      'Cache-Control': 'no-cache, no-store',
+      Pragma: 'no-cache'
+    };
+
+    const savedWatermark = readConvertedCartsLastUpdatedAt();
+    const probeQuery = savedWatermark
+      ? `select=id,updated_at&event_type=eq.cart&status=eq.converted&updated_at=gt.${encodeURIComponent(savedWatermark)}&order=updated_at.asc&limit=25`
+      : `select=id,updated_at&event_type=eq.cart&status=eq.converted&order=updated_at.desc&limit=25`;
+
+    // Step 1: Lightweight probe fetching ONLY id and updated_at
+    const probeRes = await fetchWithTimeout(
+      `${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?${probeQuery}`,
       {
         method: 'GET',
-        headers: {
-          apikey: key,
-          Authorization: `Bearer ${key}`,
-          'Cache-Control': 'no-cache, no-store',
-          Pragma: 'no-cache'
-        },
+        headers,
         cache: 'no-store'
       }
     );
-    if (res.ok) {
-      const data = await res.json().catch(() => []);
-      if (Array.isArray(data)) {
-        remoteConverted = data
-          .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
-          .map((r) => ({
-            id: r.id as string | number | undefined,
-            event_type: 'cart' as const,
-            session_id: String(r.session_id || ''),
-            device_type: (r.device_type === 'mobile' ? 'mobile' : 'pc') as 'mobile' | 'pc',
-            search_term: '',
-            cart_items: Array.isArray(r.cart_items) ? (r.cart_items as WebsiteEyeCartItem[]) : [],
-            total_price: Number(r.total_price) || 0,
-            status: 'converted',
-            created_at: String(r.created_at || new Date().toISOString()),
-            updated_at: r.updated_at ? String(r.updated_at) : undefined
-          }))
-          .filter((row) => Boolean(row.session_id) && row.cart_items.length > 0);
+
+    if (probeRes.ok) {
+      const probeData = await probeRes.json().catch(() => []);
+      const probeRows = Array.isArray(probeData)
+        ? probeData
+            .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+            .map((r) => ({
+              id: r.id as string | number | undefined,
+              updated_at: typeof r.updated_at === 'string' ? r.updated_at.trim() : ''
+            }))
+            .filter((r) => r.id !== undefined && r.id !== null && String(r.id).trim().length > 0 && r.updated_at.length > 0)
+        : [];
+
+      if (probeRows.length > 0) {
+        const maxUpdatedAt = pickMaxServerUpdatedAt(probeRows.map((r) => r.updated_at));
+        const baselineMs = savedWatermark ? -Infinity : readWebsiteOrdersBaselineMs();
+        const candidateRows = savedWatermark
+          ? probeRows
+          : probeRows.filter((r) => {
+              const ts = Date.parse(r.updated_at);
+              return Number.isFinite(ts) && ts >= baselineMs;
+            });
+
+        if (candidateRows.length === 0) {
+          // Only historical pre-baseline rows exist on first boot: advance watermark without fetching cart_items
+          if (maxUpdatedAt) {
+            saveConvertedCartsLastUpdatedAt(maxUpdatedAt);
+          }
+        } else {
+          // Step 2: Fetch full details (including cart_items) ONLY for newly discovered IDs
+          const uniqueIds: Array<string | number> = [];
+          const seenIdKeys = new Set<string>();
+          for (const row of candidateRows) {
+            const idVal = row.id as string | number;
+            const idKey = String(idVal).trim();
+            if (!seenIdKeys.has(idKey)) {
+              seenIdKeys.add(idKey);
+              uniqueIds.push(idVal);
+            }
+          }
+
+          const inList = formatPostgrestInIdList(uniqueIds);
+          const detailRes = await fetchWithTimeout(
+            `${baseUrl}/rest/v1/${SUPABASE_WEBSITE_EYE_TABLE}?select=${encodeURIComponent(SUPABASE_WEBSITE_EYE_SELECT)}&event_type=eq.cart&status=eq.converted&id=in.(${inList})`,
+            {
+              method: 'GET',
+              headers,
+              cache: 'no-store'
+            }
+          );
+
+          if (detailRes.ok) {
+            const detailData = await detailRes.json().catch(() => []);
+            if (Array.isArray(detailData)) {
+              remoteConverted = detailData
+                .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+                .map((r) => ({
+                  id: r.id as string | number | undefined,
+                  event_type: 'cart' as const,
+                  session_id: String(r.session_id || ''),
+                  device_type: (r.device_type === 'mobile' ? 'mobile' : 'pc') as 'mobile' | 'pc',
+                  search_term: '',
+                  cart_items: Array.isArray(r.cart_items) ? (r.cart_items as WebsiteEyeCartItem[]) : [],
+                  total_price: Number(r.total_price) || 0,
+                  status: 'converted',
+                  created_at: String(r.created_at || new Date().toISOString()),
+                  updated_at: r.updated_at ? String(r.updated_at) : undefined
+                }))
+                .filter((row) => Boolean(row.session_id) && row.cart_items.length > 0);
+            }
+            // Only advance watermark after detail fetch succeeds so transient errors retry next poll
+            if (maxUpdatedAt) {
+              saveConvertedCartsLastUpdatedAt(maxUpdatedAt);
+            }
+          }
+        }
       }
     }
   } catch {
@@ -7883,91 +8108,45 @@ export async function fetchSupabaseProductCountsAudit(): Promise<SupabaseProduct
   }
 
   let hasDeletedColumn = !cachedFlavor.disallowedCols.has('deleted');
-  const seenRows = new Map<string, { id: string; name: string; deleted: boolean }>();
-  let offset = 0;
-  const MAX_PAGES = 100;
 
   try {
-    for (let page = 0; page < MAX_PAGES; page++) {
-      let pageRows: Record<string, unknown>[] = [];
-      let pageErr: { message?: string; code?: string } | null = null;
-      let supportsRange = false;
+    let totalRows = 0;
+    let deletedCount = 0;
+    const deletedNames: Array<{ id: string; name: string }> = [];
 
-      for (let attempt = 0; attempt < 4; attempt++) {
-        const cols = hasDeletedColumn ? 'id,name,deleted' : 'id,name';
-        const rawQuery = client.from(SUPABASE_PRODUCTS_TABLE).select(cols);
-        let pagedQuery: SupabasePagedQuery<Awaited<typeof rawQuery>> =
-          rawQuery as unknown as SupabasePagedQuery<Awaited<typeof rawQuery>>;
-        if (typeof pagedQuery.order === 'function') {
-          pagedQuery = pagedQuery.order('id', { ascending: true });
-        }
-        if (typeof pagedQuery.range === 'function') {
-          supportsRange = true;
-          pagedQuery = pagedQuery.range(offset, offset + SUPABASE_DELTA_PAGE_SIZE - 1);
-        }
-        const res = await pagedQuery;
-        if (!res.error) {
-          pageRows = Array.isArray(res.data) ? (res.data as unknown as Record<string, unknown>[]) : [];
-          pageErr = null;
-          break;
-        }
-        pageErr = res.error;
-        const missingCol = extractMissingColumnFromSupabaseError(
-          res.error.message || '',
-          res.error.code || ''
-        );
-        if (missingCol === 'deleted') {
-          addDisallowedProductColumn('deleted');
-          hasDeletedColumn = false;
-          continue;
-        }
-        break;
-      }
-
-      if (pageErr) {
-        return {
-          enabled: true,
-          configured: true,
-          online: true,
-          totalRows: seenRows.size,
-          activeCount: Array.from(seenRows.values()).filter((r) => !r.deleted).length,
-          deletedCount: Array.from(seenRows.values()).filter((r) => r.deleted).length,
-          deletedNames: Array.from(seenRows.values())
-            .filter((r) => r.deleted)
-            .map((r) => ({ id: r.id, name: r.name })),
-          hasDeletedColumn,
-          error: formatSupabaseSyncError(pageErr.message || pageErr.code, true)
-        };
-      }
-
-      for (const r of pageRows) {
-        const id = String(r?.id ?? '').trim();
-        if (!id || id === '__store_metadata__') continue;
-        const name = String(r?.name ?? '').trim() || id;
-        const deleted = normalizeDeletedFlag(r?.deleted);
-        if (!deleted && isSyntheticOrDemoProduct({ id, name })) continue;
-        seenRows.set(id, { id, name, deleted });
-      }
-
-      if (pageRows.length < SUPABASE_DELTA_PAGE_SIZE || !supportsRange) {
-        break;
-      }
-      offset += SUPABASE_DELTA_PAGE_SIZE;
+    const totalRes = await client.from(SUPABASE_PRODUCTS_TABLE).select('id', { count: 'exact', head: true });
+    if (!totalRes.error && typeof totalRes.count === 'number') {
+      totalRows = totalRes.count;
     }
 
-    const all = Array.from(seenRows.values());
-    const deletedList = all.filter((r) => r.deleted).map((r) => ({ id: r.id, name: r.name }));
-    const activeCount = all.length - deletedList.length;
+    if (hasDeletedColumn) {
+      const delRes = await client.from(SUPABASE_PRODUCTS_TABLE).select('id', { count: 'exact', head: true }).eq('deleted', true);
+      if (!delRes.error && typeof delRes.count === 'number') {
+        deletedCount = delRes.count;
+      }
+      if (deletedCount > 0) {
+        const namesRes = await client.from(SUPABASE_PRODUCTS_TABLE).select('id,name,deleted').eq('deleted', true).limit(50);
+        if (!namesRes.error && Array.isArray(namesRes.data)) {
+          for (const r of namesRes.data as Array<Record<string, unknown>>) {
+            const id = String(r?.id ?? '').trim();
+            const name = String(r?.name ?? '').trim() || id;
+            if (id) deletedNames.push({ id, name });
+          }
+        }
+      }
+    }
+
+    const activeCount = Math.max(0, totalRows - deletedCount);
     setKnownRemoteProductTotal(activeCount);
 
     return {
       enabled: true,
       configured: true,
       online: true,
-      totalRows: all.length,
+      totalRows,
       activeCount,
-      deletedCount: deletedList.length,
-      deletedNames: deletedList,
+      deletedCount,
+      deletedNames,
       hasDeletedColumn
     };
   } catch (err) {

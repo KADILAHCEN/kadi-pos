@@ -1035,7 +1035,7 @@ CREATE POLICY ear_archive_anon_delete ON public.ear_archive FOR DELETE TO anon, 
 
   const openArchivePage = () => {
     setActivePage('archive');
-    void fetchEarArchiveFromSupabase().then((res) => {
+    void fetchEarArchiveFromSupabase({ forceRefresh: true }).then((res) => {
       setArchiveRows(res.rows);
       setArchiveError(res.error);
       setArchiveMissingTable(Boolean(res.isMissingTable));

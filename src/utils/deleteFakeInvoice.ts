@@ -9,6 +9,7 @@ import {
 } from '../types';
 import { resolveOrderPaymentStatus } from './invoiceArchive';
 import { buildProductCostMap, calculateOrderSalesMetrics } from './posLedgerMath';
+import { isCreditTxLinkedToOrderNumber } from './creditCollectionMath';
 
 export function recalculateCustomerLedger(
   customerId: string,
@@ -164,6 +165,7 @@ export interface DeleteFakeInvoicePlan {
   nextCurrentEmergencySession: EmergencyOpeningSession | null;
   restoredItemsCount: number;
   removedDebtAmount: number;
+  removedPaymentAmount: number;
   removedProfitAmount: number;
 }
 
@@ -296,16 +298,20 @@ export function computeFakeInvoiceDeletionPlan(params: {
     return updatedProd;
   });
 
-  // 3. Remove linked debt credit transactions & roll back customer debt + order stats
+  // 3. Remove linked debt & payment credit transactions & roll back customer debt + order stats
   const linkedCreditTxs = creditTransactions.filter(
     (tx) =>
-      tx.type === 'debt' &&
-      Boolean(tx.receiptNumber) &&
-      tx.receiptNumber === targetOrder.orderNumber &&
+      (tx.type === 'debt' || tx.type === 'payment') &&
+      isCreditTxLinkedToOrderNumber(tx, targetOrder.orderNumber) &&
       (!targetOrder.customerId || tx.customerId === targetOrder.customerId)
   );
+  const linkedDebtTxs = linkedCreditTxs.filter((tx) => tx.type === 'debt');
+  const linkedPaymentTxs = linkedCreditTxs.filter((tx) => tx.type === 'payment');
   const removedCreditTxIds = linkedCreditTxs.map((tx) => tx.id);
   const removedTxIdSet = new Set(removedCreditTxIds);
+  const removedPaymentAmount = Number(
+    linkedPaymentTxs.reduce((s, tx) => s + Math.max(0, Number(tx.amount) || 0), 0).toFixed(2)
+  );
 
   const affectedCustomerIds = new Set<string>();
   if (targetOrder.customerId) affectedCustomerIds.add(targetOrder.customerId);
@@ -362,7 +368,13 @@ export function computeFakeInvoiceDeletionPlan(params: {
     const ledgerBefore = ledgerBeforeByCustomer.get(c.id) ?? 0;
     const ledgerAfter = ledgerAfterByCustomer.get(c.id) ?? prevBal;
     const txDebtForCust = Number(
-      linkedCreditTxs
+      linkedDebtTxs
+        .filter((tx) => tx.customerId === c.id)
+        .reduce((s, tx) => s + (Number(tx.amount) || 0), 0)
+        .toFixed(2)
+    );
+    const txPaymentForCust = Number(
+      linkedPaymentTxs
         .filter((tx) => tx.customerId === c.id)
         .reduce((s, tx) => s + (Number(tx.amount) || 0), 0)
         .toFixed(2)
@@ -378,7 +390,8 @@ export function computeFakeInvoiceDeletionPlan(params: {
           : c.id === targetOrder.customerId || affectedCustomerIds.size === 1
           ? orderUnpaidDebt
           : 0;
-      nextBalance = Math.max(0, Number((prevBal - debtDelta).toFixed(2)));
+      const netDebtDelta = Math.max(0, Number((debtDelta - txPaymentForCust).toFixed(2)));
+      nextBalance = Math.max(0, Number((prevBal - netDebtDelta).toFixed(2)));
     }
 
     removedDebtAmount = Number((removedDebtAmount + Math.max(0, prevBal - nextBalance)).toFixed(2));
@@ -454,6 +467,7 @@ export function computeFakeInvoiceDeletionPlan(params: {
     nextCurrentEmergencySession,
     restoredItemsCount: Number(restoredItemsCount.toFixed(3)),
     removedDebtAmount,
+    removedPaymentAmount,
     removedProfitAmount: Number(removedProfitAmount.toFixed(2))
   };
 }

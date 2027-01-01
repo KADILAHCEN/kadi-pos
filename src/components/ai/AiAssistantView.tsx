@@ -24,7 +24,18 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
-  BarChart3
+  BarChart3,
+  Crown,
+  Bell,
+  RotateCcw,
+  Calendar,
+  Target,
+  Flame,
+  ImageOff,
+  ScanBarcode,
+  CircleDollarSign,
+  PackageX,
+  FileBarChart2
 } from 'lucide-react';
 import {
   fetchLiveSupabaseStoreMetrics,
@@ -68,6 +79,16 @@ import {
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
 import { StoreIntelligenceHub } from './StoreIntelligenceHub';
 import { AssistantProductEditCard } from './AssistantProductEditCard';
+import { SalesDirectorPanel } from './SalesDirectorPanel';
+import {
+  buildSalesDirectorChatReply,
+  computeSalesDirectorReport,
+  deliverScheduledSalesDirectorPlanIfDue,
+  isSalesDirectorQuestion,
+  loadSalesDirectorConfig,
+  saveSalesDirectorConfig,
+  type SalesDirectorConfig
+} from '../../utils/salesDirectorEngine';
 import {
   AI_ASSISTANT_THEME_EVENT,
   AI_ASSISTANT_THEMES,
@@ -439,14 +460,50 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
   // Default strictly to 'chat' so conversation is primary and fills the screen
   const [assistantSection, setAssistantSection] = useState<
-    'chat' | 'intelligence' | 'suggestions'
+    'chat' | 'director' | 'intelligence' | 'suggestions'
   >(() => {
     const saved = getSavedViewState<string>('ai_assistant.section', 'chat');
-    return saved === 'intelligence' || saved === 'suggestions' ? saved : 'chat';
+    return saved === 'director' || saved === 'intelligence' || saved === 'suggestions'
+      ? saved
+      : 'chat';
   });
   useEffect(() => {
     setSavedViewState('ai_assistant.section', assistantSection);
   }, [assistantSection]);
+
+  // Sales & Profit Director (Maestro) — strictly read-only proposals, day-24 first plan & day-30 monthly plan
+  const [directorConfig, setDirectorConfig] = useState<SalesDirectorConfig>(() =>
+    loadSalesDirectorConfig()
+  );
+  const directorReport = useMemo(
+    () =>
+      computeSalesDirectorReport({
+        products,
+        orders,
+        config: directorConfig
+      }),
+    [products, orders, directorConfig]
+  );
+
+  useEffect(() => {
+    if (publicStorefront || orders.length === 0) return;
+    const { updatedConfig, deliveredPlan } = deliverScheduledSalesDirectorPlanIfDue({
+      products,
+      orders,
+      config: directorConfig
+    });
+    if (deliveredPlan) {
+      setDirectorConfig(updatedConfig);
+    }
+  }, [publicStorefront, orders.length, directorConfig.hasDeliveredFirstPlan, directorConfig.firstPlanDeliveredMonthKey, directorConfig.lastScheduledPlanMonthKey]);
+
+  const handleAcknowledgeDirectorPlan = (planId: string) => {
+    const next = saveSalesDirectorConfig({
+      ...directorConfig,
+      lastAcknowledgedPlanId: planId
+    });
+    setDirectorConfig(next);
+  };
 
   useEffect(() => {
     setSavedViewState('ai_assistant.activeTableTab', activeTableTab);
@@ -506,10 +563,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   };
 
   useEffect(() => {
-    void loadSupabaseData();
     const handleOnline = () => {
       setIsOnline(true);
-      void loadSupabaseData();
     };
     const handleOffline = () => {
       setIsOnline(false);
@@ -634,12 +689,27 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     if (!customPrompt) setChatInput('');
     setShowMorePrompts(false);
 
+    if (!metrics && !metricsError && !isLoadingMetrics && isOnline && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+      await loadSupabaseData();
+    }
+
     const nowTime = new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' });
     const nextHistory = [...chatHistory, { role: 'user' as const, text: q, timestamp: nowTime }];
     setChatHistory(nextHistory);
     setChatError(null);
 
     const snap = localSnapshotRef.current;
+
+    if (!publicStorefront && isSalesDirectorQuestion(q)) {
+      appendAssistantReply(
+        nextHistory,
+        buildSalesDirectorChatReply(directorReport, currencySymbol || 'درهم'),
+        'offline',
+        { suggestedAction: { label: 'فتح خطة المايسترو', tab: 'ai_assistant' } }
+      );
+      return;
+    }
+
     const offlineAns = answerQuestionOfflineFromAppData(q, snap);
 
     // Handle explicit navigation or permissions info locally immediately
@@ -936,6 +1006,66 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     return filterVisibleControlShortcuts(rawShortcuts);
   }, [remoteOrders, imageRetryQueue, duplicateCategoryGroups, shopEarRequests, cpuRecords, branches]);
 
+  const isFreshConversation = chatHistory.length === 1 && chatHistory[0]?.role === 'assistant';
+
+  const handleResetChat = () => {
+    stopAiSpeech();
+    setSpeakingIdx(null);
+    setChatError(null);
+    setShowMorePrompts(false);
+    setChatHistory([
+      {
+        role: 'assistant',
+        text: 'أهلاً بك! سولني على السلعة اللي ناقصها ثمن الشراء، الباركود، الصورة، ولا الكمية 0، ولا صور باركود أي سلعة بالكاميرا — غادي نعطيك بطاقتها تعدلها وتحفظها من هنا مباشرة.',
+        timestamp: new Date().toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' }),
+        source: 'offline'
+      }
+    ]);
+  };
+
+  const quickFixActions = [
+    {
+      id: 'missing_cost',
+      title: 'بلا ثمن الشراء',
+      subtitle: 'تصحيح هامش الربح',
+      count: productMissingStats.missingCost,
+      prompt: 'جيب ليا السلعة اللي ما عندهاش ثمن الشراء',
+      icon: CircleDollarSign,
+      toneColor: themeTokens.danger,
+      toneSoft: themeTokens.dangerSoft
+    },
+    {
+      id: 'missing_barcode',
+      title: 'بلا باركود',
+      subtitle: 'ربط السكانر بسرعة',
+      count: productMissingStats.missingBarcode,
+      prompt: 'جيب ليا المنتوجات اللي ما عندهاش باركود',
+      icon: ScanBarcode,
+      toneColor: themeTokens.warning,
+      toneSoft: themeTokens.warningSoft
+    },
+    {
+      id: 'zero_stock',
+      title: 'كمية 0',
+      subtitle: 'مراجعة النواقص',
+      count: productMissingStats.zeroStock,
+      prompt: 'جيب ليا السلعة اللي الكمية ديالها 0',
+      icon: PackageX,
+      toneColor: themeTokens.accentBright,
+      toneSoft: themeTokens.accentSoftBg
+    },
+    {
+      id: 'missing_image',
+      title: 'بلا صورة',
+      subtitle: 'تحسين عرض الموقع',
+      count: productMissingStats.missingImage,
+      prompt: 'جيب ليا المنتوجات اللي ما عندهاش صورة',
+      icon: ImageOff,
+      toneColor: themeTokens.secondaryAccent,
+      toneSoft: themeTokens.cardSubtleBg
+    }
+  ];
+
   return (
     <div
       dir="rtl"
@@ -955,7 +1085,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         subtitle={
           metrics?.lastSyncedAt
             ? `متزامن ${new Date(metrics.lastSyncedAt).toLocaleTimeString('ar-MA', { hour: '2-digit', minute: '2-digit' })}`
-            : `البحث والتعديل المباشر من المحادثة`
+            : 'البحث والتعديل المباشر · المايسترو'
         }
         subtitleTone={metricsError ? 'amber' : 'green'}
         isAr={true}
@@ -964,17 +1094,36 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         backLabel={onClose ? 'إغلاق' : undefined}
         rightSlot={
           <div className="flex items-center gap-1.5">
+            {assistantSection === 'chat' && !isFreshConversation && (
+              <button
+                type="button"
+                onClick={handleResetChat}
+                style={{
+                  backgroundColor: themeTokens.cardSubtleBg,
+                  borderColor: themeTokens.cardBorder,
+                  color: themeTokens.textSecondary
+                }}
+                className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-opacity hover:opacity-85 shrink-0 whitespace-nowrap cursor-pointer"
+                title="محادثة جديدة"
+                aria-label="محادثة جديدة"
+              >
+                <RotateCcw className="w-4 h-4 shrink-0" />
+                <span className="hidden md:inline">جديد</span>
+              </button>
+            )}
+
             {assistantSection === 'chat' && (
               <button
                 type="button"
                 onClick={() => setShowStoreDataPanel((v) => !v)}
                 style={{
                   backgroundColor: showStoreDataPanel ? themeTokens.tabActiveBg : themeTokens.cardSubtleBg,
-                  borderColor: themeTokens.cardBorder,
+                  borderColor: showStoreDataPanel ? themeTokens.tabActiveBg : themeTokens.cardBorder,
                   color: showStoreDataPanel ? themeTokens.tabActiveText : themeTokens.textPrimary
                 }}
-                className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-opacity hover:opacity-85 shrink-0 cursor-pointer"
+                className="min-h-[40px] px-2.5 sm:px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-opacity hover:opacity-85 shrink-0 whitespace-nowrap cursor-pointer"
                 title="عرض أرقام المحل المباشرة"
+                aria-label="أرقام المحل"
               >
                 <BarChart3 className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline">أرقام المحل</span>
@@ -989,8 +1138,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 borderColor: themeTokens.cardStrongBorder,
                 color: themeTokens.accentBright
               }}
-              className="min-h-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 transition-opacity hover:opacity-85 shrink-0 cursor-pointer"
+              className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl border text-xs font-black flex items-center justify-center transition-opacity hover:opacity-85 shrink-0 cursor-pointer"
               title="تبديل ستايل المساعد الذكي"
+              aria-label="تبديل ستايل المساعد الذكي"
             >
               <Palette className="w-4 h-4 shrink-0" />
             </button>
@@ -1004,8 +1154,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 borderColor: themeTokens.cardBorder,
                 color: themeTokens.textPrimary
               }}
-              className="min-h-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-opacity hover:opacity-85 shrink-0 cursor-pointer"
+              className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl border text-xs font-bold flex items-center justify-center transition-opacity hover:opacity-85 shrink-0 cursor-pointer"
               title="تحديث البيانات الحية"
+              aria-label="تحديث البيانات الحية"
             >
               <RefreshCw
                 className={`w-4 h-4 ${isLoadingMetrics ? 'animate-spin' : ''}`}
@@ -1016,36 +1167,64 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         }
       />
 
-      {/* Compact Top Switcher (3-in-row — zero horizontal overflow) */}
+      {/* Segmented Section Navigation */}
       <div
         style={{
           backgroundColor: themeTokens.headerBg,
           borderColor: themeTokens.cardBorder
         }}
-        className="px-3 py-1.5 border-b shrink-0 w-full min-w-0"
+        className="px-3 sm:px-4 py-2 border-b shrink-0 w-full min-w-0"
       >
-        <div className="grid grid-cols-3 gap-1.5 w-full">
+        <div
+          style={{
+            backgroundColor: themeTokens.cardSubtleBg,
+            borderColor: themeTokens.cardBorder
+          }}
+          className={`grid ${publicStorefront ? 'grid-cols-3' : 'grid-cols-4'} gap-1 p-1 rounded-2xl border max-w-2xl mx-auto w-full`}
+        >
           <button
             type="button"
             onClick={() => setAssistantSection('chat')}
             style={{
-              backgroundColor: assistantSection === 'chat' ? themeTokens.tabActiveBg : themeTokens.tabIdleBg,
+              backgroundColor: assistantSection === 'chat' ? themeTokens.tabActiveBg : 'transparent',
               color: assistantSection === 'chat' ? themeTokens.tabActiveText : themeTokens.tabIdleText
             }}
-            className="min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[38px] px-2 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Bot className="w-3.5 h-3.5 shrink-0" />
             <span>المحادثة</span>
           </button>
 
+          {!publicStorefront && (
+            <button
+              type="button"
+              onClick={() => setAssistantSection('director')}
+              style={{
+                backgroundColor: assistantSection === 'director' ? themeTokens.tabActiveBg : 'transparent',
+                color: assistantSection === 'director' ? themeTokens.tabActiveText : themeTokens.tabIdleText
+              }}
+              className="relative min-h-[38px] px-2 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Crown className="w-3.5 h-3.5 shrink-0" />
+              <span>المايسترو</span>
+              {directorReport.schedule.hasUnreadNotification && (
+                <span
+                  aria-label="خطة جديدة جاهزة"
+                  className="absolute top-1.5 end-1.5 w-2 h-2 rounded-full"
+                  style={{ backgroundColor: themeTokens.warning }}
+                />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setAssistantSection('intelligence')}
             style={{
-              backgroundColor: assistantSection === 'intelligence' ? themeTokens.tabActiveBg : themeTokens.tabIdleBg,
+              backgroundColor: assistantSection === 'intelligence' ? themeTokens.tabActiveBg : 'transparent',
               color: assistantSection === 'intelligence' ? themeTokens.tabActiveText : themeTokens.tabIdleText
             }}
-            className="min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[38px] px-2 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span>عقل التجارة</span>
@@ -1055,10 +1234,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             type="button"
             onClick={() => setAssistantSection('suggestions')}
             style={{
-              backgroundColor: assistantSection === 'suggestions' ? themeTokens.tabActiveBg : themeTokens.tabIdleBg,
+              backgroundColor: assistantSection === 'suggestions' ? themeTokens.tabActiveBg : 'transparent',
               color: assistantSection === 'suggestions' ? themeTokens.tabActiveText : themeTokens.tabIdleText
             }}
-            className="min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[38px] px-2 py-1.5 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
             <span>الاقتراحات</span>
@@ -1066,40 +1245,39 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         </div>
       </div>
 
-      {/* Visible Alerts/Pending Shortcuts ONLY when count > 0 — strictly 2 per row, full text, zero horizontal scroll */}
-      {visibleControlShortcuts.length > 0 && assistantSection === 'chat' && (
-        <div
-          style={{
-            backgroundColor: themeTokens.headerBg,
-            borderColor: themeTokens.cardBorder
-          }}
-          data-testid="assistant-active-shortcuts-grid"
-          className="px-3 py-2 border-b shrink-0 w-full min-w-0"
-        >
-          <div className="ai-two-col-grid">
-            {visibleControlShortcuts.map((item) => (
-              <button
-                key={item.tab}
-                type="button"
-                onClick={() => handleNavigateTab(item.tab)}
-                style={{
-                  backgroundColor: themeTokens.cardSubtleBg,
-                  borderColor: themeTokens.cardBorder,
-                  color: themeTokens.textPrimary
-                }}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 w-full min-w-0 text-start transition-opacity hover:opacity-85 cursor-pointer"
-              >
-                <span className="break-words">{item.label}</span>
-                {typeof item.count === 'number' && item.count > 0 && (
-                  <span className="tabular-nums font-black shrink-0" style={{ color: themeTokens.accentBright }}>
-                    {item.count}
-                  </span>
-                )}
-              </button>
-            ))}
+      {/* Scheduled Maestro Plan Notification Banner (day 24 first plan / day 30 monthly) */}
+      {!publicStorefront &&
+        assistantSection !== 'director' &&
+        directorReport.schedule.hasUnreadNotification && (
+          <div
+            style={{
+              backgroundColor: themeTokens.warningSoft,
+              borderColor: themeTokens.cardBorder,
+              color: themeTokens.textPrimary
+            }}
+            className="border-b px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1 font-bold">
+              <Bell className="w-4 h-4 shrink-0" style={{ color: themeTokens.warning }} />
+              <span className="truncate">
+                {directorReport.schedule.nextPlanType === 'first_plan'
+                  ? 'خطة المايسترو الأولى جاهزة (موعد يوم 24)'
+                  : 'خطة المايسترو الشهرية جاهزة (موعد يوم 30)'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAssistantSection('director')}
+              style={{
+                backgroundColor: themeTokens.tabActiveBg,
+                color: themeTokens.tabActiveText
+              }}
+              className="min-h-[32px] px-3 py-1 rounded-xl font-black text-[11px] shrink-0 whitespace-nowrap cursor-pointer"
+            >
+              عرض الخطة
+            </button>
           </div>
-        </div>
-      )}
+        )}
 
       {/* Offline / Reconciliation compact bar */}
       {metricsError && (
@@ -1109,17 +1287,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             borderColor: themeTokens.cardBorder,
             color: themeTokens.warning
           }}
-          className="border-b px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] shrink-0 min-w-0"
+          className="border-b px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2 text-[11px] shrink-0 min-w-0"
         >
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <WifiOff className="w-3.5 h-3.5 shrink-0" />
-            <span className="break-words min-w-0">{metricsError}</span>
+            <span className="break-words min-w-0 font-semibold">{metricsError}</span>
           </div>
           <button
             type="button"
             onClick={loadSupabaseData}
-            style={{ backgroundColor: themeTokens.cardBg, color: themeTokens.textPrimary }}
-            className="px-2.5 py-1 rounded-lg font-bold hover:opacity-85 transition-opacity shrink-0 cursor-pointer"
+            style={{ backgroundColor: themeTokens.cardBg, color: themeTokens.textPrimary, borderColor: themeTokens.cardBorder }}
+            className="min-h-[30px] px-2.5 py-1 rounded-lg border font-bold hover:opacity-85 transition-opacity shrink-0 whitespace-nowrap cursor-pointer"
           >
             تحديث
           </button>
@@ -1127,15 +1305,22 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       )}
 
       {!metricsError && reconciliation?.hasDifferences && !dismissReconciliation && (
-        <div className="bg-sky-50 dark:bg-sky-950/50 border-b border-sky-200 dark:border-sky-800 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] text-sky-900 dark:text-sky-200 shrink-0 min-w-0">
+        <div
+          style={{
+            backgroundColor: themeTokens.accentSoftBg,
+            borderColor: themeTokens.cardBorder,
+            color: themeTokens.textPrimary
+          }}
+          className="border-b px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2 text-[11px] shrink-0 min-w-0"
+        >
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-            <span className="break-words min-w-0">{reconciliation.summaryAr}</span>
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" style={{ color: themeTokens.accentBright }} />
+            <span className="break-words min-w-0 font-semibold">{reconciliation.summaryAr}</span>
           </div>
           <button
             type="button"
             onClick={() => setDismissReconciliation(true)}
-            className="p-1 rounded-lg hover:bg-sky-200/60 dark:hover:bg-sky-900/60 shrink-0 cursor-pointer"
+            className="p-1 rounded-lg hover:opacity-75 shrink-0 cursor-pointer"
             title="إخفاء"
           >
             <X className="w-3.5 h-3.5" />
@@ -1144,8 +1329,18 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       )}
 
       {/* Main Content Body */}
-      {assistantSection === 'intelligence' ? (
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full min-w-0 mx-auto">
+      {assistantSection === 'director' && !publicStorefront ? (
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 pt-4 pb-24 sm:px-5 sm:pt-5 sm:pb-24 lg:pb-8 max-w-6xl w-full min-w-0 mx-auto">
+          <SalesDirectorPanel
+            theme={activeTheme}
+            report={directorReport}
+            currencySymbol={currencySymbol || 'درهم'}
+            onConfigChange={setDirectorConfig}
+            onAcknowledgeNotification={handleAcknowledgeDirectorPlan}
+          />
+        </div>
+      ) : assistantSection === 'intelligence' ? (
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 pt-4 pb-24 sm:px-5 sm:pt-5 sm:pb-24 lg:pb-8 max-w-6xl w-full min-w-0 mx-auto">
           <StoreIntelligenceHub
             theme={activeTheme}
             monthlyTargetOverride={themePrefs.monthlyTargetOverride}
@@ -1157,128 +1352,162 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           />
         </div>
       ) : assistantSection === 'suggestions' ? (
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 pt-3 pb-24 sm:p-4 sm:pb-24 lg:pb-6 max-w-6xl w-full min-w-0 mx-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 pt-4 pb-24 sm:px-5 sm:pt-5 sm:pb-24 lg:pb-8 max-w-6xl w-full min-w-0 mx-auto">
           <AgentSuggestionsPanel mode="full" />
         </div>
       ) : (
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full max-w-full min-w-0 overflow-hidden">
-        {/* Optional On-Demand Store Data Drawer (collapsed by default so Chat gets max space) */}
+        {/* Optional On-Demand Store Data Drawer (theme-harmonized, single-elevation flat design) */}
         {showStoreDataPanel && (
-          <div
+          <aside
             ref={dataPaneScrollRef}
             onScroll={onDataPaneScroll}
-            style={{ borderColor: themeTokens.cardBorder }}
-            className="w-full min-w-0 lg:w-[40%] max-h-[45vh] lg:max-h-none border-b lg:border-b-0 lg:border-l flex flex-col shrink-0 lg:shrink lg:min-h-0 overflow-y-auto px-3 py-3 sm:p-4 space-y-3"
+            style={{
+              backgroundColor: themeTokens.headerBg,
+              borderColor: themeTokens.cardBorder
+            }}
+            className="w-full min-w-0 lg:w-[340px] xl:w-[360px] max-h-[46vh] lg:max-h-none border-b lg:border-b-0 lg:border-l flex flex-col shrink-0 lg:min-h-0 overflow-y-auto px-4 py-3.5 space-y-4"
           >
             <div className="flex items-center justify-between gap-2 min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-black text-slate-600 dark:text-slate-300">
-                <Database className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span>
+              <div className="flex items-center gap-2 text-xs font-black min-w-0" style={{ color: themeTokens.textPrimary }}>
+                <Database className="w-4 h-4 shrink-0" style={{ color: themeTokens.accentBright }} />
+                <span className="truncate">
                   {metrics && !metrics.isOffline && !metrics.error
-                    ? 'الأرقام المباشرة (Supabase)'
-                    : 'المعطيات المحلية (أوفلاين)'}
+                    ? 'الأرقام المباشرة (سحابة)'
+                    : 'معطيات المحل المحلية'}
                 </span>
               </div>
-              <div
-                className={`flex items-center gap-1 text-[11px] font-bold ${
-                  isOnline && metrics && !metrics.isOffline && !metrics.error
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-amber-700 dark:text-amber-300'
-                }`}
-              >
-                {isOnline && metrics && !metrics.isOffline && !metrics.error ? (
-                  <>
-                    <Wifi className="w-3 h-3 shrink-0" />
-                    <span>مباشر</span>
-                  </>
-                ) : (
-                  <>
-                    <WifiOff className="w-3 h-3 shrink-0" />
-                    <span>أوفلاين</span>
-                  </>
-                )}
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className="flex items-center gap-1 text-[11px] font-bold"
+                  style={{
+                    color:
+                      isOnline && metrics && !metrics.isOffline && !metrics.error
+                        ? themeTokens.positive
+                        : themeTokens.warning
+                  }}
+                >
+                  {isOnline && metrics && !metrics.isOffline && !metrics.error ? (
+                    <>
+                      <Wifi className="w-3.5 h-3.5 shrink-0" />
+                      <span>مباشر</span>
+                    </>
+                  ) : (
+                    <>
+                      <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                      <span>أوفلاين</span>
+                    </>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowStoreDataPanel(false)}
+                  className="lg:hidden p-1.5 rounded-lg hover:opacity-75 cursor-pointer"
+                  style={{ color: themeTokens.textMuted }}
+                  aria-label="إغلاق أرقام المحل"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             </div>
 
-            {/* 4 KPI Cards in clear 2-column grid */}
-            <div className="ai-two-col-grid sm:gap-2.5">
-              <div
+            {/* Flat 2x2 KPI Grid with single-elevation borders */}
+            <div
+              style={{
+                borderColor: themeTokens.cardBorder,
+                backgroundColor: themeTokens.cardBg
+              }}
+              className="grid grid-cols-2 rounded-2xl border overflow-hidden"
+            >
+              <button
+                type="button"
                 onClick={() => setActiveTableTab('products')}
-                className={`ai-card-contain p-2.5 rounded-2xl border transition-all cursor-pointer ${
-                  activeTableTab === 'products'
-                    ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/30'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-                }`}
+                style={{
+                  borderColor: themeTokens.cardBorder,
+                  backgroundColor: activeTableTab === 'products' ? themeTokens.accentSoftBg : 'transparent'
+                }}
+                className="p-3 text-start border-b border-l transition-colors cursor-pointer"
               >
-                <div className="flex items-center justify-between gap-1 text-slate-700 dark:text-slate-300 mb-1 min-w-0">
-                  <span className="text-[11px] font-black">المنتجات</span>
-                  <Package className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <div className="flex items-center justify-between gap-1 mb-1" style={{ color: themeTokens.textMuted }}>
+                  <span className="text-[11px] font-bold">المنتجات</span>
+                  <Package className="w-3.5 h-3.5 shrink-0" style={{ color: themeTokens.accentBright }} />
                 </div>
-                <div className="ai-fluid-number font-black text-slate-900 dark:text-white tabular-nums">
+                <div className="text-base font-black tabular-nums" style={{ color: themeTokens.textPrimary }}>
                   {metrics && !metrics.isOffline && !metrics.error ? metrics.products.count : localTotals.productsCount}
                 </div>
-              </div>
+              </button>
 
-              <div
+              <button
+                type="button"
                 onClick={() => setActiveTableTab('sales')}
-                className={`ai-card-contain p-2.5 rounded-2xl border transition-all cursor-pointer ${
-                  activeTableTab === 'sales'
-                    ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/30'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-                }`}
+                style={{
+                  borderColor: themeTokens.cardBorder,
+                  backgroundColor: activeTableTab === 'sales' ? themeTokens.accentSoftBg : 'transparent'
+                }}
+                className="p-3 text-start border-b transition-colors cursor-pointer"
               >
-                <div className="flex items-center justify-between gap-1 text-emerald-600 mb-1 min-w-0">
-                  <span className="text-[11px] font-black">المبيعات</span>
-                  <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                <div className="flex items-center justify-between gap-1 mb-1" style={{ color: themeTokens.textMuted }}>
+                  <span className="text-[11px] font-bold">المبيعات</span>
+                  <TrendingUp className="w-3.5 h-3.5 shrink-0" style={{ color: themeTokens.positive }} />
                 </div>
-                <div className="ai-fluid-number font-black text-slate-900 dark:text-white tabular-nums">
+                <div className="text-base font-black tabular-nums" style={{ color: themeTokens.textPrimary }}>
                   {(metrics && !metrics.isOffline && !metrics.error ? metrics.sales.totalRevenue : localTotals.totalRevenue)
                     .toFixed(2)
                     .replace(/\.00$/, '')}{' '}
-                  {currencySymbol || 'د.م'}
+                  <span className="text-[10px] font-bold" style={{ color: themeTokens.textMuted }}>
+                    {currencySymbol || 'د.م'}
+                  </span>
                 </div>
-              </div>
+              </button>
 
-              <div
+              <button
+                type="button"
                 onClick={() => setActiveTableTab('customers')}
-                className={`ai-card-contain p-2.5 rounded-2xl border transition-all cursor-pointer ${
-                  activeTableTab === 'customers'
-                    ? 'border-blue-500 bg-blue-50/40 dark:bg-blue-950/30'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-                }`}
+                style={{
+                  borderColor: themeTokens.cardBorder,
+                  backgroundColor: activeTableTab === 'customers' ? themeTokens.accentSoftBg : 'transparent'
+                }}
+                className="p-3 text-start border-l transition-colors cursor-pointer"
               >
-                <div className="flex items-center justify-between gap-1 text-blue-600 mb-1 min-w-0">
-                  <span className="text-[11px] font-black">الزبائن</span>
-                  <Users className="w-3.5 h-3.5 shrink-0" />
+                <div className="flex items-center justify-between gap-1 mb-1" style={{ color: themeTokens.textMuted }}>
+                  <span className="text-[11px] font-bold">الزبائن</span>
+                  <Users className="w-3.5 h-3.5 shrink-0" style={{ color: themeTokens.secondaryAccent }} />
                 </div>
-                <div className="ai-fluid-number font-black text-slate-900 dark:text-white tabular-nums">
+                <div className="text-base font-black tabular-nums" style={{ color: themeTokens.textPrimary }}>
                   {metrics && !metrics.isOffline && !metrics.error ? metrics.customers.count : localTotals.customersCount}
                 </div>
-              </div>
+              </button>
 
-              <div
+              <button
+                type="button"
                 onClick={() => setActiveTableTab('credits')}
-                className={`ai-card-contain p-2.5 rounded-2xl border transition-all cursor-pointer ${
-                  activeTableTab === 'credits'
-                    ? 'border-amber-500 bg-amber-50/40 dark:bg-amber-950/30'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
-                }`}
+                style={{
+                  borderColor: themeTokens.cardBorder,
+                  backgroundColor: activeTableTab === 'credits' ? themeTokens.accentSoftBg : 'transparent'
+                }}
+                className="p-3 text-start transition-colors cursor-pointer"
               >
-                <div className="flex items-center justify-between gap-1 text-amber-700 mb-1 min-w-0">
-                  <span className="text-[11px] font-black">الكريدي</span>
-                  <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                <div className="flex items-center justify-between gap-1 mb-1" style={{ color: themeTokens.textMuted }}>
+                  <span className="text-[11px] font-bold">الكريدي</span>
+                  <CreditCard className="w-3.5 h-3.5 shrink-0" style={{ color: themeTokens.warning }} />
                 </div>
-                <div className="ai-fluid-number font-black text-slate-900 dark:text-white tabular-nums">
+                <div className="text-base font-black tabular-nums" style={{ color: themeTokens.textPrimary }}>
                   {(metrics && !metrics.isOffline && !metrics.error ? metrics.credits.totalRemaining : localTotals.totalCredit)
                     .toFixed(2)
                     .replace(/\.00$/, '')}{' '}
-                  {currencySymbol || 'د.م'}
+                  <span className="text-[10px] font-bold" style={{ color: themeTokens.textMuted }}>
+                    {currencySymbol || 'د.م'}
+                  </span>
                 </div>
-              </div>
+              </button>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-2.5 space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800 font-bold text-[11px]">
+            {/* Flat hairline-divided detail section */}
+            <div className="space-y-2 text-xs">
+              <div
+                className="flex items-center justify-between gap-2 pb-2 border-b font-black text-[11px]"
+                style={{ borderColor: themeTokens.cardBorder, color: themeTokens.textSecondary }}
+              >
                 <span>
                   {activeTableTab === 'overview' && 'ملخص قاعدة البيانات'}
                   {activeTableTab === 'products' && `المنتجات (${metrics?.products.count || localTotals.productsCount})`}
@@ -1286,53 +1515,71 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                   {activeTableTab === 'customers' && `الزبائن (${metrics?.customers.count || localTotals.customersCount})`}
                   {activeTableTab === 'credits' && `الكريدي (${metrics?.credits.count || 0})`}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setActiveTableTab('overview')}
-                  className="text-emerald-600 hover:underline cursor-pointer"
-                >
-                  ملخص
-                </button>
+                {activeTableTab !== 'overview' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTableTab('overview')}
+                    style={{ color: themeTokens.accentBright }}
+                    className="hover:underline cursor-pointer"
+                  >
+                    ملخص
+                  </button>
+                )}
               </div>
+
               {isLoadingMetrics ? (
-                <div className="py-6 flex items-center justify-center text-slate-400 gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin text-emerald-500" />
+                <div className="py-6 flex items-center justify-center gap-2" style={{ color: themeTokens.textMuted }}>
+                  <Loader2 className="w-4 h-4 animate-spin" style={{ color: themeTokens.accentBright }} />
                   <span>جاري التحديث...</span>
                 </div>
               ) : activeTableTab === 'products' ? (
                 (metrics?.products.items || []).length === 0 ? (
-                  <EmptyStateCard icon={Package} title="جدول المنتجات فارغ" description="ستظهر المنتجات هنا." />
+                  <EmptyStateCard icon={Package} title="اضغط تحديث للجلب السحابي" description="أرقامك المحلية جاهزة للمحادثة." />
                 ) : (
-                  (metrics?.products.items || []).slice(0, 8).map((p) => (
-                    <div key={p.id} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2">
-                      <span className="font-bold truncate">{p.name}</span>
-                      <span className="font-bold text-emerald-600 tabular-nums shrink-0">{p.price} {currencySymbol || 'د.م'}</span>
-                    </div>
-                  ))
+                  <div className="divide-y" style={{ borderColor: themeTokens.cardBorder }}>
+                    {(metrics?.products.items || []).slice(0, 8).map((p) => (
+                      <div key={p.id} className="py-2 flex items-center justify-between gap-2">
+                        <span className="font-bold truncate" style={{ color: themeTokens.textPrimary }}>{p.name}</span>
+                        <span className="font-black tabular-nums shrink-0" style={{ color: themeTokens.positive }}>
+                          {p.price} {currencySymbol || 'د.م'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 )
               ) : (
-                <div className="space-y-1.5 text-[11px]">
-                  <div className="flex justify-between">
-                    <span>المنتجات:</span>
-                    <span className="font-bold tabular-nums">{metrics?.products.count ?? localTotals.productsCount}</span>
+                <div className="divide-y text-[12px]" style={{ borderColor: themeTokens.cardBorder }}>
+                  <div className="py-2 flex items-center justify-between">
+                    <span style={{ color: themeTokens.textMuted }}>المنتجات</span>
+                    <span className="font-black tabular-nums">{metrics?.products.count ?? localTotals.productsCount}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span>المداخيل:</span>
-                    <span className="font-bold text-emerald-600 tabular-nums">{metrics?.sales.totalRevenue ?? localTotals.totalRevenue} {currencySymbol || 'د.م'}</span>
+                  <div className="py-2 flex items-center justify-between">
+                    <span style={{ color: themeTokens.textMuted }}>الفواتير</span>
+                    <span className="font-black tabular-nums">{metrics?.sales.count ?? localTotals.ordersCount}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span>الربح:</span>
-                    <span className="font-bold text-emerald-600 tabular-nums">{metrics?.sales.totalProfit ?? localTotals.totalProfit} {currencySymbol || 'د.م'}</span>
+                  <div className="py-2 flex items-center justify-between">
+                    <span style={{ color: themeTokens.textMuted }}>المداخيل</span>
+                    <span className="font-black tabular-nums" style={{ color: themeTokens.positive }}>
+                      {(metrics?.sales.totalRevenue ?? localTotals.totalRevenue).toLocaleString('fr-MA', { maximumFractionDigits: 2 })}{' '}
+                      {currencySymbol || 'د.م'}
+                    </span>
+                  </div>
+                  <div className="py-2 flex items-center justify-between">
+                    <span style={{ color: themeTokens.textMuted }}>الربح</span>
+                    <span className="font-black tabular-nums" style={{ color: themeTokens.accentBright }}>
+                      {(metrics?.sales.totalProfit ?? localTotals.totalProfit).toLocaleString('fr-MA', { maximumFractionDigits: 2 })}{' '}
+                      {currencySymbol || 'د.م'}
+                    </span>
                   </div>
                 </div>
               )}
             </div>
-          </div>
+          </aside>
         )}
 
         {/* Primary Full-Height Chat Workspace */}
         <div
-          style={{ backgroundColor: themeTokens.cardBg }}
+          style={{ backgroundColor: themeTokens.canvasBg }}
           className="flex-1 w-full min-w-0 flex flex-col min-h-0"
         >
           {/* Save Confirmation Banner */}
@@ -1345,7 +1592,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 borderColor: themeTokens.cardStrongBorder,
                 color: themeTokens.accentBright
               }}
-              className="px-3 py-2 border-b text-xs font-extrabold flex items-center justify-between gap-2 shrink-0"
+              className="px-4 py-2 border-b text-xs font-extrabold flex items-center justify-between gap-2 shrink-0"
             >
               <div className="flex items-center gap-1.5 min-w-0">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -1361,148 +1608,420 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             </div>
           )}
 
-          {/* Chat Messages Stream (takes maximum vertical area) */}
+          {/* Chat Stream / Organized Command Hub */}
           <div
             ref={chatScrollRef}
-            className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 sm:p-4 space-y-3.5"
+            className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-4 sm:px-5 sm:py-5"
           >
-            {chatHistory.map((msg, idx) => {
-              const isUser = msg.role === 'user';
-              const hasProductCards = !isUser && Array.isArray(msg.productQueueIds) && msg.productQueueIds.length > 0;
-              return (
-                <div key={idx} className={`flex items-start gap-2 sm:gap-2.5 min-w-0 ${isUser ? 'flex-row-reverse' : ''}`}>
+            <div className="max-w-4xl mx-auto space-y-5">
+              {isFreshConversation ? (
+                /* Organized Welcome Command Hub */
+                <div className="space-y-5 pt-1 pb-4">
+                  {/* Hero Intro */}
+                  <div className="flex items-start sm:items-center gap-3.5">
+                    <div
+                      style={{
+                        backgroundColor: themeTokens.accentSoftBg,
+                        borderColor: themeTokens.cardStrongBorder,
+                        color: themeTokens.accentBright
+                      }}
+                      className="w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0"
+                    >
+                      <Bot className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <h2 className="text-lg sm:text-xl font-black tracking-tight" style={{ color: themeTokens.textPrimary }}>
+                        مركز قيادة المساعد الذكي
+                      </h2>
+                      <p className="text-xs sm:text-[13px] leading-relaxed" style={{ color: themeTokens.textSecondary }}>
+                        ابحث وعدّل أي سلعة مباشرة من المحادثة، صوّر الباركود، أو راجع خطة المايسترو لتطوير الربح الشهري.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Active Store Pending Shortcuts (only shown when count > 0) */}
+                  {visibleControlShortcuts.length > 0 && (
+                    <div
+                      data-testid="assistant-active-shortcuts-grid"
+                      style={{
+                        backgroundColor: themeTokens.cardBg,
+                        borderColor: themeTokens.cardBorder
+                      }}
+                      className="rounded-2xl border overflow-hidden"
+                    >
+                      <div
+                        className="px-4 py-2.5 border-b text-[11px] font-black flex items-center gap-1.5"
+                        style={{ borderColor: themeTokens.cardBorder, color: themeTokens.textMuted }}
+                      >
+                        <Flame className="w-3.5 h-3.5" style={{ color: themeTokens.warning }} />
+                        <span>مهام تحتاج متابعة</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3">
+                        {visibleControlShortcuts.map((item) => (
+                          <button
+                            key={item.tab}
+                            type="button"
+                            onClick={() => handleNavigateTab(item.tab)}
+                            style={{
+                              borderColor: themeTokens.cardBorder,
+                              color: themeTokens.textPrimary
+                            }}
+                            className="min-h-[44px] px-4 py-2.5 border-b border-l text-xs font-bold flex items-center justify-between gap-2 text-start hover:opacity-80 transition-opacity cursor-pointer"
+                          >
+                            <span className="truncate">{item.label}</span>
+                            {typeof item.count === 'number' && item.count > 0 && (
+                              <span
+                                className="tabular-nums font-black shrink-0 text-xs"
+                                style={{ color: themeTokens.accentBright }}
+                              >
+                                {item.count}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Maestro Live Summary Strip (POS mode only) */}
+                  {!publicStorefront && (
+                    <div
+                      style={{
+                        backgroundColor: themeTokens.cardBg,
+                        borderColor: themeTokens.cardStrongBorder
+                      }}
+                      className="rounded-2xl border p-4 sm:p-5 space-y-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Crown className="w-5 h-5 shrink-0" style={{ color: themeTokens.warning }} />
+                          <div className="min-w-0">
+                            <div className="text-sm font-black" style={{ color: themeTokens.textPrimary }}>
+                              المايسترو — مدير المبيعات والربح
+                            </div>
+                            <div className="text-[11px] font-semibold flex items-center gap-1.5 mt-0.5" style={{ color: themeTokens.textMuted }}>
+                              <Calendar className="w-3 h-3 shrink-0" />
+                              <span>
+                                {!directorReport.learning.isReady
+                                  ? `في مرحلة التعلم (${directorReport.learning.distinctSalesDays}/${directorReport.config.minLearningDays} يوم) · ما كيزربش يعطي خطة`
+                                  : directorReport.schedule.nextPlanType === 'first_plan'
+                                  ? `أول خطة: يوم 24 (${directorReport.schedule.nextScheduledDateLabelAr})`
+                                  : `الخطة الشهرية: يوم 30 (${directorReport.schedule.nextScheduledDateLabelAr})`}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setAssistantSection('director')}
+                          style={{
+                            backgroundColor: themeTokens.tabActiveBg,
+                            color: themeTokens.tabActiveText
+                          }}
+                          className="min-h-[38px] px-4 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer hover:opacity-90 transition-opacity"
+                        >
+                          <span>{directorReport.learning.isReady ? 'افتح خطة المايسترو' : 'متابعة التعلم'}</span>
+                          <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180 shrink-0" />
+                        </button>
+                      </div>
+
+                      <div
+                        className="grid grid-cols-3 pt-3 border-t text-start"
+                        style={{ borderColor: themeTokens.cardBorder }}
+                      >
+                        <div className="pe-2">
+                          <div className="text-[10px] font-bold flex items-center gap-1" style={{ color: themeTokens.textMuted }}>
+                            <Target className="w-3 h-3 shrink-0" />
+                            <span>الهدف الشهري</span>
+                          </div>
+                          <div className="text-sm sm:text-base font-black tabular-nums mt-0.5">
+                            {directorReport.goalTracking.monthlyProfitTarget.toLocaleString('fr-MA', { maximumFractionDigits: 0 })}{' '}
+                            <span className="text-[10px] font-bold" style={{ color: themeTokens.textMuted }}>{currencySymbol || 'درهم'}</span>
+                          </div>
+                        </div>
+                        <div className="px-2 border-s" style={{ borderColor: themeTokens.cardBorder }}>
+                          <div className="text-[10px] font-bold" style={{ color: themeTokens.textMuted }}>
+                            المعدل الفعلي
+                          </div>
+                          <div
+                            className="text-sm sm:text-base font-black tabular-nums mt-0.5"
+                            style={{
+                              color:
+                                directorReport.goalTracking.cumulativeAvgProfit >=
+                                directorReport.goalTracking.monthlyProfitTarget
+                                  ? themeTokens.positive
+                                  : themeTokens.accentBright
+                            }}
+                          >
+                            {directorReport.goalTracking.cumulativeAvgProfit.toLocaleString('fr-MA', { maximumFractionDigits: 0 })}{' '}
+                            <span className="text-[10px] font-bold" style={{ color: themeTokens.textMuted }}>{currencySymbol || 'درهم'}</span>
+                          </div>
+                        </div>
+                        <div className="ps-2 border-s" style={{ borderColor: themeTokens.cardBorder }}>
+                          <div className="text-[10px] font-bold" style={{ color: themeTokens.textMuted }}>
+                            {directorReport.goalTracking.cumulativeSurplusOrDeficit >= 0 ? 'فائض تراكمي' : 'عجز تراكمي'}
+                          </div>
+                          <div
+                            className="text-sm sm:text-base font-black tabular-nums mt-0.5"
+                            style={{
+                              color:
+                                directorReport.goalTracking.cumulativeSurplusOrDeficit >= 0
+                                  ? themeTokens.positive
+                                  : themeTokens.danger
+                            }}
+                          >
+                            {directorReport.goalTracking.cumulativeSurplusOrDeficit >= 0 ? '+' : ''}
+                            {directorReport.goalTracking.cumulativeSurplusOrDeficit.toLocaleString('fr-MA', { maximumFractionDigits: 0 })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Group 1: Product Data Quick Fixes */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-black" style={{ color: themeTokens.textSecondary }}>
+                        إصلاح بيانات السلعة (تعديل مباشر)
+                      </h3>
+                      <span className="text-[11px] font-semibold" style={{ color: themeTokens.textMuted }}>
+                        اختر لائحة لتعديلها
+                      </span>
+                    </div>
+
+                    <div
+                      data-testid="assistant-quick-prompts-bar"
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-2.5"
+                    >
+                      {quickFixActions.map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => void handleSendQuestion(item.prompt)}
+                            disabled={isSendingChat}
+                            style={{
+                              backgroundColor: themeTokens.cardBg,
+                              borderColor: themeTokens.cardBorder,
+                              color: themeTokens.textPrimary
+                            }}
+                            className="min-h-[88px] p-3.5 rounded-2xl border text-start flex flex-col justify-between gap-2 transition-opacity hover:opacity-85 cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-2 w-full">
+                              <Icon className="w-4 h-4 shrink-0" style={{ color: item.toneColor }} />
+                              <span
+                                className="text-lg font-black tabular-nums leading-none"
+                                style={{ color: item.count > 0 ? item.toneColor : themeTokens.textMuted }}
+                              >
+                                {item.count}
+                              </span>
+                            </div>
+                            <div>
+                              <div className="text-xs font-black">{item.title}</div>
+                              <div className="text-[10px] font-semibold mt-0.5" style={{ color: themeTokens.textMuted }}>
+                                {item.subtitle}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Group 2: Smart Store Reports */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-black" style={{ color: themeTokens.textSecondary }}>
+                      <FileBarChart2 className="w-3.5 h-3.5 shrink-0" style={{ color: themeTokens.accentBright }} />
+                      <span>تقارير وأسئلة سريعة</span>
+                    </div>
+
+                    <div
+                      style={{
+                        backgroundColor: themeTokens.cardBg,
+                        borderColor: themeTokens.cardBorder
+                      }}
+                      className="rounded-2xl border overflow-hidden grid grid-cols-1 sm:grid-cols-2"
+                    >
+                      {extraQuickPrompts.map((qp, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => void handleSendQuestion(qp)}
+                          disabled={isSendingChat}
+                          style={{
+                            borderColor: themeTokens.cardBorder,
+                            color: themeTokens.textPrimary
+                          }}
+                          className={`min-h-[46px] px-4 py-3 text-xs font-bold flex items-center justify-between gap-3 text-start hover:opacity-80 transition-opacity cursor-pointer ${
+                            idx < extraQuickPrompts.length - 1 ? 'border-b' : ''
+                          } ${idx % 2 === 0 ? 'sm:border-l' : ''} ${
+                            idx === extraQuickPrompts.length - 2 ? 'sm:border-b-0' : ''
+                          }`}
+                        >
+                          <span className="leading-snug">{qp}</span>
+                          <ArrowRight
+                            className="w-3.5 h-3.5 rtl:rotate-180 shrink-0"
+                            style={{ color: themeTokens.textMuted }}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                /* Active Conversation Stream */
+                <div className="space-y-4">
+                  {chatHistory.map((msg, idx) => {
+                    const isUser = msg.role === 'user';
+                    const hasProductCards = !isUser && Array.isArray(msg.productQueueIds) && msg.productQueueIds.length > 0;
+                    return (
+                      <div key={idx} className={`flex items-start gap-2.5 min-w-0 ${isUser ? 'flex-row-reverse' : ''}`}>
+                        <div
+                          style={{
+                            backgroundColor: isUser ? themeTokens.cardSubtleBg : themeTokens.accentSoftBg,
+                            borderColor: isUser ? themeTokens.cardBorder : themeTokens.cardStrongBorder,
+                            color: isUser ? themeTokens.textPrimary : themeTokens.accentBright
+                          }}
+                          className="w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 text-[11px] font-black"
+                        >
+                          {isUser ? 'أنا' : <Bot className="w-4 h-4" />}
+                        </div>
+
+                        <div className={`${hasProductCards ? 'flex-1 max-w-2xl' : 'max-w-[88%] sm:max-w-[78%]'} min-w-0 space-y-2`}>
+                          <div
+                            style={
+                              isUser
+                                ? {
+                                    backgroundColor: themeTokens.accent,
+                                    color: themeTokens.accentTextOnFill
+                                  }
+                                : {
+                                    backgroundColor: themeTokens.cardBg,
+                                    color: themeTokens.textPrimary,
+                                    borderColor: themeTokens.cardBorder
+                                  }
+                            }
+                            className={`px-3.5 py-2.5 rounded-2xl text-[13px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
+                              isUser ? 'rounded-tr-xs font-semibold' : 'rounded-tl-xs border'
+                            }`}
+                          >
+                            {msg.text}
+                          </div>
+
+                          {/* Interactive Editable Product Card Queue right inside the chat reply */}
+                          {hasProductCards && (
+                            <AssistantProductEditCard
+                              productQueueIds={msg.productQueueIds!}
+                              highlightFields={msg.highlightFields}
+                              criteriaLabelsAr={msg.criteriaLabelsAr}
+                              themeTokens={themeTokens}
+                              onEditConfirmed={(confirmationText) => {
+                                showEditConfirmation(confirmationText);
+                              }}
+                            />
+                          )}
+
+                          {!isUser && msg.suggestedAction && !hasProductCards && (
+                            <button
+                              type="button"
+                              onClick={() => handleNavigateTab(msg.suggestedAction!.tab, msg.suggestedAction!.label)}
+                              style={{
+                                backgroundColor: themeTokens.accentSoftBg,
+                                borderColor: themeTokens.cardStrongBorder,
+                                color: themeTokens.accentBright
+                              }}
+                              className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl border text-xs font-bold hover:opacity-85 transition-opacity cursor-pointer"
+                            >
+                              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180 shrink-0" />
+                              <span>{msg.suggestedAction.label}</span>
+                            </button>
+                          )}
+
+                          <div className="flex items-center gap-2.5 px-1 text-[10px]" style={{ color: themeTokens.textMuted }}>
+                            {msg.timestamp && <span className="tabular-nums">{msg.timestamp}</span>}
+                            {!isUser && msg.source === 'offline' && (
+                              <span style={{ color: themeTokens.warning }} className="font-semibold">
+                                · محلي
+                              </span>
+                            )}
+                            {!isUser && (
+                              <div className="flex items-center gap-2 ms-auto">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyText(msg.text, idx)}
+                                  className="p-1 rounded-lg hover:opacity-80 transition-opacity cursor-pointer"
+                                  title="نسخ الرد"
+                                  aria-label="نسخ الرد"
+                                >
+                                  {copiedIdx === idx ? (
+                                    <Check className="w-3.5 h-3.5" style={{ color: themeTokens.positive }} />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleSpeak(msg.text, idx)}
+                                  className="p-1 rounded-lg hover:opacity-80 transition-opacity cursor-pointer"
+                                  title="قراءة صوتية"
+                                  aria-label="قراءة صوتية"
+                                >
+                                  {speakingIdx === idx ? (
+                                    <VolumeX className="w-3.5 h-3.5" style={{ color: themeTokens.accentBright }} />
+                                  ) : (
+                                    <Volume2 className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {isSendingChat && (
+                <div className="flex items-start gap-2.5 min-w-0">
                   <div
                     style={{
-                      backgroundColor: isUser ? themeTokens.cardSubtleBg : themeTokens.accent,
-                      color: isUser ? themeTokens.textPrimary : themeTokens.accentTextOnFill
+                      backgroundColor: themeTokens.accentSoftBg,
+                      borderColor: themeTokens.cardStrongBorder,
+                      color: themeTokens.accentBright
                     }}
-                    className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 text-[11px] font-bold"
+                    className="w-8 h-8 rounded-xl border flex items-center justify-center shrink-0"
                   >
-                    {isUser ? 'أنا' : <Bot className="w-4 h-4" />}
+                    <Bot className="w-4 h-4" />
                   </div>
-
-                  <div className={`${hasProductCards ? 'flex-1 max-w-2xl' : 'max-w-[88%]'} min-w-0 space-y-2`}>
-                    <div
-                      style={
-                        isUser
-                          ? {
-                              backgroundColor: themeTokens.accent,
-                              color: themeTokens.accentTextOnFill
-                            }
-                          : {
-                              backgroundColor: themeTokens.cardSubtleBg,
-                              color: themeTokens.textPrimary,
-                              borderColor: themeTokens.cardBorder
-                            }
-                      }
-                      className={`p-3 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
-                        isUser ? 'rounded-tr-xs' : 'rounded-tl-xs border'
-                      }`}
-                    >
-                      {msg.text}
-                    </div>
-
-                    {/* Interactive Editable Product Card Queue right inside the chat reply */}
-                    {hasProductCards && (
-                      <AssistantProductEditCard
-                        productQueueIds={msg.productQueueIds!}
-                        highlightFields={msg.highlightFields}
-                        criteriaLabelsAr={msg.criteriaLabelsAr}
-                        themeTokens={themeTokens}
-                        onEditConfirmed={(confirmationText) => {
-                          showEditConfirmation(confirmationText);
-                        }}
-                      />
-                    )}
-
-                    {!isUser && msg.suggestedAction && !hasProductCards && (
-                      <button
-                        type="button"
-                        onClick={() => handleNavigateTab(msg.suggestedAction!.tab, msg.suggestedAction!.label)}
-                        style={{
-                          backgroundColor: themeTokens.accentSoftBg,
-                          borderColor: themeTokens.cardStrongBorder,
-                          color: themeTokens.accentBright
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold hover:opacity-85 transition-opacity cursor-pointer"
-                      >
-                        <ArrowRight className="w-3 h-3 rtl:rotate-180 shrink-0" />
-                        <span>{msg.suggestedAction.label}</span>
-                      </button>
-                    )}
-
-                    <div className="flex items-center gap-2 px-1 text-[10px]" style={{ color: themeTokens.textMuted }}>
-                      {msg.timestamp && <span>{msg.timestamp}</span>}
-                      {!isUser && msg.source === 'offline' && (
-                        <span style={{ color: themeTokens.warning }} className="font-semibold">محلي</span>
-                      )}
-                      {!isUser && (
-                        <div className="flex items-center gap-2 ms-auto">
-                          <button
-                            type="button"
-                            onClick={() => handleCopyText(msg.text, idx)}
-                            className="hover:opacity-80 transition-opacity cursor-pointer"
-                            title="نسخ الرد"
-                          >
-                            {copiedIdx === idx ? (
-                              <Check className="w-3 h-3" style={{ color: themeTokens.positive }} />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleSpeak(msg.text, idx)}
-                            className="hover:opacity-80 transition-opacity cursor-pointer"
-                            title="قراءة صوتية"
-                          >
-                            {speakingIdx === idx ? (
-                              <VolumeX className="w-3 h-3" style={{ color: themeTokens.accentBright }} />
-                            ) : (
-                              <Volume2 className="w-3 h-3" />
-                            )}
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                  <div
+                    style={{
+                      backgroundColor: themeTokens.cardBg,
+                      borderColor: themeTokens.cardBorder,
+                      color: themeTokens.textSecondary
+                    }}
+                    className="px-3.5 py-2.5 rounded-2xl border text-xs flex items-center gap-2 min-w-0"
+                  >
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" style={{ color: themeTokens.accentBright }} />
+                    <span>جاري البحث فقاعدة البيانات...</span>
                   </div>
                 </div>
-              );
-            })}
-
-            {isSendingChat && (
-              <div className="flex items-start gap-2.5 min-w-0">
-                <div
-                  style={{ backgroundColor: themeTokens.accent, color: themeTokens.accentTextOnFill }}
-                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0"
-                >
-                  <Bot className="w-4 h-4" />
-                </div>
-                <div
-                  style={{
-                    backgroundColor: themeTokens.cardSubtleBg,
-                    borderColor: themeTokens.cardBorder,
-                    color: themeTokens.textSecondary
-                  }}
-                  className="p-3 rounded-2xl border text-xs flex items-center gap-2 min-w-0"
-                >
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" style={{ color: themeTokens.accentBright }} />
-                  <span>جاري البحث فقاعدة البيانات...</span>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
-          {/* Expandable Extra Prompts Drawer (keeps bottom clean while giving access to all reports) */}
-          {showMorePrompts && (
+          {/* Expandable Extra Prompts Drawer (available mid-conversation) */}
+          {!isFreshConversation && showMorePrompts && (
             <div
               style={{
                 backgroundColor: themeTokens.headerBg,
                 borderColor: themeTokens.cardBorder
               }}
-              className="px-3 py-2.5 border-t shrink-0"
+              className="px-3 sm:px-5 py-2.5 border-t shrink-0"
             >
-              <div className="ai-two-col-grid">
+              <div className="max-w-4xl mx-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {extraQuickPrompts.map((qp, idx) => (
                   <button
                     key={idx}
@@ -1510,11 +2029,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                     onClick={() => void handleSendQuestion(qp)}
                     disabled={isSendingChat}
                     style={{
-                      backgroundColor: themeTokens.cardSubtleBg,
+                      backgroundColor: themeTokens.cardBg,
                       borderColor: themeTokens.cardBorder,
                       color: themeTokens.textPrimary
                     }}
-                    className="px-3 py-2 rounded-xl border text-[11px] font-bold text-start break-words hover:opacity-85 transition-opacity cursor-pointer"
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl border text-[11px] font-bold text-start break-words hover:opacity-85 transition-opacity cursor-pointer"
                   >
                     {qp}
                   </button>
@@ -1523,121 +2042,133 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             </div>
           )}
 
-          {/* Bottom Quick Questions — Single clean responsive grid, zero horizontal scroll, zero clipped text */}
-          <div
-            style={{
-              backgroundColor: themeTokens.headerBg,
-              borderColor: themeTokens.cardBorder
-            }}
-            data-testid="assistant-quick-prompts-bar"
-            className="w-full max-w-full min-w-0 px-3 py-2 border-t shrink-0"
-          >
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 w-full">
-              {primaryQuickPrompts.map((item, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => void handleSendQuestion(item.prompt)}
-                  disabled={isSendingChat}
-                  style={{
-                    backgroundColor: themeTokens.cardSubtleBg,
-                    borderColor: themeTokens.cardBorder,
-                    color: themeTokens.textPrimary
-                  }}
-                  className="min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold text-center break-words hover:opacity-85 transition-opacity cursor-pointer"
-                >
-                  {item.shortLabel}
-                </button>
-              ))}
+          {/* Mid-conversation Compact Quick Prompts Strip (hidden on fresh welcome hub to avoid clutter) */}
+          {!isFreshConversation && (
+            <div
+              style={{
+                backgroundColor: themeTokens.headerBg,
+                borderColor: themeTokens.cardBorder
+              }}
+              data-testid="assistant-quick-prompts-bar"
+              className="w-full max-w-full min-w-0 px-3 sm:px-5 py-1.5 border-t shrink-0"
+            >
+              <div className="max-w-4xl mx-auto flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {primaryQuickPrompts.map((item, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => void handleSendQuestion(item.prompt)}
+                    disabled={isSendingChat}
+                    style={{
+                      backgroundColor: themeTokens.cardBg,
+                      borderColor: themeTokens.cardBorder,
+                      color: themeTokens.textPrimary
+                    }}
+                    className="min-h-[34px] px-3 py-1 rounded-xl border text-[11px] font-bold whitespace-nowrap shrink-0 hover:opacity-85 transition-opacity cursor-pointer"
+                  >
+                    {item.shortLabel}
+                  </button>
+                ))}
 
-              <button
-                type="button"
-                onClick={() => setShowMorePrompts((v) => !v)}
-                style={{
-                  backgroundColor: showMorePrompts ? themeTokens.accentSoftBg : themeTokens.cardSubtleBg,
-                  borderColor: showMorePrompts ? themeTokens.cardStrongBorder : themeTokens.cardBorder,
-                  color: showMorePrompts ? themeTokens.accentBright : themeTokens.textSecondary
-                }}
-                className="col-span-2 sm:col-span-1 min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer"
-              >
-                <span>أسئلة أخرى</span>
-                {showMorePrompts ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setShowMorePrompts((v) => !v)}
+                  style={{
+                    backgroundColor: showMorePrompts ? themeTokens.accentSoftBg : themeTokens.cardSubtleBg,
+                    borderColor: showMorePrompts ? themeTokens.cardStrongBorder : themeTokens.cardBorder,
+                    color: showMorePrompts ? themeTokens.accentBright : themeTokens.textSecondary
+                  }}
+                  className="min-h-[34px] px-3 py-1 rounded-xl border text-[11px] font-black flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>أسئلة أخرى</span>
+                  {showMorePrompts ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Chat Error Bar */}
           {chatError && (
-            <div className="px-3 py-2 bg-rose-50 dark:bg-rose-950/50 border-t border-rose-200 dark:border-rose-800 flex items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300 min-w-0">
-              <span className="break-words min-w-0">{chatError}</span>
+            <div
+              style={{
+                backgroundColor: themeTokens.dangerSoft,
+                borderColor: themeTokens.cardBorder,
+                color: themeTokens.danger
+              }}
+              className="px-4 py-2 border-t flex items-center justify-between gap-2 text-xs min-w-0"
+            >
+              <span className="break-words min-w-0 font-semibold">{chatError}</span>
               <button
                 type="button"
                 onClick={() => handleSendQuestion()}
-                className="font-bold underline shrink-0 ms-2 cursor-pointer"
+                className="font-black underline shrink-0 ms-2 whitespace-nowrap cursor-pointer"
               >
                 إعادة المحاولة
               </button>
             </div>
           )}
 
-          {/* Bottom Chat Input + Barcode Search Scan Button + Send Button */}
+          {/* Streamlined Bottom Composer */}
           <div
             style={{
               backgroundColor: themeTokens.headerBg,
               borderColor: themeTokens.cardBorder
             }}
-            className="px-3 py-2.5 pb-20 lg:pb-3 border-t flex items-center gap-2 shrink-0 min-w-0 w-full"
+            className="px-3 sm:px-5 py-2.5 pb-20 lg:pb-3.5 border-t shrink-0 min-w-0 w-full"
           >
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSendQuestion();
-                }
-              }}
-              placeholder="سولني على أي سلعة أو اكتب اسمها..."
-              disabled={isSendingChat}
-              style={{
-                backgroundColor: themeTokens.inputBg,
-                borderColor: themeTokens.cardBorder,
-                color: themeTokens.textPrimary
-              }}
-              className="flex-1 min-w-0 h-11 px-3 text-xs border rounded-xl focus:outline-hidden"
-            />
+            <div className="max-w-4xl mx-auto flex items-center gap-2">
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendQuestion();
+                  }
+                }}
+                placeholder="سولني على أي سلعة، الربح، أو خطة المايسترو..."
+                disabled={isSendingChat}
+                style={{
+                  backgroundColor: themeTokens.inputBg,
+                  borderColor: themeTokens.cardBorder,
+                  color: themeTokens.textPrimary
+                }}
+                className="flex-1 min-w-0 h-11 px-3.5 text-[13px] border rounded-xl focus:outline-hidden"
+              />
 
-            <button
-              type="button"
-              onClick={() => setShowSearchBarcodeScanner(true)}
-              data-testid="assistant-search-barcode-scan-btn"
-              style={{
-                backgroundColor: themeTokens.cardSubtleBg,
-                borderColor: themeTokens.cardStrongBorder,
-                color: themeTokens.accentBright
-              }}
-              className="h-11 px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 hover:opacity-85 transition-opacity shrink-0 cursor-pointer"
-              title="سكان باركود سلعة بالكاميرا للبحث والتعديل"
-            >
-              <Camera className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">سكان</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setShowSearchBarcodeScanner(true)}
+                data-testid="assistant-search-barcode-scan-btn"
+                style={{
+                  backgroundColor: themeTokens.cardSubtleBg,
+                  borderColor: themeTokens.cardStrongBorder,
+                  color: themeTokens.accentBright
+                }}
+                className="h-11 min-w-[44px] px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 hover:opacity-85 transition-opacity shrink-0 whitespace-nowrap cursor-pointer"
+                title="سكان باركود سلعة بالكاميرا للبحث والتعديل"
+                aria-label="سكان باركود"
+              >
+                <Camera className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">سكان</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => void handleSendQuestion()}
-              disabled={isSendingChat || !chatInput.trim()}
-              style={{
-                backgroundColor: themeTokens.accent,
-                color: themeTokens.accentTextOnFill
-              }}
-              className="h-11 px-4 rounded-xl disabled:opacity-50 text-xs font-black flex items-center gap-1.5 transition-opacity hover:opacity-90 shrink-0 cursor-pointer"
-              title="إرسال السؤال"
-            >
-              <span>سول</span>
-              <Send className="w-3.5 h-3.5 rtl:rotate-180 shrink-0" />
-            </button>
+              <button
+                type="button"
+                onClick={() => void handleSendQuestion()}
+                disabled={isSendingChat || !chatInput.trim()}
+                style={{
+                  backgroundColor: themeTokens.accent,
+                  color: themeTokens.accentTextOnFill
+                }}
+                className="h-11 px-4 rounded-xl disabled:opacity-45 text-xs font-black flex items-center justify-center gap-1.5 transition-opacity hover:opacity-90 shrink-0 whitespace-nowrap cursor-pointer"
+                title="إرسال السؤال"
+              >
+                <span>سول</span>
+                <Send className="w-3.5 h-3.5 rtl:rotate-180 shrink-0" />
+              </button>
+            </div>
           </div>
         </div>
       </div>

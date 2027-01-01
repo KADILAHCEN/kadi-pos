@@ -205,6 +205,7 @@ import {
   deleteCategoryFromSupabase,
   isSupabaseEnabled,
   fetchConvertedWebsiteCartsFromSupabase,
+  WEBSITE_CONVERTED_CARTS_POLL_INTERVAL_MS,
   WEBSITE_EYE_BROADCAST_CHANNEL,
   WEBSITE_EYE_LOCAL_STORAGE_KEY,
   type WebsiteEyeEventRow
@@ -8935,7 +8936,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const intervalId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void pollWebsiteOrders();
-    }, 12_000);
+    }, WEBSITE_CONVERTED_CARTS_POLL_INTERVAL_MS);
 
     const handleVisibility = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
@@ -10355,6 +10356,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (plan.removedCreditTxIds.length > 0 || plan.nextCreditTransactions !== latestCreditTxRef.current) {
       latestCreditTxRef.current = plan.nextCreditTransactions;
       setCreditTransactions(plan.nextCreditTransactions);
+      safeLocalStorageSet('kadi_pos_credit_transactions_v1', JSON.stringify(plan.nextCreditTransactions));
       void saveCreditTransactionsToIndexedDB(plan.nextCreditTransactions);
     }
 
@@ -14478,7 +14480,7 @@ export const PosProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const timer = window.setTimeout(() => {
       void syncSupabaseNow({ silent: true });
-    }, 1800);
+    }, 20_000);
     return () => window.clearTimeout(timer);
   }, [products, productsHydrated, syncSupabaseNow]);
 
