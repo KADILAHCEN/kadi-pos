@@ -7,7 +7,8 @@ import {
 } from './adhanNativeScheduler';
 import { buildTaskAlarmOccurrences, type DailyTask } from './dailyTasks';
 
-const TASK_FALLBACK_CHANNEL_ID = 'kadi_daily_tasks_alerts';
+const TASK_FALLBACK_CHANNEL_ID = 'kadi_daily_tasks_alerts_v2';
+const LEGACY_TASK_FALLBACK_CHANNEL_ID = 'kadi_daily_tasks_alerts';
 const TASK_FALLBACK_ID_BASE = 24000;
 const TASK_FALLBACK_MAX_IDS = 60;
 
@@ -81,10 +82,11 @@ export async function syncNativeTaskAlarms(
 
   try {
     if (!fallbackChannelReady && Capacitor.getPlatform() === 'android') {
+      await LocalNotifications.deleteChannel({ id: LEGACY_TASK_FALLBACK_CHANNEL_ID }).catch(() => undefined);
       await LocalNotifications.createChannel({
         id: TASK_FALLBACK_CHANNEL_ID,
-        name: 'تذكيرات مهام اليوم',
-        description: 'تنبيهات المهام اليومية في وقتها المحدد',
+        name: 'تذكيرات مهام اليوم (صامت)',
+        description: 'تنبيهات صامتة للمهام اليومية في وقتها المحدد',
         importance: 5,
         visibility: 1,
         vibration: true

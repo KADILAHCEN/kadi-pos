@@ -38,6 +38,12 @@ public class AdhanAlarmPlugin extends Plugin {
     private static final String KEY_TASK_ALARMS_JSON = "scheduled_task_alarms_json";
     private static final int TEST_ALARM_ID = 19999;
 
+    @Override
+    public void load() {
+        super.load();
+        AdhanAlarmService.migrateNotificationChannels(getContext());
+    }
+
     @PluginMethod
     public void scheduleAlarms(PluginCall call) {
         JSArray alarms = call.getArray("alarms");
@@ -178,6 +184,45 @@ public class AdhanAlarmPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void playAdhanNow(PluginCall call) {
+        Context ctx = getContext();
+        AdhanAlarmService.migrateNotificationChannels(ctx);
+
+        String title = call.getString("title", "حان وقت الصلاة — صفرو");
+        String body = call.getString("body", "حي على الصلاة");
+        String voice = call.getString("voice", "morocco");
+        String kind = call.getString("kind", "adhan");
+        if (voice == null || voice.isEmpty() || "silent".equals(voice)) {
+            voice = "pre_alert".equals(kind) ? "short_alert" : "morocco";
+        }
+        double rawVolume = call.getDouble("volume", 0.9);
+        float volume = (float) Math.max(0.1, Math.min(1.0, rawVolume));
+
+        AdhanAlarmService.acquireHandoffWakeLock(ctx);
+        try {
+            Intent serviceIntent = new Intent(ctx, AdhanAlarmService.class);
+            serviceIntent.setAction(AdhanAlarmService.ACTION_PLAY);
+            serviceIntent.putExtra(AdhanAlarmService.EXTRA_ALARM_ID, 0);
+            serviceIntent.putExtra(AdhanAlarmService.EXTRA_TITLE, title);
+            serviceIntent.putExtra(AdhanAlarmService.EXTRA_BODY, body);
+            serviceIntent.putExtra(AdhanAlarmService.EXTRA_VOICE, voice);
+            serviceIntent.putExtra(AdhanAlarmService.EXTRA_KIND, kind);
+            serviceIntent.putExtra(AdhanAlarmService.EXTRA_VOLUME, volume);
+            ContextCompat.startForegroundService(ctx, serviceIntent);
+            call.resolve(new JSObject().put("ok", true));
+        } catch (Exception e) {
+            AdhanAlarmService.releaseHandoffWakeLock();
+            Log.e(TAG, "playAdhanNow failed", e);
+            call.resolve(new JSObject().put("ok", false));
+        }
+    }
+
+    @PluginMethod
+    public void isPlaying(PluginCall call) {
+        call.resolve(new JSObject().put("playing", AdhanAlarmService.isCurrentlyPlaying()));
     }
 
     @PluginMethod
@@ -332,10 +377,20 @@ public class AdhanAlarmPlugin extends Plugin {
                     Intent intent = new Intent(ctx, AdhanAlarmReceiver.class);
                     intent.setAction(AdhanAlarmService.ACTION_PLAY);
                     intent.setPackage(ctx.getPackageName());
+                    intent.setData(Uri.parse("kadipos://adhan/" + id));
                     PendingIntent pi = PendingIntent.getBroadcast(ctx, id, intent, piFlags);
                     if (pi != null) {
                         am.cancel(pi);
                         pi.cancel();
+                    }
+                    // Also cancel legacy PendingIntent without data URI from older app builds
+                    Intent legacyIntent = new Intent(ctx, AdhanAlarmReceiver.class);
+                    legacyIntent.setAction(AdhanAlarmService.ACTION_PLAY);
+                    legacyIntent.setPackage(ctx.getPackageName());
+                    PendingIntent legacyPi = PendingIntent.getBroadcast(ctx, id, legacyIntent, piFlags);
+                    if (legacyPi != null) {
+                        am.cancel(legacyPi);
+                        legacyPi.cancel();
                     }
                 }
             } catch (Exception ignored) {
@@ -456,6 +511,7 @@ public class AdhanAlarmPlugin extends Plugin {
             Intent intent = new Intent(ctx, AdhanAlarmReceiver.class);
             intent.setAction(AdhanAlarmService.ACTION_PLAY);
             intent.setPackage(ctx.getPackageName());
+            intent.setData(Uri.parse("kadipos://adhan/" + id));
             intent.putExtra(AdhanAlarmService.EXTRA_ALARM_ID, id);
             intent.putExtra(AdhanAlarmService.EXTRA_TITLE, obj.optString("title", "حان وقت الصلاة — صفرو"));
             intent.putExtra(AdhanAlarmService.EXTRA_BODY, obj.optString("body", "حي على الصلاة"));

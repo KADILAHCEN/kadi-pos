@@ -640,6 +640,7 @@ export async function showPrayerNotification(title: string, body: string, tag: s
     icon: '/icon-192.png',
     badge: '/icon-192.png',
     tag,
+    silent: true,
     requireInteraction: true
   };
 

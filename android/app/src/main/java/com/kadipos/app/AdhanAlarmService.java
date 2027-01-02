@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
@@ -36,12 +37,25 @@ public class AdhanAlarmService extends Service {
 
     public static final String KIND_TASK = "task";
 
-    public static final String CHANNEL_ID = "kadi_adhan_native_alarm";
-    public static final String TASK_CHANNEL_ID = "kadi_daily_tasks_alarm";
+    public static final String CHANNEL_ID = "kadi_adhan_native_alarm_v2";
+    public static final String TASK_CHANNEL_ID = "kadi_daily_tasks_alarm_v2";
     public static final int FOREGROUND_NOTIF_ID = 14999;
 
+    private static final String[] LEGACY_CHANNEL_IDS = new String[] {
+        "kadi_adhan_native_alarm",
+        "kadi_adhan_alerts",
+        "kadi_daily_tasks_alarm",
+        "kadi_daily_tasks_alerts"
+    };
+
+    private static final String VOLUME_PREFS_NAME = "kadi_adhan_native_prefs";
+    private static final String KEY_HAS_SAVED_ALARM_VOL = "has_saved_stream_alarm_volume";
+    private static final String KEY_SAVED_ALARM_VOL = "saved_stream_alarm_volume";
+
     private static final Object HANDOFF_LOCK = new Object();
+    private static final Object VOLUME_LOCK = new Object();
     private static PowerManager.WakeLock handoffWakeLock;
+    private static volatile boolean isPlayingNow = false;
 
     private MediaPlayer mediaPlayer;
     private PowerManager.WakeLock wakeLock;
@@ -49,6 +63,120 @@ public class AdhanAlarmService extends Service {
     private AudioFocusRequest audioFocusRequest;
     private boolean hasAudioFocus = false;
     private boolean activeKeepNotification = false;
+
+    public static boolean isCurrentlyPlaying() {
+        return isPlayingNow;
+    }
+
+    public static void migrateNotificationChannels(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        try {
+            NotificationManager manager = (NotificationManager) ctx.getApplicationContext()
+                .getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+
+            for (String legacyId : LEGACY_CHANNEL_IDS) {
+                try {
+                    if (manager.getNotificationChannel(legacyId) != null) {
+                        manager.deleteNotificationChannel(legacyId);
+                        Log.i(TAG, "Deleted legacy notification channel: " + legacyId);
+                    }
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
+
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                NotificationChannel adhanChannel = new NotificationChannel(
+                    CHANNEL_ID,
+                    "الأذان الكامل (صامت — الصوت عبر المنبّه)",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                adhanChannel.setDescription("إشعار صامت للأذان بينما يُشغَّل الصوت كاملاً عبر قناة المنبّه");
+                adhanChannel.enableVibration(true);
+                adhanChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                adhanChannel.setSound(null, null);
+                manager.createNotificationChannel(adhanChannel);
+            }
+
+            if (manager.getNotificationChannel(TASK_CHANNEL_ID) == null) {
+                NotificationChannel taskChannel = new NotificationChannel(
+                    TASK_CHANNEL_ID,
+                    "تذكيرات مهام اليوم (صامت — الصوت عبر المنبّه)",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                taskChannel.setDescription("إشعارات صامتة للمهام اليومية بينما يُشغَّل التنبيه عبر قناة المنبّه");
+                taskChannel.enableVibration(true);
+                taskChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                taskChannel.setSound(null, null);
+                manager.createNotificationChannel(taskChannel);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed migrating notification channels", e);
+        }
+    }
+
+    private static void saveAndApplyAlarmStreamVolume(Context ctx, float appVolume) {
+        if (ctx == null) return;
+        float clamped = Math.max(0.1f, Math.min(1.0f, appVolume));
+        synchronized (VOLUME_LOCK) {
+            try {
+                Context appCtx = ctx.getApplicationContext();
+                AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) return;
+
+                SharedPreferences prefs = appCtx.getSharedPreferences(VOLUME_PREFS_NAME, Context.MODE_PRIVATE);
+                int maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM);
+                if (maxVol <= 0) return;
+
+                if (!prefs.getBoolean(KEY_HAS_SAVED_ALARM_VOL, false)) {
+                    int previousVol = am.getStreamVolume(AudioManager.STREAM_ALARM);
+                    prefs.edit()
+                        .putBoolean(KEY_HAS_SAVED_ALARM_VOL, true)
+                        .putInt(KEY_SAVED_ALARM_VOL, previousVol)
+                        .apply();
+                }
+
+                int targetVol = Math.max(1, Math.min(maxVol, Math.round(maxVol * clamped)));
+                am.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0);
+                Log.i(TAG, "Applied STREAM_ALARM volume=" + targetVol + "/" + maxVol + " (appVol=" + clamped + ")");
+            } catch (SecurityException se) {
+                Log.w(TAG, "Cannot adjust STREAM_ALARM volume due to DND policy", se);
+            } catch (Exception e) {
+                Log.w(TAG, "Failed applying STREAM_ALARM volume", e);
+            }
+        }
+    }
+
+    public static void restoreAlarmStreamVolume(Context ctx) {
+        if (ctx == null) return;
+        synchronized (VOLUME_LOCK) {
+            try {
+                Context appCtx = ctx.getApplicationContext();
+                SharedPreferences prefs = appCtx.getSharedPreferences(VOLUME_PREFS_NAME, Context.MODE_PRIVATE);
+                if (!prefs.getBoolean(KEY_HAS_SAVED_ALARM_VOL, false)) return;
+
+                int previousVol = prefs.getInt(KEY_SAVED_ALARM_VOL, -1);
+                prefs.edit()
+                    .remove(KEY_HAS_SAVED_ALARM_VOL)
+                    .remove(KEY_SAVED_ALARM_VOL)
+                    .apply();
+
+                if (previousVol < 0) return;
+                AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) return;
+
+                int maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM);
+                int safePrev = Math.max(0, Math.min(maxVol, previousVol));
+                am.setStreamVolume(AudioManager.STREAM_ALARM, safePrev, 0);
+                Log.i(TAG, "Restored previous STREAM_ALARM volume=" + safePrev + "/" + maxVol);
+            } catch (SecurityException se) {
+                Log.w(TAG, "Cannot restore STREAM_ALARM volume due to DND policy", se);
+            } catch (Exception e) {
+                Log.w(TAG, "Failed restoring STREAM_ALARM volume", e);
+            }
+        }
+    }
 
     private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
@@ -110,7 +238,15 @@ public class AdhanAlarmService extends Service {
         } catch (Exception ignored) {
             // ignore
         }
+        isPlayingNow = false;
+        restoreAlarmStreamVolume(appCtx);
         releaseHandoffWakeLock();
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        migrateNotificationChannels(this);
     }
 
     @Override
@@ -125,7 +261,7 @@ public class AdhanAlarmService extends Service {
             return START_NOT_STICKY;
         }
 
-        ensureNotificationChannel();
+        migrateNotificationChannels(this);
 
         int alarmId = intent.getIntExtra(EXTRA_ALARM_ID, 0);
         String title = intent.getStringExtra(EXTRA_TITLE);
@@ -136,7 +272,6 @@ public class AdhanAlarmService extends Service {
         boolean isTask = KIND_TASK.equals(kind);
 
         if (isTask) {
-            ensureTaskNotificationChannel();
             if (title == null || title.isEmpty()) {
                 title = "تذكير مهمة — مهام اليوم";
             }
@@ -219,43 +354,11 @@ public class AdhanAlarmService extends Service {
     }
 
     private void ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager == null) return;
-        NotificationChannel existing = manager.getNotificationChannel(CHANNEL_ID);
-        if (existing != null) return;
-
-        NotificationChannel channel = new NotificationChannel(
-            CHANNEL_ID,
-            "الأذان الكامل (في الخلفية)",
-            NotificationManager.IMPORTANCE_HIGH
-        );
-        channel.setDescription("تشغيل الأذان حتى عند إغلاق التطبيق أو قفل الشاشة");
-        channel.enableVibration(true);
-        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        // Channel stays silent because MediaPlayer plays the full MP3 on USAGE_ALARM stream
-        channel.setSound(null, null);
-        manager.createNotificationChannel(channel);
+        migrateNotificationChannels(this);
     }
 
     private void ensureTaskNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager == null) return;
-        NotificationChannel existing = manager.getNotificationChannel(TASK_CHANNEL_ID);
-        if (existing != null) return;
-
-        NotificationChannel channel = new NotificationChannel(
-            TASK_CHANNEL_ID,
-            "تذكيرات مهام اليوم",
-            NotificationManager.IMPORTANCE_HIGH
-        );
-        channel.setDescription("تنبيهات المهام اليومية في وقتها المحدد حتى عند إغلاق التطبيق");
-        channel.enableVibration(true);
-        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        // Channel stays silent because MediaPlayer plays the chime on USAGE_ALARM stream
-        channel.setSound(null, null);
-        manager.createNotificationChannel(channel);
+        migrateNotificationChannels(this);
     }
 
     private Notification buildTaskNotification(String title, String body, int notifId) {
@@ -285,6 +388,8 @@ public class AdhanAlarmService extends Service {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openPending)
+            .setSound(null)
+            .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
             .setAutoCancel(true)
             .setOngoing(false)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إغلاق", dismissPending)
@@ -318,6 +423,8 @@ public class AdhanAlarmService extends Service {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openPending)
+            .setSound(null)
+            .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
             .setAutoCancel(!showStopAction)
             .setOngoing(showStopAction);
 
@@ -410,16 +517,19 @@ public class AdhanAlarmService extends Service {
                 mp.setDataSource(this, uri);
             }
 
-            final float safeVol = volume;
-            mp.setVolume(safeVol, safeVol);
+            // Drive exact loudness from STREAM_ALARM so player volume stays at 1.0f (no double attenuation)
+            mp.setVolume(1.0f, 1.0f);
             mp.setLooping(false);
 
+            final float requestedVolume = volume;
             mp.setOnPreparedListener(player -> {
                 if (this.mediaPlayer != player) return;
                 requestAlarmAudioFocus();
+                saveAndApplyAlarmStreamVolume(this, requestedVolume);
                 try {
                     player.start();
-                    Log.i(TAG, "Native MediaPlayer started for voice=" + voice);
+                    isPlayingNow = true;
+                    Log.i(TAG, "Native MediaPlayer started on USAGE_ALARM for voice=" + voice);
                 } catch (Exception e) {
                     Log.e(TAG, "MediaPlayer start failed", e);
                     stopPlaybackAndSelf();
@@ -442,6 +552,7 @@ public class AdhanAlarmService extends Service {
             });
 
             this.mediaPlayer = mp;
+            isPlayingNow = true;
             mp.prepareAsync();
         } catch (Exception e) {
             Log.e(TAG, "Failed preparing raw Adhan MP3 for voice=" + voice, e);
@@ -528,7 +639,9 @@ public class AdhanAlarmService extends Service {
     }
 
     private void stopPlaybackAndSelf() {
+        isPlayingNow = false;
         releasePlayer();
+        restoreAlarmStreamVolume(this);
         releaseWakeLock();
         releaseHandoffWakeLock();
         if (activeKeepNotification) {
@@ -549,7 +662,9 @@ public class AdhanAlarmService extends Service {
 
     @Override
     public void onDestroy() {
+        isPlayingNow = false;
         releasePlayer();
+        restoreAlarmStreamVolume(this);
         releaseWakeLock();
         releaseHandoffWakeLock();
         super.onDestroy();

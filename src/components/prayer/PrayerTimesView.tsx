@@ -38,9 +38,12 @@ import {
 import {
   ensureNativeAdhanChannelAndPermission,
   getNativeAdhanBackgroundStatus,
+  isNativeAdhanPlaying,
+  isNativeAndroidPlatform,
   type NativeAdhanBackgroundStatus,
   openNativeBatteryOptimizationSettings,
   openNativeExactAlarmSettings,
+  playNativeAdhanNow,
   scheduleNativeTestAdhan,
   stopNativeAdhanPlayback,
   syncNativeAdhanNotifications
@@ -61,6 +64,8 @@ export const PrayerTimesView: React.FC = () => {
   const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
   const [showCalcDetails, setShowCalcDetails] = useState(false);
   const [isSchedulingNativeTest, setIsSchedulingNativeTest] = useState(false);
+  const [nativePlaying, setNativePlaying] = useState(false);
+  const [nativePreviewKey, setNativePreviewKey] = useState<string | null>(null);
 
   const regularFileInputRef = useRef<HTMLInputElement | null>(null);
   const fajrFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -80,10 +85,20 @@ export const PrayerTimesView: React.FC = () => {
     };
     refreshBgStatus();
     window.addEventListener('focus', refreshBgStatus);
+    const pollNative = () => {
+      if (!isNativeAndroidPlatform()) return;
+      void isNativeAdhanPlaying().then((playing) => {
+        setNativePlaying(playing);
+        if (!playing) setNativePreviewKey(null);
+      });
+    };
+    pollNative();
+    const pollId = isNativeAndroidPlatform() ? window.setInterval(pollNative, 1500) : 0;
     return () => {
       unsubSettings();
       unsubPlayer();
       window.removeEventListener('focus', refreshBgStatus);
+      if (pollId) window.clearInterval(pollId);
     };
   }, []);
 
@@ -97,6 +112,30 @@ export const PrayerTimesView: React.FC = () => {
   };
 
   const handlePreviewToggle = async (slot: CustomAudioSlot, voiceId: AnyAdhanVoiceId) => {
+    const key = `${slot}:${voiceId}`;
+    if (isNativeAndroidPlatform() && voiceId !== 'custom' && voiceId !== 'silent') {
+      if (nativePlaying && nativePreviewKey === key) {
+        setNativePlaying(false);
+        setNativePreviewKey(null);
+        await stopNativeAdhanPlayback();
+        return;
+      }
+      adhanPlayer.stop();
+      const ok = await playNativeAdhanNow({
+        title: slot === 'fajr' ? 'معاينة أذان الفجر — صفرو' : 'معاينة الأذان — صفرو',
+        body: 'تشغيل عبر قناة المنبّه (USAGE_ALARM)',
+        voice: voiceId,
+        isFajr: slot === 'fajr',
+        kind: 'adhan',
+        volume: settings.volume
+      });
+      if (ok) {
+        setNativePlaying(true);
+        setNativePreviewKey(key);
+      }
+      return;
+    }
+
     if (
       playback.isPlaying &&
       playback.slot === slot &&
@@ -197,10 +236,13 @@ export const PrayerTimesView: React.FC = () => {
   };
 
   const isPreviewPlaying = (slot: CustomAudioSlot, voiceId: string) =>
-    playback.isPlaying &&
-    playback.slot === slot &&
-    playback.voiceId === voiceId &&
-    playback.mode === 'preview';
+    (playback.isPlaying &&
+      playback.slot === slot &&
+      playback.voiceId === voiceId &&
+      playback.mode === 'preview') ||
+    (nativePlaying && nativePreviewKey === `${slot}:${voiceId}`);
+
+  const isAnyAdhanPlaying = playback.isPlaying || nativePlaying;
 
   const renderVoiceCard = <T extends AnyAdhanVoiceId>(opts: {
     slot: CustomAudioSlot;
@@ -331,11 +373,13 @@ export const PrayerTimesView: React.FC = () => {
         onBack={() => setCurrentTab('store_map')}
         backLabel="الأقسام"
         rightSlot={
-          playback.isPlaying ? (
+          isAnyAdhanPlaying ? (
             <button
               type="button"
               onClick={() => {
                 adhanPlayer.stop();
+                setNativePlaying(false);
+                setNativePreviewKey(null);
                 void stopNativeAdhanPlayback();
               }}
               className="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center gap-1.5 active:scale-95"
@@ -349,8 +393,27 @@ export const PrayerTimesView: React.FC = () => {
               onClick={() => {
                 const voice = schedule.nextPrayer.isFajr ? settings.fajrVoice : settings.regularVoice;
                 const slot = schedule.nextPrayer.isFajr ? 'fajr' : 'regular';
+                const effectiveVoice = voice === 'silent' ? 'short_alert' : voice;
+                if (isNativeAndroidPlatform() && effectiveVoice !== 'custom') {
+                  void playNativeAdhanNow({
+                    title: `حان وقت صلاة ${schedule.nextPrayer.nameAr} — صفرو`,
+                    body: schedule.nextPrayer.isFajr
+                      ? `الساعة ${schedule.nextPrayer.timeFormatted} · الصلاة خير من النوم`
+                      : `الساعة ${schedule.nextPrayer.timeFormatted} · حي على الصلاة`,
+                    voice: effectiveVoice,
+                    isFajr: schedule.nextPrayer.isFajr,
+                    kind: 'adhan',
+                    volume: settings.volume
+                  }).then((ok) => {
+                    if (ok) {
+                      setNativePlaying(true);
+                      setNativePreviewKey(null);
+                    }
+                  });
+                  return;
+                }
                 void adhanPlayer.playVoice({
-                  voiceId: voice === 'silent' ? 'short_alert' : voice,
+                  voiceId: effectiveVoice,
                   slot,
                   mode: 'adhan',
                   prayerKey: schedule.nextPrayer.key,
@@ -399,18 +462,20 @@ export const PrayerTimesView: React.FC = () => {
         )}
 
         {/* Prominent Stop Button when Adhan is actively ringing */}
-        {playback.isPlaying && (
+        {isAnyAdhanPlaying && (
           <button
             type="button"
             onClick={() => {
               adhanPlayer.stop();
+              setNativePlaying(false);
+              setNativePreviewKey(null);
               void stopNativeAdhanPlayback();
             }}
             className="w-full min-h-[54px] px-4 py-3 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md active:scale-[0.99] transition-colors"
           >
             <Square className="w-4 h-4 fill-current" />
             <span>
-              {playback.mode === 'preview'
+              {playback.mode === 'preview' || nativePreviewKey
                 ? 'إيقاف المعاينة الصوتية'
                 : `إيقاف الأذان${playback.prayerNameAr ? ` (${playback.prayerNameAr})` : ''}`}
             </span>

@@ -3,7 +3,8 @@ import { LocalNotifications, type ScheduleOptions } from '@capacitor/local-notif
 import type { PrayerSettings } from './adhanAudio';
 import { getSefrouPrayerSchedule } from './prayerTimes';
 
-const PRAYER_NOTIF_CHANNEL_ID = 'kadi_adhan_alerts';
+const PRAYER_NOTIF_CHANNEL_ID = 'kadi_adhan_alerts_v2';
+const LEGACY_PRAYER_NOTIF_CHANNEL_ID = 'kadi_adhan_alerts';
 const PRAYER_NOTIF_ID_BASE = 14000;
 const NATIVE_ALARM_ID_BASE = 15000;
 const SCHEDULE_DAYS_AHEAD = 7;
@@ -59,6 +60,14 @@ interface AdhanAlarmPluginInterface {
   }>;
   cancelTestAlarm(): Promise<{ ok: boolean }>;
   cancelAlarms(): Promise<{ ok: boolean }>;
+  playAdhanNow(opts: {
+    title?: string;
+    body?: string;
+    voice?: string;
+    kind?: 'adhan' | 'pre_alert';
+    volume?: number;
+  }): Promise<{ ok: boolean }>;
+  isPlaying(): Promise<{ playing: boolean }>;
   stopAdhan(): Promise<{ ok: boolean }>;
   getStatus(): Promise<{
     notificationGranted: boolean;
@@ -157,6 +166,42 @@ export async function openNativeBatteryOptimizationSettings(): Promise<boolean> 
   }
 }
 
+export async function playNativeAdhanNow(opts: {
+  title: string;
+  body: string;
+  voice: string;
+  isFajr?: boolean;
+  kind?: 'adhan' | 'pre_alert';
+  volume: number;
+}): Promise<boolean> {
+  if (!isNativeAndroidPlatform()) return false;
+  const resolved = resolveNativeVoiceKey(opts.voice, Boolean(opts.isFajr));
+  const kind = opts.kind ?? 'adhan';
+  const voice = resolved === 'silent' ? (kind === 'pre_alert' ? 'short_alert' : 'morocco') : resolved;
+  try {
+    const res = await AdhanAlarmNative.playAdhanNow({
+      title: opts.title,
+      body: opts.body,
+      voice,
+      kind,
+      volume: Math.max(0.1, Math.min(1, opts.volume))
+    });
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function isNativeAdhanPlaying(): Promise<boolean> {
+  if (!isNativeAndroidPlatform()) return false;
+  try {
+    const res = await AdhanAlarmNative.isPlaying();
+    return Boolean(res?.playing);
+  } catch {
+    return false;
+  }
+}
+
 export async function stopNativeAdhanPlayback(): Promise<void> {
   if (!isNativeAndroidPlatform()) return;
   try {
@@ -238,10 +283,11 @@ export async function ensureNativeAdhanChannelAndPermission(requestPrompt = fals
     }
 
     if (!channelInitialized && Capacitor.getPlatform() === 'android') {
+      await LocalNotifications.deleteChannel({ id: LEGACY_PRAYER_NOTIF_CHANNEL_ID }).catch(() => undefined);
       await LocalNotifications.createChannel({
         id: PRAYER_NOTIF_CHANNEL_ID,
-        name: 'الأذان وأوقات الصلاة (صفرو)',
-        description: 'تنبيهات أوقات الصلوات الخمس وتذكير قبل الصلاة بـ 10 دقائق',
+        name: 'الأذان وأوقات الصلاة (صامت)',
+        description: 'تنبيهات صامتة لأوقات الصلوات الخمس وتذكير قبل الصلاة بـ 10 دقائق',
         importance: 5,
         visibility: 1,
         vibration: true

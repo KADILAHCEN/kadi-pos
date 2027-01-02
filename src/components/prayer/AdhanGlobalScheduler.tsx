@@ -15,6 +15,9 @@ import {
   subscribePrayerSettings
 } from '../../utils/adhanAudio';
 import {
+  isNativeAdhanPlaying,
+  isNativeAndroidPlatform,
+  playNativeAdhanNow,
   stopNativeAdhanPlayback,
   syncNativeAdhanNotifications
 } from '../../utils/adhanNativeScheduler';
@@ -40,6 +43,7 @@ export const AdhanGlobalScheduler: React.FC = () => {
   const [settings, setSettings] = useState<PrayerSettings>(() => loadPrayerSettings());
   const [playback, setPlayback] = useState<AdhanPlaybackState>(() => adhanPlayer.getState());
   const [banner, setBanner] = useState<ActiveAlertBanner | null>(null);
+  const [nativePlaying, setNativePlaying] = useState(false);
   const settingsRef = useRef<PrayerSettings>(settings);
   settingsRef.current = settings;
 
@@ -100,23 +104,27 @@ export const AdhanGlobalScheduler: React.FC = () => {
               dismissed: false
             });
 
-            void showPrayerNotification(
-              `حان وقت صلاة ${p.nameAr} — صفرو`,
-              p.isFajr
-                ? `الساعة ${p.timeFormatted} · الصلاة خير من النوم`
-                : `الساعة ${p.timeFormatted} · حي على الصلاة`,
-              `kadi-adhan-${eventId}`
-            );
+            // On native Android APK, AlarmManager -> AdhanAlarmReceiver -> AdhanAlarmService
+            // is the SINGLE authoritative playback & silent notification path (open or closed).
+            if (!isNativeAndroidPlatform()) {
+              void showPrayerNotification(
+                `حان وقت صلاة ${p.nameAr} — صفرو`,
+                p.isFajr
+                  ? `الساعة ${p.timeFormatted} · الصلاة خير من النوم`
+                  : `الساعة ${p.timeFormatted} · حي على الصلاة`,
+                `kadi-adhan-${eventId}`
+              );
 
-            if (voiceId !== 'silent' && isWithinImmediateAudioWindow) {
-              void adhanPlayer.playVoice({
-                voiceId,
-                slot,
-                mode: 'adhan',
-                prayerKey: p.key,
-                prayerNameAr: p.nameAr,
-                volume: cfg.volume
-              });
+              if (voiceId !== 'silent' && isWithinImmediateAudioWindow) {
+                void adhanPlayer.playVoice({
+                  voiceId,
+                  slot,
+                  mode: 'adhan',
+                  prayerKey: p.key,
+                  prayerNameAr: p.nameAr,
+                  volume: cfg.volume
+                });
+              }
             }
           }
         }
@@ -133,13 +141,15 @@ export const AdhanGlobalScheduler: React.FC = () => {
               timeFormatted: p.timeFormatted,
               dismissed: false
             });
-            void showPrayerNotification(
-              `تذكير: ${p.nameAr} بعد 10 دقائق`,
-              `مدينة صفرو · الساعة ${p.timeFormatted}`,
-              `kadi-pre-${preEventId}`
-            );
-            if (!adhanPlayer.getState().isPlaying) {
-              void adhanPlayer.playShortPreAlert(p.key, p.nameAr, Math.min(0.85, cfg.volume));
+            if (!isNativeAndroidPlatform()) {
+              void showPrayerNotification(
+                `تذكير: ${p.nameAr} بعد 10 دقائق`,
+                `مدينة صفرو · الساعة ${p.timeFormatted}`,
+                `kadi-pre-${preEventId}`
+              );
+              if (!adhanPlayer.getState().isPlaying) {
+                void adhanPlayer.playShortPreAlert(p.key, p.nameAr, Math.min(0.85, cfg.volume));
+              }
             }
           }
         }
@@ -167,7 +177,26 @@ export const AdhanGlobalScheduler: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [banner]);
 
-  const isAdhanPlaying = playback.isPlaying && playback.mode === 'adhan';
+  useEffect(() => {
+    if (!isNativeAndroidPlatform() || !banner || banner.dismissed) {
+      setNativePlaying(false);
+      return;
+    }
+    let active = true;
+    const poll = () => {
+      void isNativeAdhanPlaying().then((playing) => {
+        if (active) setNativePlaying(playing);
+      });
+    };
+    poll();
+    const id = window.setInterval(poll, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [banner]);
+
+  const isAdhanPlaying = (playback.isPlaying && playback.mode === 'adhan') || nativePlaying;
   const showAdhanBanner = isAdhanPlaying || (banner?.kind === 'adhan' && !banner.dismissed);
   const showPreBanner = !showAdhanBanner && banner?.kind === 'pre_alert' && !banner.dismissed;
 
@@ -177,6 +206,7 @@ export const AdhanGlobalScheduler: React.FC = () => {
 
   const handleStopAdhan = () => {
     adhanPlayer.stop();
+    setNativePlaying(false);
     void stopNativeAdhanPlayback();
     setBanner((prev) => (prev ? { ...prev, dismissed: true } : null));
   };
@@ -185,6 +215,19 @@ export const AdhanGlobalScheduler: React.FC = () => {
     if (!banner || banner.voiceId === 'silent') return;
     const voiceId = banner.voiceId || settingsRef.current.regularVoice;
     const slot = banner.slot || (banner.prayerKey === 'fajr' ? 'fajr' : 'regular');
+    if (isNativeAndroidPlatform() && voiceId !== 'custom') {
+      void playNativeAdhanNow({
+        title: `حان وقت صلاة ${banner.prayerNameAr} — صفرو`,
+        body: `الساعة ${banner.timeFormatted} · حي على الصلاة`,
+        voice: voiceId,
+        isFajr: slot === 'fajr',
+        kind: 'adhan',
+        volume: settingsRef.current.volume
+      }).then((ok) => {
+        if (ok) setNativePlaying(true);
+      });
+      return;
+    }
     void adhanPlayer.playVoice({
       voiceId,
       slot,
