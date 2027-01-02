@@ -25,8 +25,39 @@ export interface NativeAdhanBackgroundStatus {
   batteryOptimizationIgnored: boolean;
 }
 
+export interface NativeTestAdhanResult {
+  ok: boolean;
+  triggerAtMs?: number;
+  usedExactAlarm?: boolean;
+  voice?: string;
+  reason?: 'not_native' | 'permission_denied' | 'failed';
+}
+
+export interface NativeTaskAlarmPayload {
+  id: number;
+  atMs: number;
+  title: string;
+  body: string;
+  volume: number;
+}
+
 interface AdhanAlarmPluginInterface {
   scheduleAlarms(opts: { alarms: NativeAlarmPayload[] }): Promise<{ scheduled: number }>;
+  scheduleTaskAlarms(opts: { alarms: NativeTaskAlarmPayload[] }): Promise<{ scheduled: number }>;
+  cancelTaskAlarms(): Promise<{ ok: boolean }>;
+  scheduleTestAlarm(opts: {
+    delaySeconds?: number;
+    title?: string;
+    body?: string;
+    voice?: string;
+    volume?: number;
+  }): Promise<{
+    ok: boolean;
+    triggerAtMs: number;
+    usedExactAlarm: boolean;
+    voice: string;
+  }>;
+  cancelTestAlarm(): Promise<{ ok: boolean }>;
   cancelAlarms(): Promise<{ ok: boolean }>;
   stopAdhan(): Promise<{ ok: boolean }>;
   getStatus(): Promise<{
@@ -43,11 +74,11 @@ interface AdhanAlarmPluginInterface {
   openBatteryOptimizationSettings(): Promise<{ ok: boolean }>;
 }
 
-const AdhanAlarmNative = registerPlugin<AdhanAlarmPluginInterface>('AdhanAlarm');
+export const AdhanAlarmNative = registerPlugin<AdhanAlarmPluginInterface>('AdhanAlarm');
 
 let channelInitialized = false;
 
-function isNativeAndroidPlatform(): boolean {
+export function isNativeAndroidPlatform(): boolean {
   return typeof window !== 'undefined' && Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 }
 
@@ -130,6 +161,50 @@ export async function stopNativeAdhanPlayback(): Promise<void> {
   if (!isNativeAndroidPlatform()) return;
   try {
     await AdhanAlarmNative.stopAdhan();
+  } catch {
+    // ignore if plugin unavailable
+  }
+}
+
+export async function scheduleNativeTestAdhan(
+  settings: PrayerSettings,
+  delaySeconds = 60
+): Promise<NativeTestAdhanResult> {
+  if (!isNativeAndroidPlatform()) {
+    return { ok: false, reason: 'not_native' };
+  }
+
+  const permitted = await ensureNativeAdhanChannelAndPermission(true);
+  if (!permitted) {
+    return { ok: false, reason: 'permission_denied' };
+  }
+
+  const resolvedVoice = resolveNativeVoiceKey(settings.regularVoice, false);
+  const voice = resolvedVoice === 'silent' ? 'morocco' : resolvedVoice;
+
+  try {
+    const res = await AdhanAlarmNative.scheduleTestAlarm({
+      delaySeconds,
+      title: 'أذان تجريبي — صفرو',
+      body: 'اختبار تشغيل الأذان في الخلفية والتطبيق مغلق',
+      voice,
+      volume: Math.max(0.1, Math.min(1, settings.volume))
+    });
+    return {
+      ok: Boolean(res?.ok),
+      triggerAtMs: res?.triggerAtMs,
+      usedExactAlarm: Boolean(res?.usedExactAlarm),
+      voice: res?.voice
+    };
+  } catch {
+    return { ok: false, reason: 'failed' };
+  }
+}
+
+export async function cancelNativeTestAdhan(): Promise<void> {
+  if (!isNativeAndroidPlatform()) return;
+  try {
+    await AdhanAlarmNative.cancelTestAlarm();
   } catch {
     // ignore if plugin unavailable
   }

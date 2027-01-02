@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.Log;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -31,8 +32,11 @@ import org.json.JSONObject;
     }
 )
 public class AdhanAlarmPlugin extends Plugin {
+    private static final String TAG = "AdhanAlarmPlugin";
     private static final String PREFS_NAME = "kadi_adhan_native_prefs";
     private static final String KEY_ALARMS_JSON = "scheduled_alarms_json";
+    private static final String KEY_TASK_ALARMS_JSON = "scheduled_task_alarms_json";
+    private static final int TEST_ALARM_ID = 19999;
 
     @PluginMethod
     public void scheduleAlarms(PluginCall call) {
@@ -57,6 +61,87 @@ public class AdhanAlarmPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void scheduleTestAlarm(PluginCall call) {
+        Context ctx = getContext();
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) {
+            call.reject("AlarmManager unavailable");
+            return;
+        }
+
+        int delaySeconds = call.getInt("delaySeconds", 60);
+        if (delaySeconds < 5) delaySeconds = 5;
+        if (delaySeconds > 3600) delaySeconds = 3600;
+
+        String title = call.getString("title", "أذان تجريبي — Kadi POS");
+        String body = call.getString("body", "اختبار تشغيل الأذان في الخلفية والتطبيق مغلق");
+        String voice = call.getString("voice", "morocco");
+        if (voice == null || voice.isEmpty() || "silent".equals(voice)) {
+            voice = "morocco";
+        }
+        double rawVolume = call.getDouble("volume", 0.9);
+        float volume = (float) Math.max(0.1, Math.min(1.0, rawVolume));
+
+        cancelTestAlarmInternal(ctx);
+
+        long triggerAtMs = System.currentTimeMillis() + (delaySeconds * 1000L);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+
+        Intent intent = new Intent(ctx, AdhanAlarmReceiver.class);
+        intent.setAction(AdhanAlarmService.ACTION_PLAY);
+        intent.setPackage(ctx.getPackageName());
+        intent.setData(Uri.parse("kadipos://adhan/test"));
+        intent.putExtra(AdhanAlarmService.EXTRA_ALARM_ID, TEST_ALARM_ID);
+        intent.putExtra(AdhanAlarmService.EXTRA_TITLE, title);
+        intent.putExtra(AdhanAlarmService.EXTRA_BODY, body);
+        intent.putExtra(AdhanAlarmService.EXTRA_VOICE, voice);
+        intent.putExtra(AdhanAlarmService.EXTRA_KIND, "adhan");
+        intent.putExtra(AdhanAlarmService.EXTRA_VOLUME, volume);
+
+        PendingIntent pendingIntent = PendingIntent.getBroadcast(ctx, TEST_ALARM_ID, intent, piFlags);
+
+        boolean usedExactAlarm = false;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                Intent showIntent = new Intent(ctx, MainActivity.class);
+                showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                PendingIntent showPi = PendingIntent.getActivity(ctx, TEST_ALARM_ID, showIntent, piFlags);
+                AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(triggerAtMs, showPi);
+                am.setAlarmClock(info, pendingIntent);
+                usedExactAlarm = true;
+            } else {
+                am.setExact(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent);
+                usedExactAlarm = true;
+            }
+            Log.i(TAG, "Scheduled native test Adhan in " + delaySeconds + "s (voice=" + voice + ")");
+        } catch (SecurityException se) {
+            Log.w(TAG, "Exact alarm permission revoked; falling back for test alarm", se);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent);
+            } else {
+                am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent);
+            }
+        } catch (Exception e) {
+            call.reject("Failed to schedule test Adhan: " + e.getMessage());
+            return;
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("triggerAtMs", triggerAtMs);
+        ret.put("usedExactAlarm", usedExactAlarm);
+        ret.put("voice", voice);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void cancelTestAlarm(PluginCall call) {
+        cancelTestAlarmInternal(getContext());
+        call.resolve(new JSObject().put("ok", true));
+    }
+
+    @PluginMethod
     public void cancelAlarms(PluginCall call) {
         Context ctx = getContext();
         cancelAllStoredAlarms(ctx);
@@ -66,15 +151,38 @@ public class AdhanAlarmPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void stopAdhan(PluginCall call) {
-        Context ctx = getContext();
-        try {
-            Intent stopIntent = new Intent(ctx, AdhanAlarmService.class);
-            stopIntent.setAction(AdhanAlarmService.ACTION_STOP);
-            ctx.startService(stopIntent);
-        } catch (Exception ignored) {
-            // Service not running
+    public void scheduleTaskAlarms(PluginCall call) {
+        JSArray alarms = call.getArray("alarms");
+        if (alarms == null) {
+            call.reject("Missing alarms array");
+            return;
         }
+        Context ctx = getContext();
+        cancelAllStoredTaskAlarms(ctx);
+
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putString(KEY_TASK_ALARMS_JSON, alarms.toString()).apply();
+            int count = applyTaskAlarmsFromJsonArray(ctx, alarms);
+            JSObject ret = new JSObject();
+            ret.put("scheduled", count);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed to schedule task alarms: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void cancelTaskAlarms(PluginCall call) {
+        cancelAllStoredTaskAlarms(getContext());
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopAdhan(PluginCall call) {
+        AdhanAlarmService.stopServiceSafely(getContext());
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
@@ -177,6 +285,34 @@ public class AdhanAlarmPlugin extends Plugin {
         } catch (Exception ignored) {
             // ignore corrupted prefs
         }
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String rawTasks = prefs.getString(KEY_TASK_ALARMS_JSON, "[]");
+            JSONArray taskArr = new JSONArray(rawTasks);
+            applyTaskAlarmsFromJsonArray(ctx, taskArr);
+        } catch (Exception ignored) {
+            // ignore corrupted prefs
+        }
+    }
+
+    private static void cancelTestAlarmInternal(Context ctx) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        try {
+            int piFlags = PendingIntent.FLAG_NO_CREATE |
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            Intent intent = new Intent(ctx, AdhanAlarmReceiver.class);
+            intent.setAction(AdhanAlarmService.ACTION_PLAY);
+            intent.setPackage(ctx.getPackageName());
+            intent.setData(Uri.parse("kadipos://adhan/test"));
+            PendingIntent pi = PendingIntent.getBroadcast(ctx, TEST_ALARM_ID, intent, piFlags);
+            if (pi != null) {
+                am.cancel(pi);
+                pi.cancel();
+            }
+        } catch (Exception ignored) {
+            // ignore
+        }
     }
 
     private static void cancelAllStoredAlarms(Context ctx) {
@@ -194,6 +330,8 @@ public class AdhanAlarmPlugin extends Plugin {
                     int id = obj.optInt("id", 0);
                     if (id <= 0) continue;
                     Intent intent = new Intent(ctx, AdhanAlarmReceiver.class);
+                    intent.setAction(AdhanAlarmService.ACTION_PLAY);
+                    intent.setPackage(ctx.getPackageName());
                     PendingIntent pi = PendingIntent.getBroadcast(ctx, id, intent, piFlags);
                     if (pi != null) {
                         am.cancel(pi);
@@ -208,6 +346,95 @@ public class AdhanAlarmPlugin extends Plugin {
             .edit()
             .remove(KEY_ALARMS_JSON)
             .apply();
+    }
+
+    private static void cancelAllStoredTaskAlarms(Context ctx) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am != null) {
+            try {
+                SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                String raw = prefs.getString(KEY_TASK_ALARMS_JSON, "[]");
+                JSONArray arr = new JSONArray(raw);
+                int piFlags = PendingIntent.FLAG_NO_CREATE |
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject obj = arr.optJSONObject(i);
+                    if (obj == null) continue;
+                    int id = obj.optInt("id", 0);
+                    if (id <= 0) continue;
+                    Intent intent = new Intent(ctx, AdhanAlarmReceiver.class);
+                    intent.setAction(AdhanAlarmService.ACTION_PLAY);
+                    intent.setPackage(ctx.getPackageName());
+                    intent.setData(Uri.parse("kadipos://task/" + id));
+                    PendingIntent pi = PendingIntent.getBroadcast(ctx, id, intent, piFlags);
+                    if (pi != null) {
+                        am.cancel(pi);
+                        pi.cancel();
+                    }
+                }
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_TASK_ALARMS_JSON)
+            .apply();
+    }
+
+    private static int applyTaskAlarmsFromJsonArray(Context ctx, JSONArray alarms) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return 0;
+
+        long nowMs = System.currentTimeMillis();
+        int scheduledCount = 0;
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+
+        for (int i = 0; i < alarms.length(); i++) {
+            JSONObject obj = alarms.optJSONObject(i);
+            if (obj == null) continue;
+            int id = obj.optInt("id", 25000 + i);
+            long atMs = obj.optLong("atMs", 0L);
+            if (atMs <= nowMs + 5_000L) continue;
+
+            Intent intent = new Intent(ctx, AdhanAlarmReceiver.class);
+            intent.setAction(AdhanAlarmService.ACTION_PLAY);
+            intent.setPackage(ctx.getPackageName());
+            intent.setData(Uri.parse("kadipos://task/" + id));
+            intent.putExtra(AdhanAlarmService.EXTRA_ALARM_ID, id);
+            intent.putExtra(AdhanAlarmService.EXTRA_TITLE, obj.optString("title", "تذكير مهمة — مهام اليوم"));
+            intent.putExtra(AdhanAlarmService.EXTRA_BODY, obj.optString("body", "حان وقت المهمة"));
+            intent.putExtra(AdhanAlarmService.EXTRA_VOICE, "short_alert");
+            intent.putExtra(AdhanAlarmService.EXTRA_KIND, AdhanAlarmService.KIND_TASK);
+            intent.putExtra(AdhanAlarmService.EXTRA_VOLUME, (float) obj.optDouble("volume", 0.9));
+
+            PendingIntent pendingIntent = PendingIntent.getBroadcast(ctx, id, intent, piFlags);
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    Intent showIntent = new Intent(ctx, MainActivity.class);
+                    showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    PendingIntent showPi = PendingIntent.getActivity(ctx, id, showIntent, piFlags);
+                    AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(atMs, showPi);
+                    am.setAlarmClock(info, pendingIntent);
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, pendingIntent);
+                } else {
+                    am.setExact(AlarmManager.RTC_WAKEUP, atMs, pendingIntent);
+                }
+                scheduledCount++;
+            } catch (SecurityException se) {
+                Log.w(TAG, "Exact alarm permission denied; using fallback for task id=" + id, se);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, pendingIntent);
+                } else {
+                    am.set(AlarmManager.RTC_WAKEUP, atMs, pendingIntent);
+                }
+                scheduledCount++;
+            }
+        }
+        return scheduledCount;
     }
 
     private static int applyAlarmsFromJsonArray(Context ctx, JSONArray alarms) {
@@ -227,6 +454,8 @@ public class AdhanAlarmPlugin extends Plugin {
             if (atMs <= nowMs + 5_000L) continue;
 
             Intent intent = new Intent(ctx, AdhanAlarmReceiver.class);
+            intent.setAction(AdhanAlarmService.ACTION_PLAY);
+            intent.setPackage(ctx.getPackageName());
             intent.putExtra(AdhanAlarmService.EXTRA_ALARM_ID, id);
             intent.putExtra(AdhanAlarmService.EXTRA_TITLE, obj.optString("title", "حان وقت الصلاة — صفرو"));
             intent.putExtra(AdhanAlarmService.EXTRA_BODY, obj.optString("body", "حي على الصلاة"));
@@ -239,6 +468,7 @@ public class AdhanAlarmPlugin extends Plugin {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && "adhan".equals(obj.optString("kind", "adhan"))) {
                     Intent showIntent = new Intent(ctx, MainActivity.class);
+                    showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                     PendingIntent showPi = PendingIntent.getActivity(ctx, id, showIntent, piFlags);
                     AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(atMs, showPi);
                     am.setAlarmClock(info, pendingIntent);
@@ -249,6 +479,7 @@ public class AdhanAlarmPlugin extends Plugin {
                 }
                 scheduledCount++;
             } catch (SecurityException se) {
+                Log.w(TAG, "Exact alarm permission denied; using fallback for id=" + id, se);
                 // Fallback if exact alarm permission was revoked on Android 12+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, pendingIntent);

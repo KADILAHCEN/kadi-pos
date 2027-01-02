@@ -41,6 +41,8 @@ import {
   type NativeAdhanBackgroundStatus,
   openNativeBatteryOptimizationSettings,
   openNativeExactAlarmSettings,
+  scheduleNativeTestAdhan,
+  stopNativeAdhanPlayback,
   syncNativeAdhanNotifications
 } from '../../utils/adhanNativeScheduler';
 
@@ -58,6 +60,7 @@ export const PrayerTimesView: React.FC = () => {
   const [nativeBgStatus, setNativeBgStatus] = useState<NativeAdhanBackgroundStatus | null>(null);
   const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
   const [showCalcDetails, setShowCalcDetails] = useState(false);
+  const [isSchedulingNativeTest, setIsSchedulingNativeTest] = useState(false);
 
   const regularFileInputRef = useRef<HTMLInputElement | null>(null);
   const fajrFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -158,6 +161,38 @@ export const PrayerTimesView: React.FC = () => {
       setNotifPermission(perm);
     } catch {
       setNotifPermission('denied');
+    }
+  };
+
+  const handleScheduleNativeTestAdhan = async () => {
+    if (isSchedulingNativeTest) return;
+    setIsSchedulingNativeTest(true);
+    try {
+      const res = await scheduleNativeTestAdhan(settings, 60);
+      void getNativeAdhanBackgroundStatus().then(setNativeBgStatus);
+      if (res.ok && res.triggerAtMs) {
+        setNotifPermission('granted');
+        const atStr = new Date(res.triggerAtMs).toLocaleTimeString('ar-MA', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false
+        });
+        setUploadFeedback(
+          res.usedExactAlarm
+            ? `تمت برمجة أذان تجريبي بعد دقيقة (${atStr}) — أغلق التطبيق وامسحه من الخلفية للتجربة`
+            : `تمت برمجة أذان تجريبي (${atStr}) لكن المنبّه الدقيق غير مفعّل، فعّله ليأذن في الوقت بالضبط`
+        );
+        window.setTimeout(() => setUploadFeedback(null), 10_000);
+      } else if (res.reason === 'permission_denied') {
+        setUploadFeedback('يرجى السماح بصلاحية الإشعارات أولاً لتجربة الأذان في الخلفية.');
+        window.setTimeout(() => setUploadFeedback(null), 6000);
+      } else {
+        setUploadFeedback('تعذرت برمجة الأذان التجريبي. تأكد من تثبيت آخر نسخة APK.');
+        window.setTimeout(() => setUploadFeedback(null), 6000);
+      }
+    } finally {
+      setIsSchedulingNativeTest(false);
     }
   };
 
@@ -299,7 +334,10 @@ export const PrayerTimesView: React.FC = () => {
           playback.isPlaying ? (
             <button
               type="button"
-              onClick={() => adhanPlayer.stop()}
+              onClick={() => {
+                adhanPlayer.stop();
+                void stopNativeAdhanPlayback();
+              }}
               className="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center gap-1.5 active:scale-95"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
@@ -364,7 +402,10 @@ export const PrayerTimesView: React.FC = () => {
         {playback.isPlaying && (
           <button
             type="button"
-            onClick={() => adhanPlayer.stop()}
+            onClick={() => {
+              adhanPlayer.stop();
+              void stopNativeAdhanPlayback();
+            }}
             className="w-full min-h-[54px] px-4 py-3 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md active:scale-[0.99] transition-colors"
           >
             <Square className="w-4 h-4 fill-current" />
@@ -709,6 +750,19 @@ export const PrayerTimesView: React.FC = () => {
                   </button>
                 )}
               </div>
+              <button
+                type="button"
+                disabled={isSchedulingNativeTest}
+                onClick={() => void handleScheduleNativeTestAdhan()}
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-black flex items-center justify-center gap-2 active:scale-[0.99] transition-colors"
+              >
+                <Bell className="w-4 h-4 shrink-0" />
+                <span>
+                  {isSchedulingNativeTest
+                    ? 'جاري برمجة الأذان التجريبي...'
+                    : 'تجربة الأذان بعد دقيقة (والتطبيق مغلق)'}
+                </span>
+              </button>
               <p className="text-[11px] text-emerald-800/90 dark:text-emerald-200/80">
                 كيتبرمج الأذان لـ 7 أيام لقدّام ويعاود يتبرمج تلقائياً بعد إعادة تشغيل التيليفون.
               </p>

@@ -6,6 +6,7 @@ import {
   Bell,
   Boxes,
   Calculator,
+  CheckSquare,
   Clock,
   Coins,
   Compass,
@@ -526,6 +527,19 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({ onSelectSection }) =
         keywords: 'الأذان أوقات الصلاة صلاة الفجر الظهر العصر المغرب العشاء مسجد صفرو adhan prayer mosque',
         pillar: 'numbers',
         icon: MosqueIcon
+      },
+      {
+        id: 'sec-daily-tasks',
+        tab: 'daily_tasks',
+        titleAr: 'مهام اليوم',
+        titleFr: 'Tâches du jour',
+        titleEn: 'Daily Tasks',
+        subtitleAr: 'تذكير بالمنبّه الدقيق وترحيل تلقائي لغير المنجز',
+        subtitleFr: 'Rappels exacts & report automatique',
+        subtitleEn: 'Exact alarms & auto-rollover',
+        keywords: 'مهام اليوم المهام تذكير منبه يومي أسبوعي شهري tasks todo reminder daily weekly monthly',
+        pillar: 'numbers',
+        icon: CheckSquare
       },
       {
         id: 'sec-settings',

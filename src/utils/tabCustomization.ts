@@ -38,7 +38,8 @@ import {
   LayoutGrid,
   ScanLine,
   Globe,
-  MessageCircle
+  MessageCircle,
+  CheckSquare
 } from 'lucide-react';
 import { MosqueIcon } from '../components/icons/MosqueIcon';
 
@@ -82,6 +83,7 @@ export type TabIconKey =
   | 'scan_line'
   | 'globe'
   | 'message_circle'
+  | 'check_square'
   | 'mosque';
 
 export type TabColorKey =
@@ -142,6 +144,7 @@ export const TAB_ICON_OPTIONS: TabIconOption[] = [
   { key: 'scan_line', labelAr: 'سكان ونشر', labelEn: 'Scan & Publish', icon: ScanLine },
   { key: 'globe', labelAr: 'موقع إلكتروني', labelEn: 'Website', icon: Globe },
   { key: 'message_circle', labelAr: 'أيقونة رسالة / محادثة', labelEn: 'Message Bubble', icon: MessageCircle },
+  { key: 'check_square', labelAr: 'مهام اليوم', labelEn: 'Daily Tasks', icon: CheckSquare },
   { key: 'mosque', labelAr: 'مسجد / الأذان', labelEn: 'Mosque / Adhan', icon: MosqueIcon },
   { key: 'settings', labelAr: 'إعدادات', labelEn: 'Settings', icon: Settings }
 ];
@@ -342,6 +345,7 @@ export interface PosTabDefinition {
     | 'ai_assistant'
     | 'alerts'
     | 'prayer_times'
+    | 'daily_tasks'
     | 'technical_monitor'
     | 'settings';
   labelAr: string;
@@ -367,6 +371,7 @@ export const FOCUSED_CASHIER_TAB_IDS: ReadonlySet<PosTabDefinition['id']> = new 
   'inventory',
   'alerts',
   'prayer_times',
+  'daily_tasks',
   'settings'
 ]);
 
@@ -644,6 +649,18 @@ export const POS_TAB_CATALOG: PosTabDefinition[] = [
     shortLabelFr: 'Prières',
     shortLabelEn: 'Prayer',
     defaultIcon: 'mosque',
+    defaultColor: 'emerald',
+    showInTopNav: false
+  },
+  {
+    id: 'daily_tasks',
+    labelAr: 'مهام اليوم',
+    labelFr: 'Tâches du jour',
+    labelEn: 'Daily Tasks',
+    shortLabelAr: 'مهام اليوم',
+    shortLabelFr: 'Tâches',
+    shortLabelEn: 'Tasks',
+    defaultIcon: 'check_square',
     defaultColor: 'emerald',
     showInTopNav: false
   },

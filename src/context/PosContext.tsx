@@ -528,6 +528,7 @@ export type AppTabId =
   | 'ai_assistant'
   | 'alerts'
   | 'prayer_times'
+  | 'daily_tasks'
   | 'technical_monitor'
   | 'settings';
 

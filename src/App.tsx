@@ -129,6 +129,9 @@ const AlertsView = lazy(() =>
 const PrayerTimesView = lazy(() =>
   import('./components/prayer/PrayerTimesView').then((m) => ({ default: m.PrayerTimesView }))
 );
+const DailyTasksView = lazy(() =>
+  import('./components/tasks/DailyTasksView').then((m) => ({ default: m.DailyTasksView }))
+);
 const TechnicalMonitorView = lazy(() =>
   import('./components/admin/TechnicalMonitorView').then((m) => ({ default: m.TechnicalMonitorView }))
 );
@@ -167,6 +170,7 @@ import {
 
 import { PwaUpdateBanner } from './components/pwa/PwaUpdateBanner';
 import { AdhanGlobalScheduler } from './components/prayer/AdhanGlobalScheduler';
+import { DailyTasksGlobalScheduler } from './components/tasks/DailyTasksGlobalScheduler';
 import { PinGateModal } from './components/auth/PinGateModal';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 
@@ -859,6 +863,7 @@ const PosMainContent: React.FC = () => {
             {currentTab === 'ai_assistant' && <AiAssistantView />}
             {currentTab === 'alerts' && <AlertsView />}
             {currentTab === 'prayer_times' && <PrayerTimesView />}
+            {currentTab === 'daily_tasks' && <DailyTasksView />}
             {currentTab === 'technical_monitor' && <TechnicalMonitorView />}
             {currentTab === 'settings' && <SettingsView />}
           </Suspense>
@@ -1009,6 +1014,9 @@ const PosMainContent: React.FC = () => {
 
       {/* Global Background Adhan Scheduler (invisible unless Adhan/reminder fires) */}
       <AdhanGlobalScheduler />
+
+      {/* Global Daily Tasks Rollover & Exact Alarm Scheduler */}
+      <DailyTasksGlobalScheduler />
     </div>
   );
 };
