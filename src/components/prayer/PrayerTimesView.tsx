@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Info,
+  MapPin,
   Play,
   Square,
   Trash2,
@@ -16,7 +17,11 @@ import { usePos } from '../../context/PosContext';
 import { MosqueIcon } from '../icons/MosqueIcon';
 import { StickyPageHeader } from '../ui/UnifiedLayout';
 import {
-  getSefrouPrayerSchedule,
+  getCityPrayerSchedule,
+  getMoroccoCityById,
+  getMsUntilNextCasablancaMidnight,
+  MOROCCO_CITIES,
+  PRE_ALERT_MINUTES,
   SEFROU_PRAYER_CONFIG
 } from '../../utils/prayerTimes';
 import {
@@ -70,11 +75,32 @@ export const PrayerTimesView: React.FC = () => {
   const regularFileInputRef = useRef<HTMLInputElement | null>(null);
   const fajrFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Sync live countdown every minute (aligned to minute boundary + 15s safety check)
+  // Sync live countdown every minute (aligned to minute boundary) + instant midnight rollover
   useEffect(() => {
     const tick = () => setNow(new Date());
-    const id = window.setInterval(tick, 15_000);
-    return () => window.clearInterval(id);
+    let intervalId: number | null = null;
+    const msToNextMinute = Math.max(50, 60_000 - (Date.now() % 60_000) + 50);
+    const alignId = window.setTimeout(() => {
+      tick();
+      intervalId = window.setInterval(tick, 60_000);
+    }, msToNextMinute);
+
+    let midnightId: number | null = null;
+    const armMidnight = () => {
+      midnightId = window.setTimeout(() => {
+        tick();
+        armMidnight();
+      }, getMsUntilNextCasablancaMidnight(new Date()));
+    };
+    armMidnight();
+
+    const safetyId = window.setInterval(tick, 15_000);
+    return () => {
+      window.clearTimeout(alignId);
+      if (intervalId !== null) window.clearInterval(intervalId);
+      if (midnightId !== null) window.clearTimeout(midnightId);
+      window.clearInterval(safetyId);
+    };
   }, []);
 
   useEffect(() => {
@@ -103,12 +129,24 @@ export const PrayerTimesView: React.FC = () => {
   }, []);
 
   const schedule = useMemo(
-    () => getSefrouPrayerSchedule(now, { hijriOffsetDays: settings.hijriOffsetDays }),
-    [now, settings.hijriOffsetDays]
+    () => getCityPrayerSchedule(settings.cityId, now, { hijriOffsetDays: settings.hijriOffsetDays }),
+    [now, settings.cityId, settings.hijriOffsetDays]
   );
 
   const updateSetting = (patch: Partial<PrayerSettings>) => {
-    setSettings(savePrayerSettings(patch));
+    const next = savePrayerSettings(patch);
+    setSettings(next);
+    return next;
+  };
+
+  const handleCityChange = (nextCityId: string) => {
+    const nextCity = getMoroccoCityById(nextCityId);
+    const nextSettings = updateSetting({ cityId: nextCity.id });
+    void syncNativeAdhanNotifications(nextSettings, new Date(), { forceRebuild: true });
+    setUploadFeedback(
+      `تم تغيير المدينة إلى ${nextCity.nameAr} وإلغاء الجدولة القديمة وإعادة جدولة أوقات العام كامل`
+    );
+    window.setTimeout(() => setUploadFeedback(null), 5000);
   };
 
   const handlePreviewToggle = async (slot: CustomAudioSlot, voiceId: AnyAdhanVoiceId) => {
@@ -122,7 +160,9 @@ export const PrayerTimesView: React.FC = () => {
       }
       adhanPlayer.stop();
       const ok = await playNativeAdhanNow({
-        title: slot === 'fajr' ? 'معاينة أذان الفجر — صفرو' : 'معاينة الأذان — صفرو',
+        title: slot === 'fajr'
+          ? `معاينة أذان الفجر — ${schedule.city.nameAr}`
+          : `معاينة الأذان — ${schedule.city.nameAr}`,
         body: 'تشغيل عبر قناة المنبّه (USAGE_ALARM)',
         voice: voiceId,
         isFajr: slot === 'fajr',
@@ -367,7 +407,7 @@ export const PrayerTimesView: React.FC = () => {
     >
       <StickyPageHeader
         title="الأذان وأوقات الصلاة"
-        subtitle={`${SEFROU_PRAYER_CONFIG.cityNameAr}، ${SEFROU_PRAYER_CONFIG.countryAr} · ${schedule.timezoneLabel} · حساب محلي أوفلاين`}
+        subtitle={`${schedule.city.nameAr}، ${SEFROU_PRAYER_CONFIG.countryAr} · ${schedule.timezoneLabel} · حساب محلي أوفلاين`}
         subtitleTone="green"
         isAr={isAr}
         onBack={() => setCurrentTab('store_map')}
@@ -396,7 +436,7 @@ export const PrayerTimesView: React.FC = () => {
                 const effectiveVoice = voice === 'silent' ? 'short_alert' : voice;
                 if (isNativeAndroidPlatform() && effectiveVoice !== 'custom') {
                   void playNativeAdhanNow({
-                    title: `حان وقت صلاة ${schedule.nextPrayer.nameAr} — صفرو`,
+                    title: `حان وقت صلاة ${schedule.nextPrayer.nameAr} — ${schedule.city.nameAr}`,
                     body: schedule.nextPrayer.isFajr
                       ? `الساعة ${schedule.nextPrayer.timeFormatted} · الصلاة خير من النوم`
                       : `الساعة ${schedule.nextPrayer.timeFormatted} · حي على الصلاة`,
@@ -535,10 +575,44 @@ export const PrayerTimesView: React.FC = () => {
               الشروق: <strong className="font-mono">{schedule.sunriseFormatted}</strong>
             </span>
             <span>
-              مدينة صفرو · توقيت المغرب ({schedule.timezoneLabel})
+              مدينة {schedule.city.nameAr} · توقيت المغرب ({schedule.timezoneLabel})
             </span>
           </div>
         </div>
+
+        {/* Moroccan City Selector (persisted + full-year reschedule on change) */}
+        <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-600/10 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                <MapPin className="w-4.5 h-4.5" />
+              </div>
+              <div className="min-w-0">
+                <label
+                  htmlFor="prayer-city-select"
+                  className="block text-sm font-black text-slate-900 dark:text-white"
+                >
+                  اختيار المدينة (المغرب)
+                </label>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  تُحفظ المدينة تلقائياً وتُعاد جدولة أوقات العام كامل فور التغيير
+                </p>
+              </div>
+            </div>
+            <select
+              id="prayer-city-select"
+              value={schedule.city.id}
+              onChange={(e) => handleCityChange(e.target.value)}
+              className="min-h-[44px] min-w-[170px] flex-1 sm:flex-none px-3.5 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-black text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {MOROCCO_CITIES.map((city) => (
+                <option key={city.id} value={city.id}>
+                  {city.nameAr} ({city.nameFr})
+                </option>
+              ))}
+            </select>
+          </div>
+        </section>
 
         {/* Five Daily Prayers List */}
         <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
@@ -658,7 +732,7 @@ export const PrayerTimesView: React.FC = () => {
             </div>
           </button>
 
-          {/* 10-minute Pre-Prayer Reminder Switch */}
+          {/* 5-minute Pre-Prayer Reminder Switch */}
           <button
             type="button"
             onClick={() => updateSetting({ preAlertEnabled: !settings.preAlertEnabled })}
@@ -676,10 +750,10 @@ export const PrayerTimesView: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <div className="text-sm font-black text-slate-900 dark:text-white">
-                  تنبيه قبل الصلاة بـ 10 دقائق
+                  تنبيه قبل الصلاة بـ {PRE_ALERT_MINUTES} دقائق
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  تنبيه خفيف لتستعد قبل دخول الوقت
+                  تنبيه دقيق في الوقت قبل دخول الصلاة مباشرة
                 </div>
               </div>
             </div>
@@ -829,7 +903,7 @@ export const PrayerTimesView: React.FC = () => {
                 </span>
               </button>
               <p className="text-[11px] text-emerald-800/90 dark:text-emerald-200/80">
-                كيتبرمج الأذان لـ 7 أيام لقدّام ويعاود يتبرمج تلقائياً بعد إعادة تشغيل التيليفون.
+                التنبيه قبل الصلاة بـ {PRE_ALERT_MINUTES} دقائق يُجدول عبر Capacitor Local Notifications، والأذان الكامل يُجدول للعام كامل (365 يوماً) لمدينة {schedule.city.nameAr} ويعمل حتى والتطبيق مغلق دون منع الأذان المتأخر أو تخطي أي صلاة.
               </p>
             </div>
           )}
@@ -894,19 +968,25 @@ export const PrayerTimesView: React.FC = () => {
           >
             <span className="flex items-center gap-1.5">
               <Info className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>تفاصيل الحساب لمدينة صفرو (أوفلاين)</span>
+              <span>تفاصيل الحساب لمدينة {schedule.city.nameAr} (أوفلاين)</span>
             </span>
             <span>{showCalcDetails ? 'إخفاء' : 'عرض'}</span>
           </button>
 
           {showCalcDetails && (
             <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400 space-y-1 font-mono">
-              <div>الإحداثيات: {SEFROU_PRAYER_CONFIG.latitude}, {SEFROU_PRAYER_CONFIG.longitude}</div>
-              <div>الارتفاع: {SEFROU_PRAYER_CONFIG.elevationMeters} متر</div>
+              <div>المدينة: {schedule.city.nameAr} ({schedule.city.nameFr})</div>
+              <div>الإحداثيات: {schedule.city.latitude}, {schedule.city.longitude}</div>
+              {schedule.city.elevationMeters ? (
+                <div>الارتفاع: {schedule.city.elevationMeters} متر</div>
+              ) : null}
               <div>الطريقة: {SEFROU_PRAYER_CONFIG.methodNameAr}</div>
               <div>زاوية الفجر: {SEFROU_PRAYER_CONFIG.fajrAngle}° · زاوية العشاء: {SEFROU_PRAYER_CONFIG.ishaAngle}°</div>
               <div>العصر: {SEFROU_PRAYER_CONFIG.madhabNameAr}</div>
-              <div>التصحيحات: الظهر +{SEFROU_PRAYER_CONFIG.dhuhrAdjustmentMin} د · المغرب +{SEFROU_PRAYER_CONFIG.maghribAdjustmentMin} د</div>
+              <div>
+                التصحيحات: الشروق {SEFROU_PRAYER_CONFIG.sunriseAdjustmentMin} د · الظهر +{SEFROU_PRAYER_CONFIG.dhuhrAdjustmentMin} د · المغرب +{SEFROU_PRAYER_CONFIG.maghribAdjustmentMin} د
+              </div>
+              <div>جدول العام كامل محفوظ محلياً لمدينة {schedule.city.nameAr}</div>
               <div>المنطقة الزمنية: {SEFROU_PRAYER_CONFIG.timezone} ({schedule.timezoneLabel} — تتبدل تلقائياً في رمضان)</div>
             </div>
           )}

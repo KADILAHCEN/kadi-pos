@@ -1,4 +1,8 @@
-import type { PrayerKey } from './prayerTimes';
+import {
+  DEFAULT_MOROCCO_CITY_ID,
+  MOROCCO_CITIES,
+  type PrayerKey
+} from './prayerTimes';
 
 export type RegularAdhanVoiceId =
   | 'morocco'
@@ -135,8 +139,9 @@ export const FAJR_ADHAN_VOICES: AdhanVoiceOption<FajrAdhanVoiceId>[] = [
 ];
 
 export interface PrayerSettings {
+  cityId: string;
   enabled: boolean;
-  preAlertEnabled: boolean; // 10 minutes before prayer
+  preAlertEnabled: boolean; // 5 minutes before prayer
   regularVoice: RegularAdhanVoiceId;
   fajrVoice: FajrAdhanVoiceId;
   customRegularFileName: string;
@@ -146,6 +151,7 @@ export interface PrayerSettings {
 }
 
 export const DEFAULT_PRAYER_SETTINGS: PrayerSettings = {
+  cityId: DEFAULT_MOROCCO_CITY_ID,
   enabled: true,
   preAlertEnabled: true,
   regularVoice: 'morocco',
@@ -167,6 +173,10 @@ export function loadPrayerSettings(): PrayerSettings {
     if (!raw) return { ...DEFAULT_PRAYER_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<PrayerSettings>;
     return {
+      cityId:
+        typeof parsed.cityId === 'string' && MOROCCO_CITIES.some((c) => c.id === parsed.cityId)
+          ? parsed.cityId
+          : DEFAULT_PRAYER_SETTINGS.cityId,
       enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_PRAYER_SETTINGS.enabled,
       preAlertEnabled:
         typeof parsed.preAlertEnabled === 'boolean'

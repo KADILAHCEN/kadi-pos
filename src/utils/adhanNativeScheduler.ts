@@ -1,13 +1,21 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LocalNotifications, type ScheduleOptions } from '@capacitor/local-notifications';
 import type { PrayerSettings } from './adhanAudio';
-import { getSefrouPrayerSchedule } from './prayerTimes';
+import {
+  getCasablancaDateParts,
+  getCityPrayerSchedule,
+  getDailyPrayerTimesFromYear,
+  getMoroccoCityById,
+  PRE_ALERT_MINUTES
+} from './prayerTimes';
 
-const PRAYER_NOTIF_CHANNEL_ID = 'kadi_adhan_alerts_v2';
-const LEGACY_PRAYER_NOTIF_CHANNEL_ID = 'kadi_adhan_alerts';
+const PRAYER_NOTIF_CHANNEL_ID = 'kadi_adhan_pre_alert_v3';
+const LEGACY_PRAYER_NOTIF_CHANNEL_IDS = ['kadi_adhan_alerts', 'kadi_adhan_alerts_v2'];
 const PRAYER_NOTIF_ID_BASE = 14000;
-const NATIVE_ALARM_ID_BASE = 15000;
-const SCHEDULE_DAYS_AHEAD = 7;
+const PRAYER_NOTIF_ID_MAX = 14990;
+const YEAR_SYNC_SIG_KEY = 'kadi_prayer_year_synced_sig_v2';
+const YEAR_SCHEDULE_DAYS = 365;
+const LOCAL_NOTIF_DAYS = 14;
 
 interface NativeAlarmPayload {
   id: number;
@@ -42,8 +50,22 @@ export interface NativeTaskAlarmPayload {
   volume: number;
 }
 
+interface CompactYearAlarmEvent {
+  t: number;
+  k: 'a' | 'p';
+  n: string;
+  b: string;
+  v: string;
+  vol: number;
+}
+
 interface AdhanAlarmPluginInterface {
   scheduleAlarms(opts: { alarms: NativeAlarmPayload[] }): Promise<{ scheduled: number }>;
+  scheduleYearAlarms(opts: { alarms: CompactYearAlarmEvent[] }): Promise<{
+    scheduled: number;
+    storedYearEvents?: number;
+  }>;
+  refreshUpcomingFromYear(): Promise<{ scheduled: number }>;
   scheduleTaskAlarms(opts: { alarms: NativeTaskAlarmPayload[] }): Promise<{ scheduled: number }>;
   cancelTaskAlarms(): Promise<{ ok: boolean }>;
   scheduleTestAlarm(opts: {
@@ -109,7 +131,7 @@ function resolveNativeVoiceKey(voice: string, isFajr: boolean): string {
 
 function buildAllScheduledIds(): Array<{ id: number }> {
   const ids: Array<{ id: number }> = [];
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 160; i++) {
     ids.push({ id: PRAYER_NOTIF_ID_BASE + i });
   }
   return ids;
@@ -227,10 +249,11 @@ export async function scheduleNativeTestAdhan(
   const resolvedVoice = resolveNativeVoiceKey(settings.regularVoice, false);
   const voice = resolvedVoice === 'silent' ? 'morocco' : resolvedVoice;
 
+  const city = getMoroccoCityById(settings.cityId);
   try {
     const res = await AdhanAlarmNative.scheduleTestAlarm({
       delaySeconds,
-      title: 'أذان تجريبي — صفرو',
+      title: `أذان تجريبي — ${city.nameAr}`,
       body: 'اختبار تشغيل الأذان في الخلفية والتطبيق مغلق',
       voice,
       volume: Math.max(0.1, Math.min(1, settings.volume))
@@ -260,44 +283,53 @@ export async function ensureNativeAdhanChannelAndPermission(requestPrompt = fals
     return false;
   }
 
+  let granted = false;
+
   if (isNativeAndroidPlatform()) {
     try {
       const current = await AdhanAlarmNative.getStatus();
-      if (current.notificationGranted) return true;
-      if (requestPrompt) {
+      granted = Boolean(current.notificationGranted);
+      if (!granted && requestPrompt) {
         const requested = await AdhanAlarmNative.requestPermissions();
-        if (requested.notificationGranted) return true;
+        granted = Boolean(requested.notificationGranted);
       }
     } catch {
-      // fall through to LocalNotifications plugin fallback
+      // fall through to LocalNotifications plugin check
     }
   }
 
   try {
-    let perm = await LocalNotifications.checkPermissions();
-    if (perm.display !== 'granted' && requestPrompt) {
-      perm = await LocalNotifications.requestPermissions();
+    if (!granted) {
+      let perm = await LocalNotifications.checkPermissions();
+      if (perm.display !== 'granted' && requestPrompt) {
+        perm = await LocalNotifications.requestPermissions();
+      }
+      granted = perm.display === 'granted';
     }
-    if (perm.display !== 'granted') {
+
+    if (!granted) {
       return false;
     }
 
     if (!channelInitialized && Capacitor.getPlatform() === 'android') {
-      await LocalNotifications.deleteChannel({ id: LEGACY_PRAYER_NOTIF_CHANNEL_ID }).catch(() => undefined);
+      for (const legacyId of LEGACY_PRAYER_NOTIF_CHANNEL_IDS) {
+        await LocalNotifications.deleteChannel({ id: legacyId }).catch(() => undefined);
+      }
       await LocalNotifications.createChannel({
         id: PRAYER_NOTIF_CHANNEL_ID,
-        name: 'الأذان وأوقات الصلاة (صامت)',
-        description: 'تنبيهات صامتة لأوقات الصلوات الخمس وتذكير قبل الصلاة بـ 10 دقائق',
+        name: 'تنبيه قبل الصلاة بـ 5 دقائق',
+        description: `تذكير قبل دخول وقت الصلاة بـ ${PRE_ALERT_MINUTES} دقائق حتى والتطبيق مغلق`,
         importance: 5,
         visibility: 1,
-        vibration: true
+        vibration: true,
+        sound: 'adhan_short_alert.mp3'
       }).catch(() => undefined);
       channelInitialized = true;
     }
 
     return true;
   } catch {
-    return false;
+    return granted;
   }
 }
 
@@ -310,112 +342,165 @@ export async function cancelNativeAdhanNotifications(): Promise<void> {
       // ignore if older APK build
     }
   }
+  await cancelPrayerLocalNotificationsOnly();
+}
+
+async function cancelPrayerLocalNotificationsOnly(): Promise<void> {
+  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) return;
   try {
-    await LocalNotifications.cancel({ notifications: buildAllScheduledIds() });
+    const pending = await LocalNotifications.getPending();
+    const toCancel = pending.notifications
+      .filter((n) => n.id >= PRAYER_NOTIF_ID_BASE && n.id <= PRAYER_NOTIF_ID_MAX)
+      .map((n) => ({ id: n.id }));
+    if (toCancel.length > 0) {
+      await LocalNotifications.cancel({ notifications: toCancel });
+    }
   } catch {
-    // ignore native plugin errors
+    try {
+      await LocalNotifications.cancel({ notifications: buildAllScheduledIds() });
+    } catch {
+      // ignore native plugin errors
+    }
   }
 }
 
-/**
- * Schedules the next 7 days of Sefrou prayers on Android APK using exact AlarmManager + Foreground
- * MediaPlayer service (`AdhanAlarm`) so the FULL Adhan MP3 plays even when the app is completely closed,
- * the screen is locked, or after phone reboot. Falls back to LocalNotifications on iOS / older builds.
- */
-export async function syncNativeAdhanNotifications(
+function buildYearSyncSignature(settings: PrayerSettings, year: number): string {
+  return [
+    settings.cityId,
+    year,
+    settings.enabled ? 1 : 0,
+    settings.preAlertEnabled ? 1 : 0,
+    settings.regularVoice,
+    settings.fajrVoice,
+    Math.round(Math.max(0.1, Math.min(1, settings.volume)) * 100),
+    settings.hijriOffsetDays,
+    PRE_ALERT_MINUTES
+  ].join('|');
+}
+
+function buildCompactYearAlarmEvents(
   settings: PrayerSettings,
-  now: Date = new Date()
-): Promise<number> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return 0;
-  }
-
-  await cancelNativeAdhanNotifications();
-
-  if (!settings.enabled && !settings.preAlertEnabled) {
-    return 0;
-  }
-
+  now: Date,
+  options?: { includeAdhan?: boolean; includePreAlert?: boolean }
+): CompactYearAlarmEvent[] {
+  const includeAdhan = options?.includeAdhan ?? settings.enabled;
+  const includePreAlert = options?.includePreAlert ?? settings.preAlertEnabled;
+  const city = getMoroccoCityById(settings.cityId);
   const nowMs = now.getTime();
+  const events: CompactYearAlarmEvent[] = [];
+  const startParts = getCasablancaDateParts(now);
 
-  // Primary path on Android APK: Exact AlarmManager + native full-MP3 ForegroundService
-  if (isNativeAndroidPlatform()) {
-    const alarms: NativeAlarmPayload[] = [];
-    let alarmOffset = 0;
+  const meta: Array<{ key: 'fajr' | 'dhuhr' | 'asr' | 'maghrib' | 'isha'; nameAr: string; isFajr: boolean }> = [
+    { key: 'fajr', nameAr: 'الفجر', isFajr: true },
+    { key: 'dhuhr', nameAr: 'الظهر', isFajr: false },
+    { key: 'asr', nameAr: 'العصر', isFajr: false },
+    { key: 'maghrib', nameAr: 'المغرب', isFajr: false },
+    { key: 'isha', nameAr: 'العشاء', isFajr: false }
+  ];
 
-    for (let dayOffset = 0; dayOffset < SCHEDULE_DAYS_AHEAD; dayOffset++) {
-      const targetDay = new Date(nowMs + dayOffset * 86_400_000);
-      const schedule = getSefrouPrayerSchedule(targetDay, {
-        hijriOffsetDays: settings.hijriOffsetDays
-      });
+  const cursor = new Date(Date.UTC(startParts.year, startParts.month - 1, startParts.day, 12, 0, 0));
 
-      for (const p of schedule.prayers) {
-        const prayerAtMs = p.time.getTime();
+  for (let dayOffset = 0; dayOffset < YEAR_SCHEDULE_DAYS; dayOffset++) {
+    const y = cursor.getUTCFullYear();
+    const m = cursor.getUTCMonth() + 1;
+    const d = cursor.getUTCDate();
+    const dayTimes = getDailyPrayerTimesFromYear(city.id, y, m, d);
 
-        if (settings.enabled && prayerAtMs > nowMs + 15_000) {
-          alarms.push({
-            id: NATIVE_ALARM_ID_BASE + alarmOffset++,
-            atMs: prayerAtMs,
-            title: `حان وقت صلاة ${p.nameAr} — صفرو`,
-            body: p.isFajr
-              ? `الساعة ${p.timeFormatted} · الصلاة خير من النوم`
-              : `الساعة ${p.timeFormatted} · حي على الصلاة`,
-            voice: resolveNativeVoiceKey(p.isFajr ? settings.fajrVoice : settings.regularVoice, p.isFajr),
-            kind: 'adhan',
-            volume: Math.max(0.1, Math.min(1, settings.volume))
-          });
-        }
+    for (const p of meta) {
+      const slot = dayTimes.prayers[p.key];
+      const prayerAtMs = slot.timeMs;
 
-        const preAtMs = prayerAtMs - 10 * 60_000;
-        if (settings.preAlertEnabled && preAtMs > nowMs + 15_000) {
-          alarms.push({
-            id: NATIVE_ALARM_ID_BASE + alarmOffset++,
-            atMs: preAtMs,
-            title: `تذكير: ${p.nameAr} بعد 10 دقائق`,
-            body: `مدينة صفرو · الساعة ${p.timeFormatted}`,
-            voice: 'short_alert',
-            kind: 'pre_alert',
-            volume: Math.min(0.85, Math.max(0.1, settings.volume))
+      if (includePreAlert) {
+        const preAtMs = prayerAtMs - PRE_ALERT_MINUTES * 60_000;
+        if (preAtMs > nowMs + 1_000) {
+          events.push({
+            t: preAtMs,
+            k: 'p',
+            n: `تذكير: ${p.nameAr} بعد ${PRE_ALERT_MINUTES} دقائق`,
+            b: `مدينة ${city.nameAr} · الساعة ${slot.timeFormatted}`,
+            v: 'short_alert',
+            vol: Math.min(0.85, Math.max(0.1, settings.volume))
           });
         }
       }
-    }
 
-    if (alarms.length === 0) return 0;
-
-    try {
-      const res = await AdhanAlarmNative.scheduleAlarms({ alarms });
-      if (res && typeof res.scheduled === 'number' && res.scheduled > 0) {
-        return res.scheduled;
+      if (includeAdhan && prayerAtMs > nowMs + 1_000) {
+        events.push({
+          t: prayerAtMs,
+          k: 'a',
+          n: `حان وقت صلاة ${p.nameAr} — ${city.nameAr}`,
+          b: p.isFajr
+            ? `الساعة ${slot.timeFormatted} · الصلاة خير من النوم`
+            : `الساعة ${slot.timeFormatted} · حي على الصلاة`,
+          v: resolveNativeVoiceKey(p.isFajr ? settings.fajrVoice : settings.regularVoice, p.isFajr),
+          vol: Math.max(0.1, Math.min(1, settings.volume))
+        });
       }
-    } catch {
-      // Fall through cleanly to LocalNotifications on older APK builds lacking AdhanAlarmPlugin
     }
+
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
 
-  // Fallback path (iOS / older Android builds without native AdhanAlarmPlugin)
+  events.sort((a, b) => a.t - b.t);
+  return events;
+}
+
+async function scheduleCapacitorLocalNotifications(
+  settings: PrayerSettings,
+  now: Date,
+  includeAdhan: boolean,
+  includePreAlert: boolean
+): Promise<number> {
+  await cancelPrayerLocalNotificationsOnly();
+  if (!includeAdhan && !includePreAlert) return 0;
+
   const permitted = await ensureNativeAdhanChannelAndPermission(false);
-  if (!permitted) {
-    return 0;
-  }
+  if (!permitted) return 0;
 
+  const city = getMoroccoCityById(settings.cityId);
+  const nowMs = now.getTime();
   const notifications: ScheduleOptions['notifications'] = [];
   let slotOffset = 0;
 
-  for (let dayOffset = 0; dayOffset < 2; dayOffset++) {
+  for (let dayOffset = 0; dayOffset < LOCAL_NOTIF_DAYS; dayOffset++) {
     const targetDay = new Date(nowMs + dayOffset * 86_400_000);
-    const schedule = getSefrouPrayerSchedule(targetDay, {
+    const schedule = getCityPrayerSchedule(city.id, targetDay, {
       hijriOffsetDays: settings.hijriOffsetDays
     });
 
     for (const p of schedule.prayers) {
       const prayerAtMs = p.time.getTime();
 
-      if (settings.enabled && prayerAtMs > nowMs + 15_000) {
+      if (includePreAlert) {
+        const preAtMs = prayerAtMs - PRE_ALERT_MINUTES * 60_000;
+        if (preAtMs > nowMs + 1_000 && slotOffset < 150) {
+          const id = PRAYER_NOTIF_ID_BASE + slotOffset++;
+          notifications.push({
+            id,
+            title: `تذكير: ${p.nameAr} بعد ${PRE_ALERT_MINUTES} دقائق`,
+            body: `مدينة ${city.nameAr} · الساعة ${p.timeFormatted}`,
+            channelId: PRAYER_NOTIF_CHANNEL_ID,
+            sound: 'adhan_short_alert.mp3',
+            schedule: {
+              at: new Date(preAtMs),
+              allowWhileIdle: true
+            },
+            extra: {
+              kind: 'pre_alert',
+              prayerKey: p.key,
+              prayerNameAr: p.nameAr,
+              cityNameAr: city.nameAr,
+              timeFormatted: p.timeFormatted
+            }
+          });
+        }
+      }
+
+      if (includeAdhan && prayerAtMs > nowMs + 1_000 && slotOffset < 150) {
         const id = PRAYER_NOTIF_ID_BASE + slotOffset++;
         notifications.push({
           id,
-          title: `حان وقت صلاة ${p.nameAr} — صفرو`,
+          title: `حان وقت صلاة ${p.nameAr} — ${city.nameAr}`,
           body: p.isFajr
             ? `الساعة ${p.timeFormatted} · الصلاة خير من النوم`
             : `الساعة ${p.timeFormatted} · حي على الصلاة`,
@@ -426,35 +511,17 @@ export async function syncNativeAdhanNotifications(
           },
           extra: {
             kind: 'adhan',
-            prayerKey: p.key
-          }
-        });
-      }
-
-      const preAtMs = prayerAtMs - 10 * 60_000;
-      if (settings.preAlertEnabled && preAtMs > nowMs + 15_000) {
-        const id = PRAYER_NOTIF_ID_BASE + slotOffset++;
-        notifications.push({
-          id,
-          title: `تذكير: ${p.nameAr} بعد 10 دقائق`,
-          body: `مدينة صفرو · الساعة ${p.timeFormatted}`,
-          channelId: PRAYER_NOTIF_CHANNEL_ID,
-          schedule: {
-            at: new Date(preAtMs),
-            allowWhileIdle: true
-          },
-          extra: {
-            kind: 'pre_alert',
-            prayerKey: p.key
+            prayerKey: p.key,
+            prayerNameAr: p.nameAr,
+            cityNameAr: city.nameAr,
+            timeFormatted: p.timeFormatted
           }
         });
       }
     }
   }
 
-  if (notifications.length === 0) {
-    return 0;
-  }
+  if (notifications.length === 0) return 0;
 
   try {
     await LocalNotifications.schedule({ notifications });
@@ -462,4 +529,114 @@ export async function syncNativeAdhanNotifications(
   } catch {
     return 0;
   }
+}
+
+/**
+ * Schedules prayer notifications using Capacitor LocalNotifications (no in-app JS timers):
+ * - On Android APK:
+ *   • 5-minute pre-alerts are scheduled directly via Capacitor LocalNotifications (14-day rolling window, allowWhileIdle).
+ *   • Full-year adhan alarms are scheduled via native AlarmManager -> AdhanAlarmService (USAGE_ALARM MediaPlayer + Stop button, no late skip).
+ * - On iOS / older Android builds without AdhanAlarmPlugin:
+ *   • Both adhan and 5-minute pre-alerts are scheduled via Capacitor LocalNotifications.
+ */
+export async function syncNativeAdhanNotifications(
+  settings: PrayerSettings,
+  now: Date = new Date(),
+  options?: { forceRebuild?: boolean }
+): Promise<number> {
+  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
+    return 0;
+  }
+
+  const { year } = getCasablancaDateParts(now);
+
+  if (!settings.enabled && !settings.preAlertEnabled) {
+    try {
+      window.localStorage.removeItem(YEAR_SYNC_SIG_KEY);
+    } catch {
+      // ignore
+    }
+    await cancelNativeAdhanNotifications();
+    return 0;
+  }
+
+  const signature = buildYearSyncSignature(settings, year);
+
+  // On Android APK: Capacitor LocalNotifications handles 5-min pre-alerts,
+  // while native AdhanAlarmPlugin handles full-year exact adhan alarms on USAGE_ALARM (no late skip).
+  if (isNativeAndroidPlatform()) {
+    let preAlertScheduled = 0;
+    if (settings.preAlertEnabled) {
+      preAlertScheduled = await scheduleCapacitorLocalNotifications(settings, now, false, true);
+    } else {
+      await cancelPrayerLocalNotificationsOnly();
+    }
+
+    if (!settings.enabled) {
+      await AdhanAlarmNative.cancelAlarms().catch(() => undefined);
+      return preAlertScheduled;
+    }
+
+    let lastSig = '';
+    try {
+      lastSig = window.localStorage.getItem(YEAR_SYNC_SIG_KEY) || '';
+    } catch {
+      lastSig = '';
+    }
+
+    if (!options?.forceRebuild && lastSig === signature) {
+      try {
+        const refreshed = await AdhanAlarmNative.refreshUpcomingFromYear();
+        if (refreshed && typeof refreshed.scheduled === 'number' && refreshed.scheduled > 0) {
+          return refreshed.scheduled + preAlertScheduled;
+        }
+      } catch {
+        // fall through to full rebuild below
+      }
+    }
+
+    await AdhanAlarmNative.cancelAlarms().catch(() => undefined);
+    const adhanEvents = buildCompactYearAlarmEvents(settings, now, {
+      includeAdhan: true,
+      includePreAlert: false
+    });
+    if (adhanEvents.length === 0) return preAlertScheduled;
+
+    try {
+      const res = await AdhanAlarmNative.scheduleYearAlarms({ alarms: adhanEvents });
+      if (res && typeof res.scheduled === 'number' && res.scheduled > 0) {
+        try {
+          window.localStorage.setItem(YEAR_SYNC_SIG_KEY, signature);
+        } catch {
+          // ignore
+        }
+        return res.scheduled + preAlertScheduled;
+      }
+    } catch {
+      // Fallback for older APK builds that only have scheduleAlarms
+      const fallbackAlarms: NativeAlarmPayload[] = adhanEvents.slice(0, 70).map((ev, idx) => ({
+        id: 15000 + idx,
+        atMs: ev.t,
+        title: ev.n,
+        body: ev.b,
+        voice: ev.v,
+        kind: 'adhan',
+        volume: ev.vol
+      }));
+      try {
+        const res = await AdhanAlarmNative.scheduleAlarms({ alarms: fallbackAlarms });
+        if (res && typeof res.scheduled === 'number' && res.scheduled > 0) {
+          return res.scheduled + preAlertScheduled;
+        }
+      } catch {
+        // Fall through cleanly to scheduling adhan via Capacitor LocalNotifications
+      }
+    }
+
+    // Final fallback on Android if native AdhanAlarmPlugin is absent
+    return scheduleCapacitorLocalNotifications(settings, now, settings.enabled, settings.preAlertEnabled);
+  }
+
+  // iOS / non-Android native platforms: Capacitor LocalNotifications schedules both
+  return scheduleCapacitorLocalNotifications(settings, now, settings.enabled, settings.preAlertEnabled);
 }

@@ -36,6 +36,13 @@ public class AdhanAlarmReceiver extends BroadcastReceiver {
             return;
         }
 
+        String kind = intent.getStringExtra(AdhanAlarmService.EXTRA_KIND);
+        int alarmId = intent.getIntExtra(AdhanAlarmService.EXTRA_ALARM_ID, 0);
+        boolean isTask = AdhanAlarmService.KIND_TASK.equals(kind);
+        boolean isTestAlarm = alarmId == 19999;
+
+        // Always start playback when the alarm fires (do not skip late prayers)
+
         // Hold a handoff WakeLock until AdhanAlarmService takes over and starts MediaPlayer.
         // Do NOT release it here in finally{} to avoid Doze CPU sleep before onStartCommand runs.
         AdhanAlarmService.acquireHandoffWakeLock(context);
@@ -43,10 +50,7 @@ public class AdhanAlarmReceiver extends BroadcastReceiver {
         try {
             Intent serviceIntent = new Intent(context, AdhanAlarmService.class);
             serviceIntent.setAction(AdhanAlarmService.ACTION_PLAY);
-            serviceIntent.putExtra(
-                AdhanAlarmService.EXTRA_ALARM_ID,
-                intent.getIntExtra(AdhanAlarmService.EXTRA_ALARM_ID, 0)
-            );
+            serviceIntent.putExtra(AdhanAlarmService.EXTRA_ALARM_ID, alarmId);
             serviceIntent.putExtra(
                 AdhanAlarmService.EXTRA_TITLE,
                 intent.getStringExtra(AdhanAlarmService.EXTRA_TITLE)
@@ -59,24 +63,22 @@ public class AdhanAlarmReceiver extends BroadcastReceiver {
                 AdhanAlarmService.EXTRA_VOICE,
                 intent.getStringExtra(AdhanAlarmService.EXTRA_VOICE)
             );
-            serviceIntent.putExtra(
-                AdhanAlarmService.EXTRA_KIND,
-                intent.getStringExtra(AdhanAlarmService.EXTRA_KIND)
-            );
+            serviceIntent.putExtra(AdhanAlarmService.EXTRA_KIND, kind);
             serviceIntent.putExtra(
                 AdhanAlarmService.EXTRA_VOLUME,
                 intent.getFloatExtra(AdhanAlarmService.EXTRA_VOLUME, 0.9f)
             );
 
             ContextCompat.startForegroundService(context, serviceIntent);
-            Log.i(
-                TAG,
-                "Started AdhanAlarmService for alarmId=" +
-                    intent.getIntExtra(AdhanAlarmService.EXTRA_ALARM_ID, 0)
-            );
+            Log.i(TAG, "Started AdhanAlarmService for alarmId=" + alarmId);
         } catch (Exception e) {
             Log.e(TAG, "Failed to start AdhanAlarmService foreground service", e);
             AdhanAlarmService.releaseHandoffWakeLock();
+        }
+
+        // Rule 6: Immediately schedule the next prayer from the full-year stored schedule
+        if (!isTask && !isTestAlarm) {
+            AdhanAlarmPlugin.scheduleNextFromYearStorage(context);
         }
     }
 }

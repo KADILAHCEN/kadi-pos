@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications, type LocalNotificationSchema } from '@capacitor/local-notifications';
 import { Bell, Play, Square, Volume2, X } from 'lucide-react';
 import { MosqueIcon } from '../icons/MosqueIcon';
 import {
@@ -6,12 +8,9 @@ import {
   type AdhanPlaybackState,
   type AnyAdhanVoiceId,
   type CustomAudioSlot,
-  hasPrayerEventFired,
   loadPrayerSettings,
-  markPrayerEventFired,
   type PrayerSettings,
   prewarmSelectedAdhanVoices,
-  showPrayerNotification,
   subscribePrayerSettings
 } from '../../utils/adhanAudio';
 import {
@@ -21,12 +20,16 @@ import {
   stopNativeAdhanPlayback,
   syncNativeAdhanNotifications
 } from '../../utils/adhanNativeScheduler';
-import { getSefrouPrayerSchedule, type PrayerKey } from '../../utils/prayerTimes';
+import {
+  PRE_ALERT_MINUTES,
+  type PrayerKey
+} from '../../utils/prayerTimes';
 
 interface ActiveAlertBanner {
   kind: 'adhan' | 'pre_alert';
   prayerKey: PrayerKey;
   prayerNameAr: string;
+  cityNameAr: string;
   timeFormatted: string;
   voiceId?: AnyAdhanVoiceId;
   slot?: CustomAudioSlot;
@@ -35,15 +38,17 @@ interface ActiveAlertBanner {
 
 /**
  * Global Adhan scheduler mounted once at app root.
- * Renders NOTHING on the POS screen during normal selling — only displays
- * a clear alert + prominent "إيقاف الأذان" button when prayer time arrives
- * or during the optional 10-minute pre-prayer reminder.
+ * - Uses Capacitor LocalNotifications (plus native Android AlarmManager -> AdhanAlarmService
+ *   for full-volume USAGE_ALARM MP3 playback even when the app is completely closed).
+ * - Zero in-app JS scheduling timers (no setTimeout/setInterval waiting for prayer times).
+ * - Zero late-adhan blocking or missed-prayer skipping.
  */
 export const AdhanGlobalScheduler: React.FC = () => {
   const [settings, setSettings] = useState<PrayerSettings>(() => loadPrayerSettings());
   const [playback, setPlayback] = useState<AdhanPlaybackState>(() => adhanPlayer.getState());
   const [banner, setBanner] = useState<ActiveAlertBanner | null>(null);
   const [nativePlaying, setNativePlaying] = useState(false);
+
   const settingsRef = useRef<PrayerSettings>(settings);
   settingsRef.current = settings;
 
@@ -61,11 +66,12 @@ export const AdhanGlobalScheduler: React.FC = () => {
     };
   }, []);
 
-  // Pre-warm only the selected offline MP3 voices & sync native APK exact alarms
+  // Re-sync Capacitor LocalNotifications & native Android full-year alarms whenever settings/city change
   useEffect(() => {
     void prewarmSelectedAdhanVoices(settings);
-    void syncNativeAdhanNotifications(settings);
+    void syncNativeAdhanNotifications(settings, new Date(), { forceRebuild: true });
   }, [
+    settings.cityId,
     settings.enabled,
     settings.preAlertEnabled,
     settings.regularVoice,
@@ -74,109 +80,109 @@ export const AdhanGlobalScheduler: React.FC = () => {
     settings.hijriOffsetDays
   ]);
 
-  // Main scheduler loop — checks every 15s and immediately when tab regains focus
+  // Refresh scheduled window when app returns to foreground (event-driven, no polling timers)
   useEffect(() => {
-    const checkNow = () => {
-      const cfg = settingsRef.current;
-      const now = new Date();
-      const nowMs = now.getTime();
-      const schedule = getSefrouPrayerSchedule(now, { hijriOffsetDays: cfg.hijriOffsetDays });
-
-      for (const p of schedule.prayers) {
-        const diffMs = p.time.getTime() - nowMs;
-
-        // 1) Exact prayer window (0 to 2m after prayer) + silent/banner wake catch-up up to 5m late
-        if (cfg.enabled && diffMs <= 0 && diffMs >= -300_000) {
-          const eventId = `${schedule.dateYmd}:${p.key}:adhan`;
-          if (!hasPrayerEventFired(eventId)) {
-            markPrayerEventFired(eventId);
-            const voiceId = p.isFajr ? cfg.fajrVoice : cfg.regularVoice;
-            const slot: CustomAudioSlot = p.isFajr ? 'fajr' : 'regular';
-            const isWithinImmediateAudioWindow = diffMs >= -120_000;
-
-            setBanner({
-              kind: 'adhan',
-              prayerKey: p.key,
-              prayerNameAr: p.nameAr,
-              timeFormatted: p.timeFormatted,
-              voiceId,
-              slot,
-              dismissed: false
-            });
-
-            // On native Android APK, AlarmManager -> AdhanAlarmReceiver -> AdhanAlarmService
-            // is the SINGLE authoritative playback & silent notification path (open or closed).
-            if (!isNativeAndroidPlatform()) {
-              void showPrayerNotification(
-                `حان وقت صلاة ${p.nameAr} — صفرو`,
-                p.isFajr
-                  ? `الساعة ${p.timeFormatted} · الصلاة خير من النوم`
-                  : `الساعة ${p.timeFormatted} · حي على الصلاة`,
-                `kadi-adhan-${eventId}`
-              );
-
-              if (voiceId !== 'silent' && isWithinImmediateAudioWindow) {
-                void adhanPlayer.playVoice({
-                  voiceId,
-                  slot,
-                  mode: 'adhan',
-                  prayerKey: p.key,
-                  prayerNameAr: p.nameAr,
-                  volume: cfg.volume
-                });
-              }
-            }
-          }
-        }
-
-        // 2) 10-minute pre-prayer reminder (window: 8.5m to 10.5m before prayer)
-        if (cfg.preAlertEnabled && diffMs > 0 && diffMs <= 10 * 60_000 + 30_000 && diffMs >= 8.5 * 60_000) {
-          const preEventId = `${schedule.dateYmd}:${p.key}:pre10`;
-          if (!hasPrayerEventFired(preEventId)) {
-            markPrayerEventFired(preEventId);
-            setBanner({
-              kind: 'pre_alert',
-              prayerKey: p.key,
-              prayerNameAr: p.nameAr,
-              timeFormatted: p.timeFormatted,
-              dismissed: false
-            });
-            if (!isNativeAndroidPlatform()) {
-              void showPrayerNotification(
-                `تذكير: ${p.nameAr} بعد 10 دقائق`,
-                `مدينة صفرو · الساعة ${p.timeFormatted}`,
-                `kadi-pre-${preEventId}`
-              );
-              if (!adhanPlayer.getState().isPlaying) {
-                void adhanPlayer.playShortPreAlert(p.key, p.nameAr, Math.min(0.85, cfg.volume));
-              }
-            }
-          }
-        }
+    const refreshSchedule = () => {
+      void syncNativeAdhanNotifications(settingsRef.current, new Date());
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshSchedule();
       }
     };
-
-    checkNow();
-    const intervalId = window.setInterval(checkNow, 15_000);
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') checkNow();
-    };
     window.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('focus', checkNow);
+    window.addEventListener('focus', refreshSchedule);
     return () => {
-      window.clearInterval(intervalId);
       window.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('focus', checkNow);
+      window.removeEventListener('focus', refreshSchedule);
     };
   }, []);
 
-  // Auto-hide 10-minute reminder banner after 45s (Adhan banner stays until stopped/closed)
+  // React directly to Capacitor LocalNotifications events (no JS prayer timers)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
+      return;
+    }
+
+    const handleNotification = (notification: LocalNotificationSchema) => {
+      const extra = (notification?.extra || {}) as Record<string, unknown>;
+      const kind = extra.kind;
+      if (kind !== 'adhan' && kind !== 'pre_alert') return;
+
+      const prayerKey = (typeof extra.prayerKey === 'string' ? extra.prayerKey : 'dhuhr') as PrayerKey;
+      const prayerNameAr = typeof extra.prayerNameAr === 'string' ? extra.prayerNameAr : 'الصلاة';
+      const cityNameAr = typeof extra.cityNameAr === 'string' ? extra.cityNameAr : 'المغرب';
+      const timeFormatted = typeof extra.timeFormatted === 'string' ? extra.timeFormatted : '';
+      const cfg = settingsRef.current;
+      const slot: CustomAudioSlot = prayerKey === 'fajr' ? 'fajr' : 'regular';
+      const voiceId = prayerKey === 'fajr' ? cfg.fajrVoice : cfg.regularVoice;
+
+      setBanner({
+        kind,
+        prayerKey,
+        prayerNameAr,
+        cityNameAr,
+        timeFormatted,
+        voiceId,
+        slot,
+        dismissed: false
+      });
+
+      // On Android APK, AdhanAlarmService owns audio playback for adhan on USAGE_ALARM.
+      // Only play in WebView on non-Android native platforms when the notification fires.
+      if (!isNativeAndroidPlatform() && kind === 'adhan' && voiceId !== 'silent') {
+        void adhanPlayer.playVoice({
+          voiceId,
+          slot,
+          mode: 'adhan',
+          prayerKey,
+          prayerNameAr,
+          volume: cfg.volume
+        });
+      }
+    };
+
+    let disposed = false;
+    let receivedHandle: { remove: () => Promise<void> } | null = null;
+    let actionHandle: { remove: () => Promise<void> } | null = null;
+
+    void LocalNotifications.addListener('localNotificationReceived', handleNotification)
+      .then((h) => {
+        if (disposed) {
+          void h.remove();
+        } else {
+          receivedHandle = h;
+        }
+      })
+      .catch(() => undefined);
+
+    void LocalNotifications.addListener('localNotificationActionPerformed', (ev) => {
+      handleNotification(ev.notification);
+    })
+      .then((h) => {
+        if (disposed) {
+          void h.remove();
+        } else {
+          actionHandle = h;
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      void receivedHandle?.remove();
+      void actionHandle?.remove();
+    };
+  }, []);
+
+  // Auto-hide 5-minute reminder banner after 45s (Adhan banner stays until stopped/closed)
   useEffect(() => {
     if (!banner || banner.kind !== 'pre_alert' || banner.dismissed) return;
     const t = window.setTimeout(() => setBanner(null), 45_000);
     return () => window.clearTimeout(t);
   }, [banner]);
 
+  // Keep Stop button synchronized while native AdhanAlarmService is playing
   useEffect(() => {
     if (!isNativeAndroidPlatform() || !banner || banner.dismissed) {
       setNativePlaying(false);
@@ -217,7 +223,7 @@ export const AdhanGlobalScheduler: React.FC = () => {
     const slot = banner.slot || (banner.prayerKey === 'fajr' ? 'fajr' : 'regular');
     if (isNativeAndroidPlatform() && voiceId !== 'custom') {
       void playNativeAdhanNow({
-        title: `حان وقت صلاة ${banner.prayerNameAr} — صفرو`,
+        title: `حان وقت صلاة ${banner.prayerNameAr} — ${banner.cityNameAr}`,
         body: `الساعة ${banner.timeFormatted} · حي على الصلاة`,
         voice: voiceId,
         isFajr: slot === 'fajr',
@@ -240,6 +246,7 @@ export const AdhanGlobalScheduler: React.FC = () => {
 
   if (showAdhanBanner) {
     const pName = playback.prayerNameAr || banner?.prayerNameAr || 'الصلاة';
+    const cityLabel = banner?.cityNameAr || 'المغرب';
     const pTime = banner?.timeFormatted || '';
     const canManualPlay =
       !isAdhanPlaying &&
@@ -270,12 +277,12 @@ export const AdhanGlobalScheduler: React.FC = () => {
               {isAdhanPlaying ? (
                 <>
                   <Volume2 className="w-3.5 h-3.5 text-emerald-300 shrink-0 animate-pulse" />
-                  <span>الأذان يشتغل الآن — مدينة صفرو</span>
+                  <span>الأذان يشتغل الآن — مدينة {cityLabel}</span>
                 </>
               ) : playback.error ? (
                 <span className="text-amber-200">{playback.error}</span>
               ) : (
-                <span>مدينة صفرو · حي على الصلاة</span>
+                <span>مدينة {cityLabel} · حي على الصلاة</span>
               )}
             </p>
           </div>
@@ -317,10 +324,10 @@ export const AdhanGlobalScheduler: React.FC = () => {
         </div>
         <div className="min-w-0">
           <div className="text-xs font-black truncate">
-            {banner?.prayerNameAr} بعد 10 دقائق
+            {banner?.prayerNameAr} بعد {PRE_ALERT_MINUTES} دقائق
           </div>
           <div className="text-[11px] text-amber-800 dark:text-amber-200/80 font-mono tabular-nums">
-            الساعة {banner?.timeFormatted} · صفرو
+            الساعة {banner?.timeFormatted} · {banner?.cityNameAr || 'المغرب'}
           </div>
         </div>
       </div>

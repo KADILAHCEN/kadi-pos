@@ -35,8 +35,11 @@ public class AdhanAlarmPlugin extends Plugin {
     private static final String TAG = "AdhanAlarmPlugin";
     private static final String PREFS_NAME = "kadi_adhan_native_prefs";
     private static final String KEY_ALARMS_JSON = "scheduled_alarms_json";
+    private static final String KEY_YEAR_ALARMS_JSON = "scheduled_year_alarms_json";
+    private static final String KEY_ARMED_IDS_JSON = "armed_prayer_alarm_ids_json";
     private static final String KEY_TASK_ALARMS_JSON = "scheduled_task_alarms_json";
     private static final int TEST_ALARM_ID = 19999;
+    private static final int MAX_ARMED_PRAYER_ALARMS = 12;
 
     @Override
     public void load() {
@@ -64,6 +67,37 @@ public class AdhanAlarmPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Failed to schedule Adhan alarms: " + e.getMessage());
         }
+    }
+
+    @PluginMethod
+    public void scheduleYearAlarms(PluginCall call) {
+        JSArray alarms = call.getArray("alarms");
+        if (alarms == null) {
+            call.reject("Missing alarms array");
+            return;
+        }
+        Context ctx = getContext();
+        cancelAllStoredAlarms(ctx);
+
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putString(KEY_YEAR_ALARMS_JSON, alarms.toString()).apply();
+            int count = scheduleNextFromYearStorage(ctx);
+            JSObject ret = new JSObject();
+            ret.put("scheduled", count);
+            ret.put("storedYearEvents", alarms.length());
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed to schedule full-year Adhan alarms: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void refreshUpcomingFromYear(PluginCall call) {
+        int count = scheduleNextFromYearStorage(getContext());
+        JSObject ret = new JSObject();
+        ret.put("scheduled", count);
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -322,13 +356,16 @@ public class AdhanAlarmPlugin extends Plugin {
     }
 
     public static void rescheduleFromStorage(Context ctx) {
-        try {
-            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String raw = prefs.getString(KEY_ALARMS_JSON, "[]");
-            JSONArray arr = new JSONArray(raw);
-            applyAlarmsFromJsonArray(ctx, arr);
-        } catch (Exception ignored) {
-            // ignore corrupted prefs
+        int fromYear = scheduleNextFromYearStorage(ctx);
+        if (fromYear <= 0) {
+            try {
+                SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                String raw = prefs.getString(KEY_ALARMS_JSON, "[]");
+                JSONArray arr = new JSONArray(raw);
+                applyAlarmsFromJsonArray(ctx, arr);
+            } catch (Exception ignored) {
+                // ignore corrupted prefs
+            }
         }
         try {
             SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -337,6 +374,115 @@ public class AdhanAlarmPlugin extends Plugin {
             applyTaskAlarmsFromJsonArray(ctx, taskArr);
         } catch (Exception ignored) {
             // ignore corrupted prefs
+        }
+    }
+
+    public static int scheduleNextFromYearStorage(Context ctx) {
+        if (ctx == null) return 0;
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return 0;
+
+        cancelArmedPrayerAlarmsOnly(ctx);
+
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String rawYear = prefs.getString(KEY_YEAR_ALARMS_JSON, "[]");
+            JSONArray yearArr = new JSONArray(rawYear);
+            if (yearArr.length() == 0) return 0;
+
+            long nowMs = System.currentTimeMillis();
+            int scheduledCount = 0;
+            JSONArray armedIds = new JSONArray();
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT |
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+
+            for (int i = 0; i < yearArr.length() && scheduledCount < MAX_ARMED_PRAYER_ALARMS; i++) {
+                JSONObject obj = yearArr.optJSONObject(i);
+                if (obj == null) continue;
+                long atMs = obj.optLong("atMs", obj.optLong("t", 0L));
+                if (atMs <= nowMs + 1_000L) continue;
+
+                int id = 15000 + scheduledCount;
+                String kind = obj.optString("kind", "a".equals(obj.optString("k", "a")) ? "adhan" : "pre_alert");
+                String title = obj.optString("title", obj.optString("n", "حان وقت الصلاة"));
+                String body = obj.optString("body", obj.optString("b", "حي على الصلاة"));
+                String voice = obj.optString("voice", obj.optString("v", "pre_alert".equals(kind) ? "short_alert" : "morocco"));
+                float volume = (float) obj.optDouble("volume", obj.optDouble("vol", 0.9));
+
+                Intent intent = new Intent(ctx, AdhanAlarmReceiver.class);
+                intent.setAction(AdhanAlarmService.ACTION_PLAY);
+                intent.setPackage(ctx.getPackageName());
+                intent.setData(Uri.parse("kadipos://adhan/" + id));
+                intent.putExtra(AdhanAlarmService.EXTRA_ALARM_ID, id);
+                intent.putExtra(AdhanAlarmService.EXTRA_TRIGGER_AT_MS, atMs);
+                intent.putExtra(AdhanAlarmService.EXTRA_TITLE, title);
+                intent.putExtra(AdhanAlarmService.EXTRA_BODY, body);
+                intent.putExtra(AdhanAlarmService.EXTRA_VOICE, voice);
+                intent.putExtra(AdhanAlarmService.EXTRA_KIND, kind);
+                intent.putExtra(AdhanAlarmService.EXTRA_VOLUME, volume);
+
+                PendingIntent pendingIntent = PendingIntent.getBroadcast(ctx, id, intent, piFlags);
+
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        Intent showIntent = new Intent(ctx, MainActivity.class);
+                        showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                        PendingIntent showPi = PendingIntent.getActivity(ctx, id, showIntent, piFlags);
+                        AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(atMs, showPi);
+                        am.setAlarmClock(info, pendingIntent);
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, pendingIntent);
+                    } else {
+                        am.setExact(AlarmManager.RTC_WAKEUP, atMs, pendingIntent);
+                    }
+                    armedIds.put(id);
+                    scheduledCount++;
+                } catch (SecurityException se) {
+                    Log.w(TAG, "Exact alarm permission denied; using fallback for id=" + id, se);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, pendingIntent);
+                    } else {
+                        am.set(AlarmManager.RTC_WAKEUP, atMs, pendingIntent);
+                    }
+                    armedIds.put(id);
+                    scheduledCount++;
+                }
+            }
+
+            prefs.edit().putString(KEY_ARMED_IDS_JSON, armedIds.toString()).apply();
+            Log.i(TAG, "Armed next " + scheduledCount + " exact prayer alarms from full-year schedule");
+            return scheduledCount;
+        } catch (Exception e) {
+            Log.e(TAG, "Failed chaining next alarms from year storage", e);
+            return 0;
+        }
+    }
+
+    private static void cancelArmedPrayerAlarmsOnly(Context ctx) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String rawIds = prefs.getString(KEY_ARMED_IDS_JSON, "[]");
+            JSONArray ids = new JSONArray(rawIds);
+            int piFlags = PendingIntent.FLAG_NO_CREATE |
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            for (int i = 0; i < ids.length(); i++) {
+                int id = ids.optInt(i, 0);
+                if (id <= 0) continue;
+                Intent intent = new Intent(ctx, AdhanAlarmReceiver.class);
+                intent.setAction(AdhanAlarmService.ACTION_PLAY);
+                intent.setPackage(ctx.getPackageName());
+                intent.setData(Uri.parse("kadipos://adhan/" + id));
+                PendingIntent pi = PendingIntent.getBroadcast(ctx, id, intent, piFlags);
+                if (pi != null) {
+                    am.cancel(pi);
+                    pi.cancel();
+                }
+            }
+            prefs.edit().remove(KEY_ARMED_IDS_JSON).apply();
+        } catch (Exception ignored) {
+            // ignore
         }
     }
 
@@ -397,9 +543,12 @@ public class AdhanAlarmPlugin extends Plugin {
                 // ignore
             }
         }
+        cancelArmedPrayerAlarmsOnly(ctx);
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_ALARMS_JSON)
+            .remove(KEY_YEAR_ALARMS_JSON)
+            .remove(KEY_ARMED_IDS_JSON)
             .apply();
     }
 
@@ -513,7 +662,8 @@ public class AdhanAlarmPlugin extends Plugin {
             intent.setPackage(ctx.getPackageName());
             intent.setData(Uri.parse("kadipos://adhan/" + id));
             intent.putExtra(AdhanAlarmService.EXTRA_ALARM_ID, id);
-            intent.putExtra(AdhanAlarmService.EXTRA_TITLE, obj.optString("title", "حان وقت الصلاة — صفرو"));
+            intent.putExtra(AdhanAlarmService.EXTRA_TRIGGER_AT_MS, atMs);
+            intent.putExtra(AdhanAlarmService.EXTRA_TITLE, obj.optString("title", "حان وقت الصلاة"));
             intent.putExtra(AdhanAlarmService.EXTRA_BODY, obj.optString("body", "حي على الصلاة"));
             intent.putExtra(AdhanAlarmService.EXTRA_VOICE, obj.optString("voice", "morocco"));
             intent.putExtra(AdhanAlarmService.EXTRA_KIND, obj.optString("kind", "adhan"));

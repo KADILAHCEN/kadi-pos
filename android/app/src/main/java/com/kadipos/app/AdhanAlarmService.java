@@ -34,6 +34,7 @@ public class AdhanAlarmService extends Service {
     public static final String EXTRA_VOICE = "voice";
     public static final String EXTRA_KIND = "kind";
     public static final String EXTRA_VOLUME = "volume";
+    public static final String EXTRA_TRIGGER_AT_MS = "trigger_at_ms";
 
     public static final String KIND_TASK = "task";
 
